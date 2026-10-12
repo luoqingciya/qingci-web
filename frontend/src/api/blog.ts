@@ -67,8 +67,15 @@ export function updatePost(
   return http.patch<PostDetail>(`/blog/admin/posts/${id}`, payload)
 }
 
-export function setPostStatus(id: number, status: number): Promise<PostDetail> {
-  return http.post<PostDetail>(`/blog/admin/posts/${id}/publish`, { status })
+export function setPostStatus(
+  id: number,
+  status: number,
+  autoShare = false,
+): Promise<PostDetail> {
+  return http.post<PostDetail>(`/blog/admin/posts/${id}/publish`, {
+    status,
+    auto_share: autoShare,
+  })
 }
 
 export function deletePost(id: number): Promise<null> {
@@ -84,4 +91,15 @@ export function createCategory(payload: {
 
 export function createTag(payload: { name: string; slug?: string }): Promise<Tag> {
   return http.post<Tag>('/blog/admin/tags', payload)
+}
+
+/** 把一条分享转成博客草稿（规划书 9.7）。端点属博客模块。 */
+export function createPostFromShare(payload: {
+  share_id: number
+  title: string
+  slug?: string | null
+  category_id?: number | null
+  tag_ids?: number[]
+}): Promise<PostDetail> {
+  return http.post<PostDetail>('/blog/admin/posts/from-share', payload)
 }

@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC
 from email.utils import format_datetime
 from xml.sax.saxutils import escape
@@ -20,31 +19,12 @@ from app.core.config import settings
 from app.core.utils import to_iso8601, utc_now
 from app.modules.auth.dependencies import DbSession
 from app.modules.blog import service
+from app.modules.blog.urls import blog_base_url, post_url
 
 router = APIRouter(tags=["seo"])
 
 _XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>'
 FEED_LIMIT = 20
-
-
-def _area_base(area: str) -> str:
-    """把 site_url 换成指定板块的根地址。"""
-    scheme, _, host = settings.site_url.partition("://")
-    host = re.sub(r"^(www|blog|share|admin|exam)\.", "", host)
-    if not settings.is_production:
-        return f"{scheme}://{host}"
-    return f"{scheme}://{area}.{host}"
-
-
-def blog_base_url() -> str:
-    """博客板块根地址。"""
-    if settings.is_production:
-        return _area_base("blog")
-    return f"{settings.site_url}/blog"
-
-
-def post_url(slug: str) -> str:
-    return f"{blog_base_url()}/{slug}"
 
 
 def _rfc822(value) -> str:

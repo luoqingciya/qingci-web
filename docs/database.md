@@ -88,11 +88,21 @@ pk_<表名>                               主键
 （全异步下隐式懒加载会抛 `MissingGreenlet`），关联数据由
 `repository.load_taxonomy()` **批量**加载，避免列表页 N+1。
 
-### 分享（P4）
+### 分享（P4）✅ 已落地
+
+迁移：`alembic/versions/2d22113748ca_create_shares_table.py`
 
 | 表 | 说明 |
 |---|---|
-| `shares` | `content`、`images`(JSON)、`mood` |
+| `shares` | `content` TEXT、`images` JSON、`mood` VARCHAR(32)、`created_at` |
+
+**该表只有 `created_at`，没有 `updated_at`**（与规划书 5.4 一致）：时间线的排序依据是
+**发布时刻**，编辑旧动态不应让它跳到顶部。
+
+**MySQL `DATETIME` 的精度陷阱**：`DATETIME` 默认 0 位小数（不保留微秒），
+因此同一秒内创建的多条记录 `created_at` 完全相同，只按它排序结果**不确定**。
+所有列表查询都追加了 `id` 作为次级排序键（`created_at DESC, id DESC`），
+`shares` 与 `posts` 均已处理。
 
 ### 工作台（P5）
 

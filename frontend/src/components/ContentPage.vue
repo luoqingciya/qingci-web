@@ -2,35 +2,69 @@
 /**
  * 内容页外壳：顶部站点标识 + 板块导航，底部页脚。
  *
- * 博客、归档等前台页面共用，避免每页重复写导航与页脚。
+ * 导航需要区分**同板块**与**跨板块**：
+ * - 同板块用 RouterLink（SPA 内跳转，不刷新页面）；
+ * - 跨板块必须用绝对地址——生产环境各板块在不同子域名，相对路径会 404。
+ *
+ * 因此组件接收 `area` 参数标明自己当前所处的板块。
  */
 import { computed } from 'vue'
 
 import SiteFooter from './SiteFooter.vue'
 import { useSiteStore } from '../stores/site'
-import { areaPath, homeUrl } from '../utils/nav'
+import { areaPath, areaUrl, homeUrl } from '../utils/nav'
+
+type Area = 'blog' | 'share' | 'admin'
+
+const props = withDefaults(defineProps<{ area?: Area }>(), { area: 'blog' })
 
 const site = useSiteStore()
 
-const blogHome = computed(() => areaPath('blog'))
-const archivePath = computed(() => areaPath('blog', '/archive'))
-const aboutUrl = computed(() => homeUrl('/about'))
-const adminUrl = computed(() => areaPath('admin'))
+interface NavItem {
+  key: string
+  label: string
+  external: boolean
+  href: string
+}
+
+/** 同板块走 RouterLink，跨板块走绝对地址。 */
+function target(
+  area: Exclude<Area, never> | 'home',
+  path = '/',
+): { external: boolean; href: string } {
+  if (area === 'home') return { external: true, href: homeUrl(path) }
+  if (props.area === area) return { external: false, href: areaPath(area, path) }
+  return { external: true, href: areaUrl(area, path) }
+}
+
+const navItems = computed<NavItem[]>(() => [
+  { key: 'blog', label: '文章', ...target('blog') },
+  { key: 'share', label: '动态', ...target('share') },
+  { key: 'archive', label: '归档', ...target('blog', '/archive') },
+  { key: 'about', label: '关于', ...target('home', '/about') },
+  { key: 'admin', label: '后台', ...target('admin') },
+])
+
+/** 首页在 www 子域名，始终用绝对地址。 */
+const brandHref = computed(() => homeUrl('/'))
 </script>
 
 <template>
   <div class="shell">
     <header class="shell__header">
-      <RouterLink class="shell__brand" :to="blogHome">
+      <a class="shell__brand" :href="brandHref">
         {{ site.config?.site_name ?? 'qingci-web' }}
-      </RouterLink>
+      </a>
+
       <nav class="shell__nav">
-        <RouterLink class="shell__link" :to="blogHome">文章</RouterLink>
-        <RouterLink class="shell__link" :to="archivePath">归档</RouterLink>
-        <a class="shell__link" :href="aboutUrl">关于</a>
-        <RouterLink class="shell__link shell__link--muted" :to="adminUrl">
-          后台
-        </RouterLink>
+        <template v-for="item in navItems" :key="item.key">
+          <a v-if="item.external" class="shell__link" :href="item.href">
+            {{ item.label }}
+          </a>
+          <RouterLink v-else class="shell__link" :to="item.href">
+            {{ item.label }}
+          </RouterLink>
+        </template>
       </nav>
     </header>
 
@@ -82,10 +116,6 @@ const adminUrl = computed(() => areaPath('admin'))
 .shell__link:hover,
 .shell__link.router-link-active {
   color: var(--color-text);
-}
-
-.shell__link--muted {
-  opacity: 0.6;
 }
 
 .shell__main {

@@ -92,10 +92,24 @@ class PostUpdate(BaseModel):
         return normalized
 
 
+class PostFromShareRequest(PostCreate):
+    """由一条分享转成博客草稿（规划书 9.7）。
+
+    只使用 ``title`` / ``slug`` / ``category_id`` / ``tag_ids``；
+    ``content`` 与 ``cover`` 由后端从分享内容生成，请求里传入的值会被忽略。
+    """
+
+    share_id: int = Field(gt=0)
+
+
 class PostStatusUpdate(BaseModel):
     """发布 / 转草稿。``0`` 草稿，``1`` 发布。"""
 
     status: int = Field(ge=0, le=1)
+    auto_share: bool = Field(
+        default=False,
+        description="首次发布时是否自动在分享域发一条动态（规划书 9.7）",
+    )
 
 
 class PostBrief(BaseModel):

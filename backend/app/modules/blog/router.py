@@ -25,6 +25,7 @@ from app.modules.blog.models import PostStatus
 from app.modules.blog.schemas import (
     CategoryCreate,
     PostCreate,
+    PostFromShareRequest,
     PostStatusUpdate,
     PostUpdate,
     TagCreate,
@@ -123,6 +124,15 @@ async def admin_update_post(
     return ok(await service.update_post(db, post_id, body))
 
 
+@router.post("/admin/posts/from-share", status_code=201, summary="把分享转为博客草稿")
+async def admin_create_post_from_share(
+    body: PostFromShareRequest,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.create_post_from_share(db, body))
+
+
 @router.post("/admin/posts/{post_id}/publish", summary="发布 / 转草稿")
 async def admin_set_status(
     post_id: int,
@@ -130,7 +140,7 @@ async def admin_set_status(
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.set_post_status(db, post_id, body.status))
+    return ok(await service.set_post_status(db, post_id, body.status, auto_share=body.auto_share))
 
 
 @router.delete("/admin/posts/{post_id}", summary="删除文章")

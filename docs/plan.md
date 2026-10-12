@@ -1322,5 +1322,7 @@ esac
 | D8 | 3.4 上传处理 | 「图片类：统一转 WebP 并压缩」 | 动图 GIF 尝试转动图 WebP，**转换失败则回退原样保存** | 动画 WebP 编码存在丢帧/时长失真的风险，回退可保证动图不损坏；静态图仍严格转 WebP |
 | D9 | 8.3 SEO | 列出 sitemap.xml / robots.txt / meta / Open Graph | 一致；meta 与 OG 由前端在路由进入时动态写入 | 本项目为 SPA，无 SSR，故 meta 只能在客户端设置 |
 | D10 | 6.x 认证前端 | 13.1 列出 `usePasskey.ts` / `useTOTP.ts` | **已实现**（`usePasskey.ts` + 登录页 + 初始化引导 + 安全设置 + 后台路由守卫）；TOTP 部分并入 `TotpBindPanel.vue` 与登录页，未单独建 `useTOTP.ts` | 认证前端是 P1 的遗留部分，于 P3 之后补齐；已用浏览器端虚拟认证器完成全链路 E2E 验证 |
+| D11 | 9.7 桥接机制 | 未规定端点归属与触发时机 | 「分享转博客草稿」端点为 `POST /api/blog/admin/posts/from-share`（放在博客模块）；自动分享仅在**首次发布**触发（判据 `published_at IS NULL`） | 两端都放博客侧可让依赖方向保持单向 `blog → share`，避免循环导入；「转草稿后再发布」不应重复发动态刷屏 |
+| D12 | 9.5 边界固化 | 「超过 500 字提示是否改为博客」 | 实现为前端提示 + 「改为博客」一键交接（sessionStorage），后端不拒绝长内容 | 规划书原文是「提示」而非硬限制；把它做成可一键切换的动线，比只弹一句提示更有效 |
 
 以上偏差均已同步到 `README.md`、`docs/dev-guide.md` 与 `docs/database.md`。

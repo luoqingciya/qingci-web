@@ -26,10 +26,13 @@ from app.modules.blog.models import Category, Post, PostStatus, Tag
 from app.modules.blog.schemas import (
     CategoryCreate,
     PostCreate,
+    PostFromShareRequest,
     PostUpdate,
     TagCreate,
     normalize_slug,
 )
+from app.modules.blog.urls import post_url
+from app.modules.share import service as share_service
 
 SLUG_MAX_LENGTH = 200
 SUMMARY_LIMIT = 160
@@ -240,17 +243,26 @@ async def update_post(db: AsyncSession, post_id: int, payload: PostUpdate) -> di
     return await _detail_payload(db, post)
 
 
-async def set_post_status(db: AsyncSession, post_id: int, status: int) -> dict[str, Any]:
+async def set_post_status(
+    db: AsyncSession, post_id: int, status: int, *, auto_share: bool = False
+) -> dict[str, Any]:
     post = await repo.get_post(db, post_id)
     if post is None:
         raise BizError(ErrorCode.POST_NOT_FOUND)
 
     target = PostStatus(status)
+    # published_at 一旦写入就不会被清空（转草稿也保留），因此它为空即代表
+    # 「从未发布过」。自动分享只在真正首次发布时触发，避免转草稿后再发布时刷屏。
+    first_publish = post.published_at is None
     post.status = int(target)
-    if target is PostStatus.PUBLISHED and post.published_at is None:
-        # 首次发布时记录发布时间；转回草稿不清空，便于再次发布时保留原始日期
+    if target is PostStatus.PUBLISHED and first_publish:
         post.published_at = utc_now_naive()
     post.updated_at = utc_now_naive()
+
+    # 规划书 9.7：新博客发布时可选自动发一条分享
+    if auto_share and target is PostStatus.PUBLISHED and first_publish:
+        await share_service.create_auto_share(db, title=post.title, url=post_url(post.slug))
+
     await db.commit()
     await db.refresh(post)
     return await _detail_payload(db, post)
@@ -263,6 +275,45 @@ async def delete_post(db: AsyncSession, post_id: int) -> None:
     await repo.replace_post_tags(db, post_id, [])
     await db.delete(post)
     await db.commit()
+
+
+# ---------------- 与生活分享的桥接（规划书 9.7） ----------------
+
+
+def share_to_markdown(content: str, images: list[str]) -> str:
+    """把分享内容转成 Markdown 正文。
+
+    分享是纯文本，本身就是合法的 Markdown；图片按 Markdown 图片语法追加到末尾。
+    """
+    parts: list[str] = []
+    if content.strip():
+        parts.append(content.strip())
+    if images:
+        parts.append("\n\n".join(f"![图片]({url})" for url in images))
+    return "\n\n".join(parts)
+
+
+async def create_post_from_share(db: AsyncSession, payload: PostFromShareRequest) -> dict[str, Any]:
+    """把一条分享转成博客草稿（规划书 9.7：补充标题、分类后发布）。
+
+    正文与封面由分享内容生成，忽略请求里的 ``content`` / ``cover``；
+    草稿状态与 slug 生成复用 ``create_post``。
+    """
+    share = await share_service.get_share_model(db, payload.share_id)
+    content = share_to_markdown(share.content, list(share.images or []))
+
+    return await create_post(
+        db,
+        PostCreate(
+            title=payload.title,
+            slug=payload.slug,
+            summary=None,  # 交给 create_post 从正文自动提取
+            content=content,
+            cover=None,
+            category_id=payload.category_id,
+            tag_ids=payload.tag_ids,
+        ),
+    )
 
 
 # ---------------- 读取 ----------------
@@ -301,7 +352,11 @@ async def list_posts(
 
     field, order = params.resolve_sort(repo.POST_SORT_FIELDS, default_sort)
     column = repo.POST_SORT_FIELDS[field]
-    stmt = stmt.order_by(column.desc() if order == "desc" else column.asc())
+    # 追加 id 作为次级排序键：MySQL 的 DATETIME 默认精度为 0 位小数，
+    # 同一秒内创建的多篇记录主排序键相同，只按它排序结果不确定。
+    primary = column.desc if order == "desc" else column.asc
+    tiebreaker = Post.id.desc if order == "desc" else Post.id.asc
+    stmt = stmt.order_by(primary(), tiebreaker())
 
     rows, total = await paginate(db, stmt, params)
     categories, tags_by_post = await repo.load_taxonomy(db, rows)

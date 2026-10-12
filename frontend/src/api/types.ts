@@ -202,3 +202,19 @@ export interface AuthenticationResponseJSON {
 export type LoginFinishResult =
   | { status: 'authenticated'; username: string; display_name: string }
   | { status: 'totp_required'; pending_token: string; methods: string[] }
+
+// ---------------- 生活分享 ----------------
+
+export interface Share {
+  id: number
+  content: string
+  images: string[]
+  mood: string | null
+  created_at: string | null
+}
+
+export interface ShareWritePayload {
+  content?: string
+  images?: string[]
+  mood?: string | null
+}

@@ -29,6 +29,8 @@ import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
 const AUTOSAVE_INTERVAL_MS = 30_000
+/** 与「发动态」页面约定的交接 key（规划书 9.5：超 500 字提示改为博客） */
+const HANDOFF_KEY = 'qingci:handoff:post'
 
 const route = useRoute()
 const router = useRouter()
@@ -61,6 +63,8 @@ const localDraft = ref<{ savedAt: string } | null>(null)
 
 const contentInput = ref<HTMLTextAreaElement | null>(null)
 const coverInput = ref<HTMLInputElement | null>(null)
+/** 发布时是否同时在分享域发一条动态（规划书 9.7） */
+const autoShare = ref(false)
 
 let autosaveTimer: number | undefined
 
@@ -114,6 +118,17 @@ async function load(): Promise<void> {
       lastSavedAt.value = post.updated_at
       dirty.value = false
       checkLocalDraft(post.updated_at)
+    } else {
+      // 从「发动态」跳转过来时，把内容带进来（规划书 9.5 的边界固化）
+      const handoff = sessionStorage.getItem(HANDOFF_KEY)
+      if (handoff) {
+        sessionStorage.removeItem(HANDOFF_KEY)
+        const parsed = JSON.parse(handoff) as { title?: string; content?: string }
+        form.title = parsed.title ?? ''
+        form.content = parsed.content ?? ''
+        dirty.value = true
+        notice.value = '已从「发动态」带入内容，请补充标题后保存'
+      }
     }
   } catch (err) {
     handleApiError(err, '加载失败')
@@ -166,7 +181,11 @@ async function togglePublish(): Promise<void> {
   saving.value = true
   try {
     const next = isPublished.value ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
-    const updated = await setPostStatus(Number(postId.value), next)
+    const updated = await setPostStatus(
+      Number(postId.value),
+      next,
+      next === POST_STATUS.PUBLISHED && autoShare.value,
+    )
     status.value = updated.status
     notice.value = next === POST_STATUS.PUBLISHED ? '已发布' : '已转为草稿'
   } catch (err) {
@@ -329,7 +348,7 @@ watch(form, () => {
 </script>
 
 <template>
-  <ContentPage>
+  <ContentPage area="admin">
     <div class="head">
       <h1 class="title">{{ heading }}</h1>
       <div class="head__actions">
@@ -337,6 +356,10 @@ watch(form, () => {
           上次保存 {{ formatDateTime(lastSavedAt) }}
         </span>
         <span v-if="dirty" class="head__dirty">未保存</span>
+        <label v-if="!isPublished" class="head__auto">
+          <input v-model="autoShare" type="checkbox" />
+          <span>同步发动态</span>
+        </label>
         <button class="button" type="button" :disabled="saving" @click="save(false)">
           {{ saving ? '保存中…' : '保存' }}
         </button>
@@ -476,6 +499,14 @@ watch(form, () => {
 .head__dirty {
   font-size: 0.75rem;
   color: #e0af68;
+}
+
+.head__auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
 }
 
 .button {

@@ -14,7 +14,7 @@
     "type-check": "vue-tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "node tests/e2e/auth-flow.mjs"
+    "test:e2e": "node tests/e2e/smoke.mjs"
   },
   "dependencies": {
     "axios": "^1.20.0",

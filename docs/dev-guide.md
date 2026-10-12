@@ -351,16 +351,63 @@ Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_tok
 | 单元测试 | `npm run test` | Vitest，纯函数逻辑（base64url 转换、时间与文本格式化） |
 | 端到端 | `npm run test:e2e` | 无头 Chrome + CDP 虚拟认证器，真实走完 Passkey 与 TOTP 全流程 |
 
-E2E 脚本位于 `frontend/tests/e2e/auth-flow.mjs`，**依赖真实浏览器能力**，
+E2E 脚本位于 `frontend/tests/e2e/smoke.mjs`，**依赖真实浏览器能力**，
 因此不用 Vitest 而用原生 Node + CDP：
 
 - 通过 `WebAuthn.enable` + `WebAuthn.addVirtualAuthenticator` 注入虚拟认证器，
   这样 `navigator.credentials.create/get` 能真实执行，覆盖后端单测无法触达的
   浏览器侧转换与参数形状；
 - 每次运行使用全新的 `mkdtemp` 浏览器 profile，保证「未登录」前置条件成立；
-- 前置条件是 `users` 表为空（走首次初始化流程）。
+- 前置条件是 `users` 表为空（走首次初始化流程）；
+- 覆盖范围不止认证：还包括发动态的 **500 字边界提示**与发布后前台时间线可见——
+  「超过 500 字提示改为博客」这条约束只在前端生效，必须由浏览器测试守住。
 
 单元测试只跑纯函数、不引入 DOM 环境；涉及 DOM 与渲染的行为由浏览器端冒烟验证覆盖，
 避免为了少量断言引入 jsdom/happy-dom。
+
+## 十七、生活分享模块（P4）实现要点
+
+### 与博客的分离
+
+`shares` 与 `posts` 是两张独立表、两套页面、两个发布入口（规划书 9.6）。
+分享是「状态」：短文本 + 图片 + 心情，按时间线倒序浏览。
+
+### 没有草稿态
+
+规划书 9.3 只定义了「简单文本框 + 图片上传」，未定义草稿流程，因此分享**发布即公开**，
+也没有独立的后台列表接口——后台管理界面直接复用公开时间线。
+
+### 正文按纯文本渲染
+
+分享不走 Markdown（规划书未要求），前端用 `white-space: pre-wrap` 保留换行，
+**不使用 `v-html`**。这也让分享页面天然没有 XSS 面。
+
+### 500 字边界：提示而非阻断
+
+规划书 9.5 把「超过 500 字提示是否改为博客」定义为**前端提示**，不是后端校验。
+因此后端 `MAX_CONTENT_LENGTH` 只是宽松的防滥用上限（5000），长文仍可作为动态发布。
+编辑器在超限时显示提示与「改为博客」按钮，通过 `sessionStorage`
+（key `qingci:handoff:post`）把内容交接给博客编辑器——用 sessionStorage 而非 URL query，
+因为长文本会超出 URL 长度限制。
+
+### 桥接的依赖方向（重要）
+
+规划书 9.7 有双向桥接，若两边互相 import 会形成循环。处理方式：
+
+| 方向 | 实现位置 | 依赖 |
+|---|---|---|
+| 分享 → 博客草稿 | `blog/service.create_post_from_share`，端点 `POST /api/blog/admin/posts/from-share` | blog → share |
+| 博客发布 → 自动分享 | `blog/service.set_post_status(auto_share=True)` 调 `share_service.create_auto_share` | blog → share |
+
+两端都落在博客侧，**`share` 模块不反向依赖 `blog`**，方向保持单向。
+
+自动分享只在**真正首次发布**时触发：判据是 `published_at is None`。
+转草稿不会清空 `published_at`，因此「转草稿 → 再发布」不会重复发动态刷屏。
+
+### 排序必须加次级键
+
+MySQL `DATETIME` 默认不保留微秒，同一秒内创建的多条记录主排序键相同，
+只按它排序结果不确定。`shares` 与 `posts` 的列表查询都追加了 `id` 作为次级排序键。
+这个问题是靠「同一秒内创建 3 条再断言顺序」的用例暴露出来的。
 
 

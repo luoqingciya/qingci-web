@@ -94,12 +94,18 @@ watch(() => route.query.status, load)
 </script>
 
 <template>
-  <ContentPage>
+  <ContentPage area="admin">
     <div class="head">
       <h1 class="title">文章管理</h1>
       <div class="head__actions">
+        <RouterLink class="ghost" :to="areaPath('admin', '/shares')">
+          动态管理
+        </RouterLink>
         <RouterLink class="ghost" :to="areaPath('admin', '/security')">
           安全设置
+        </RouterLink>
+        <RouterLink class="ghost" :to="areaPath('admin', '/shares/new')">
+          发动态
         </RouterLink>
         <RouterLink class="primary" :to="areaPath('admin', '/posts/new')">
           写文章

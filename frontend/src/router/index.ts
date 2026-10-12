@@ -19,10 +19,13 @@ const AboutView = () => import('../views/home/AboutView.vue')
 const BlogListView = () => import('../views/blog/BlogListView.vue')
 const BlogDetailView = () => import('../views/blog/BlogDetailView.vue')
 const ArchiveView = () => import('../views/blog/ArchiveView.vue')
+const ShareTimelineView = () => import('../views/share/ShareTimelineView.vue')
 const LoginView = () => import('../views/auth/LoginView.vue')
 const SetupView = () => import('../views/auth/SetupView.vue')
 const AdminPostListView = () => import('../views/admin/AdminPostListView.vue')
 const AdminPostEditView = () => import('../views/admin/AdminPostEditView.vue')
+const AdminShareListView = () => import('../views/admin/AdminShareListView.vue')
+const AdminShareComposeView = () => import('../views/admin/AdminShareComposeView.vue')
 const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
 const PlaceholderView = () => import('../views/common/PlaceholderView.vue')
@@ -39,6 +42,11 @@ const BLOG_ROUTES: RouteRecordRaw[] = [
   { path: '/archive', name: 'blog-archive', component: ArchiveView },
   { path: '/archive/:year', name: 'blog-archive-year', component: ArchiveView },
   { path: '/:slug', name: 'blog-post', component: BlogDetailView },
+]
+
+/** 生活分享板块：单页时间线。 */
+const SHARE_ROUTES: RouteRecordRaw[] = [
+  { path: '/', name: 'share', component: ShareTimelineView },
 ]
 
 /** 后台板块。`public` 标记的是无需登录的入口页。 */
@@ -69,6 +77,24 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     component: AdminPostEditView,
     meta: { requiresAuth: true },
   },
+  {
+    path: '/shares',
+    name: 'admin-shares',
+    component: AdminShareListView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/shares/new',
+    name: 'admin-share-new',
+    component: AdminShareComposeView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/shares/:id',
+    name: 'admin-share-edit',
+    component: AdminShareComposeView,
+    meta: { requiresAuth: true },
+  },
 ]
 
 function withPrefix(prefix: string, routes: RouteRecordRaw[]): RouteRecordRaw[] {
@@ -82,8 +108,8 @@ function devRoutes(): RouteRecordRaw[] {
   return [
     ...HOME_ROUTES,
     ...withPrefix('/blog', BLOG_ROUTES),
+    ...withPrefix('/share', SHARE_ROUTES),
     ...withPrefix('/admin', ADMIN_ROUTES),
-    { path: '/share', name: 'share', component: PlaceholderView, meta: { area: '生活分享' } },
     { path: '/exam/:token', name: 'exam', component: PlaceholderView, meta: { area: '考试' } },
   ]
 }
@@ -92,11 +118,16 @@ function prodRoutes(): RouteRecordRaw[] {
   const area = resolveArea(window.location.hostname)
 
   if (area === 'blog') return BLOG_ROUTES
+  if (area === 'share') return SHARE_ROUTES
   if (area === 'admin') return ADMIN_ROUTES
-  if (area === 'share' || area === 'exam') {
-    const label = area === 'share' ? '生活分享' : '考试'
+  if (area === 'exam') {
     return [
-      { path: '/:pathMatch(.*)*', name: area, component: PlaceholderView, meta: { area: label } },
+      {
+        path: '/:pathMatch(.*)*',
+        name: 'exam',
+        component: PlaceholderView,
+        meta: { area: '考试' },
+      },
     ]
   }
   return HOME_ROUTES

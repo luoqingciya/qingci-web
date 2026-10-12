@@ -1,13 +1,15 @@
 /**
- * 浏览器端认证全链路 E2E（Passkey + TOTP）。
+ * 浏览器端冒烟测试（认证全链路 + 分享边界固化）。
  *
  * 通过 CDP 给无头 Chrome 装一个虚拟认证器（virtual authenticator），真实走完：
  *   创建账号 → 注册 Passkey → 绑定 TOTP → 拿到 8 组恢复码
  *   → 安全设置列出设备 → 登出 → Passkey 断言登录 → TOTP 第二因子 → 进入后台
+ *   → 发动态编辑器的 500 字边界提示 → 发布动态 → 前台时间线可见
  *
- * 验证的是 usePasskey.ts 的真实代码路径：base64url ↔ ArrayBuffer 转换、
- * navigator.credentials.create/get 的参数形状、以及回传后端的响应结构——
- * 这些无法用后端单测覆盖。
+ * 验证的是浏览器侧的真实代码路径：usePasskey.ts 的 base64url ↔ ArrayBuffer 转换、
+ * navigator.credentials.create/get 的参数形状、回传后端的响应结构，
+ * 以及「超过 500 字提示改为博客」这条只在前端生效的规划书约束（9.5）——
+ * 这些都无法用后端单测覆盖。
  *
  * 前置条件（缺一不可）：
  *   1. 后端已在 127.0.0.1:8000 运行，前端 dev server 已在 localhost:5173 运行；
@@ -15,7 +17,7 @@
  *   3. 环境变量 CHROME 指向 Chrome 可执行文件。
  *
  * 用法：
- *   CHROME=/path/to/chrome node tests/e2e/auth-flow.mjs
+ *   CHROME=/path/to/chrome node tests/e2e/smoke.mjs
  *
  * 注意：必须用 localhost 访问。RP_ID / RP_ORIGIN 配置为 localhost，
  * 用 127.0.0.1 访问时 rp.id 与 origin 不匹配，navigator.credentials 会抛 SecurityError。
@@ -138,6 +140,17 @@ function setFirstTextInput(value) {
     const el = document.querySelector('input[type="text"]');
     if (!el) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`
+}
+
+function setTextarea(value) {
+  return `(() => {
+    const el = document.querySelector('.textarea');
+    if (!el) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
     setter.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
@@ -297,6 +310,47 @@ async function main() {
     )
     const finalPath = await evaluate(sessionId, 'location.pathname')
     console.log('步骤 8 TOTP 第二因子登录：OK（落在', finalPath, '）')
+
+    // 7) 发动态编辑器：500 字边界提示（规划书 9.5）
+    await send('Page.navigate', { url: `${APP}/admin/shares/new` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.textarea')`, '发动态编辑器')
+
+    await evaluate(sessionId, setTextarea('短内容'))
+    await sleep(400)
+    const hintOnShort = await evaluate(
+      sessionId,
+      `!!document.querySelector('.boundary')`,
+    )
+    if (hintOnShort) throw new Error('未超过 500 字时不应出现改为博客的提示')
+
+    await evaluate(sessionId, setTextarea('字'.repeat(600)))
+    await waitFor(
+      sessionId,
+      `!!document.querySelector('.boundary')`,
+      '超过 500 字时出现改为博客的提示',
+    )
+    const hintText = await evaluate(
+      sessionId,
+      `document.querySelector('.boundary').innerText.trim()`,
+    )
+    console.log('步骤 9 500 字边界提示：OK（', hintText.replace(/\s+/g, ' '), '）')
+
+    // 8) 发布动态并在前台时间线看到（同时证明超 500 字只是提示、不阻断）
+    const marker = '端到端动态内容'
+    await evaluate(sessionId, setTextarea(marker))
+    await evaluate(sessionId, clickByText('发布'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('已发布')`,
+      '动态发布成功',
+    )
+    await send('Page.navigate', { url: `${APP}/share` }, sessionId)
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes(${JSON.stringify(marker)})`,
+      '前台时间线显示该动态',
+    )
+    console.log('步骤 10 发布动态并在时间线可见：OK')
     console.log('RESULT: PASS')
   } finally {
     try {

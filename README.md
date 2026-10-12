@@ -169,6 +169,8 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 | `localhost:5173/admin/login` | 登录（Passkey → TOTP / 恢复码） |
 | `localhost:5173/admin` | 文章管理 |
 | `localhost:5173/admin/posts/new`、`/posts/:id` | 文章编辑器 |
+| `localhost:5173/admin/shares` | 动态管理 |
+| `localhost:5173/admin/shares/new`、`/shares/:id` | 发动态编辑器 |
 | `localhost:5173/admin/security` | 安全设置（设备管理、TOTP 解绑、重生成恢复码、登出） |
 
 后台区域带登录守卫：未初始化跳 `/admin/setup`，未登录跳 `/admin/login`，
@@ -219,11 +221,11 @@ npm run build        # 类型检查 + 产出 dist/
 npm run preview      # 本地预览构建产物
 ```
 
-### 端到端测试（Passkey + TOTP）
+### 端到端测试（Passkey + TOTP + 分享边界）
 
 `npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完
 「创建账号 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 → Passkey 登录 →
-TOTP 第二因子 → 进入后台」。
+TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发布动态 → 前台时间线可见」。
 
 前置条件：后端在 `127.0.0.1:8000`、前端 dev server 在 `localhost:5173` 运行，
 且 **`users` 表为空**（走首次初始化流程）。需要指定 Chrome 路径：
@@ -287,6 +289,37 @@ scene：`blog_cover`(jpg/png/webp, 5MB)、`blog_image`(jpg/png/webp/gif, 10MB)�
 渲染结果再过 `DOMPurify` 消毒，因此 `v-html` 注入是安全的。已用真实 `<script>` 载荷验证：
 渲染后 0 个真实 script 元素，载荷以转义文本形式呈现。
 
+## 生活分享（P4）
+
+分享是「状态」，博客是「作品」——两张独立表、两套页面、两个发布入口（规划书 9.6）。
+
+| 方法 | 路径 | 鉴权 |
+|---|---|---|
+| GET | `/api/share/shares` | 公开（时间线，分页） |
+| GET | `/api/share/shares/{id}` | 公开 |
+| POST | `/api/share/admin/shares` | 需登录（发动态） |
+| PATCH / DELETE | `/api/share/admin/shares/{id}` | 需登录 |
+
+- **没有草稿态**：分享发布即公开，因此不设后台专用列表，后台管理界面复用公开时间线。
+- 正文按**纯文本**渲染（保留换行），不走 Markdown，也不使用 `v-html`。
+- 图片走 `share_image` 上传场景，最多 9 张。
+
+### 边界固化（规划书 9.5）
+
+超过 **500 字**时，发动态编辑器会提示「这类内容更适合作为博客文章」并给出
+**「改为博客」**按钮，一键把内容带到博客编辑器（通过 sessionStorage 交接）。
+注意这只是**提示而非阻断**——后端不拒绝长内容，长文仍可作为动态发布。
+
+### 与博客的桥接（规划书 9.7）
+
+| 方向 | 入口 | 行为 |
+|---|---|---|
+| 分享 → 博客 | `POST /api/blog/admin/posts/from-share` | 补标题后生成**草稿**，正文与图片转成 Markdown；原动态保留 |
+| 博客 → 分享 | `POST /api/blog/admin/posts/{id}/publish` 带 `auto_share: true` | 首次发布时自动发一条「我写了新文章：《标题》+ 链接」 |
+
+「转为博客草稿」的端点放在**博客**模块：创建文章是博客模块的职责，
+这样依赖方向保持单向 `blog → share`，不会形成循环导入。
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
@@ -308,7 +341,7 @@ scene：`blog_cover`(jpg/png/webp, 5MB)、`blog_image`(jpg/png/webp/gif, 10MB)�
 | P1 | 认证：Passkey、TOTP、恢复码、会话 | ✅ 已完成 |
 | P2 | 首页与站点设置 | ✅ 已完成 |
 | P3 | 博客 | ✅ 已完成 |
-| P4 | 分享 | 待开始 |
+| P4 | 分享 | ✅ 已完成 |
 | P5 | 工作台 | 待开始 |
 | P6 | 考试 | 待开始 |
 | P7 | 监控与分析 | 待开始 |

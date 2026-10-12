@@ -153,7 +153,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <ContentPage>
+  <ContentPage area="admin">
     <h1 class="title">安全设置</h1>
 
     <p v-if="error" class="alert">{{ error }}</p>
