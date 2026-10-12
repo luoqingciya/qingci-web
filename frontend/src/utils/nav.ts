@@ -4,29 +4,45 @@
  * 规划书 13.2：
  * - 生产按子域名分发：www / blog / share / admin / exam；
  * - 本地按路径前缀分发：/ 、/blog 、/share 、/admin 、/exam/:token 。
+ *
+ * 两种模式下的链接写法不同，因此这里提供两组工具：
+ * - `areaPath()`：用于 **同板块内** 的 RouterLink（本地带前缀，生产不带）；
+ * - `areaUrl()` / `homeUrl()`：用于 **跨板块** 跳转（生产必须用绝对地址）。
  */
 
 export type Area = 'home' | 'blog' | 'share' | 'admin' | 'exam'
 
 const AREA_HOST_PATTERN = /^(www|blog|share|admin|exam)\./
+const HOME_HOST = 'www'
 
 /** 由主机名推断当前所在区域。 */
 export function resolveArea(hostname: string): Area {
   const matched = AREA_HOST_PATTERN.exec(hostname)
   if (!matched) return 'home'
   const label = matched[1]
-  return label === 'www' ? 'home' : (label as Area)
+  return label === HOME_HOST ? 'home' : (label as Area)
 }
 
-/**
- * 生成同站其它板块的绝对地址。
- *
- * 生产环境板块位于不同子域名，必须用绝对地址跳转；本地开发用路径前缀。
- */
-export function areaUrl(area: 'blog' | 'share' | 'admin'): string {
-  if (import.meta.env.DEV) return `/${area}`
+/** 同板块内跳转用的路由路径。 */
+export function areaPath(area: Area, path = '/'): string {
+  const suffix = path === '/' ? '' : path
+  return import.meta.env.DEV ? `/${area}${suffix}` : suffix || '/'
+}
+
+/** 跨板块跳转用的绝对地址（本地退化为路径前缀）。 */
+export function areaUrl(area: Exclude<Area, 'home'>, path = ''): string {
+  if (import.meta.env.DEV) return `/${area}${path}`
 
   const { protocol, hostname } = window.location
   const root = hostname.replace(AREA_HOST_PATTERN, '')
-  return `${protocol}//${area}.${root}`
+  return `${protocol}//${area}.${root}${path}`
+}
+
+/** 首页（www）区域的绝对地址。 */
+export function homeUrl(path = '/'): string {
+  if (import.meta.env.DEV) return path
+
+  const { protocol, hostname } = window.location
+  const root = hostname.replace(AREA_HOST_PATTERN, '')
+  return `${protocol}//${HOME_HOST}.${root}${path}`
 }

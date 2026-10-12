@@ -21,6 +21,7 @@ from app.core.database import Base
 
 # 注册模型元数据：新增模型后必须在此 import，否则 autogenerate 看不到表
 from app.modules.auth import models  # noqa: F401
+from app.modules.blog import models as blog_models  # noqa: F401
 from app.modules.home import models as home_models  # noqa: F401
 
 # MySQL 把 LargeBinary(n) 渲染成 TINYBLOB/BLOB/MEDIUMBLOB/LONGBLOB，反射回来不带长度

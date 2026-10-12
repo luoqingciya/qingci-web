@@ -66,14 +66,27 @@ pk_<表名>                               主键
 **关于 `about_content`**：字段随表存在，但**不**出现在 `GET /api/home/config` 的响应里，
 由 `GET /api/home/about` 单独提供，避免首页壳子接口携带大字段。
 
-### 博客（P3，待落地）
+### 博客（P3）✅ 已落地
+
+迁移：`alembic/versions/ad9e4d9eae00_create_blog_tables.py`
 
 | 表 | 说明 |
 |---|---|
-| `posts` | `slug` UNIQUE、`content` LONGTEXT(Markdown)、`status`(0草稿/1发布)、`published_at` |
-| `categories` | `name`、`slug` |
-| `tags` | `name`、`slug` |
-| `post_tags` | 关联表 `post_id` / `tag_id` |
+| `posts` | `slug` UNIQUE、`content` LONGTEXT(Markdown)、`status`(0草稿/1发布)、`published_at`、`category_id` |
+| `categories` | `name`、`slug` UNIQUE |
+| `tags` | `name`、`slug` UNIQUE |
+| `post_tags` | 关联表 `post_id` / `tag_id`（复合主键，`ON DELETE CASCADE`） |
+
+**对规划书 5.3 的补全：`posts.category_id`**
+
+规划书 5.3 定义了 `categories` 表，§8.2/§8.3 也把「分类」列为组织维度，
+但没有给出 posts 与 categories 的关联字段。实现按常见博客语义采用
+**一篇文章属于一个分类**（`category_id` 可空，未分类为 NULL，
+`ON DELETE SET NULL` 使删除分类不牵连文章）。已记入 `docs/plan.md` 附录 A。
+
+**`post_tags` 是纯关联表**，用 SQLAlchemy `Table` 而非模型类；不使用 ORM relationship
+（全异步下隐式懒加载会抛 `MissingGreenlet`），关联数据由
+`repository.load_taxonomy()` **批量**加载，避免列表页 N+1。
 
 ### 分享（P4）
 

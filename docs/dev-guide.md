@@ -231,4 +231,69 @@ Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_tok
 **刻意不使用 `v-html`**——未消毒的 HTML 注入有 XSS 风险。Markdown 渲染需要配合
 消毒方案（如 markdown-it + DOMPurify），属 P3 博客模块的统一决策，届时关于页一并接入。
 
+## 十四、博客模块（P3）实现要点
+
+### 分层与查询
+
+- `router.py` 只做参数声明与响应组装；业务在 `service.py`；SQL 构造在 `repository.py`。
+- **不使用 ORM relationship**：全异步下隐式懒加载会抛 `MissingGreenlet`。
+  文章列表的分类与标签由 `repository.load_taxonomy()` 批量加载（两条查询覆盖整页），
+  避免逐篇查询造成 N+1。
+- 排序字段必须走 `POST_SORT_FIELDS` 白名单，非白名单回退默认值，禁止把用户输入拼进 `order_by`。
+- 后台路径统一加 `/admin` 前缀：公开详情按 `slug`、后台按 `id`，
+  否则 `/posts/{x}` 会产生路由歧义。
+
+### 状态与可见性
+
+- 新文章一律以草稿（`status=0`）创建，发布走 `POST /posts/{id}/publish`。
+- 公开读取只返回已发布文章；**草稿详情对未登录访客返回 404**（而非 403），
+  避免泄漏草稿的存在性。
+- 转回草稿**不清空** `published_at`，再次发布时保留原始日期。
+
+### 部分更新的 null 语义
+
+`PostUpdate` 用 `exclude_unset=True` 区分「未传」与「传了 null」：
+
+- `title` / `content` 显式传 null → 抛参数错误（这两列 NOT NULL，否则会 IntegrityError）；
+- `slug` 显式传 null → 按标题**重新生成**；
+- 其它字段传 null → 清空。
+
+### slug 生成
+
+`_slugify()` 只保留 ASCII 字母数字与连字符。**纯中文标题会得到空串**，
+退化为 `post-YYYYMMDD-<随机6位>`；分类/标签同理退化为 `category-<随机>` / `tag-<随机>`。
+想得到拼音 slug 需引入拼音库（当前未引入，属后续可选项）。后台编辑器可手动填写 slug。
+
+### Markdown 渲染与 XSS 防护（重要）
+
+`src/composables/useMarkdown.ts` 采用**双层防护**：
+
+1. `markdown-it` 配置 `html: false` —— 正文里的原始 HTML 会被转义成文本，
+   从源头消除注入面；
+2. 渲染结果再过 `DOMPurify.sanitize()` 作为纵深防御。
+
+因此详情页的 `v-html` 是安全的。已验证：注入 `<script>alert('xss')</script>` 后，
+渲染结果中真实 script 元素数为 0，载荷以转义文本呈现。
+
+**注意 `highlight.js` 的引入方式**：`import hljs from 'highlight.js'` 会打包全部约 190 种语言，
+实测让详情页 chunk 膨胀到 **1049 kB**；改用 `highlight.js/lib/common`（约 40 种常用语言）
+后降到 **282 kB**（gzip 105 kB）。不要改回完整包。
+
+### 统一上传（规划书 3.4）
+
+- 校验顺序：`scene` 是否存在 → 扩展名白名单 → 分块读取并卡大小上限 → 内容校验。
+  **内容才是判据**：位图交给 Pillow 实际打开，SVG 检查是否为 XML/SVG 文本；
+  仅凭扩展名或 Content-Type 放行是不安全的。
+- 大小上限取「场景上限」与全局 `UPLOAD_MAX_SIZE_MB` 的较小值。
+- 图片统一转 WebP（长边取 `IMAGE_MAX_EDGE`、质量取 `IMAGE_QUALITY`）并生成 400px 缩略图；
+  `beian_icon` 属 `RAW` 类型，原样保存（官方标识转 WebP 会改变其用途）。
+- 动图 GIF 尝试转动图 WebP（保留帧与循环），**失败则回退原样保存**，避免丢帧。
+- 文件名一律 UUID，落盘路径见规划书 3.4；开发环境由应用挂载 `/uploads` 静态目录，
+  生产由 OpenResty 直服同名路径。
+
+### 测试隔离
+
+`tests/conftest.py` 除覆盖 `DATABASE_URL` 外，**还覆盖 `UPLOAD_DIR`** 指向
+`backend/.pytest_uploads`，避免测试图片写进真实上传目录。该目录已加入 `.gitignore`。
+
 

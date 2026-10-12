@@ -1,0 +1,357 @@
+"""博客模块业务逻辑。
+
+要点：
+
+- 新文章一律以**草稿**创建，通过 ``POST /posts/{id}/publish`` 发布；
+- ``slug`` 未提供时按标题自动生成；纯中文标题生成不出 ASCII slug，退化为
+  ``post-YYYYMMDD-<随机>``（接入拼音方案可改善，属后续可选项）；
+- ``summary`` 未提供时从正文提取纯文本摘要；
+- 公开读取只返回已发布文章，草稿仅在登录后可见。
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import BizError, ErrorCode
+from app.core.pagination import PageParams, paginate
+from app.core.utils import to_iso8601, utc_now_naive
+from app.modules.blog import repository as repo
+from app.modules.blog.models import Category, Post, PostStatus, Tag
+from app.modules.blog.schemas import (
+    CategoryCreate,
+    PostCreate,
+    PostUpdate,
+    TagCreate,
+    normalize_slug,
+)
+
+SLUG_MAX_LENGTH = 200
+SUMMARY_LIMIT = 160
+
+
+# ---------------- 序列化 ----------------
+
+
+def _category_out(category: Category | None) -> dict[str, Any] | None:
+    if category is None:
+        return None
+    return {"id": category.id, "name": category.name, "slug": category.slug}
+
+
+def _tag_out(tag: Tag) -> dict[str, Any]:
+    return {"id": tag.id, "name": tag.name, "slug": tag.slug}
+
+
+def _brief(post: Post, category: Category | None, tags: list[Tag]) -> dict[str, Any]:
+    return {
+        "id": post.id,
+        "title": post.title,
+        "slug": post.slug,
+        "summary": post.summary,
+        "cover": post.cover,
+        "category": _category_out(category),
+        "tags": [_tag_out(tag) for tag in tags],
+        "status": int(post.status),
+        "published_at": to_iso8601(post.published_at),
+        "created_at": to_iso8601(post.created_at),
+        "updated_at": to_iso8601(post.updated_at),
+    }
+
+
+async def _detail_payload(db: AsyncSession, post: Post) -> dict[str, Any]:
+    categories, tags_by_post = await repo.load_taxonomy(db, [post])
+    payload = _brief(post, categories.get(post.category_id or -1), tags_by_post.get(post.id, []))
+    payload["content"] = post.content
+    return payload
+
+
+# ---------------- slug 与摘要 ----------------
+
+
+def derive_summary(content: str, limit: int = SUMMARY_LIMIT) -> str:
+    """从 Markdown 正文提取纯文本摘要。"""
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", content)  # 图片
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # 链接保留文字
+    text = re.sub(r"```[\s\S]*?```", " ", text)  # 代码块
+    text = re.sub(r"[`*_>#~]+", "", text)  # 行内标记
+    text = re.sub(r"<[^>]+>", "", text)  # 内联 HTML
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:limit]
+
+
+def _slugify(title: str) -> str:
+    """从标题提取 ASCII slug；中文标题会得到空串，由调用方兜底。"""
+    ascii_part = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    return ascii_part[:SLUG_MAX_LENGTH].strip("-")
+
+
+async def _generate_post_slug(db: AsyncSession, title: str) -> str:
+    base = _slugify(title)
+    if not base:
+        base = f"post-{utc_now_naive():%Y%m%d}-{secrets.token_hex(3)}"
+    slug = base
+    suffix = 1
+    while await repo.slug_exists(db, slug):
+        suffix += 1
+        slug = f"{base}-{suffix}"
+    return slug
+
+
+async def _generate_taxonomy_slug(db: AsyncSession, name: str, kind: str) -> str:
+    base = _slugify(name)
+    if not base:
+        base = f"{kind}-{secrets.token_hex(3)}"
+    slug = base
+    suffix = 1
+    while True:
+        existing = (
+            await repo.get_category_by_slug(db, slug)
+            if kind == "category"
+            else await repo.get_tag_by_slug(db, slug)
+        )
+        if existing is None:
+            return slug
+        suffix += 1
+        slug = f"{base}-{suffix}"
+
+
+# ---------------- 分类与标签 ----------------
+
+
+async def list_categories(db: AsyncSession) -> list[dict[str, Any]]:
+    return [_category_out(item) for item in await repo.list_categories(db)]  # type: ignore[misc]
+
+
+async def create_category(db: AsyncSession, payload: CategoryCreate) -> dict[str, Any]:
+    slug = payload.slug or await _generate_taxonomy_slug(db, payload.name, "category")
+    if await repo.get_category_by_slug(db, slug) is not None:
+        raise BizError(ErrorCode.CATEGORY_SLUG_CONFLICT)
+    category = Category(name=payload.name, slug=slug)
+    await repo.add_category(db, category)
+    await db.commit()
+    await db.refresh(category)
+    return _category_out(category)  # type: ignore[return-value]
+
+
+async def list_tags(db: AsyncSession) -> list[dict[str, Any]]:
+    return [_tag_out(item) for item in await repo.list_tags(db)]
+
+
+async def create_tag(db: AsyncSession, payload: TagCreate) -> dict[str, Any]:
+    slug = payload.slug or await _generate_taxonomy_slug(db, payload.name, "tag")
+    if await repo.get_tag_by_slug(db, slug) is not None:
+        raise BizError(ErrorCode.TAG_SLUG_CONFLICT)
+    tag = Tag(name=payload.name, slug=slug)
+    await repo.add_tag(db, tag)
+    await db.commit()
+    await db.refresh(tag)
+    return _tag_out(tag)
+
+
+async def _validate_taxonomy_refs(
+    db: AsyncSession, *, category_id: int | None, tag_ids: list[int]
+) -> None:
+    if category_id is not None and await repo.get_category(db, category_id) is None:
+        raise BizError(ErrorCode.CATEGORY_NOT_FOUND)
+    if tag_ids:
+        found = await repo.get_tags_by_ids(db, tag_ids)
+        if len(found) != len(set(tag_ids)):
+            raise BizError(ErrorCode.TAG_NOT_FOUND)
+
+
+# ---------------- 文章 CRUD ----------------
+
+
+async def create_post(db: AsyncSession, payload: PostCreate) -> dict[str, Any]:
+    await _validate_taxonomy_refs(db, category_id=payload.category_id, tag_ids=payload.tag_ids)
+
+    slug = payload.slug or await _generate_post_slug(db, payload.title)
+    if await repo.slug_exists(db, slug):
+        raise BizError(ErrorCode.POST_SLUG_CONFLICT)
+
+    now = utc_now_naive()
+    post = Post(
+        title=payload.title,
+        slug=slug,
+        summary=payload.summary or derive_summary(payload.content) or None,
+        content=payload.content,
+        cover=payload.cover,
+        category_id=payload.category_id,
+        status=int(PostStatus.DRAFT),
+        published_at=None,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(post)
+    await db.flush()
+    await repo.replace_post_tags(db, post.id, payload.tag_ids)
+    await db.commit()
+    await db.refresh(post)
+    return await _detail_payload(db, post)
+
+
+async def update_post(db: AsyncSession, post_id: int, payload: PostUpdate) -> dict[str, Any]:
+    post = await repo.get_post(db, post_id)
+    if post is None:
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+
+    values = payload.model_dump(exclude_unset=True)
+    tag_ids = values.pop("tag_ids", None)
+
+    # NOT NULL 列不接受显式 null：`exclude_unset` 已能区分「未传」与「传了 null」，
+    # 因此这里只需拒绝后者，避免写入时抛 IntegrityError。
+    for field in ("title", "content"):
+        if field in values and values[field] is None:
+            raise BizError(ErrorCode.PARAM_INVALID, f"{field} 不能为 null")
+
+    if "slug" in values:
+        if values["slug"] is None:
+            # 清空 slug 的语义是「按标题重新生成」
+            values["slug"] = await _generate_post_slug(db, values.get("title") or post.title)
+        else:
+            values["slug"] = normalize_slug(values["slug"])
+        if await repo.slug_exists(db, values["slug"], exclude_id=post_id):
+            raise BizError(ErrorCode.POST_SLUG_CONFLICT)
+
+    if "category_id" in values:
+        await _validate_taxonomy_refs(db, category_id=values["category_id"], tag_ids=[])
+    if tag_ids is not None:
+        await _validate_taxonomy_refs(db, category_id=None, tag_ids=tag_ids)
+
+    for field, value in values.items():
+        setattr(post, field, value)
+
+    # 正文变更且摘要为空时自动补一个，避免列表页出现空白摘要
+    if "content" in values and not post.summary:
+        post.summary = derive_summary(post.content) or None
+
+    post.updated_at = utc_now_naive()
+    if tag_ids is not None:
+        await repo.replace_post_tags(db, post_id, tag_ids)
+
+    await db.commit()
+    await db.refresh(post)
+    return await _detail_payload(db, post)
+
+
+async def set_post_status(db: AsyncSession, post_id: int, status: int) -> dict[str, Any]:
+    post = await repo.get_post(db, post_id)
+    if post is None:
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+
+    target = PostStatus(status)
+    post.status = int(target)
+    if target is PostStatus.PUBLISHED and post.published_at is None:
+        # 首次发布时记录发布时间；转回草稿不清空，便于再次发布时保留原始日期
+        post.published_at = utc_now_naive()
+    post.updated_at = utc_now_naive()
+    await db.commit()
+    await db.refresh(post)
+    return await _detail_payload(db, post)
+
+
+async def delete_post(db: AsyncSession, post_id: int) -> None:
+    post = await repo.get_post(db, post_id)
+    if post is None:
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+    await repo.replace_post_tags(db, post_id, [])
+    await db.delete(post)
+    await db.commit()
+
+
+# ---------------- 读取 ----------------
+
+
+async def list_posts(
+    db: AsyncSession,
+    params: PageParams,
+    *,
+    category_slug: str | None = None,
+    tag_slug: str | None = None,
+    statuses: Sequence[PostStatus] | None = None,
+    default_sort: str = "published_at",
+) -> tuple[list[dict[str, Any]], int]:
+    """文章列表。``statuses=None`` 表示不过滤状态（后台用）。"""
+    category_id = None
+    if category_slug:
+        category = await repo.get_category_by_slug(db, category_slug)
+        if category is None:
+            raise BizError(ErrorCode.CATEGORY_NOT_FOUND)
+        category_id = category.id
+
+    tag_id = None
+    if tag_slug:
+        tag = await repo.get_tag_by_slug(db, tag_slug)
+        if tag is None:
+            raise BizError(ErrorCode.TAG_NOT_FOUND)
+        tag_id = tag.id
+
+    stmt = repo.build_post_query(
+        statuses=statuses,
+        category_id=category_id,
+        tag_id=tag_id,
+        keyword=params.keyword,
+    )
+
+    field, order = params.resolve_sort(repo.POST_SORT_FIELDS, default_sort)
+    column = repo.POST_SORT_FIELDS[field]
+    stmt = stmt.order_by(column.desc() if order == "desc" else column.asc())
+
+    rows, total = await paginate(db, stmt, params)
+    categories, tags_by_post = await repo.load_taxonomy(db, rows)
+    items = [
+        _brief(post, categories.get(post.category_id or -1), tags_by_post.get(post.id, []))
+        for post in rows
+    ]
+    return items, total
+
+
+async def get_post_detail(
+    db: AsyncSession, slug: str, *, include_drafts: bool = False
+) -> dict[str, Any]:
+    post = await repo.get_post_by_slug(db, slug)
+    if post is None:
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+    if int(post.status) != int(PostStatus.PUBLISHED) and not include_drafts:
+        # 草稿对未登录访客等同于不存在，不泄漏其存在性
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+    return await _detail_payload(db, post)
+
+
+async def get_post_for_admin(db: AsyncSession, post_id: int) -> dict[str, Any]:
+    post = await repo.get_post(db, post_id)
+    if post is None:
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+    return await _detail_payload(db, post)
+
+
+# ---------------- 归档 ----------------
+
+
+async def list_archive(db: AsyncSession) -> list[dict[str, int]]:
+    rows = await repo.count_published_by_year(db)
+    return [{"year": year, "total": total} for year, total in rows]
+
+
+async def list_posts_in_year(db: AsyncSession, year: int) -> list[dict[str, Any]]:
+    posts = await repo.list_published_in_year(db, year)
+    categories, tags_by_post = await repo.load_taxonomy(db, posts)
+    return [
+        _brief(post, categories.get(post.category_id or -1), tags_by_post.get(post.id, []))
+        for post in posts
+    ]
+
+
+async def list_feed_entries(db: AsyncSession, *, limit: int = 20) -> list[Post]:
+    """RSS 与 sitemap 用的已发布文章列表。"""
+    return await repo.list_published_entries(db, limit=limit)
+
+
+async def list_sitemap_entries(db: AsyncSession) -> list[Post]:
+    return await repo.list_published_entries(db)

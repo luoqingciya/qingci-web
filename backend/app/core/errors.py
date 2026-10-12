@@ -40,6 +40,8 @@ class ErrorCode(IntEnum):
     POST_SLUG_CONFLICT = 30002
     CATEGORY_NOT_FOUND = 30003
     TAG_NOT_FOUND = 30004
+    CATEGORY_SLUG_CONFLICT = 30005
+    TAG_SLUG_CONFLICT = 30006
 
     # ---------- 分享 31000–31999 ----------
     SHARE_NOT_FOUND = 31001
@@ -81,6 +83,8 @@ DEFAULT_MESSAGES: dict[int, str] = {
     ErrorCode.POST_SLUG_CONFLICT: "文章 slug 已存在",
     ErrorCode.CATEGORY_NOT_FOUND: "分类不存在",
     ErrorCode.TAG_NOT_FOUND: "标签不存在",
+    ErrorCode.CATEGORY_SLUG_CONFLICT: "分类 slug 已存在",
+    ErrorCode.TAG_SLUG_CONFLICT: "标签 slug 已存在",
     ErrorCode.SHARE_NOT_FOUND: "动态不存在",
     ErrorCode.TODO_NOT_FOUND: "待办不存在",
     ErrorCode.NOTE_NOT_FOUND: "笔记不存在",
@@ -112,6 +116,8 @@ _HTTP_STATUS_OVERRIDES: dict[int, int] = {
     ErrorCode.FORBIDDEN: 403,
     ErrorCode.SETUP_ALREADY_DONE: 409,
     ErrorCode.POST_SLUG_CONFLICT: 409,
+    ErrorCode.CATEGORY_SLUG_CONFLICT: 409,
+    ErrorCode.TAG_SLUG_CONFLICT: 409,
     ErrorCode.EXAM_TOKEN_CONFLICT: 409,
     ErrorCode.EXAM_STATE_CONFLICT: 409,
     ErrorCode.EXAM_DELETE_NEEDS_CONFIRM: 409,

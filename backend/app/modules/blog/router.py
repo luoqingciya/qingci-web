@@ -1,22 +1,161 @@
 """博客模块路由（规划书第八章）。
 
-P0 仅占位；实现在 P3「博客」阶段。
+路径划分：
+
+- **公开**（``/api/blog/*``）：列表、详情、分类、标签、归档；
+- **后台**（``/api/blog/admin/*``）：全部需登录。
+
+为什么后台统一加 ``/admin`` 前缀：公开详情按 ``slug`` 取（``/posts/{slug}``），
+后台按 ``id`` 取，若都写成 ``/posts/{x}`` 会产生路由歧义，无法区分。
+
+统一响应格式：成功 ``ok(data)``，失败抛 ``BizError``，本文件不出现 try/except。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Query
+
+from app.core.pagination import PageDep, page_response
+from app.core.response import ok
+from app.modules.auth.dependencies import CurrentUser, DbSession
+from app.modules.blog import service
+from app.modules.blog.models import PostStatus
+from app.modules.blog.schemas import (
+    CategoryCreate,
+    PostCreate,
+    PostStatusUpdate,
+    PostUpdate,
+    TagCreate,
+)
 
 router = APIRouter(prefix="/blog", tags=["blog"])
 
-# P3 计划端点：
-#   GET    /api/blog/posts              文章列表（分页、分类/标签过滤）
-#   GET    /api/blog/posts/{slug}       文章详情
-#   POST   /api/blog/posts              新建（后台）
-#   PUT    /api/blog/posts/{id}         更新（后台）
-#   DELETE /api/blog/posts/{id}         删除（后台）
-#   POST   /api/blog/posts/{id}/publish 发布 / 转草稿
-#   GET    /api/blog/categories         分类列表
-#   GET    /api/blog/tags               标签列表
-#   GET    /api/blog/archive            按年份归档
-#   GET    /api/blog/feed               RSS
+
+# ---------------- 公开读取 ----------------
+
+
+@router.get("/posts", summary="文章列表（仅已发布）")
+async def list_posts(
+    params: PageDep,
+    db: DbSession,
+    category: Annotated[str | None, Query(description="分类 slug")] = None,
+    tag: Annotated[str | None, Query(description="标签 slug")] = None,
+) -> dict[str, Any]:
+    items, total = await service.list_posts(
+        db,
+        params,
+        category_slug=category,
+        tag_slug=tag,
+        statuses=[PostStatus.PUBLISHED],
+    )
+    return page_response(items, total, params)
+
+
+@router.get("/posts/{slug}", summary="文章详情（草稿对外不可见）")
+async def get_post(slug: str, db: DbSession) -> dict[str, Any]:
+    return ok(await service.get_post_detail(db, slug))
+
+
+@router.get("/categories", summary="分类列表")
+async def list_categories(db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_categories(db))
+
+
+@router.get("/tags", summary="标签列表")
+async def list_tags(db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_tags(db))
+
+
+@router.get("/archive", summary="归档（按年份统计）")
+async def list_archive(db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_archive(db))
+
+
+@router.get("/archive/{year}", summary="某年份的文章")
+async def list_archive_year(year: int, db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_posts_in_year(db, year))
+
+
+# ---------------- 后台（需登录） ----------------
+
+
+@router.get("/admin/posts", summary="文章列表（含草稿）")
+async def admin_list_posts(
+    params: PageDep,
+    user: CurrentUser,
+    db: DbSession,
+    status: Annotated[int | None, Query(ge=0, le=1, description="0 草稿 1 发布")] = None,
+) -> dict[str, Any]:
+    statuses = [PostStatus(status)] if status is not None else None
+    items, total = await service.list_posts(
+        db, params, statuses=statuses, default_sort="updated_at"
+    )
+    return page_response(items, total, params)
+
+
+@router.post("/admin/posts", status_code=201, summary="新建文章（草稿）")
+async def admin_create_post(
+    body: PostCreate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.create_post(db, body))
+
+
+@router.get("/admin/posts/{post_id}", summary="文章详情（按 id，含草稿）")
+async def admin_get_post(
+    post_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.get_post_for_admin(db, post_id))
+
+
+@router.patch("/admin/posts/{post_id}", summary="更新文章（支持部分字段，供自动保存）")
+async def admin_update_post(
+    post_id: int,
+    body: PostUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.update_post(db, post_id, body))
+
+
+@router.post("/admin/posts/{post_id}/publish", summary="发布 / 转草稿")
+async def admin_set_status(
+    post_id: int,
+    body: PostStatusUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.set_post_status(db, post_id, body.status))
+
+
+@router.delete("/admin/posts/{post_id}", summary="删除文章")
+async def admin_delete_post(
+    post_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    await service.delete_post(db, post_id)
+    return ok(None)
+
+
+@router.post("/admin/categories", status_code=201, summary="新建分类")
+async def admin_create_category(
+    body: CategoryCreate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.create_category(db, body))
+
+
+@router.post("/admin/tags", status_code=201, summary="新建标签")
+async def admin_create_tag(
+    body: TagCreate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.create_tag(db, body))

@@ -1,0 +1,296 @@
+"""博客文章 CRUD、草稿可见性与列表过滤（规划书第八章）。"""
+
+from __future__ import annotations
+
+import re
+
+from fastapi.testclient import TestClient
+
+from tests.auth_helpers import setup_account
+
+CHINESE_SLUG_FALLBACK = re.compile(r"^post-\d{8}-[0-9a-f]{6}$")
+
+
+def _create(client: TestClient, **overrides: object) -> dict:
+    payload: dict[str, object] = {
+        "title": "Hello World",
+        "content": "# 标题\n\n这是正文内容。",
+    }
+    payload.update(overrides)
+    response = client.post("/api/blog/admin/posts", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+def _publish(client: TestClient, post_id: int, status: int = 1) -> dict:
+    response = client.post(f"/api/blog/admin/posts/{post_id}/publish", json={"status": status})
+    assert response.json()["code"] == 0, response.text
+    return response.json()["data"]
+
+
+# ---------------- 鉴权 ----------------
+
+
+def test_create_requires_authentication(client: TestClient) -> None:
+    response = client.post("/api/blog/admin/posts", json={"title": "x"})
+
+    assert response.status_code == 401
+    assert response.json()["code"] == 20000
+
+
+def test_admin_list_requires_authentication(client: TestClient) -> None:
+    assert client.get("/api/blog/admin/posts").status_code == 401
+
+
+# ---------------- 创建与 slug ----------------
+
+
+def test_new_post_is_created_as_draft(client: TestClient) -> None:
+    setup_account(client)
+
+    post = _create(client)
+
+    assert post["status"] == 0
+    assert post["published_at"] is None
+    assert post["slug"] == "hello-world"
+    assert post["content"].startswith("# 标题")
+
+
+def test_slug_is_generated_from_chinese_title(client: TestClient) -> None:
+    setup_account(client)
+
+    post = _create(client, title="我的第一篇博客")
+
+    # 中文标题生成不出 ASCII slug，退化为日期 + 随机串
+    assert CHINESE_SLUG_FALLBACK.match(post["slug"]), post["slug"]
+
+
+def test_explicit_slug_is_used(client: TestClient) -> None:
+    setup_account(client)
+
+    post = _create(client, slug="my-custom-slug")
+
+    assert post["slug"] == "my-custom-slug"
+
+
+def test_duplicate_slug_is_rejected(client: TestClient) -> None:
+    setup_account(client)
+    _create(client, slug="dup")
+
+    response = client.post("/api/blog/admin/posts", json={"title": "another", "slug": "dup"})
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 30002
+
+
+def test_invalid_slug_format_is_rejected(client: TestClient) -> None:
+    setup_account(client)
+
+    response = client.post("/api/blog/admin/posts", json={"title": "x", "slug": "Bad Slug!"})
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 10001
+
+
+def test_summary_is_derived_from_content(client: TestClient) -> None:
+    setup_account(client)
+
+    post = _create(
+        client,
+        title="摘要测试",
+        content="## 小标题\n\n![图](/uploads/a.webp) 正文里有 [链接](https://example.com) 和 `代码`。",
+    )
+
+    assert post["summary"]
+    assert "小标题" in post["summary"]
+    assert "链接" in post["summary"]
+    # Markdown 标记与图片语法应被剥离
+    assert "![" not in post["summary"]
+    assert "##" not in post["summary"]
+    assert "`" not in post["summary"]
+
+
+def test_explicit_summary_is_kept(client: TestClient) -> None:
+    setup_account(client)
+
+    post = _create(client, summary="我自己写的摘要")
+
+    assert post["summary"] == "我自己写的摘要"
+
+
+# ---------------- 可见性 ----------------
+
+
+def test_draft_is_hidden_from_public_list(client: TestClient) -> None:
+    setup_account(client)
+    _create(client, title="草稿文章")
+
+    body = client.get("/api/blog/posts").json()
+
+    assert body["data"]["total"] == 0
+    assert body["data"]["items"] == []
+
+
+def test_published_post_appears_in_public_list(client: TestClient) -> None:
+    setup_account(client)
+    post = _create(client, title="已发布文章")
+
+    published = _publish(client, post["id"])
+
+    assert published["status"] == 1
+    assert published["published_at"] is not None
+
+    body = client.get("/api/blog/posts").json()["data"]
+    assert body["total"] == 1
+    assert body["items"][0]["title"] == "已发布文章"
+
+
+def test_draft_detail_is_not_publicly_visible(client: TestClient) -> None:
+    setup_account(client)
+    post = _create(client, title="草稿详情")
+
+    response = client.get(f"/api/blog/posts/{post['slug']}")
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 30001
+
+
+def test_published_detail_is_publicly_visible(client: TestClient) -> None:
+    setup_account(client)
+    post = _create(client, title="公开详情")
+    _publish(client, post["id"])
+
+    body = client.get(f"/api/blog/posts/{post['slug']}").json()
+
+    assert body["code"] == 0
+    assert body["data"]["title"] == "公开详情"
+    assert body["data"]["content"].startswith("# 标题")
+
+
+def test_unpublishing_keeps_original_published_at(client: TestClient) -> None:
+    setup_account(client)
+    post = _create(client)
+    first = _publish(client, post["id"])
+
+    back_to_draft = _publish(client, post["id"], status=0)
+
+    assert back_to_draft["status"] == 0
+    # 保留原始发布时间，便于再次发布时日期不跳变
+    assert back_to_draft["published_at"] == first["published_at"]
+    assert client.get(f"/api/blog/posts/{post['slug']}").status_code == 404
+
+
+# ---------------- 更新与自动保存 ----------------
+
+
+def test_partial_update_only_touches_given_fields(client: TestClient) -> None:
+    setup_account(client)
+    post = _create(client, title="原标题")
+
+    body = client.patch(
+        f"/api/blog/admin/posts/{post['id']}", json={"content": "自动保存的新正文"}
+    ).json()
+
+    assert body["code"] == 0
+    assert body["data"]["title"] == "原标题"
+    assert body["data"]["content"] == "自动保存的新正文"
+
+
+def test_update_slug_conflict_is_rejected(client: TestClient) -> None:
+    setup_account(client)
+    first = _create(client, slug="first")
+    _create(client, slug="second")
+
+    response = client.patch(f"/api/blog/admin/posts/{first['id']}", json={"slug": "second"})
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 30002
+
+
+def test_update_missing_post_returns_404(client: TestClient) -> None:
+    setup_account(client)
+
+    response = client.patch("/api/blog/admin/posts/999999", json={"title": "x"})
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 30001
+
+
+def test_unknown_category_is_rejected(client: TestClient) -> None:
+    setup_account(client)
+
+    response = client.post("/api/blog/admin/posts", json={"title": "x", "category_id": 999999})
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 30003
+
+
+def test_unknown_tag_is_rejected(client: TestClient) -> None:
+    setup_account(client)
+
+    response = client.post("/api/blog/admin/posts", json={"title": "x", "tag_ids": [999999]})
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 30004
+
+
+# ---------------- 删除 ----------------
+
+
+def test_delete_post(client: TestClient) -> None:
+    setup_account(client)
+    post = _create(client)
+
+    assert client.delete(f"/api/blog/admin/posts/{post['id']}").json()["code"] == 0
+    assert client.get(f"/api/blog/admin/posts/{post['id']}").status_code == 404
+
+
+# ---------------- 列表过滤与分页 ----------------
+
+
+def test_pagination(client: TestClient) -> None:
+    setup_account(client)
+    for index in range(3):
+        created = _create(client, title=f"文章 {index}", slug=f"post-{index}")
+        _publish(client, created["id"])
+
+    body = client.get("/api/blog/posts", params={"page": 1, "page_size": 2}).json()["data"]
+
+    assert body["total"] == 3
+    assert len(body["items"]) == 2
+    assert body["page"] == 1
+    assert body["page_size"] == 2
+
+
+def test_keyword_filters_by_title(client: TestClient) -> None:
+    setup_account(client)
+    for title, slug in (("FastAPI 入门", "a"), ("Vue 入门", "b")):
+        created = _create(client, title=title, slug=slug)
+        _publish(client, created["id"])
+
+    body = client.get("/api/blog/posts", params={"keyword": "FastAPI"}).json()["data"]
+
+    assert body["total"] == 1
+    assert body["items"][0]["title"] == "FastAPI 入门"
+
+
+def test_unknown_sort_field_falls_back(client: TestClient) -> None:
+    setup_account(client)
+    created = _create(client)
+    _publish(client, created["id"])
+
+    response = client.get("/api/blog/posts", params={"sort_by": "evil_column"})
+
+    # 非白名单字段回退默认排序，不报错也不注入
+    assert response.status_code == 200
+    assert response.json()["code"] == 0
+
+
+def test_admin_list_includes_drafts(client: TestClient) -> None:
+    setup_account(client)
+    _create(client, title="草稿", slug="draft-one")
+
+    body = client.get("/api/blog/admin/posts").json()["data"]
+
+    assert body["total"] == 1
+    assert body["items"][0]["status"] == 0

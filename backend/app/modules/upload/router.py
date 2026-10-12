@@ -1,15 +1,26 @@
 """上传模块路由（规划书 3.4）。
 
-P0 仅占位；实现在 P3「博客」阶段（首个使用场景为封面图）。
+当前所有场景都要求已登录（博客封面/内嵌图、备案图标）。
+``proctor_snapshot``（P7）需要按考试 token 鉴权而非会话，届时单独开一条路由。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, Form, UploadFile
+
+from app.core.response import ok
+from app.modules.auth.dependencies import CurrentUser
+from app.modules.upload import service
 
 router = APIRouter(prefix="/upload", tags=["upload"])
 
-# 计划端点：
-#   POST   /api/upload                统一上传入口，multipart/form-data：file + scene
-#
-# scene 取值：blog_cover / blog_image / share_image / beian_icon / exam_import / proctor_snapshot
+
+@router.post("", summary="统一上传入口（需登录）")
+async def upload_file(
+    user: CurrentUser,
+    file: Annotated[UploadFile, File(description="待上传文件")],
+    scene: Annotated[str, Form(description="上传场景，见规划书 3.4")],
+) -> dict[str, Any]:
+    return ok(await service.save_upload(scene=scene, upload=file))

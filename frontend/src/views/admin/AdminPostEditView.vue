@@ -1,0 +1,642 @@
+<script setup lang="ts">
+/**
+ * 后台文章编辑器（规划书 8.4 / 8.5）。
+ *
+ * 草稿保护三件套：
+ * 1. 每 30 秒自动保存一次（仅在内容有改动时）；
+ * 2. 同时写 localStorage，防止网络中断丢失；
+ * 3. 有未保存内容时关闭页面由浏览器提示。
+ */
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+
+import {
+  createCategory,
+  createPost,
+  createTag,
+  fetchAdminPost,
+  fetchCategories,
+  fetchTags,
+  setPostStatus,
+  updatePost,
+} from '../../api/blog'
+import { ApiError } from '../../api/client'
+import { uploadFile } from '../../api/upload'
+import { POST_STATUS, type Category, type PostWritePayload, type Tag } from '../../api/types'
+import ContentPage from '../../components/ContentPage.vue'
+import { setPageMeta } from '../../composables/usePageMeta'
+import { formatDateTime } from '../../utils/format'
+import { areaPath } from '../../utils/nav'
+
+const AUTOSAVE_INTERVAL_MS = 30_000
+
+const route = useRoute()
+const router = useRouter()
+
+const postId = computed(() => String(route.params.id ?? 'new'))
+const isNew = computed(() => postId.value === 'new')
+const storageKey = computed(() => `qingci:post-draft:${postId.value}`)
+
+const form = reactive({
+  title: '',
+  slug: '',
+  summary: '',
+  content: '',
+  cover: '',
+  categoryId: null as number | null,
+  tagIds: [] as number[],
+})
+
+const status = ref<number>(POST_STATUS.DRAFT)
+const categories = ref<Category[]>([])
+const tags = ref<Tag[]>([])
+const loading = ref(true)
+const saving = ref(false)
+const dirty = ref(false)
+const error = ref<string | null>(null)
+const notice = ref<string | null>(null)
+const unauthenticated = ref(false)
+const lastSavedAt = ref<string | null>(null)
+const localDraft = ref<{ savedAt: string } | null>(null)
+
+const contentInput = ref<HTMLTextAreaElement | null>(null)
+const coverInput = ref<HTMLInputElement | null>(null)
+
+let autosaveTimer: number | undefined
+
+const heading = computed(() => (isNew.value ? '写文章' : '编辑文章'))
+const isPublished = computed(() => status.value === POST_STATUS.PUBLISHED)
+
+function buildPayload(): PostWritePayload {
+  const payload: PostWritePayload = {
+    title: form.title,
+    summary: form.summary || null,
+    content: form.content,
+    cover: form.cover || null,
+    category_id: form.categoryId,
+    tag_ids: [...form.tagIds],
+  }
+  // 空 slug 交给后端按标题生成
+  if (form.slug.trim()) payload.slug = form.slug.trim()
+  return payload
+}
+
+function handleApiError(err: unknown, fallback: string): void {
+  if (err instanceof ApiError && err.code === 20000) {
+    unauthenticated.value = true
+    return
+  }
+  error.value = err instanceof Error ? err.message : fallback
+}
+
+async function load(): Promise<void> {
+  loading.value = true
+  error.value = null
+  unauthenticated.value = false
+  try {
+    const [categoryList, tagList] = await Promise.all([
+      fetchCategories(),
+      fetchTags(),
+    ])
+    categories.value = categoryList
+    tags.value = tagList
+
+    if (!isNew.value) {
+      const post = await fetchAdminPost(Number(postId.value))
+      form.title = post.title
+      form.slug = post.slug
+      form.summary = post.summary ?? ''
+      form.content = post.content
+      form.cover = post.cover ?? ''
+      form.categoryId = post.category?.id ?? null
+      form.tagIds = post.tags.map((tag) => tag.id)
+      status.value = post.status
+      lastSavedAt.value = post.updated_at
+      dirty.value = false
+      checkLocalDraft(post.updated_at)
+    }
+  } catch (err) {
+    handleApiError(err, '加载失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 保存。`silent` 为 true 时不弹提示（自动保存用）。 */
+async function save(silent = false): Promise<void> {
+  if (!form.title.trim()) {
+    if (!silent) error.value = '标题不能为空'
+    return
+  }
+  saving.value = true
+  if (!silent) error.value = null
+  try {
+    const payload = buildPayload()
+    const saved = isNew.value
+      ? await createPost(payload)
+      : await updatePost(Number(postId.value), payload)
+
+    status.value = saved.status
+    lastSavedAt.value = saved.updated_at
+    dirty.value = false
+    clearLocalDraft()
+    if (silent) {
+      notice.value = `已自动保存于 ${formatDateTime(saved.updated_at)}`
+    } else {
+      notice.value = '已保存'
+    }
+    if (isNew.value) {
+      // 新文章创建后切到编辑态，后续自动保存走 PATCH
+      await router.replace(areaPath('admin', `/posts/${saved.id}`))
+    }
+  } catch (err) {
+    handleApiError(err, '保存失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function togglePublish(): Promise<void> {
+  if (dirty.value) await save(true)
+  if (!form.title.trim()) return
+  if (isNew.value) {
+    error.value = '请先保存后再发布'
+    return
+  }
+  saving.value = true
+  try {
+    const next = isPublished.value ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
+    const updated = await setPostStatus(Number(postId.value), next)
+    status.value = updated.status
+    notice.value = next === POST_STATUS.PUBLISHED ? '已发布' : '已转为草稿'
+  } catch (err) {
+    handleApiError(err, '操作失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+// ---------------- 上传 ----------------
+
+async function onCoverChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const result = await uploadFile(file, 'blog_cover')
+    form.cover = result.url
+    dirty.value = true
+  } catch (err) {
+    handleApiError(err, '封面上传失败')
+  }
+}
+
+async function insertImage(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const result = await uploadFile(file, 'blog_image')
+    const snippet = `\n![${file.name}](${result.url})\n`
+    const textarea = contentInput.value
+    const cursor = textarea?.selectionStart ?? form.content.length
+    form.content =
+      form.content.slice(0, cursor) + snippet + form.content.slice(cursor)
+    dirty.value = true
+  } catch (err) {
+    handleApiError(err, '图片上传失败')
+  }
+}
+
+// ---------------- 分类 / 标签 ----------------
+
+async function addCategory(): Promise<void> {
+  const name = window.prompt('新分类名称')
+  if (!name?.trim()) return
+  try {
+    const created = await createCategory({ name: name.trim() })
+    categories.value.push(created)
+    form.categoryId = created.id
+    dirty.value = true
+  } catch (err) {
+    handleApiError(err, '创建分类失败')
+  }
+}
+
+async function addTag(): Promise<void> {
+  const name = window.prompt('新标签名称')
+  if (!name?.trim()) return
+  try {
+    const created = await createTag({ name: name.trim() })
+    tags.value.push(created)
+    form.tagIds.push(created.id)
+    dirty.value = true
+  } catch (err) {
+    handleApiError(err, '创建标签失败')
+  }
+}
+
+// ---------------- 本地草稿与自动保存 ----------------
+
+function persistLocal(): void {
+  if (!dirty.value) return
+  try {
+    localStorage.setItem(
+      storageKey.value,
+      JSON.stringify({ form: { ...form }, savedAt: new Date().toISOString() }),
+    )
+  } catch {
+    // 隐私模式下 localStorage 不可用，忽略即可
+  }
+}
+
+function clearLocalDraft(): void {
+  try {
+    localStorage.removeItem(storageKey.value)
+  } catch {
+    // 忽略
+  }
+  localDraft.value = null
+}
+
+function checkLocalDraft(serverUpdatedAt: string | null): void {
+  try {
+    const raw = localStorage.getItem(storageKey.value)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as { savedAt?: string }
+    if (!parsed.savedAt) return
+    // 仅当本地草稿比服务端更新时才提示恢复
+    if (serverUpdatedAt && new Date(parsed.savedAt) <= new Date(serverUpdatedAt)) {
+      clearLocalDraft()
+      return
+    }
+    localDraft.value = { savedAt: parsed.savedAt }
+  } catch {
+    // 损坏的本地数据直接忽略
+  }
+}
+
+function restoreLocal(): void {
+  try {
+    const raw = localStorage.getItem(storageKey.value)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as { form?: typeof form }
+    if (parsed.form) Object.assign(form, parsed.form)
+    dirty.value = true
+    notice.value = '已恢复本地草稿，记得保存'
+  } catch {
+    // 忽略
+  } finally {
+    localDraft.value = null
+  }
+}
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+onMounted(async () => {
+  setPageMeta({ title: heading.value })
+  await load()
+  autosaveTimer = window.setInterval(() => {
+    if (dirty.value && form.title.trim()) void save(true)
+  }, AUTOSAVE_INTERVAL_MS)
+  window.addEventListener('beforeunload', beforeUnload)
+})
+
+onUnmounted(() => {
+  if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
+  window.removeEventListener('beforeunload', beforeUnload)
+})
+
+onBeforeRouteLeave(() => {
+  if (!dirty.value) return true
+  persistLocal()
+  return window.confirm('有未保存的修改，确定离开？本地已暂存一份草稿。')
+})
+
+// 任何表单改动都标记为脏并写一份本地备份
+watch(form, () => {
+  if (loading.value) return
+  dirty.value = true
+  notice.value = null
+  persistLocal()
+})
+</script>
+
+<template>
+  <ContentPage>
+    <div class="head">
+      <h1 class="title">{{ heading }}</h1>
+      <div class="head__actions">
+        <span v-if="lastSavedAt" class="head__saved">
+          上次保存 {{ formatDateTime(lastSavedAt) }}
+        </span>
+        <span v-if="dirty" class="head__dirty">未保存</span>
+        <button class="button" type="button" :disabled="saving" @click="save(false)">
+          {{ saving ? '保存中…' : '保存' }}
+        </button>
+        <button class="button button--primary" type="button" :disabled="saving" @click="togglePublish">
+          {{ isPublished ? '转草稿' : '发布' }}
+        </button>
+        <RouterLink class="button" :to="areaPath('admin')">返回列表</RouterLink>
+      </div>
+    </div>
+
+    <p v-if="unauthenticated" class="hint hint--error">
+      未登录或会话已过期，请先登录后台。
+    </p>
+    <p v-else-if="error" class="hint hint--error">{{ error }}</p>
+    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
+
+    <div v-if="localDraft" class="restore">
+      <span>检测到本地暂存的草稿（{{ formatDateTime(localDraft.savedAt) }}）</span>
+      <button class="link" type="button" @click="restoreLocal">恢复</button>
+      <button class="link link--danger" type="button" @click="clearLocalDraft">丢弃</button>
+    </div>
+
+    <form class="form" @submit.prevent="save(false)">
+      <label class="field">
+        <span class="field__label">标题</span>
+        <input v-model="form.title" class="field__input" type="text" maxlength="255" />
+      </label>
+
+      <div class="row">
+        <label class="field">
+          <span class="field__label">slug（留空自动生成）</span>
+          <input v-model="form.slug" class="field__input" type="text" maxlength="255" />
+        </label>
+        <label class="field">
+          <span class="field__label">分类</span>
+          <div class="field__inline">
+            <select v-model="form.categoryId" class="field__input">
+              <option :value="null">未分类</option>
+              <option v-for="item in categories" :key="item.id" :value="item.id">
+                {{ item.name }}
+              </option>
+            </select>
+            <button class="link" type="button" @click="addCategory">新建</button>
+          </div>
+        </label>
+      </div>
+
+      <label class="field">
+        <span class="field__label">摘要（留空自动从正文提取）</span>
+        <input v-model="form.summary" class="field__input" type="text" maxlength="500" />
+      </label>
+
+      <div class="field">
+        <span class="field__label">标签</span>
+        <div class="tags">
+          <label v-for="item in tags" :key="item.id" class="tag">
+            <input v-model="form.tagIds" type="checkbox" :value="item.id" />
+            <span>{{ item.name }}</span>
+          </label>
+          <button class="link" type="button" @click="addTag">新建标签</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field__label">封面</span>
+        <div class="cover">
+          <img v-if="form.cover" class="cover__preview" :src="form.cover" alt="封面预览" />
+          <button class="link" type="button" @click="coverInput?.click()">
+            {{ form.cover ? '更换封面' : '上传封面' }}
+          </button>
+          <button v-if="form.cover" class="link link--danger" type="button" @click="form.cover = ''">
+            移除
+          </button>
+        </div>
+        <input
+          ref="coverInput"
+          class="hidden"
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          @change="onCoverChange"
+        />
+      </div>
+
+      <div class="field">
+        <div class="field__labelrow">
+          <span class="field__label">正文（Markdown）</span>
+          <label class="link">
+            插入图片
+            <input
+              class="hidden"
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              @change="insertImage"
+            />
+          </label>
+        </div>
+        <textarea
+          ref="contentInput"
+          v-model="form.content"
+          class="field__textarea"
+          rows="22"
+          spellcheck="false"
+        />
+      </div>
+    </form>
+  </ContentPage>
+</template>
+
+<style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.head__saved {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.head__dirty {
+  font-size: 0.75rem;
+  color: #e0af68;
+}
+
+.button {
+  padding: 0.35rem 0.9rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: transparent;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.button--primary {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.hint {
+  margin: 0 0 1rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.hint--error {
+  color: #f7768e;
+}
+
+.hint--ok {
+  color: #9ece6a;
+}
+
+.restore {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid rgba(224, 175, 104, 0.4);
+  border-radius: 0.375rem;
+  font-size: 0.8125rem;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.row > .field {
+  flex: 1;
+  min-width: 14rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.field__labelrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.field__label {
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.field__inline {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.field__input {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text);
+  font-size: 0.875rem;
+}
+
+.field__input:focus,
+.field__textarea:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.field__textarea {
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875rem;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.cover {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.cover__preview {
+  width: 8rem;
+  border-radius: 0.375rem;
+}
+
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 0.8125rem;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link--danger {
+  color: #f7768e;
+}
+
+.hidden {
+  display: none;
+}
+</style>

@@ -1,0 +1,205 @@
+"""博客模块数据访问层。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy import Select, delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import InstrumentedAttribute
+
+from app.modules.blog.models import Category, Post, PostStatus, Tag, post_tags
+
+# 排序白名单（规划书 3.2：sort_by 需白名单校验）
+POST_SORT_FIELDS: dict[str, InstrumentedAttribute[Any]] = {
+    "created_at": Post.created_at,
+    "updated_at": Post.updated_at,
+    "published_at": Post.published_at,
+    "title": Post.title,
+    "id": Post.id,
+}
+DEFAULT_POST_SORT = "created_at"
+
+
+# ---------------- posts ----------------
+
+
+async def get_post(db: AsyncSession, post_id: int) -> Post | None:
+    result = await db.execute(select(Post).where(Post.id == post_id))
+    return result.scalar_one_or_none()
+
+
+async def get_post_by_slug(db: AsyncSession, slug: str) -> Post | None:
+    result = await db.execute(select(Post).where(Post.slug == slug))
+    return result.scalar_one_or_none()
+
+
+async def slug_exists(db: AsyncSession, slug: str, *, exclude_id: int | None = None) -> bool:
+    stmt = select(func.count()).select_from(Post).where(Post.slug == slug)
+    if exclude_id is not None:
+        stmt = stmt.where(Post.id != exclude_id)
+    return int((await db.execute(stmt)).scalar_one()) > 0
+
+
+def build_post_query(
+    *,
+    statuses: Sequence[PostStatus] | None = None,
+    category_id: int | None = None,
+    tag_id: int | None = None,
+    keyword: str | None = None,
+) -> Select[Any]:
+    """构造文章查询（过滤条件全部为可选）。"""
+    stmt = select(Post)
+    if statuses is not None:
+        stmt = stmt.where(Post.status.in_([int(s) for s in statuses]))
+    if category_id is not None:
+        stmt = stmt.where(Post.category_id == category_id)
+    if tag_id is not None:
+        stmt = stmt.join(post_tags, post_tags.c.post_id == Post.id).where(
+            post_tags.c.tag_id == tag_id
+        )
+    if keyword:
+        pattern = f"%{keyword}%"
+        stmt = stmt.where(Post.title.like(pattern) | Post.summary.like(pattern))
+    return stmt
+
+
+async def count_posts(db: AsyncSession, **filters: object) -> int:
+    stmt = build_post_query(**filters)  # type: ignore[arg-type]
+    return int((await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one())
+
+
+async def count_published_by_year(db: AsyncSession) -> list[tuple[int, int]]:
+    """按年份统计已发布文章数量，用于归档页。"""
+    year = func.year(Post.published_at)
+    stmt = (
+        select(year.label("year"), func.count().label("total"))
+        .where(Post.status == int(PostStatus.PUBLISHED), Post.published_at.is_not(None))
+        .group_by(year)
+        .order_by(year.desc())
+    )
+    rows = await db.execute(stmt)
+    return [(int(row.year), int(row.total)) for row in rows.all()]
+
+
+async def list_published_in_year(db: AsyncSession, year: int) -> list[Post]:
+    stmt = (
+        select(Post)
+        .where(
+            Post.status == int(PostStatus.PUBLISHED),
+            func.year(Post.published_at) == year,
+        )
+        .order_by(Post.published_at.desc())
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_published_entries(db: AsyncSession, *, limit: int | None = None) -> list[Post]:
+    """按发布时间倒序取已发布文章，供 sitemap 与 RSS 使用。"""
+    stmt = (
+        select(Post)
+        .where(Post.status == int(PostStatus.PUBLISHED), Post.published_at.is_not(None))
+        .order_by(Post.published_at.desc())
+    )
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    return list((await db.execute(stmt)).scalars().all())
+
+
+# ---------------- categories ----------------
+
+
+async def list_categories(db: AsyncSession) -> list[Category]:
+    result = await db.execute(select(Category).order_by(Category.name))
+    return list(result.scalars().all())
+
+
+async def get_category(db: AsyncSession, category_id: int) -> Category | None:
+    result = await db.execute(select(Category).where(Category.id == category_id))
+    return result.scalar_one_or_none()
+
+
+async def get_category_by_slug(db: AsyncSession, slug: str) -> Category | None:
+    result = await db.execute(select(Category).where(Category.slug == slug))
+    return result.scalar_one_or_none()
+
+
+async def add_category(db: AsyncSession, category: Category) -> Category:
+    db.add(category)
+    await db.flush()
+    return category
+
+
+# ---------------- tags ----------------
+
+
+async def list_tags(db: AsyncSession) -> list[Tag]:
+    result = await db.execute(select(Tag).order_by(Tag.name))
+    return list(result.scalars().all())
+
+
+async def get_tags_by_ids(db: AsyncSession, tag_ids: Sequence[int]) -> list[Tag]:
+    if not tag_ids:
+        return []
+    result = await db.execute(select(Tag).where(Tag.id.in_(list(tag_ids))))
+    return list(result.scalars().all())
+
+
+async def get_tag_by_slug(db: AsyncSession, slug: str) -> Tag | None:
+    result = await db.execute(select(Tag).where(Tag.slug == slug))
+    return result.scalar_one_or_none()
+
+
+async def add_tag(db: AsyncSession, tag: Tag) -> Tag:
+    db.add(tag)
+    await db.flush()
+    return tag
+
+
+# ---------------- post_tags ----------------
+
+
+async def replace_post_tags(db: AsyncSession, post_id: int, tag_ids: Sequence[int]) -> None:
+    """整体替换文章的标签关联。"""
+    await db.execute(delete(post_tags).where(post_tags.c.post_id == post_id))
+    unique_ids = list(dict.fromkeys(tag_ids))
+    if unique_ids:
+        await db.execute(
+            post_tags.insert(),
+            [{"post_id": post_id, "tag_id": tag_id} for tag_id in unique_ids],
+        )
+    await db.flush()
+
+
+async def get_tag_ids_for_post(db: AsyncSession, post_id: int) -> list[int]:
+    result = await db.execute(select(post_tags.c.tag_id).where(post_tags.c.post_id == post_id))
+    return [int(row[0]) for row in result.all()]
+
+
+async def load_taxonomy(
+    db: AsyncSession, posts: Sequence[Post]
+) -> tuple[dict[int, Category], dict[int, list[Tag]]]:
+    """批量加载文章的分类与标签，避免逐篇查询造成 N+1。"""
+    if not posts:
+        return {}, {}
+
+    post_ids = [post.id for post in posts]
+    category_ids = {post.category_id for post in posts if post.category_id is not None}
+
+    categories: dict[int, Category] = {}
+    if category_ids:
+        rows = await db.execute(select(Category).where(Category.id.in_(category_ids)))
+        categories = {category.id: category for category in rows.scalars().all()}
+
+    tag_rows = await db.execute(
+        select(post_tags.c.post_id, Tag)
+        .join(Tag, Tag.id == post_tags.c.tag_id)
+        .where(post_tags.c.post_id.in_(post_ids))
+        .order_by(Tag.name)
+    )
+    tags_by_post: dict[int, list[Tag]] = {}
+    for post_id, tag in tag_rows.all():
+        tags_by_post.setdefault(int(post_id), []).append(tag)
+
+    return categories, tags_by_post

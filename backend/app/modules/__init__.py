@@ -1,7 +1,8 @@
 """业务模块集合。
 
-``ROUTERS`` 是模块路由的唯一注册入口，``main.py`` 只依赖它。
-新增模块时在此追加一行即可。
+``ROUTERS`` 挂载在 ``/api`` 前缀下；
+``ROOT_ROUTERS`` 挂在站点根路径（sitemap / robots / feed 这类约定俗成的根资源）。
+新增模块时在对应元组里追加一行即可。
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from fastapi import APIRouter
 
 from app.modules.auth.router import router as auth_router
 from app.modules.blog.router import router as blog_router
+from app.modules.blog.seo import router as seo_router
 from app.modules.exam.router import router as exam_router
 from app.modules.home.router import router as home_router
 from app.modules.search.router import router as search_router
@@ -28,4 +30,6 @@ ROUTERS: tuple[APIRouter, ...] = (
     upload_router,
 )
 
-__all__ = ["ROUTERS"]
+ROOT_ROUTERS: tuple[APIRouter, ...] = (seo_router,)
+
+__all__ = ["ROOT_ROUTERS", "ROUTERS"]

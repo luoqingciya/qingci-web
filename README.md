@@ -204,6 +204,58 @@ npm run preview      # 本地预览构建产物
 
 前端约定（路由分发、API 客户端、依赖版本约束）见 `docs/dev-guide.md` 第十三节。
 
+## 博客（P3）
+
+### 公开接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/blog/posts` | 列表（分页；`category` / `tag` 传 slug；`keyword` 搜标题与摘要） |
+| GET | `/api/blog/posts/{slug}` | 详情（草稿对外返回 404，不泄漏存在性） |
+| GET | `/api/blog/categories` / `/api/blog/tags` | 分类 / 标签列表 |
+| GET | `/api/blog/archive` | 按年份统计 |
+| GET | `/api/blog/archive/{year}` | 某年份文章 |
+| GET | `/sitemap.xml` | 站点地图（根路径，无 `/api` 前缀） |
+| GET | `/robots.txt` | 爬虫规则 |
+| GET | `/feed.xml` | RSS 2.0 |
+
+### 后台接口（需登录）
+
+统一前缀 `/api/blog/admin`：文章 `GET/POST /posts`、`GET/PATCH/DELETE /posts/{id}`、
+`POST /posts/{id}/publish`（`{"status": 0|1}`），以及 `POST /categories`、`POST /tags`。
+
+> 后台路径单独加 `/admin` 前缀的原因：公开详情按 `slug` 取、后台按 `id` 取，
+> 若都写成 `/posts/{x}` 会产生路由歧义。
+
+### 统一上传
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/upload` | `multipart/form-data`：`file` + `scene`，需登录 |
+
+scene：`blog_cover`(jpg/png/webp, 5MB)、`blog_image`(jpg/png/webp/gif, 10MB)、
+`share_image`(10MB)、`beian_icon`(png/svg, 200KB)。
+
+图片类统一转 WebP 并压缩（长边 1920、质量 80，可用 `IMAGE_MAX_EDGE` / `IMAGE_QUALITY` 调整），
+生成 400px 缩略图；`beian_icon` 原样保存（官方标识不应被转换）。
+动图 GIF 转动图 WebP，转换失败则回退原样保存以免丢帧。
+
+### 状态字段
+
+文章 `status` 沿用规划书 5.3 的数值语义：**0 草稿 / 1 发布**。前端用常量映射，接口不做字符串转换。
+
+### 文章 slug
+
+未提供 `slug` 时按标题自动生成 ASCII slug；**纯中文标题生成不出 ASCII slug**，
+会退化为 `post-YYYYMMDD-<随机>`。想用拼音 slug 需另接拼音方案（当前未引入）。
+后台编辑器可手动填写 slug。
+
+### Markdown 渲染与安全
+
+详情页用 `markdown-it` 渲染，**双层防护**：`html: false` 使正文中的原始 HTML 被转义为文本，
+渲染结果再过 `DOMPurify` 消毒，因此 `v-html` 注入是安全的。已用真实 `<script>` 载荷验证：
+渲染后 0 个真实 script 元素，载荷以转义文本形式呈现。
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
@@ -224,7 +276,7 @@ npm run preview      # 本地预览构建产物
 | P0 | 骨架：分层、MySQL 连接、迁移、统一响应、分页、配置 | ✅ 已完成 |
 | P1 | 认证：Passkey、TOTP、恢复码、会话 | ✅ 已完成 |
 | P2 | 首页与站点设置 | ✅ 已完成 |
-| P3 | 博客 | 待开始 |
+| P3 | 博客 | ✅ 已完成 |
 | P4 | 分享 | 待开始 |
 | P5 | 工作台 | 待开始 |
 | P6 | 考试 | 待开始 |

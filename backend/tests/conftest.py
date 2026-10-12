@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -45,6 +46,11 @@ def _resolve_test_url() -> str:
 
 
 os.environ["DATABASE_URL"] = _resolve_test_url()
+
+# 上传目录也指向测试专用目录，避免把测试图片写进真实的 backend/uploads。
+# 与 DATABASE_URL 同理：os.environ 优先级高于 .env，因此这里必须显式覆盖。
+TEST_UPLOAD_DIR = BACKEND_DIR / ".pytest_uploads"
+os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
@@ -86,12 +92,15 @@ def _create_schema_sync() -> None:
 
 @pytest.fixture(scope="session", autouse=True)
 def _schema() -> None:
-    """会话开始时重建测试库表结构。
+    """会话开始时重建测试库表结构与测试上传目录。
 
     用 ``create_all`` 而非 alembic：迁移链路由 ``alembic upgrade/downgrade``
     单独验证，这里只关心模型与业务行为。
     """
     _create_schema_sync()
+    if TEST_UPLOAD_DIR.exists():
+        shutil.rmtree(TEST_UPLOAD_DIR)
+    TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 @pytest_asyncio.fixture(autouse=True)

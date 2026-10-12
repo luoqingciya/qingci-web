@@ -16,6 +16,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 from app import __version__
@@ -25,7 +26,7 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.response import ok
 from app.core.utils import to_iso8601, utc_now
-from app.modules import ROUTERS
+from app.modules import ROOT_ROUTERS, ROUTERS
 
 API_PREFIX = "/api"
 
@@ -72,6 +73,19 @@ def create_app() -> FastAPI:
 
     for router in ROUTERS:
         app.include_router(router, prefix=API_PREFIX)
+
+    # sitemap.xml / robots.txt / feed.xml 这类根资源不加 /api 前缀
+    for router in ROOT_ROUTERS:
+        app.include_router(router)
+
+    # 开发环境由应用直接服务 /uploads；生产由 1Panel OpenResty 直服同名路径（性能更好），
+    # 若 OpenResty 已配置静态目录，该挂载不会生效也不会冲突。
+    settings.upload_path.mkdir(parents=True, exist_ok=True)
+    app.mount(
+        "/uploads",
+        StaticFiles(directory=str(settings.upload_path)),
+        name="uploads",
+    )
 
     @app.get("/", tags=["system"], summary="服务信息")
     async def root() -> dict[str, Any]:

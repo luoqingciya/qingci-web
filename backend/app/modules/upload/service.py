@@ -1,0 +1,242 @@
+"""统一上传处理（规划书 3.4）。
+
+流程：校验 scene/格式/大小 → 图片转 WebP 压缩并生成缩略图 → UUID 文件名 →
+落盘 → 返回 URL。
+
+**动图处理**：GIF 动图尝试转成动图 WebP（保留帧与循环），转换失败时回退为原样保存，
+以免丢失动画。这是对「统一转 WebP」的一处有意例外，已在 docs/dev-guide.md 记录。
+"""
+
+from __future__ import annotations
+
+import uuid
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+from fastapi import UploadFile
+from loguru import logger
+from PIL import Image, UnidentifiedImageError
+
+from app.core.config import settings
+from app.core.errors import BizError, ErrorCode
+from app.core.utils import utc_now
+from app.modules.upload.scenes import (
+    SCENES,
+    THUMBNAIL_MAX_EDGE,
+    SceneSpec,
+    UploadKind,
+    format_size,
+)
+
+WEBP_MIME = "image/webp"
+_CHUNK_SIZE = 64 * 1024
+_SVG_MARKERS = (b"<svg", b"<?xml")
+
+
+def _extension(filename: str | None) -> str:
+    if not filename or "." not in filename:
+        return ""
+    return filename.rsplit(".", 1)[-1].lower()
+
+
+async def _read_limited(upload: UploadFile, max_bytes: int) -> bytes:
+    """分块读取，超限立即中断，避免把超大文件整体读进内存。"""
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := await upload.read(_CHUNK_SIZE):
+        total += len(chunk)
+        if total > max_bytes:
+            raise BizError(
+                ErrorCode.PARAM_INVALID,
+                f"文件超过 {format_size(max_bytes)} 限制",
+            )
+        chunks.append(chunk)
+    if total == 0:
+        raise BizError(ErrorCode.PARAM_INVALID, "文件为空")
+    return b"".join(chunks)
+
+
+def _normalize_mode(image: Image.Image) -> Image.Image:
+    """统一色彩模式，保证 WebP 编码可处理。"""
+    if image.mode in {"RGB", "RGBA"}:
+        return image
+    if image.mode in {"P", "LA", "PA"}:
+        return image.convert("RGBA")
+    return image.convert("RGB")
+
+
+def _resize_to_edge(image: Image.Image, max_edge: int) -> Image.Image:
+    """按长边等比缩小；只缩不放。"""
+    width, height = image.size
+    longest = max(width, height)
+    if longest <= max_edge:
+        return image
+    scale = max_edge / longest
+    return image.resize(
+        (max(1, round(width * scale)), max(1, round(height * scale))),
+        Image.Resampling.LANCZOS,
+    )
+
+
+def _encode_webp(image: Image.Image, quality: int) -> bytes:
+    buffer = BytesIO()
+    image.save(buffer, format="WEBP", quality=quality, method=6)
+    return buffer.getvalue()
+
+
+def _frame_count(image: Image.Image) -> int:
+    """取帧数。
+
+    Pillow 的类型标注里 ``n_frames`` 只存在于具体子类（如 ``GifImageFile``），
+    基类 ``Image.Image`` 上没有，因此用 ``getattr`` 兜底。
+    """
+    return int(getattr(image, "n_frames", 1))
+
+
+def _encode_animated_webp(image: Image.Image, *, max_edge: int, quality: int) -> bytes:
+    frames: list[Image.Image] = []
+    for index in range(_frame_count(image)):
+        image.seek(index)
+        frames.append(_resize_to_edge(_normalize_mode(image.copy()), max_edge))
+
+    buffer = BytesIO()
+    frames[0].save(
+        buffer,
+        format="WEBP",
+        quality=quality,
+        method=6,
+        save_all=True,
+        append_images=frames[1:],
+        loop=image.info.get("loop", 0),
+        duration=image.info.get("duration", 100),
+    )
+    return buffer.getvalue()
+
+
+def _url_for(path: Path) -> str:
+    """把磁盘路径转成可访问 URL（/uploads/...）。"""
+    relative = path.relative_to(settings.upload_path)
+    return f"/uploads/{relative.as_posix()}"
+
+
+def _valid_raw_content(extension: str, data: bytes) -> bool:
+    """RAW 场景的内容校验。"""
+    if extension == "svg":
+        head = data.lstrip()[:64].lower()
+        return any(marker in head for marker in _SVG_MARKERS)
+    try:
+        with Image.open(BytesIO(data)) as image:
+            image.load()
+    except (UnidentifiedImageError, OSError):
+        return False
+    return True
+
+
+def _store_raw(directory: Path, stem: str, extension: str, data: bytes) -> dict[str, Any]:
+    target = directory / f"{stem}.{extension}"
+    target.write_bytes(data)
+    return {
+        "url": _url_for(target),
+        "thumb_url": None,
+        "size": len(data),
+        "mime": _guess_mime(extension),
+    }
+
+
+def _guess_mime(extension: str) -> str:
+    return {
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "png": "image/png",
+        "gif": "image/gif",
+        "webp": WEBP_MIME,
+        "svg": "image/svg+xml",
+    }.get(extension, "application/octet-stream")
+
+
+def _store_image(
+    spec: SceneSpec,
+    data: bytes,
+    directory: Path,
+    stem: str,
+    extension: str,
+) -> dict[str, Any]:
+    max_edge = spec.max_edge or settings.IMAGE_MAX_EDGE
+    quality = spec.quality or settings.IMAGE_QUALITY
+
+    try:
+        with Image.open(BytesIO(data)) as image:
+            image.load()
+            animated = bool(getattr(image, "is_animated", False)) and _frame_count(image) > 1
+
+            if animated:
+                try:
+                    encoded = _encode_animated_webp(image, max_edge=max_edge, quality=quality)
+                except Exception:
+                    logger.warning("动图转 WebP 失败，回退为原格式存储")
+                    return _store_raw(directory, stem, extension, data)
+            else:
+                encoded = _encode_webp(_resize_to_edge(_normalize_mode(image), max_edge), quality)
+
+            thumb_bytes: bytes | None = None
+            if spec.thumbnail:
+                thumb_source = _normalize_mode(image.copy())
+                if animated:
+                    # 缩略图取第一帧即可
+                    image.seek(0)
+                    thumb_source = _normalize_mode(image.copy())
+                thumb_bytes = _encode_webp(
+                    _resize_to_edge(thumb_source, THUMBNAIL_MAX_EDGE), quality
+                )
+    except UnidentifiedImageError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, "文件不是有效的图片") from exc
+
+    target = directory / f"{stem}.webp"
+    target.write_bytes(encoded)
+
+    thumb_url: str | None = None
+    if thumb_bytes is not None:
+        thumb_path = directory / f"{stem}_thumb.webp"
+        thumb_path.write_bytes(thumb_bytes)
+        thumb_url = _url_for(thumb_path)
+
+    return {
+        "url": _url_for(target),
+        "thumb_url": thumb_url,
+        "size": len(encoded),
+        "mime": WEBP_MIME,
+    }
+
+
+async def save_upload(*, scene: str, upload: UploadFile) -> dict[str, Any]:
+    """校验并保存上传文件，返回 ``{url, thumb_url, size, mime}``。"""
+    spec = SCENES.get(scene)
+    if spec is None:
+        raise BizError(
+            ErrorCode.PARAM_INVALID,
+            f"不支持的 scene：{scene}（可选 {', '.join(sorted(SCENES))}）",
+        )
+
+    extension = _extension(upload.filename)
+    if extension not in spec.extensions:
+        allowed = " / ".join(sorted(spec.extensions))
+        raise BizError(ErrorCode.PARAM_INVALID, f"{scene} 只允许 {allowed} 格式")
+
+    # 场景上限与全局上限取较小值
+    max_bytes = min(spec.max_bytes, settings.UPLOAD_MAX_SIZE_MB * 1024 * 1024)
+    data = await _read_limited(upload, max_bytes)
+
+    now = utc_now()
+    directory = settings.upload_path / spec.path_template.format(
+        year=f"{now.year:04d}", month=f"{now.month:02d}"
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    stem = uuid.uuid4().hex
+
+    if spec.kind is UploadKind.IMAGE:
+        return _store_image(spec, data, directory, stem, extension)
+
+    if not _valid_raw_content(extension, data):
+        raise BizError(ErrorCode.PARAM_INVALID, f"文件内容与 .{extension} 格式不符")
+    return _store_raw(directory, stem, extension, data)
