@@ -1,0 +1,137 @@
+/** 认证 API（规划书第六章）。 */
+import { http } from './client'
+import type {
+  AuthenticationOptionsJSON,
+  AuthenticationResponseJSON,
+  LoginFinishResult,
+  PasskeyCredential,
+  RegistrationOptionsJSON,
+  RegistrationResponseJSON,
+  SessionUser,
+  SetupStatus,
+  TotpSetupResult,
+} from './types'
+
+// ---------------- 初始化 ----------------
+
+export function fetchSetupStatus(): Promise<SetupStatus> {
+  return http.get<SetupStatus>('/auth/setup/status')
+}
+
+export function createAccount(payload: {
+  username: string
+  display_name: string
+}): Promise<SessionUser> {
+  return http.post<SessionUser>('/auth/setup', payload)
+}
+
+// ---------------- Passkey 注册（需登录） ----------------
+
+export function beginPasskeyRegistration(): Promise<{
+  publicKey: RegistrationOptionsJSON
+  state: string
+}> {
+  return http.post('/auth/passkey/register/begin')
+}
+
+export function finishPasskeyRegistration(payload: {
+  credential: RegistrationResponseJSON
+  state: string
+  device_name: string
+}): Promise<{ credential_id: string; device_name: string; transports: string[] }> {
+  return http.post('/auth/passkey/register/finish', payload)
+}
+
+export function fetchPasskeys(): Promise<PasskeyCredential[]> {
+  return http.get<PasskeyCredential[]>('/auth/passkey/credentials')
+}
+
+export function renamePasskey(credentialId: string, name: string): Promise<null> {
+  return http.patch<null>(
+    `/auth/passkey/credentials/${encodeURIComponent(credentialId)}`,
+    { name },
+  )
+}
+
+export function deletePasskey(credentialId: string): Promise<null> {
+  return http.delete<null>(
+    `/auth/passkey/credentials/${encodeURIComponent(credentialId)}`,
+  )
+}
+
+// ---------------- Passkey 登录（公开） ----------------
+
+export function beginPasskeyLogin(): Promise<{
+  publicKey: AuthenticationOptionsJSON
+  state: string
+}> {
+  return http.post('/auth/passkey/login/begin')
+}
+
+export function finishPasskeyLogin(payload: {
+  credential: AuthenticationResponseJSON
+  state: string
+}): Promise<LoginFinishResult> {
+  return http.post('/auth/passkey/login/finish', payload)
+}
+
+// ---------------- TOTP ----------------
+
+export function beginTotpSetup(): Promise<TotpSetupResult> {
+  return http.post<TotpSetupResult>('/auth/totp/setup')
+}
+
+export function confirmTotp(code: string): Promise<{
+  recovery_codes: string[]
+  recovery_codes_notice: string
+}> {
+  return http.post('/auth/totp/confirm', { code })
+}
+
+export function verifyTotp(
+  pendingToken: string,
+  code: string,
+): Promise<{ status: string; username: string; display_name: string }> {
+  return http.post('/auth/totp/verify', {
+    pending_token: pendingToken,
+    code,
+  })
+}
+
+export function disableTotp(): Promise<null> {
+  return http.post<null>('/auth/totp/disable')
+}
+
+// ---------------- 恢复码 ----------------
+
+export function verifyRecoveryCode(
+  pendingToken: string,
+  code: string,
+): Promise<{
+  status: string
+  username: string
+  display_name: string
+  recovery_codes_remaining: number
+}> {
+  return http.post('/auth/recovery/verify', {
+    pending_token: pendingToken,
+    code,
+  })
+}
+
+export function regenerateRecoveryCodes(): Promise<{
+  recovery_codes: string[]
+  recovery_codes_notice: string
+}> {
+  return http.post('/auth/recovery/regenerate')
+}
+
+// ---------------- 会话 ----------------
+
+export function fetchMe(): Promise<SessionUser> {
+  return http.get<SessionUser>('/auth/me')
+}
+
+export function logout(): Promise<null> {
+  return http.post<null>('/auth/logout')
+}

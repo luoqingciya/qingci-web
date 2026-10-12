@@ -97,9 +97,14 @@ watch(() => route.query.status, load)
   <ContentPage>
     <div class="head">
       <h1 class="title">文章管理</h1>
-      <RouterLink class="primary" :to="areaPath('admin', '/posts/new')">
-        写文章
-      </RouterLink>
+      <div class="head__actions">
+        <RouterLink class="ghost" :to="areaPath('admin', '/security')">
+          安全设置
+        </RouterLink>
+        <RouterLink class="primary" :to="areaPath('admin', '/posts/new')">
+          写文章
+        </RouterLink>
+      </div>
     </div>
 
     <div class="filters">
@@ -207,6 +212,24 @@ watch(() => route.query.status, load)
   margin: 0;
   font-size: 1.5rem;
   font-weight: 600;
+}
+
+.head__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.ghost {
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+}
+
+.ghost:hover {
+  color: var(--color-text);
 }
 
 .primary {

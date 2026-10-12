@@ -1321,6 +1321,6 @@ esac
 | D7 | 3.4 上传 scene | 列出 6 个 scene | P3 实现 4 个（blog_cover / blog_image / share_image / beian_icon）；`exam_import` 与 `proctor_snapshot` 留待 P6/P7 | 后两者需要 `exam_id` / `submission_id` 参与落盘路径，属考试模块职责；提前实现会是无调用方的死代码 |
 | D8 | 3.4 上传处理 | 「图片类：统一转 WebP 并压缩」 | 动图 GIF 尝试转动图 WebP，**转换失败则回退原样保存** | 动画 WebP 编码存在丢帧/时长失真的风险，回退可保证动图不损坏；静态图仍严格转 WebP |
 | D9 | 8.3 SEO | 列出 sitemap.xml / robots.txt / meta / Open Graph | 一致；meta 与 OG 由前端在路由进入时动态写入 | 本项目为 SPA，无 SSR，故 meta 只能在客户端设置 |
-| D10 | 6.x 认证前端 | 13.1 列出 `usePasskey.ts` / `useTOTP.ts` | **尚未实现**，后台编辑器因此暂时无法在浏览器中登录使用 | 认证前端（Passkey/TOTP 浏览器流程 + 后台登录页）是 P1 的遗留部分，需单独一步交付 |
+| D10 | 6.x 认证前端 | 13.1 列出 `usePasskey.ts` / `useTOTP.ts` | **已实现**（`usePasskey.ts` + 登录页 + 初始化引导 + 安全设置 + 后台路由守卫）；TOTP 部分并入 `TotpBindPanel.vue` 与登录页，未单独建 `useTOTP.ts` | 认证前端是 P1 的遗留部分，于 P3 之后补齐；已用浏览器端虚拟认证器完成全链路 E2E 验证 |
 
 以上偏差均已同步到 `README.md`、`docs/dev-guide.md` 与 `docs/database.md`。

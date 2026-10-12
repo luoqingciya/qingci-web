@@ -296,4 +296,71 @@ Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_tok
 `tests/conftest.py` 除覆盖 `DATABASE_URL` 外，**还覆盖 `UPLOAD_DIR`** 指向
 `backend/.pytest_uploads`，避免测试图片写进真实上传目录。该目录已加入 `.gitignore`。
 
+## 十五、认证前端（规划书第六章）
+
+### 后台路由守卫
+
+`src/router/index.ts` 的 `beforeEach` 只对带 `meta.requiresAuth` / `meta.public`
+的路由生效（即后台板块），按以下顺序判断：
+
+| 状态 | 结果 |
+|---|---|
+| 未初始化（`users` 为空） | 跳 `/setup`，只有初始化页本身放行 |
+| 已初始化 + 访问 `/setup` | 已登录 → 后台首页；未登录 → 登录页 |
+| 已初始化 + 未登录 + 访问受限页 | 跳 `/login?redirect=<原路径>` |
+| 已初始化 + 已登录 + 访问登录页 | 回后台首页 |
+
+守卫用**路由名**而非路径判断，因此本地（`/admin/...`）与生产（admin 子域名根路径）
+两种分发模式下行为一致。后端不可用时守卫放行，由页面自己展示错误，避免卡死。
+
+`stores/auth.ts` 的 `ensureLoaded()` 只在首次进入后台区域时请求一次
+（`/setup/status` + `/me`），不会每个路由都打一次接口。
+
+### WebAuthn 封装（`composables/usePasskey.ts`）
+
+后端返回的是 py_webauthn 的标准 JSON（二进制字段为 base64url），浏览器 API 需要
+`ArrayBuffer`，转换逻辑单独抽到 `utils/base64url.ts` 并**有单测覆盖**
+（含 256 种字节值的往返一致性）。
+
+- `createPasskey()` 负责 `navigator.credentials.create`，并把结果转成
+  `{id, rawId, type, response: {clientDataJSON, attestationObject, transports?}}`；
+- `getAssertion()` 负责 `navigator.credentials.get`；
+- `describePasskeyError()` 把 `DOMException` 转成中文，其中 `NotAllowedError`
+  （用户取消）是最常见情况，单独识别。
+
+### 必须用 `localhost` 访问（重要）
+
+`RP_ID=localhost`、`RP_ORIGIN=http://localhost:5173`。**用 `127.0.0.1:5173` 访问时
+`rp.id` 与页面 origin 不匹配，`navigator.credentials` 直接抛 `SecurityError`**，
+表现为「Passkey 操作失败：SecurityError」。
+
+这一点在 E2E 中实测复现过：脚本最初用 `127.0.0.1` 跑，注册 Passkey 必然失败，
+改成 `localhost` 后全流程通过。`vite.config.ts` 虽已绑定 IPv4 回环使两种写法都能连通，
+但**只有 `localhost` 的 origin 是正确的**。
+
+### TOTP 绑定面板复用
+
+`components/TotpBindPanel.vue` 同时被初始化引导（`SetupView`）与安全设置
+（`AdminSecurityView`）使用，避免安全关键流程出现两份实现。
+绑定成功通过 `bound` 事件把恢复码交给调用方展示。
+
+## 十六、前端测试
+
+| 层 | 命令 | 覆盖范围 |
+|---|---|---|
+| 单元测试 | `npm run test` | Vitest，纯函数逻辑（base64url 转换、时间与文本格式化） |
+| 端到端 | `npm run test:e2e` | 无头 Chrome + CDP 虚拟认证器，真实走完 Passkey 与 TOTP 全流程 |
+
+E2E 脚本位于 `frontend/tests/e2e/auth-flow.mjs`，**依赖真实浏览器能力**，
+因此不用 Vitest 而用原生 Node + CDP：
+
+- 通过 `WebAuthn.enable` + `WebAuthn.addVirtualAuthenticator` 注入虚拟认证器，
+  这样 `navigator.credentials.create/get` 能真实执行，覆盖后端单测无法触达的
+  浏览器侧转换与参数形状；
+- 每次运行使用全新的 `mkdtemp` 浏览器 profile，保证「未登录」前置条件成立；
+- 前置条件是 `users` 表为空（走首次初始化流程）。
+
+单元测试只跑纯函数、不引入 DOM 环境；涉及 DOM 与渲染的行为由浏览器端冒烟验证覆盖，
+避免为了少量断言引入 jsdom/happy-dom。
+
 

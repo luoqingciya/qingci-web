@@ -110,3 +110,95 @@ export interface ListQuery {
   tag?: string
   status?: number
 }
+
+// ---------------- 认证 ----------------
+
+export interface SessionUser {
+  id: number
+  username: string
+  display_name: string
+  created_at?: string | null
+  passkey_count?: number
+  totp_enabled?: boolean
+  recovery_codes_remaining?: number
+}
+
+export interface SetupStatus {
+  initialized: boolean
+}
+
+export interface PasskeyCredential {
+  credential_id: string
+  name: string
+  transports: string[]
+  created_at: string | null
+  last_used_at: string | null
+  backup_eligible: boolean
+}
+
+export interface TotpSetupResult {
+  secret: string
+  otpauth_uri: string
+  issuer: string
+}
+
+/**
+ * WebAuthn 选项与响应。
+ *
+ * 形状由后端 py_webauthn 的 `options_to_json` 决定：二进制字段一律 base64url 编码，
+ * 前端负责在调用浏览器 API 时转成 ArrayBuffer，回传时再转回 base64url。
+ */
+export interface RegistrationOptionsJSON {
+  rp: { id: string; name: string }
+  user: { id: string; name: string; displayName: string }
+  challenge: string
+  pubKeyCredParams: Array<{ type: string; alg: number }>
+  timeout?: number
+  attestation?: string
+  authenticatorSelection?: Record<string, unknown>
+  excludeCredentials?: PublicKeyCredentialDescriptorJSON[]
+}
+
+export interface AuthenticationOptionsJSON {
+  challenge: string
+  rpId?: string
+  timeout?: number
+  allowCredentials?: PublicKeyCredentialDescriptorJSON[]
+  userVerification?: string
+}
+
+export interface PublicKeyCredentialDescriptorJSON {
+  id: string
+  type?: string
+  transports?: string[]
+}
+
+export interface RegistrationResponseJSON {
+  id: string
+  rawId: string
+  type: string
+  response: {
+    clientDataJSON: string
+    attestationObject: string
+    transports?: string[]
+  }
+  clientExtensionResults?: Record<string, unknown>
+}
+
+export interface AuthenticationResponseJSON {
+  id: string
+  rawId: string
+  type: string
+  response: {
+    clientDataJSON: string
+    authenticatorData: string
+    signature: string
+    userHandle?: string | null
+  }
+  clientExtensionResults?: Record<string, unknown>
+}
+
+/** 登录完成的结果：要么已签发会话，要么还需第二因子。 */
+export type LoginFinishResult =
+  | { status: 'authenticated'; username: string; display_name: string }
+  | { status: 'totp_required'; pending_token: string; methods: string[] }

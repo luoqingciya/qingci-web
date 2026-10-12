@@ -5,21 +5,25 @@
  * 生产：按 window.location.hostname 决定当前子域名该挂哪一组路由，
  *       因此同一个构建产物可以服务所有子域名。
  *
- * P3 已实现首页、关于、博客（列表/详情/归档）与后台文章编辑器；
- * share / exam 仍为占位视图。
+ * 后台区域带登录守卫（规划书 13.2「admin 含 auth 守卫」）：
+ * 未初始化 → /setup；未登录 → /login；已登录访问登录/初始化页 → 回后台首页。
  */
 
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
 import HomeView from '../views/home/HomeView.vue'
+import { useAuthStore } from '../stores/auth'
 import { resolveArea } from '../utils/nav'
 
 const AboutView = () => import('../views/home/AboutView.vue')
 const BlogListView = () => import('../views/blog/BlogListView.vue')
 const BlogDetailView = () => import('../views/blog/BlogDetailView.vue')
 const ArchiveView = () => import('../views/blog/ArchiveView.vue')
+const LoginView = () => import('../views/auth/LoginView.vue')
+const SetupView = () => import('../views/auth/SetupView.vue')
 const AdminPostListView = () => import('../views/admin/AdminPostListView.vue')
 const AdminPostEditView = () => import('../views/admin/AdminPostEditView.vue')
+const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
 const PlaceholderView = () => import('../views/common/PlaceholderView.vue')
 
@@ -37,11 +41,34 @@ const BLOG_ROUTES: RouteRecordRaw[] = [
   { path: '/:slug', name: 'blog-post', component: BlogDetailView },
 ]
 
-/** 后台板块。 */
+/** 后台板块。`public` 标记的是无需登录的入口页。 */
 const ADMIN_ROUTES: RouteRecordRaw[] = [
-  { path: '/', name: 'admin-posts', component: AdminPostListView },
-  { path: '/posts/new', name: 'admin-post-new', component: AdminPostEditView },
-  { path: '/posts/:id', name: 'admin-post-edit', component: AdminPostEditView },
+  {
+    path: '/',
+    name: 'admin-posts',
+    component: AdminPostListView,
+    meta: { requiresAuth: true },
+  },
+  { path: '/login', name: 'admin-login', component: LoginView, meta: { public: true } },
+  { path: '/setup', name: 'admin-setup', component: SetupView, meta: { public: true } },
+  {
+    path: '/security',
+    name: 'admin-security',
+    component: AdminSecurityView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/posts/new',
+    name: 'admin-post-new',
+    component: AdminPostEditView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/posts/:id',
+    name: 'admin-post-edit',
+    component: AdminPostEditView,
+    meta: { requiresAuth: true },
+  },
 ]
 
 function withPrefix(prefix: string, routes: RouteRecordRaw[]): RouteRecordRaw[] {
@@ -83,4 +110,34 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: buildRoutes(),
   scrollBehavior: () => ({ top: 0 }),
+})
+
+router.beforeEach(async (to) => {
+  const inAdminArea = to.matched.some(
+    (record) => record.meta.requiresAuth || record.meta.public,
+  )
+  if (!inAdminArea) return true
+
+  const auth = useAuthStore()
+  try {
+    await auth.ensureLoaded()
+  } catch {
+    // 后端不可用时不要卡死在守卫里，交给页面自己展示错误
+    return true
+  }
+
+  if (!auth.initialized) {
+    return to.name === 'admin-setup' ? true : { name: 'admin-setup' }
+  }
+  if (to.name === 'admin-setup') {
+    // 已初始化，初始化入口不再可用
+    return auth.isAuthenticated ? { name: 'admin-posts' } : { name: 'admin-login' }
+  }
+  if (to.meta.public) {
+    return auth.isAuthenticated ? { name: 'admin-posts' } : true
+  }
+  if (!auth.isAuthenticated) {
+    return { name: 'admin-login', query: { redirect: to.fullPath } }
+  }
+  return true
 })

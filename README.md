@@ -161,6 +161,22 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 
 认证实现要点与已知权衡见 `docs/dev-guide.md`。
 
+### 后台前端入口
+
+| 路径（本地） | 说明 |
+|---|---|
+| `localhost:5173/admin/setup` | 首次初始化引导（仅 `users` 为空时可用） |
+| `localhost:5173/admin/login` | 登录（Passkey → TOTP / 恢复码） |
+| `localhost:5173/admin` | 文章管理 |
+| `localhost:5173/admin/posts/new`、`/posts/:id` | 文章编辑器 |
+| `localhost:5173/admin/security` | 安全设置（设备管理、TOTP 解绑、重生成恢复码、登出） |
+
+后台区域带登录守卫：未初始化跳 `/admin/setup`，未登录跳 `/admin/login`，
+已登录再访问登录/初始化页会回到后台首页。
+
+**首次使用**：确保 `users` 表为空 → 打开 `http://localhost:5173/admin/setup`，
+按引导创建账号、注册 Passkey、绑定 TOTP，并保存好 8 组恢复码（仅显示一次）。
+
 ## 首页与站点设置（P2）
 
 | 方法 | 路径 | 鉴权 |
@@ -198,11 +214,26 @@ WebAuthn 的 `RP_ORIGIN` 固定为 `http://localhost:5173`，用 IP 访问会得
 ```bash
 cd frontend
 npm run type-check   # vue-tsc --noEmit
+npm run test         # Vitest（纯函数单测）
 npm run build        # 类型检查 + 产出 dist/
 npm run preview      # 本地预览构建产物
 ```
 
-前端约定（路由分发、API 客户端、依赖版本约束）见 `docs/dev-guide.md` 第十三节。
+### 端到端测试（Passkey + TOTP）
+
+`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完
+「创建账号 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 → Passkey 登录 →
+TOTP 第二因子 → 进入后台」。
+
+前置条件：后端在 `127.0.0.1:8000`、前端 dev server 在 `localhost:5173` 运行，
+且 **`users` 表为空**（走首次初始化流程）。需要指定 Chrome 路径：
+
+```bash
+cd frontend
+CHROME="/path/to/chrome" npm run test:e2e
+```
+
+前端实现约定（路由分发、API 客户端、依赖版本约束）见 `docs/dev-guide.md` 第十三节。
 
 ## 博客（P3）
 
