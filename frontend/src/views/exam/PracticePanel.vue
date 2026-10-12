@@ -1,29 +1,25 @@
 <script setup lang="ts">
 /**
- * 刷题页（规划书 11.1 / 11.4）：凭 token 公开访问。
+ * 刷题面板（规划书 11.1 / 11.4）。
+ *
+ * 由 `ExamTakeView` 在确认模式为「刷题」后渲染，考试信息通过 props 传入，
+ * 因此本组件只负责取题目与判题。
  *
  * 逐题作答 → 提交后立即判定并展示标准答案与解析（刷题模式的核心价值）。
- * 题目列表接口**不下发答案**，答案只在本页提交作答后由判题接口返回。
+ * 题目列表接口**不下发答案**，答案只在本组件提交作答后由判题接口返回。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
 
-import { checkAnswer, fetchTakeInfo, fetchTakeQuestions } from '../../api/exam'
-import { ApiError } from '../../api/client'
+import { checkAnswer, fetchTakeQuestions } from '../../api/exam'
 import type { ExamQuestion, JudgeResult, QuestionOption, TakeInfo } from '../../api/types'
-import { setPageMeta } from '../../composables/usePageMeta'
 
-const route = useRoute()
+const props = defineProps<{ info: TakeInfo; token: string }>()
 
-const token = computed(() => String(route.params.token ?? ''))
-
-const info = ref<TakeInfo | null>(null)
 const questions = ref<ExamQuestion[]>([])
 const index = ref(0)
 const loading = ref(true)
 const judging = ref(false)
 const error = ref<string | null>(null)
-const unavailable = ref<string | null>(null)
 
 const answers = ref<Record<number, string>>({})
 const results = ref<Record<number, JudgeResult>>({})
@@ -65,21 +61,10 @@ const canSubmit = computed(() =>
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
-  unavailable.value = null
   try {
-    const [takeInfo, list] = await Promise.all([
-      fetchTakeInfo(token.value),
-      fetchTakeQuestions(token.value),
-    ])
-    info.value = takeInfo
-    questions.value = list
-    setPageMeta({ title: `${takeInfo.title} · 刷题` })
+    questions.value = await fetchTakeQuestions(props.token)
   } catch (err) {
-    if (err instanceof ApiError && (err.code === 33001 || err.code === 33003)) {
-      unavailable.value = err.message
-    } else {
-      error.value = err instanceof Error ? err.message : '加载失败'
-    }
+    error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
     loading.value = false
   }
@@ -119,7 +104,7 @@ function submit(): void {
 
   judging.value = true
   error.value = null
-  checkAnswer(token.value, question.id, value)
+  checkAnswer(props.token, question.id, value)
     .then((result) => {
       results.value = { ...results.value, [question.id]: result }
     })
@@ -170,18 +155,9 @@ watch(questions, syncForm)
 <template>
   <div class="practice">
     <p v-if="loading" class="state">加载中…</p>
+    <p v-else-if="error" class="state">{{ error }}</p>
 
-    <div v-else-if="unavailable" class="state">
-      <p class="state__title">{{ unavailable }}</p>
-      <p class="state__hint">请向出题人确认链接是否仍然有效。</p>
-    </div>
-
-    <div v-else-if="error && !info" class="state">
-      <p class="state__title">加载失败</p>
-      <p class="state__hint">{{ error }}</p>
-    </div>
-
-    <template v-else-if="info">
+    <template v-else>
       <header class="bar">
         <div>
           <h1 class="bar__title">{{ info.title }}</h1>

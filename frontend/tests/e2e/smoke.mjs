@@ -159,6 +159,26 @@ function setTextarea(selector, value) {
   })()`
 }
 
+function setSelect(selector, value) {
+  return `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    setter.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`
+}
+
+function clickSelector(selector) {
+  return `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    el.click();
+    return true;
+  })()`
+}
+
 async function main() {
   // 每次运行使用全新的浏览器 profile，避免残留 Cookie 影响「未登录」前置条件
   const profileDir = mkdtempSync(join(tmpdir(), 'qingci-e2e-'))
@@ -196,6 +216,18 @@ async function main() {
     })
     ws.addEventListener('message', (event) => {
       const msg = JSON.parse(event.data)
+      // 页面里的 window.confirm 会阻塞脚本，这里统一自动确认
+      if (msg.method === 'Page.javascriptDialogOpening') {
+        ws.send(
+          JSON.stringify({
+            id: nextId++,
+            method: 'Page.handleJavaScriptDialog',
+            params: { accept: true },
+            sessionId: msg.sessionId,
+          }),
+        )
+        return
+      }
       if (msg.id && pending.has(msg.id)) {
         const { resolve, reject } = pending.get(msg.id)
         pending.delete(msg.id)
@@ -461,6 +493,92 @@ async function main() {
     )
     if (!analysisShown) throw new Error('判题后未展示解析')
     console.log('步骤 17 刷题判题与解析展示：OK')
+
+    // 14) 考试模式闭环：建考试（mode=2）→ 名单 → 题目 → 开放
+    await send('Page.navigate', { url: `${APP}/admin/exams` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.composer__title')`, '考试列表')
+    await evaluate(sessionId, setInput('考试名称，如「Python 基础练习」', '端到端考试'))
+    // 第 2 个 select 是模式选择（刷题 / 考试）
+    await evaluate(
+      sessionId,
+      setSelect('.composer select:nth-of-type(1)', '2'),
+    )
+    await evaluate(sessionId, clickByText('创建'))
+    await waitFor(sessionId, `!!document.querySelector('.import__input')`, '考试详情页')
+
+    const examId = await evaluate(sessionId, `Number(location.pathname.split('/').pop())`)
+
+    // 名单通过页面内 fetch 导入（等价于用 UI 上传同一份 CSV）
+    const imported = await evaluate(
+      sessionId,
+      `(async () => {
+        const csv = '姓名,学号\\n张三,20260001\\n';
+        const form = new FormData();
+        form.append('file', new File([csv], 'participants.csv', { type: 'text/csv' }));
+        const res = await fetch('/api/exam/exams/${examId}/import/participants', {
+          method: 'POST',
+          body: form,
+        });
+        const body = await res.json();
+        return JSON.stringify(body.data ?? body);
+      })()`,
+    )
+    if (!imported.includes('"imported":1')) {
+      throw new Error(`名单导入失败：${imported}`)
+    }
+
+    await evaluate(
+      sessionId,
+      setTextarea(
+        '.import__input',
+        JSON.stringify([
+          {
+            type: 1,
+            stem: '考试题：Python 的包管理工具是？',
+            options: [
+              { key: 'A', text: 'pip' },
+              { key: 'B', text: 'npm' },
+            ],
+            answer: 'A',
+            score: 5,
+          },
+        ]),
+      ),
+    )
+    await evaluate(sessionId, clickByText('导入 JSON'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('已导入 1 题')`,
+      '考试题目导入成功',
+    )
+    await evaluate(sessionId, clickByText('开放'))
+    await waitFor(sessionId, `document.body.innerText.includes('已开放')`, '考试已开放')
+    const examPath = await evaluate(
+      sessionId,
+      `document.querySelector('.share__url').textContent.trim()`,
+    )
+    const examUrl = examPath.startsWith('http') ? examPath : `${APP}${examPath}`
+    console.log('步骤 18 创建考试模式并导入名单与题目：OK')
+
+    // 15) 考生入口：名单校验 + 知情同意
+    await send('Page.navigate', { url: examUrl }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.consent')`, '考试入口页')
+    await evaluate(sessionId, setInput('请输入姓名', '张三'))
+    await evaluate(sessionId, setInput('请输入学号', '20260001'))
+    await evaluate(sessionId, clickSelector('.confirm input[type="checkbox"]'))
+    await evaluate(sessionId, clickByText('开始答题'))
+    await waitFor(sessionId, `!!document.querySelector('.timer')`, '进入答题页（含倒计时）')
+    console.log('步骤 19 名单校验与知情同意：OK')
+
+    // 16) 作答并提交（提交前的确认框由上方的对话框处理器自动确认）
+    await evaluate(sessionId, clickByText('pip'))
+    await evaluate(sessionId, clickByText('提交答卷'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('答卷已提交') || document.body.innerText.includes('成绩')`,
+      '答卷提交成功',
+    )
+    console.log('步骤 20 考试作答与提交：OK')
     console.log('RESULT: PASS')
   } finally {
     try {

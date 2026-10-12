@@ -4,11 +4,17 @@ import type {
   Exam,
   ExamListQuery,
   ExamQuestion,
+  ExamResult,
   ExamWritePayload,
   JudgeResult,
   ListQuery,
   Paged,
+  Participant,
   QuestionWritePayload,
+  StartExamResult,
+  SubmissionDetail,
+  SubmissionRow,
+  SubmissionSummary,
   TakeInfo,
 } from './types'
 
@@ -84,6 +90,92 @@ export function deleteExamQuestion(
   return http.delete<null>(`/exam/exams/${examId}/questions/${questionId}`)
 }
 
+// ---------------- 名单（后台） ----------------
+
+export function fetchParticipants(examId: number): Promise<Participant[]> {
+  return http.get<Participant[]>(`/exam/exams/${examId}/participants`)
+}
+
+export function importParticipantsFile(
+  examId: number,
+  file: File,
+  replace = false,
+): Promise<{ imported: number; skipped: number; total: number }> {
+  const form = new FormData()
+  form.append('file', file)
+  return http.post(
+    `/exam/exams/${examId}/import/participants?replace=${replace ? 'true' : 'false'}`,
+    form,
+  )
+}
+
+export function deleteParticipant(examId: number, participantId: number): Promise<null> {
+  return http.delete<null>(`/exam/exams/${examId}/participants/${participantId}`)
+}
+
+// ---------------- 成绩与评判（后台） ----------------
+
+export function fetchSubmissions(examId: number): Promise<SubmissionRow[]> {
+  return http.get<SubmissionRow[]>(`/exam/exams/${examId}/submissions`)
+}
+
+export function fetchPendingReviews(examId: number): Promise<SubmissionRow[]> {
+  return http.get<SubmissionRow[]>(`/exam/exams/${examId}/review`)
+}
+
+export function fetchSubmissionDetail(
+  submissionId: number,
+): Promise<SubmissionDetail> {
+  return http.get<SubmissionDetail>(`/exam/submissions/${submissionId}`)
+}
+
+export function scoreAnswer(
+  answerId: number,
+  score: number,
+  comment: string | null,
+): Promise<SubmissionSummary> {
+  return http.post<SubmissionSummary>(`/exam/answers/${answerId}/score`, {
+    score,
+    comment,
+  })
+}
+
+// ---------------- 考试模式（公开） ----------------
+
+export function startExam(
+  token: string,
+  payload: { name: string; student_no: string; consent: boolean },
+): Promise<StartExamResult> {
+  return http.post<StartExamResult>(`/exam/take/${encodeURIComponent(token)}/start`, payload)
+}
+
+export function saveExamAnswer(
+  token: string,
+  payload: {
+    submission_token: string
+    question_id: number
+    user_answer: string
+    time_spent_sec?: number
+  },
+): Promise<{ saved: boolean; answered: number; deadline: string | null }> {
+  return http.post(`/exam/take/${encodeURIComponent(token)}/save`, payload)
+}
+
+export function submitExam(
+  token: string,
+  submissionToken: string,
+): Promise<SubmissionSummary> {
+  return http.post<SubmissionSummary>(`/exam/take/${encodeURIComponent(token)}/submit`, {
+    submission_token: submissionToken,
+  })
+}
+
+export function fetchExamResult(token: string, studentNo: string): Promise<ExamResult> {
+  return http.get<ExamResult>(`/exam/take/${encodeURIComponent(token)}/result`, {
+    params: { student_no: studentNo },
+  })
+}
+
 // ---------------- 刷题（公开） ----------------
 
 export function fetchTakeInfo(token: string): Promise<TakeInfo> {
@@ -108,5 +200,6 @@ export function checkAnswer(
 /** 题目模板下载地址（浏览器直接下载）。 */
 export const QUESTION_TEMPLATE_JSON = '/api/exam/questions/template.json'
 export const QUESTION_TEMPLATE_XLSX = '/api/exam/questions/template.xlsx'
+export const PARTICIPANT_TEMPLATE_XLSX = '/api/exam/participants/template.xlsx'
 
 export type { ListQuery }

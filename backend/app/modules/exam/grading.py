@@ -13,6 +13,9 @@
 注意「填空/代码不一致」**不是判 0 分**，而是转入人工评判——规划书这样设计是为了允许
 部分给分。只有客观题（单选/多选/判断）才会自动判为 0。
 
+**空作答是例外**：不论题型，空作答一律自动记 0 且**不进人工队列**。
+否则一场考试结束后，所有没写的简答题都要人工点一遍，待评判列表会被噪声淹没。
+
 本模块是纯函数、不依赖数据库，便于单测覆盖各类题型与边界。
 """
 
@@ -127,20 +130,22 @@ def judge_answer(
             analysis=analysis,
         )
 
-    # 简答一律转人工
-    if question_type in ALWAYS_MANUAL_TYPES or question_type not in EXACT_MATCH_TYPES:
-        return manual()
-
-    # 空作答：没有可评判的内容，直接记 0 且不进人工队列，避免污染待评判列表
+    # 空作答：没有任何可评判的内容，一律记 0 且不进人工队列。
+    # 放在最前面是为了让「未作答的简答」也不会污染待评判列表——
+    # 否则一场考试结束后，所有没写的简答题都要人工点一遍。
     if not submitted:
         return JudgeResult(
             auto_scored=True,
-            correct=False if question_type in CHOICE_TYPES else None,
+            correct=False,
             score=Decimal("0"),
             needs_manual_review=False,
             answer=reference_answer,
             analysis=analysis,
         )
+
+    # 简答一律转人工
+    if question_type in ALWAYS_MANUAL_TYPES or question_type not in EXACT_MATCH_TYPES:
+        return manual()
 
     matched = _normalize(question_type, submitted) == _normalize(
         question_type, reference_answer or ""

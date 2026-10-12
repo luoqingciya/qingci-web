@@ -358,9 +358,10 @@ AI_BASE_URL=https://api.example.com/v1
 AI_MODEL=...
 ```
 
-## 考试与刷题（P6a）
+## 考试与刷题（P6）
 
-P6 分两步交付：**P6a 题库与刷题闭环（已完成）**、P6b 考试模式与判分（待开始）。
+P6 分两步交付，均已完成：**P6a 题库与刷题**、**P6b 考试模式与判分**。
+切屏检测、屏幕抓拍、环境采集、统计分析、多格式导出属 P7。
 
 ### 后台接口（需登录）
 
@@ -371,21 +372,40 @@ P6 分两步交付：**P6a 题库与刷题闭环（已完成）**、P6b 考试�
 | POST | `/api/exam/exams/{id}/archive` | 归档 / 取消归档（`{"archived": true}`） |
 | POST | `/api/exam/exams/{id}/restore` | 从回收站还原 |
 | POST | `/api/exam/exams/{id}/import/questions` | 导入题目（JSON 请求体） |
-| POST | `/api/exam/exams/{id}/import/questions/file` | 导入题目（`.json` / `.xlsx` 文件） |
+| POST | `/api/exam/exams/{id}/import/questions/file` | 导入题目（`.json` / `.xlsx`） |
 | GET | `/api/exam/exams/{id}/questions` | 题目列表（**含答案**） |
 | DELETE | `/api/exam/exams/{id}/questions/{qid}` | 删除题目 |
+| POST | `/api/exam/exams/{id}/import/participants` | 导入考生名单（`.csv` / `.xlsx`） |
+| GET | `/api/exam/exams/{id}/participants` | 名单（含是否已作答） |
+| DELETE | `/api/exam/exams/{id}/participants/{pid}` | 移除考生（已有答卷时拒绝） |
+| GET | `/api/exam/exams/{id}/submissions` | 成绩列表 |
+| GET | `/api/exam/exams/{id}/review` | 待评判答卷列表 |
+| GET | `/api/exam/submissions/{sid}` | 答卷详情（含标准答案，仅后台） |
+| POST | `/api/exam/answers/{aid}/score` | 人工评分（分数上限为该题满分） |
 | GET | `/api/exam/questions/template.json` / `.xlsx` | 题目模板下载 |
+| GET | `/api/exam/participants/template.xlsx` | 名单模板下载 |
 
-### 刷题接口（公开，凭 token）
+### 考生端接口（公开，凭 token）
+
+**刷题模式**
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/exam/take/{token}` | 入口信息（标题、题数、满分） |
 | GET | `/api/exam/take/{token}/questions` | 题目列表（**不含答案与解析**） |
-| POST | `/api/exam/take/{token}/check` | 提交单题作答，返回对错、得分、标准答案与解析 |
+| POST | `/api/exam/take/{token}/check` | 单题判题，返回对错、得分、标准答案与解析 |
 
-> **答案不下发**：题目列表接口刻意不返回 `answer` / `analysis`，只有判题接口才给，
-> 避免考生直接从前端拿到答案。
+**考试模式**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/exam/take/{token}/start` | 名单校验 + 知情同意 → 创建答卷、下发答卷凭证 |
+| POST | `/api/exam/take/{token}/save` | 保存单题作答（不判分） |
+| POST | `/api/exam/take/{token}/submit` | 提交答卷并判分 |
+| GET | `/api/exam/take/{token}/result` | 凭学号查询本人成绩与评语（**不含标准答案**） |
+
+> **答案不下发**：题目列表接口刻意不返回 `answer` / `analysis`；
+> 成绩查询接口也只给分数与评语，不给标准答案。
 
 ### 题目导入格式
 
@@ -411,6 +431,8 @@ Excel 表头（`type` 支持数字或中文标签，`knowledge_tags` 逗号分�
 type | stem | option_a | option_b | option_c | option_d | answer | analysis | knowledge_tags | score
 ```
 
+名单表头：`姓名`/`学号`（也接受 `name`/`student_no`），支持 UTF-8 与 **GBK** 编码的 CSV。
+
 题型：`1` 单选 / `2` 多选 / `3` 判断 / `4` 填空 / `5` 代码 / `6` 简答。
 导入是**事务性**的：任一行校验失败则整体不落库，错误信息带行号。
 
@@ -425,9 +447,23 @@ type | stem | option_a | option_b | option_c | option_d | answer | analysis | kn
 归一化处理：单选取首个字母、多选忽略顺序与分隔符、判断接受
 `对/错`、`true/false`、`是/否`、`√/×` 等等价写法、填空忽略空白与大小写。
 
+**空作答是例外**：不论题型一律自动记 0 且**不进人工队列**，
+否则一场考试结束后所有没写的简答题都要人工点一遍。
+
+### 考试模式的关键行为
+
+- **答卷凭证**：`start` 后下发 HMAC 签名的 `submission_token`，保存与提交都需携带；
+  只传 submission_id 会被枚举提交别人的卷子。
+- **名单校验**：学号与姓名都要匹配，避免拿别人的学号进入。
+- **超时自动提交**：无后台调度器，超时判定发生在下一次交互（保存/提交/查成绩）时；
+  前端倒计时到点也会主动提交，两条路径都覆盖。
+- **提交后锁定**：答卷状态一旦不是「进行中」就拒绝继续作答，重复进入会明确提示。
+- **重复进入幂等**：未提交时重复 `start` 返回同一份答卷并回填已作答内容（支持断线重连）。
+
 ### 状态与保护规则
 
 - 考试 `status`：`0` 未发布 / `1` 进行中 / `2` 已结束；`mode`：`1` 刷题 / `2` 考试。
+- 答卷 `status`：`0` 进行中 / `1` 待评判 / `2` 已完成。
 - **进行中的考试禁止归档与删除**（规划书 11.9），需先「结束」。
 - 删除是**软删除**（进回收站），可还原。
 
@@ -454,7 +490,7 @@ type | stem | option_a | option_b | option_c | option_d | answer | analysis | kn
 | P3 | 博客 | ✅ 已完成 |
 | P4 | 分享 | ✅ 已完成 |
 | P5 | 工作台 | ✅ 已完成 |
-| P6 | 考试 | 🚧 进行中（P6a 题库与刷题已完成） |
+| P6 | 考试 | ✅ 已完成（P6a 题库与刷题 / P6b 考试模式与判分） |
 | P7 | 监控与分析 | 待开始 |
 | P8 | 搜索 | 待开始 |
 | P9 | AI | 待开始 |

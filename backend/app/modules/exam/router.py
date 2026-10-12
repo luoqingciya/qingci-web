@@ -21,12 +21,16 @@ from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
 from app.modules.exam import repository as repo
-from app.modules.exam import service
+from app.modules.exam import service, submission_service
 from app.modules.exam.schemas import (
     ExamCreate,
     ExamUpdate,
     JudgeRequest,
     QuestionImportRequest,
+    SaveAnswerRequest,
+    ScoreAnswerRequest,
+    StartExamRequest,
+    SubmitExamRequest,
 )
 
 router = APIRouter(prefix="/exam", tags=["exam"])
@@ -119,6 +123,25 @@ async def download_excel_template() -> Response:
         buffer.getvalue(),
         media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         headers={"Content-Disposition": 'attachment; filename="questions-template.xlsx"'},
+    )
+
+
+@router.get("/participants/template.xlsx", include_in_schema=False)
+async def download_participant_template() -> Response:
+    """考生名单模板（中文表头，与导入解析的别名一致）。"""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "participants"
+    sheet.append(["姓名", "学号"])
+    sheet.append(["张三", "20260001"])
+    sheet.append(["李四", "20260002"])
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return Response(
+        buffer.getvalue(),
+        media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        headers={"Content-Disposition": 'attachment; filename="participants-template.xlsx"'},
     )
 
 
@@ -244,6 +267,85 @@ async def delete_exam_question(
     return ok(None)
 
 
+# ---------------- 考生名单（需登录） ----------------
+
+
+@router.post("/exams/{exam_id}/import/participants", summary="导入考生名单（CSV / Excel）")
+async def import_participants_file(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+    file: Annotated[UploadFile, File(description=".csv 或 .xlsx")],
+    replace: Annotated[bool, Query(description="是否先清空已有名单")] = False,
+) -> dict[str, Any]:
+    data = await file.read()
+    return ok(
+        await submission_service.import_participants_from_file(
+            db, exam_id, filename=file.filename, data=data, replace=replace
+        )
+    )
+
+
+@router.get("/exams/{exam_id}/participants", summary="考生名单")
+async def list_participants(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await submission_service.list_participants(db, exam_id))
+
+
+@router.delete("/exams/{exam_id}/participants/{participant_id}", summary="移除考生")
+async def delete_participant(
+    exam_id: int,
+    participant_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    await submission_service.delete_participant(db, exam_id, participant_id)
+    return ok(None)
+
+
+# ---------------- 成绩与评判（需登录） ----------------
+
+
+@router.get("/exams/{exam_id}/submissions", summary="成绩列表")
+async def list_submissions(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await submission_service.list_submissions(db, exam_id))
+
+
+@router.get("/exams/{exam_id}/review", summary="待评判答卷列表")
+async def list_pending_reviews(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await submission_service.list_pending_reviews(db, exam_id))
+
+
+@router.get("/submissions/{submission_id}", summary="答卷详情（含标准答案）")
+async def get_submission_detail(
+    submission_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await submission_service.get_submission_detail(db, submission_id))
+
+
+@router.post("/answers/{answer_id}/score", summary="人工评分")
+async def score_answer(
+    answer_id: int,
+    body: ScoreAnswerRequest,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await submission_service.score_answer(db, answer_id, body))
+
+
 # ---------------- 刷题（公开，凭 token） ----------------
 
 
@@ -260,3 +362,30 @@ async def list_take_questions(token: str, db: DbSession) -> dict[str, Any]:
 @router.post("/take/{token}/check", summary="刷题判题（返回答案与解析，公开）")
 async def check_answer(token: str, body: JudgeRequest, db: DbSession) -> dict[str, Any]:
     return ok(await service.judge_question(db, token, body))
+
+
+# ---------------- 考试模式（公开，凭 token） ----------------
+
+
+@router.post("/take/{token}/start", summary="开始考试（名单校验 + 知情同意）")
+async def start_exam(token: str, body: StartExamRequest, db: DbSession) -> dict[str, Any]:
+    return ok(await submission_service.start_exam(db, token, body))
+
+
+@router.post("/take/{token}/save", summary="保存单题作答")
+async def save_answer(token: str, body: SaveAnswerRequest, db: DbSession) -> dict[str, Any]:
+    return ok(await submission_service.save_answer(db, token, body))
+
+
+@router.post("/take/{token}/submit", summary="提交答卷并判分")
+async def submit_exam(token: str, body: SubmitExamRequest, db: DbSession) -> dict[str, Any]:
+    return ok(await submission_service.submit_exam(db, token, body))
+
+
+@router.get("/take/{token}/result", summary="查询本人成绩与评语（公开）")
+async def get_result(
+    token: str,
+    db: DbSession,
+    student_no: Annotated[str, Query(min_length=1, description="学号")],
+) -> dict[str, Any]:
+    return ok(await submission_service.get_result(db, token, student_no))

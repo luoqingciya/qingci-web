@@ -140,6 +140,52 @@ class JudgeRequest(BaseModel):
     user_answer: str | None = Field(default=None, max_length=20000)
 
 
+# ---------------- 考试模式 ----------------
+
+
+class StartExamRequest(BaseModel):
+    """进入考试：名单校验 + 知情同意（规划书 11.3 / 11.11）。"""
+
+    name: str = Field(min_length=1, max_length=64)
+    student_no: str = Field(min_length=1, max_length=64)
+    consent: bool = Field(description="是否已同意知情同意书，必须为 true")
+
+    @field_validator("name", "student_no")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("不能为空")
+        return stripped
+
+    @field_validator("consent")
+    @classmethod
+    def _must_consent(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("需要同意知情同意书才能开始考试")
+        return value
+
+
+class SaveAnswerRequest(BaseModel):
+    """作答阶段保存单题（不判分，判分在提交时进行）。"""
+
+    submission_token: str = Field(min_length=1)
+    question_id: int
+    user_answer: str | None = Field(default=None, max_length=20000)
+    time_spent_sec: int | None = Field(default=None, ge=0, le=86400)
+
+
+class SubmitExamRequest(BaseModel):
+    submission_token: str = Field(min_length=1)
+
+
+class ScoreAnswerRequest(BaseModel):
+    """人工评分。"""
+
+    score: Decimal = Field(ge=0, le=Decimal("999.99"))
+    comment: str | None = Field(default=None, max_length=2000)
+
+
 # ---------------- 序列化 ----------------
 
 

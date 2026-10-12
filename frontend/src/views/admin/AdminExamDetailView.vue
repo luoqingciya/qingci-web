@@ -204,6 +204,20 @@ onMounted(() => {
           </p>
         </div>
         <div class="head__actions">
+          <RouterLink
+            v-if="!isPractice"
+            class="button"
+            :to="areaPath('admin', `/exams/${examId}/participants`)"
+          >
+            考生名单
+          </RouterLink>
+          <RouterLink
+            v-if="!isPractice"
+            class="button"
+            :to="areaPath('admin', `/exams/${examId}/submissions`)"
+          >
+            成绩与评判
+          </RouterLink>
           <button class="button" type="button" :disabled="busy" @click="renameExam">
             改名称
           </button>

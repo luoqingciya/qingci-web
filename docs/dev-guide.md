@@ -502,4 +502,54 @@ Excel 解析用**列名映射**而非固定下标，因此模板列顺序调整�
 统计分析与导出）尚未实现。仪表盘的「待评判考试」目前固定返回 0，
 P6b 落地后接入真实待评判数。
 
+## 二十、考试模式（P6b）实现要点
+
+### 答卷凭证用签名令牌，不用裸 id
+
+`start` 成功后下发 `sign_payload({"sid", "eid", "scope": "exam"})` 生成的
+`submission_token`（密钥由 `derive_subkey(SECRET_KEY, "exam-submission")` 派生）。
+保存与提交都必须带上它。
+
+**为什么不能只传 submission_id**：它是自增数字，考生可以直接枚举并提交别人的卷子。
+签名令牌同时绑定了 exam_id，跨考试也会被拒绝。
+
+### 超时自动提交是「惰性」的
+
+项目没有后台调度器，因此超时判定发生在**下一次交互**时（保存 / 提交 / 查看成绩）：
+`_ensure_active` 发现超时就先 `_finalize_submission` 再抛 `EXAM_ALREADY_SUBMITTED`。
+
+前端也有倒计时，到点主动调用提交接口。两条路径都覆盖，但**不能只依赖前端**
+（考生可以关掉页面或篡改计时）。
+
+截止时刻取「`started_at + duration_min`」与考试 `end_at` 中**较早**者。
+
+### 重复进入是幂等的
+
+未提交时重复 `start` 返回**同一份**答卷并回填 `saved_answers`，用于断线重连；
+已提交则抛 `EXAM_ALREADY_SUBMITTED`。`exam_submissions` 上的
+`UNIQUE(exam_id, participant_id)` 是这条语义的数据库层保证。
+
+### 空作答不进人工队列
+
+`judge_answer` 把「空作答」的判断放在最前面：不论题型一律自动记 0 且
+`needs_manual_review=False`。否则一场考试结束后，所有没写的简答都要人工点一遍，
+待评判队列会被噪声淹没。
+
+### 名单导入兼容 GBK
+
+国内用户从 Excel「另存为 CSV」得到的是 GBK 编码，只按 UTF-8 解会直接报错。
+`_decode_text` 先试 `utf-8-sig` 再试 `gbk`。表头同时接受 `姓名`/`学号` 与
+`name`/`student_no`。
+
+### Decimal 求和的坑
+
+`sum()` 的起始值是 `int 0`，与 `Decimal` 相加会抛 `TypeError`。
+涉及分数汇总的地方必须写 `sum(..., Decimal("0"))`；
+且生成器表达式作为 `sum()` 的第一个参数、同时还有第二个参数时**需要额外一层括号**。
+
+### P7 待补
+
+切屏检测、屏幕抓拍、环境信息采集、实时监控面板、统计分析与多格式导出。
+仪表盘的 `pending_reviews` 已接入真实的待评判答卷数。
+
 

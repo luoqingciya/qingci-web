@@ -17,6 +17,7 @@ from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
 from app.core.utils import client_day_bounds, to_iso8601, utc_now, utc_now_naive
 from app.modules.blog import service as blog_service
+from app.modules.exam import submission_repository as submission_repo
 from app.modules.share import service as share_service
 from app.modules.workspace import repository as repo
 from app.modules.workspace.ai import build_ai_service
@@ -253,8 +254,8 @@ async def get_dashboard(db: AsyncSession, *, tz_offset_minutes: int = 0) -> dict
             "overdue": await repo.count_overdue_todos(db, now=now),
         },
         "notes_count": await repo.count_notes(db),
-        # TODO(P6)：考试模块落地后接入「待评判提交数」
-        "pending_reviews": 0,
+        # 待评判答卷数（规划书 10.4 的红点）
+        "pending_reviews": await submission_repo.count_pending_review_submissions(db),
         "generated_at": to_iso8601(now),
     }
 

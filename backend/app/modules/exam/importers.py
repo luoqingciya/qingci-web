@@ -31,6 +31,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections.abc import Sequence
 from io import BytesIO
@@ -210,3 +212,120 @@ def parse_questions(filename: str | None, data: bytes) -> list[dict[str, Any]]:
     if name.endswith((".xlsx", ".xlsm")):
         return parse_questions_from_xlsx(data)
     raise _fail("仅支持 .json 与 .xlsx 格式的题目文件")
+
+
+# ---------------- 考生名单 ----------------
+
+
+#: 名单列的别名（兼容中文表头）
+PARTICIPANT_ALIASES: dict[str, str] = {
+    "name": "name",
+    "姓名": "name",
+    "名字": "name",
+    "student_no": "student_no",
+    "studentno": "student_no",
+    "学号": "student_no",
+    "考号": "student_no",
+    "编号": "student_no",
+}
+
+
+def _decode_text(data: bytes) -> str:
+    """解码文本文件。
+
+    先试 UTF-8（带 BOM 兼容），失败再试 GBK——国内用户从 Excel 另存的 CSV
+    通常是 GBK 编码，只按 UTF-8 解会直接报错。
+    """
+    for encoding in ("utf-8-sig", "gbk"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise _fail("文件编码无法识别，请另存为 UTF-8 或改用 .xlsx")
+
+
+def _canonical_columns(header: Sequence[Any]) -> dict[str, int]:
+    """把表头映射为「规范列名 → 下标」。"""
+    mapping: dict[str, int] = {}
+    for position, cell in enumerate(header):
+        if cell is None:
+            continue
+        key = str(cell).strip().lower().replace(" ", "")
+        canonical = PARTICIPANT_ALIASES.get(key)
+        if canonical and canonical not in mapping:
+            mapping[canonical] = position
+    return mapping
+
+
+def _build_participant_rows(
+    rows: Sequence[Sequence[Any]], mapping: dict[str, int], *, start_row: int
+) -> list[dict[str, Any]]:
+    missing = [column for column in ("name", "student_no") if column not in mapping]
+    if missing:
+        raise _fail(f"名单缺少必需列：{', '.join(missing)}（可用中文表头 姓名 / 学号）")
+
+    participants: list[dict[str, Any]] = []
+    for offset, row in enumerate(rows):
+        if row is None:
+            continue
+        name_index = mapping["name"]
+        student_index = mapping["student_no"]
+        name = row[name_index] if name_index < len(row) else None
+        student_no = row[student_index] if student_index < len(row) else None
+        if name is None and student_no is None:
+            continue  # 跳过空行
+        row_number = start_row + offset
+        if not (name and str(name).strip()):
+            raise _fail(f"第 {row_number} 行缺少姓名")
+        if not (student_no and str(student_no).strip()):
+            raise _fail(f"第 {row_number} 行缺少学号")
+        participants.append(
+            {
+                "name": str(name).strip(),
+                "student_no": str(student_no).strip(),
+                "_row": row_number,
+            }
+        )
+    return participants
+
+
+def parse_participants_from_csv(data: bytes) -> list[dict[str, Any]]:
+    """解析 CSV 名单。"""
+    text = _decode_text(data)
+    reader = csv.reader(io.StringIO(text))
+    try:
+        header = next(reader)
+    except StopIteration as exc:
+        raise _fail("CSV 内容为空") from exc
+
+    mapping = _canonical_columns(header)
+    rows = list(reader)
+    return _build_participant_rows(rows, mapping, start_row=2)
+
+
+def parse_participants_from_xlsx(data: bytes) -> list[dict[str, Any]]:
+    """解析 Excel 名单（第一个工作表）。"""
+    try:
+        workbook = load_workbook(BytesIO(data), read_only=True, data_only=True)
+    except Exception as exc:
+        raise _fail("Excel 文件无法解析，请确认是 .xlsx 且未加密") from exc
+
+    sheet = workbook.worksheets[0]
+    rows = sheet.iter_rows(values_only=True)
+    try:
+        header = next(rows)
+    except StopIteration as exc:
+        raise _fail("Excel 内容为空") from exc
+
+    mapping = _canonical_columns(header)
+    return _build_participant_rows([list(row) for row in rows], mapping, start_row=2)
+
+
+def parse_participants(filename: str | None, data: bytes) -> list[dict[str, Any]]:
+    """按扩展名选择名单解析器。"""
+    name = (filename or "").lower()
+    if name.endswith(".csv"):
+        return parse_participants_from_csv(data)
+    if name.endswith((".xlsx", ".xlsm")):
+        return parse_participants_from_xlsx(data)
+    raise _fail("名单仅支持 .csv 与 .xlsx 格式")

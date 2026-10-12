@@ -173,6 +173,22 @@ def test_essay_keeps_reference_and_analysis() -> None:
     assert result.analysis == "解析内容"
 
 
+def test_empty_essay_scores_zero_without_manual_review() -> None:
+    """未作答的简答不该进人工队列，否则待评判列表会被噪声淹没。"""
+    result = _judge(QuestionType.ESSAY, "参考答案", "   ")
+
+    assert result.score == Decimal("0")
+    assert result.correct is False
+    assert result.needs_manual_review is False
+
+
+def test_empty_blank_scores_zero_without_manual_review() -> None:
+    result = _judge(QuestionType.BLANK, "def", "")
+
+    assert result.score == Decimal("0")
+    assert result.needs_manual_review is False
+
+
 # ---------------- 其它 ----------------
 
 

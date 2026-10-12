@@ -1,0 +1,240 @@
+"""考试模式数据访问层：名单、答卷、作答。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import affected_rows
+from app.core.utils import utc_now_naive
+from app.modules.exam.models import ExamQuestion
+from app.modules.exam.submission_models import (
+    ExamAnswer,
+    ExamParticipant,
+    ExamSubmission,
+    SubmissionStatus,
+)
+
+# ---------------- 名单 ----------------
+
+
+async def get_participant(db: AsyncSession, participant_id: int) -> ExamParticipant | None:
+    result = await db.execute(select(ExamParticipant).where(ExamParticipant.id == participant_id))
+    return result.scalar_one_or_none()
+
+
+async def get_participant_by_student_no(
+    db: AsyncSession, exam_id: int, student_no: str
+) -> ExamParticipant | None:
+    result = await db.execute(
+        select(ExamParticipant).where(
+            ExamParticipant.exam_id == exam_id,
+            ExamParticipant.student_no == student_no,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def list_participants(db: AsyncSession, exam_id: int) -> list[ExamParticipant]:
+    result = await db.execute(
+        select(ExamParticipant)
+        .where(ExamParticipant.exam_id == exam_id)
+        .order_by(ExamParticipant.student_no)
+    )
+    return list(result.scalars().all())
+
+
+async def list_student_nos(db: AsyncSession, exam_id: int) -> set[str]:
+    result = await db.execute(
+        select(ExamParticipant.student_no).where(ExamParticipant.exam_id == exam_id)
+    )
+    return {str(row[0]) for row in result.all()}
+
+
+def build_participant(*, exam_id: int, name: str, student_no: str) -> ExamParticipant:
+    return ExamParticipant(
+        exam_id=exam_id, name=name, student_no=student_no, created_at=utc_now_naive()
+    )
+
+
+async def add_participants(
+    db: AsyncSession, rows: Sequence[ExamParticipant]
+) -> list[ExamParticipant]:
+    db.add_all(list(rows))
+    await db.flush()
+    return list(rows)
+
+
+async def clear_participants(db: AsyncSession, exam_id: int) -> int:
+    result = await db.execute(delete(ExamParticipant).where(ExamParticipant.exam_id == exam_id))
+    await db.flush()
+    return affected_rows(result)
+
+
+# ---------------- 答卷 ----------------
+
+
+async def get_submission(db: AsyncSession, submission_id: int) -> ExamSubmission | None:
+    result = await db.execute(select(ExamSubmission).where(ExamSubmission.id == submission_id))
+    return result.scalar_one_or_none()
+
+
+async def get_submission_by_participant(
+    db: AsyncSession, exam_id: int, participant_id: int
+) -> ExamSubmission | None:
+    result = await db.execute(
+        select(ExamSubmission).where(
+            ExamSubmission.exam_id == exam_id,
+            ExamSubmission.participant_id == participant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def list_submissions(db: AsyncSession, exam_id: int) -> list[ExamSubmission]:
+    result = await db.execute(
+        select(ExamSubmission).where(ExamSubmission.exam_id == exam_id).order_by(ExamSubmission.id)
+    )
+    return list(result.scalars().all())
+
+
+async def list_submissions_by_ids(
+    db: AsyncSession, submission_ids: Sequence[int]
+) -> list[ExamSubmission]:
+    if not submission_ids:
+        return []
+    result = await db.execute(
+        select(ExamSubmission).where(ExamSubmission.id.in_(list(submission_ids)))
+    )
+    return list(result.scalars().all())
+
+
+def build_submission(*, exam_id: int, participant_id: int) -> ExamSubmission:
+    return ExamSubmission(
+        exam_id=exam_id,
+        participant_id=participant_id,
+        started_at=utc_now_naive(),
+        submitted_at=None,
+        total_score=0,
+        status=int(SubmissionStatus.IN_PROGRESS),
+    )
+
+
+async def add_submission(db: AsyncSession, submission: ExamSubmission) -> ExamSubmission:
+    db.add(submission)
+    await db.flush()
+    return submission
+
+
+async def count_pending_review_submissions(db: AsyncSession) -> int:
+    """全局待评判答卷数（供后台仪表盘红点）。"""
+    result = await db.execute(
+        select(func.count())
+        .select_from(ExamSubmission)
+        .where(ExamSubmission.status == int(SubmissionStatus.PENDING_REVIEW))
+    )
+    return int(result.scalar_one())
+
+
+async def list_pending_review_submissions(db: AsyncSession, exam_id: int) -> list[ExamSubmission]:
+    result = await db.execute(
+        select(ExamSubmission)
+        .where(
+            ExamSubmission.exam_id == exam_id,
+            ExamSubmission.status == int(SubmissionStatus.PENDING_REVIEW),
+        )
+        .order_by(ExamSubmission.id)
+    )
+    return list(result.scalars().all())
+
+
+# ---------------- 作答 ----------------
+
+
+async def list_answers(db: AsyncSession, submission_id: int) -> list[ExamAnswer]:
+    result = await db.execute(
+        select(ExamAnswer)
+        .join(ExamQuestion, ExamQuestion.id == ExamAnswer.question_id)
+        .where(ExamAnswer.submission_id == submission_id)
+        .order_by(ExamQuestion.order_no, ExamQuestion.id)
+    )
+    return list(result.scalars().all())
+
+
+async def get_answer(db: AsyncSession, answer_id: int) -> ExamAnswer | None:
+    result = await db.execute(select(ExamAnswer).where(ExamAnswer.id == answer_id))
+    return result.scalar_one_or_none()
+
+
+async def get_answer_by_question(
+    db: AsyncSession, submission_id: int, question_id: int
+) -> ExamAnswer | None:
+    result = await db.execute(
+        select(ExamAnswer).where(
+            ExamAnswer.submission_id == submission_id,
+            ExamAnswer.question_id == question_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def upsert_answer(
+    db: AsyncSession,
+    *,
+    submission_id: int,
+    question_id: int,
+    user_answer: str | None = None,
+    time_spent_sec: int | None = None,
+) -> ExamAnswer:
+    """写入或更新某题的作答（作答阶段只存答案，判分在提交时进行）。"""
+    existing = await get_answer_by_question(db, submission_id, question_id)
+    if existing is None:
+        existing = ExamAnswer(
+            submission_id=submission_id,
+            question_id=question_id,
+            user_answer=user_answer,
+            score=0,
+            auto_scored=False,
+            needs_manual_review=False,
+        )
+        db.add(existing)
+    else:
+        if user_answer is not None:
+            existing.user_answer = user_answer
+        if time_spent_sec is not None:
+            existing.time_spent_sec = time_spent_sec
+    await db.flush()
+    return existing
+
+
+async def count_pending_reviews_for_submission(db: AsyncSession, submission_id: int) -> int:
+    """某份答卷里还有多少题待人工评判。"""
+    result = await db.execute(
+        select(func.count())
+        .select_from(ExamAnswer)
+        .where(
+            ExamAnswer.submission_id == submission_id,
+            ExamAnswer.needs_manual_review.is_(True),
+        )
+    )
+    return int(result.scalar_one())
+
+
+async def count_answers(db: AsyncSession, submission_id: int) -> int:
+    result = await db.execute(
+        select(func.count())
+        .select_from(ExamAnswer)
+        .where(ExamAnswer.submission_id == submission_id)
+    )
+    return int(result.scalar_one())
+
+
+def as_dict(participant: ExamParticipant) -> dict[str, Any]:
+    return {
+        "id": participant.id,
+        "name": participant.name,
+        "student_no": participant.student_no,
+    }

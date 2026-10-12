@@ -32,7 +32,11 @@ const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
 const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
 const AdminExamListView = () => import('../views/admin/AdminExamListView.vue')
 const AdminExamDetailView = () => import('../views/admin/AdminExamDetailView.vue')
-const PracticeView = () => import('../views/exam/PracticeView.vue')
+const AdminExamParticipantsView = () =>
+  import('../views/admin/AdminExamParticipantsView.vue')
+const AdminExamSubmissionsView = () =>
+  import('../views/admin/AdminExamSubmissionsView.vue')
+const ExamTakeView = () => import('../views/exam/ExamTakeView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
 
 const HOME_ROUTES: RouteRecordRaw[] = [
@@ -49,10 +53,10 @@ const BLOG_ROUTES: RouteRecordRaw[] = [
   { path: '/:slug', name: 'blog-post', component: BlogDetailView },
 ]
 
-/** 考试板块：考生凭 token 访问，无需登录。 */
+/** 考试板块：考生凭 token 访问，无需登录。刷题与考试在 ExamTakeView 内按 mode 分流。 */
 const EXAM_ROUTES: RouteRecordRaw[] = [
   { path: '/', name: 'exam-root', component: NotFoundView },
-  { path: '/:token', name: 'exam-take', component: PracticeView },
+  { path: '/:token', name: 'exam-take', component: ExamTakeView },
 ]
 
 /** 生活分享板块：单页时间线。 */
@@ -136,6 +140,18 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/exams/:id',
     name: 'admin-exam-detail',
     component: AdminExamDetailView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/exams/:id/participants',
+    name: 'admin-exam-participants',
+    component: AdminExamParticipantsView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/exams/:id/submissions',
+    name: 'admin-exam-submissions',
+    component: AdminExamSubmissionsView,
     meta: { requiresAuth: true },
   },
 ]

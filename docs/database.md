@@ -116,20 +116,31 @@ pk_<表名>                               主键
 `notes.tags` 由服务端从正文的 ``#标签`` 自动提取后写入；显式传入时以传入为准。
 `due_at` 与 `status` 建了索引，因为列表页会按「今日到期 / 已逾期 / 按状态」过滤。
 
-### 考试（P6a 已落地）
+### 考试（P6）✅ 已落地
 
-迁移：`alembic/versions/60fbb64a6173_create_exam_tables.py`
+迁移：`alembic/versions/60fbb64a6173_create_exam_tables.py`（题库）+
+`0da43d54a25a_create_exam_submission_tables.py`（答卷）
 
 | 表 | 说明 |
 |---|---|
 | `exams` | `title`、`token` UNIQUE（默认随机 6 位，可自定义）、`mode`(1刷题/2考试)、`duration_min`、`start_at`/`end_at`、`status`(0未发布/1进行中/2已结束)、`archived`、`archived_at`、`deleted_at`（软删除）、`created_at` |
 | `exam_questions` | `exam_id` FK CASCADE（索引）、`order_no`、`type`(1-6)、`stem`、`options` JSON、`answer`、`analysis`、`knowledge_tags` JSON、`score` DECIMAL(5,2)、`created_at` |
+| `exam_participants` | `exam_id` FK、`name`、`student_no`、`created_at`；**UNIQUE(exam_id, student_no)** |
+| `exam_submissions` | `exam_id` FK、`participant_id` FK、`started_at`、`submitted_at`、`total_score` DECIMAL(6,2)、`status`(0进行中/1待评判/2已完成)；**UNIQUE(exam_id, participant_id)** |
+| `exam_answers` | `submission_id` FK、`question_id` FK、`user_answer`、`score` DECIMAL(5,2)、`auto_scored`、`needs_manual_review`（索引）、`reviewer_comment`、`time_spent_sec`；**UNIQUE(submission_id, question_id)** |
 
 **题目直接属于某场考试，不设独立题库**（规划书 11.2），不同考试的同名题目相互独立。
 
-`exam_questions` 是 P6b（提交、作答记录、监控、统计）的外键父表，后续迁移会在此基础上追加
-`exam_submissions` / `exam_answers` / `exam_participants` / `exam_client_info` /
-`proctor_events` / `proctor_snapshots` / `exam_stats` / `question_stats`。
+三个唯一约束各有明确目的：
+
+- `exam_participants(exam_id, student_no)`：防重复名单；
+- `exam_submissions(exam_id, participant_id)`：实现规划书 11.10「单 token 单次提交，提交后锁定」；
+- `exam_answers(submission_id, question_id)`：防重复作答记录（保存作答走 upsert）。
+
+`needs_manual_review` 建了索引，因为后台的「待评判」队列按它筛选。
+
+P7 将在此基础上追加 `exam_client_info` / `proctor_events` / `proctor_snapshots` /
+`exam_stats` / `question_stats`（监控与统计）。
 
 ## 四、迁移流程
 
