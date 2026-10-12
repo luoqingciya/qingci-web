@@ -23,6 +23,7 @@ import {
 import { ApiError } from '../../api/client'
 import { uploadFile } from '../../api/upload'
 import { POST_STATUS, type Category, type PostWritePayload, type Tag } from '../../api/types'
+import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -64,6 +65,48 @@ const localDraft = ref<{ savedAt: string } | null>(null)
 
 const contentInput = ref<HTMLTextAreaElement | null>(null)
 const coverInput = ref<HTMLInputElement | null>(null)
+const selectedText = ref('')
+
+/**
+ * AI 写作助手处理哪段文本：**有选中就处理选中**，否则处理全文。
+ * 摘要与改写对应两个不同的落点，见 `applyAI`。
+ */
+const aiSource = computed(() => selectedText.value || form.content)
+const aiApplyLabels = computed(() => ({
+  summary: '填入摘要字段',
+  rewrite: selectedText.value ? '替换选中' : '替换全文',
+}))
+
+function syncSelection(): void {
+  const el = contentInput.value
+  if (!el) {
+    selectedText.value = ''
+    return
+  }
+  selectedText.value =
+    el.selectionStart !== el.selectionEnd ? el.value.slice(el.selectionStart, el.selectionEnd) : ''
+}
+
+/**
+ * 摘要填进 `summary` 字段（文章摘要本来就该是「一句话概述」），
+ * 而不是往正文里塞一段；改写则替换选中或全文。
+ */
+function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
+  if (payload.mode === 'summary') {
+    form.summary = payload.text.slice(0, 500)
+    notice.value = '已填入摘要字段'
+    return
+  }
+  const el = contentInput.value
+  if (selectedText.value && el) {
+    const { selectionStart, selectionEnd, value } = el
+    form.content = value.slice(0, selectionStart) + payload.text + value.slice(selectionEnd)
+  } else {
+    form.content = payload.text
+  }
+  selectedText.value = ''
+  notice.value = '已应用改写'
+}
 /** 发布时是否同时在分享域发一条动态（规划书 9.7） */
 const autoShare = ref(false)
 
@@ -465,6 +508,16 @@ watch(form, () => {
           class="field__textarea"
           rows="22"
           spellcheck="false"
+          @select="syncSelection"
+          @keyup="syncSelection"
+          @mouseup="syncSelection"
+        />
+
+        <AiTextAssist
+          :text="aiSource"
+          empty-hint="先写点正文"
+          :apply-labels="aiApplyLabels"
+          @apply="applyAI"
         />
       </div>
     </form>

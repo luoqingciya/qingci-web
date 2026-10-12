@@ -1,0 +1,192 @@
+<script setup lang="ts">
+/**
+ * AI 文本助手（规划书 10.3）：对一段文本做「摘要」或「改写」，结果先展示再决定是否应用。
+ *
+ * 三个刻意的设计：
+ *
+ * - **AI 未启用时整个组件不渲染**。判断放在组件内部而不是靠调用方加 `v-if`——
+ *   调用方总会忘，而「点了才发现不能用」是最差的交互。
+ * - **结果先看后应用**。AI 输出不可控，直接覆盖用户正文是不可接受的；
+ *   应用动作由父组件决定（替换 / 追加 / 填入某个字段）。
+ * - **处理哪段文本由父组件决定**（选中内容优先、没有选中则整篇），
+ *   因为只有父组件知道编辑器里有没有选区。
+ */
+import { computed, onMounted, ref } from 'vue'
+
+import { describeAIError, useAI } from '../composables/useAI'
+
+const props = defineProps<{
+  /** 待处理文本；空串表示没有可处理的内容 */
+  text: string
+  /** 无内容时的提示文案 */
+  emptyHint?: string
+  /** 两个动作的应用按钮文案，由父组件决定「应用到哪」 */
+  applyLabels: { summary: string; rewrite: string }
+}>()
+
+const emit = defineEmits<{
+  apply: [payload: { text: string; mode: 'summary' | 'rewrite' }]
+}>()
+
+const { enabled, ensureStatus, summarize } = useAI()
+
+const busy = ref<'summary' | 'rewrite' | null>(null)
+const result = ref<{ text: string; mode: 'summary' | 'rewrite' } | null>(null)
+const error = ref<string | null>(null)
+
+const canRun = computed(() => props.text.trim().length > 0)
+
+async function run(mode: 'summary' | 'rewrite'): Promise<void> {
+  if (!canRun.value || busy.value) return
+  busy.value = mode
+  error.value = null
+  try {
+    result.value = { text: await summarize(props.text, mode), mode }
+  } catch (err) {
+    error.value = describeAIError(err)
+    result.value = null
+  } finally {
+    busy.value = null
+  }
+}
+
+function apply(): void {
+  if (!result.value) return
+  emit('apply', result.value)
+  result.value = null
+}
+
+onMounted(() => {
+  void ensureStatus()
+})
+</script>
+
+<template>
+  <div v-if="enabled" class="ai">
+    <div class="ai__bar">
+      <span class="ai__label">AI 助手</span>
+      <button
+        class="link"
+        type="button"
+        :disabled="!canRun || busy !== null"
+        @click="run('summary')"
+      >
+        {{ busy === 'summary' ? '生成中…' : '摘要' }}
+      </button>
+      <button
+        class="link"
+        type="button"
+        :disabled="!canRun || busy !== null"
+        @click="run('rewrite')"
+      >
+        {{ busy === 'rewrite' ? '改写中…' : '改写' }}
+      </button>
+      <span v-if="!canRun && emptyHint" class="ai__hint">{{ emptyHint }}</span>
+      <span v-else-if="canRun" class="ai__hint">将处理 {{ text.trim().length }} 字</span>
+    </div>
+
+    <p v-if="error" class="ai__error">{{ error }}</p>
+
+    <div v-if="result" class="ai__result">
+      <p class="ai__result-head">
+        {{ result.mode === 'summary' ? '摘要结果' : '改写结果' }}
+      </p>
+      <p class="ai__result-text">{{ result.text }}</p>
+      <div class="ai__result-actions">
+        <button class="button button--primary" type="button" @click="apply">
+          {{ props.applyLabels[result.mode] }}
+        </button>
+        <button class="button" type="button" @click="result = null">丢弃</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.ai {
+  margin: 0.7rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid rgba(122, 162, 247, 0.35);
+  border-radius: 0.5rem;
+}
+
+.ai__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem;
+  font-size: 0.8125rem;
+}
+
+.ai__label {
+  font-size: 0.75rem;
+  color: var(--color-accent);
+}
+
+.ai__hint {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+}
+
+.ai__error {
+  margin: 0.5rem 0 0;
+  font-size: 0.75rem;
+  color: #f7768e;
+}
+
+.ai__result {
+  margin-top: 0.6rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.ai__result-head {
+  margin: 0 0 0.35rem;
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+}
+
+.ai__result-text {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai__result-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
+
+.button {
+  padding: 0.35rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: transparent;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.button--primary {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 0.8125rem;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+</style>

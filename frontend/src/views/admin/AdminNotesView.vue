@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { createNote, deleteNote, fetchNotes, updateNote } from '../../api/workspace'
 import type { Note } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
+import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
@@ -36,6 +37,47 @@ const savedDraft = ref('')
 const page = computed(() => Number(route.query.page ?? 1) || 1)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 const dirty = computed(() => editingId.value !== null && draft.value !== savedDraft.value)
+
+const draftEl = ref<HTMLTextAreaElement | null>(null)
+const selectedText = ref('')
+
+/**
+ * AI 处理哪段文本：**有选中就处理选中**，否则处理全文。
+ * 只有编辑器知道有没有选区，所以这个判断留在视图层。
+ */
+const aiSource = computed(() => selectedText.value || draft.value)
+const aiApplyLabels = computed(() => ({
+  summary: '插入到开头',
+  rewrite: selectedText.value ? '替换选中' : '替换全文',
+}))
+
+function syncSelection(): void {
+  const el = draftEl.value
+  if (!el) {
+    selectedText.value = ''
+    return
+  }
+  selectedText.value =
+    el.selectionStart !== el.selectionEnd ? el.value.slice(el.selectionStart, el.selectionEnd) : ''
+}
+
+/** 摘要插到开头（笔记的摘要读起来就该在最上面），改写则替换选中或全文。 */
+function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
+  if (payload.mode === 'summary') {
+    draft.value = [`> ${payload.text}`, draft.value].join('\n\n').trim()
+    status.value = '已插入摘要'
+    return
+  }
+  const el = draftEl.value
+  if (selectedText.value && el) {
+    const { selectionStart, selectionEnd, value } = el
+    draft.value = value.slice(0, selectionStart) + payload.text + value.slice(selectionEnd)
+  } else {
+    draft.value = payload.text
+  }
+  selectedText.value = ''
+  status.value = '已应用改写'
+}
 
 let autosaveTimer: number | undefined
 
@@ -64,6 +106,7 @@ function closeEditor(): void {
   editingId.value = null
   draft.value = ''
   savedDraft.value = ''
+  selectedText.value = ''
 }
 
 async function save(): Promise<void> {
@@ -157,7 +200,23 @@ watch(() => route.query.page, load)
         </button>
         <button class="link" type="button" @click="closeEditor">关闭</button>
       </div>
-      <textarea v-model="draft" class="editor__input" rows="10" />
+      <textarea
+        ref="draftEl"
+        v-model="draft"
+        class="editor__input"
+        rows="10"
+        @select="syncSelection"
+        @keyup="syncSelection"
+        @mouseup="syncSelection"
+      />
+
+      <AiTextAssist
+        :text="aiSource"
+        empty-hint="先写点内容"
+        :apply-labels="aiApplyLabels"
+        @apply="applyAI"
+      />
+
       <p class="editor__hint">
         支持 Markdown 与 <code>#标签</code>，标签由正文自动提取；每 30 秒自动保存。
       </p>

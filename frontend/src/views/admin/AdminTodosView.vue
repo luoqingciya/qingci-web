@@ -9,6 +9,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
+  aiParseTodo,
   createTodo,
   deleteTodo,
   fetchTodos,
@@ -18,6 +19,7 @@ import {
 import { TODO_STATUS, type Todo } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import { describeAIError, useAI } from '../../composables/useAI'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -58,6 +60,35 @@ const dueFilter = computed<'today' | 'overdue' | ''>(() => {
 const page = computed(() => Number(route.query.page ?? 1) || 1)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 const editing = computed(() => form.id !== null)
+
+// ---------------- AI 自然语言解析（规划书 10.1 / 10.3） ----------------
+//
+// 解析结果只**预填表单**，不直接落库：AI 对时间与优先级的理解并不可靠，
+// 让用户扫一眼再点「添加」比事后去列表里改便宜得多。
+const { enabled: aiEnabled, ensureStatus } = useAI()
+
+const nlText = ref('')
+const parsing = ref(false)
+const parseError = ref<string | null>(null)
+
+async function parseNaturalLanguage(): Promise<void> {
+  const text = nlText.value.trim()
+  if (!text || parsing.value) return
+  parsing.value = true
+  parseError.value = null
+  try {
+    const data = await aiParseTodo(text)
+    form.id = null
+    form.title = data.parsed.title
+    form.priority = data.parsed.priority
+    form.dueLocal = data.parsed.due_at ? toLocalInput(data.parsed.due_at) : ''
+    nlText.value = ''
+  } catch (err) {
+    parseError.value = describeAIError(err)
+  } finally {
+    parsing.value = false
+  }
+}
 
 function toIso(localValue: string): string | null {
   if (!localValue) return null
@@ -181,6 +212,8 @@ async function remove(todo: Todo): Promise<void> {
 
 onMounted(() => {
   setPageMeta({ title: '待办' })
+  // 拉一次 AI 开关：未启用时整个自然语言入口不渲染
+  void ensureStatus()
   void load()
 })
 
@@ -192,6 +225,22 @@ watch(() => route.query, load)
     <AdminNav />
 
     <h1 class="title">待办</h1>
+
+    <!-- 自然语言解析（仅 AI 启用时出现） -->
+    <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
+      <input
+        v-model="nlText"
+        class="nl__input"
+        type="text"
+        maxlength="500"
+        placeholder="用一句话描述，如「明天下午三点前交周报，高优先级」"
+      />
+      <button class="button" type="submit" :disabled="parsing || !nlText.trim()">
+        {{ parsing ? '解析中…' : 'AI 解析' }}
+      </button>
+      <span class="nl__hint">解析后填入下方表单，确认无误再添加</span>
+    </form>
+    <p v-if="parseError" class="hint hint--error">{{ parseError }}</p>
 
     <!-- 新建 / 编辑 -->
     <form class="composer" @submit.prevent="submit">
@@ -323,6 +372,38 @@ watch(() => route.query, load)
   margin: 0 0 1.25rem;
   font-size: 1.5rem;
   font-weight: 600;
+}
+
+.nl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid rgba(122, 162, 247, 0.35);
+  border-radius: 0.5rem;
+}
+
+.nl__input {
+  flex: 1;
+  min-width: 14rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text);
+  font-size: 0.875rem;
+}
+
+.nl__input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.nl__hint {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
 }
 
 .composer {

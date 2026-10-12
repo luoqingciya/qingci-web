@@ -994,6 +994,81 @@ async function main() {
       }
     }
     console.log('步骤 32 博客搜索页：OK（', JSON.stringify(blogSearchState), '）')
+
+    // 28) AI 入口（规划书 10.3）
+    //
+    // 三步都是**双分支**：AI 启用时验证完整交互（解析→预填、摘要→应用），
+    // 未启用时必须**整个入口不渲染**——「点了才发现不能用」是最差的交互。
+    // 本机默认 AI_ENABLED=false，因此走的是隐藏分支；指向 OpenAI 兼容桩时可跑通启用分支。
+    await send('Page.navigate', { url: `${APP}/admin/todos` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.composer__title')`, '待办页')
+    if (await evaluate(sessionId, `!!document.querySelector('.nl')`)) {
+      await evaluate(sessionId, setInputBySelector('.nl__input', '明天下午三点前交周报，高优先级'))
+      await evaluate(sessionId, clickByText('AI 解析'))
+      await waitFor(
+        sessionId,
+        `document.querySelector('.composer__title').value.length > 0`,
+        'AI 解析预填了标题',
+      )
+      const filled = await evaluate(
+        sessionId,
+        `(() => {
+          const title = document.querySelector('.composer__title').value;
+          const priority = document.querySelector('.composer select').value;
+          const due = document.querySelector('input[type="datetime-local"]').value;
+          return { title, priority, due };
+        })()`,
+      )
+      if (!filled.title) throw new Error('AI 解析没有预填标题')
+      console.log('步骤 33 待办 AI 解析：OK（', JSON.stringify(filled), '）')
+    } else {
+      console.log('步骤 33 待办 AI 入口：OK（AI 未启用，入口已隐藏）')
+    }
+
+    await send('Page.navigate', { url: `${APP}/admin/notes` }, sessionId)
+    await waitFor(sessionId, `document.body.innerText.includes('笔记')`, '笔记页')
+    await evaluate(sessionId, clickByText('新建笔记'))
+    await waitFor(sessionId, `!!document.querySelector('.editor__input')`, '笔记编辑器打开')
+    if (await evaluate(sessionId, `!!document.querySelector('.ai')`)) {
+      await evaluate(sessionId, clickByText('摘要'))
+      await waitFor(sessionId, `!!document.querySelector('.ai__result-text')`, 'AI 摘要结果出现')
+      const summary = await evaluate(
+        sessionId,
+        `document.querySelector('.ai__result-text').innerText.trim()`,
+      )
+      await evaluate(sessionId, clickByText('插入到开头'))
+      const content = await evaluate(sessionId, `document.querySelector('.editor__input').value`)
+      if (!content.includes(summary)) {
+        throw new Error(`摘要没有写入正文：${content}`)
+      }
+      console.log('步骤 34 笔记 AI 摘要：OK（', JSON.stringify(content.slice(0, 60)), '）')
+    } else {
+      console.log('步骤 34 笔记 AI 入口：OK（AI 未启用，入口已隐藏）')
+    }
+
+    await send('Page.navigate', { url: `${APP}/admin/posts/new` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.field__textarea')`, '博客编辑器')
+    await evaluate(
+      sessionId,
+      setTextarea('.field__textarea', '这是一段用于验证 AI 写作助手的正文内容，写得比较啰嗦。'),
+    )
+    if (await evaluate(sessionId, `!!document.querySelector('.ai')`)) {
+      await evaluate(sessionId, clickByText('摘要'))
+      await waitFor(sessionId, `!!document.querySelector('.ai__result-text')`, '写作助手结果出现')
+      await evaluate(sessionId, clickByText('填入摘要字段'))
+      const summaryValue = await evaluate(
+        sessionId,
+        `(() => {
+          const inputs = [...document.querySelectorAll('.field__input')];
+          const summary = inputs.find((el) => el.maxLength === 500);
+          return summary ? summary.value : null;
+        })()`,
+      )
+      if (!summaryValue) throw new Error('摘要字段没有被填入')
+      console.log('步骤 35 博客写作助手：OK（', JSON.stringify(summaryValue), '）')
+    } else {
+      console.log('步骤 35 博客写作助手：OK（AI 未启用，入口已隐藏）')
+    }
     console.log('RESULT: PASS')
   } finally {
     try {
