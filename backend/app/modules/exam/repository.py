@@ -98,6 +98,19 @@ async def get_question(db: AsyncSession, question_id: int) -> ExamQuestion | Non
     return result.scalar_one_or_none()
 
 
+async def list_all_questions(db: AsyncSession) -> list[ExamQuestion]:
+    """取全部题目（跨考试），供搜索索引全量重建使用。"""
+    stmt = select(ExamQuestion).order_by(
+        ExamQuestion.exam_id, ExamQuestion.order_no, ExamQuestion.id
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_exams(db: AsyncSession) -> list[Exam]:
+    """取全部考试（含回收站），供索引里补考试标题。"""
+    return list((await db.execute(select(Exam))).scalars().all())
+
+
 async def count_questions(db: AsyncSession, exam_id: int) -> int:
     stmt = select(func.count()).select_from(ExamQuestion).where(ExamQuestion.exam_id == exam_id)
     return int((await db.execute(stmt)).scalar_one())

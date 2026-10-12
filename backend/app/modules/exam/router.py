@@ -16,7 +16,7 @@ import json
 from io import BytesIO
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Query, UploadFile
 from fastapi.responses import Response
 from openpyxl import Workbook
 
@@ -36,6 +36,7 @@ from app.modules.exam.schemas import (
     StartExamRequest,
     SubmitExamRequest,
 )
+from app.modules.search import service as search_service
 
 router = APIRouter(prefix="/exam", tags=["exam"])
 
@@ -206,20 +207,27 @@ async def archive_exam(
 @router.post("/exams/{exam_id}/restore", summary="从回收站还原")
 async def restore_exam(
     exam_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.restore_exam(db, exam_id))
+    data = await service.restore_exam(db, exam_id)
+    search_service.schedule_question_sync(background, exam_id)
+    return ok(data)
 
 
 @router.delete("/exams/{exam_id}", summary="移入回收站（软删除，可还原）")
 async def delete_exam(
     exam_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
     confirm: Annotated[bool, Query(description="有待评判答卷时需显式确认为 true")] = False,
 ) -> dict[str, Any]:
-    return ok(await service.soft_delete_exam(db, exam_id, confirm=confirm))
+    data = await service.soft_delete_exam(db, exam_id, confirm=confirm)
+    # 进了回收站就不再开放，题目不该还能被搜到
+    search_service.schedule_exam_questions_drop(background, exam_id)
+    return ok(data)
 
 
 @router.get("/exams/{exam_id}/purge-preview", summary="彻底删除前的数据量预览")
@@ -235,10 +243,13 @@ async def purge_preview(
 async def purge_exam(
     exam_id: int,
     body: ExamPurgeRequest,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.purge_exam(db, exam_id, title=body.title))
+    data = await service.purge_exam(db, exam_id, title=body.title)
+    search_service.schedule_exam_questions_drop(background, exam_id)
+    return ok(data)
 
 
 # ---------------- 题目（需登录） ----------------
@@ -248,26 +259,31 @@ async def purge_exam(
 async def import_questions(
     exam_id: int,
     body: QuestionImportRequest,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.import_questions(db, exam_id, body))
+    data = await service.import_questions(db, exam_id, body)
+    # 整场重推：导入可能带 replace，单题粒度会留下已删题的僵尸文档
+    search_service.schedule_question_sync(background, exam_id)
+    return ok(data)
 
 
 @router.post("/exams/{exam_id}/import/questions/file", summary="导入题目（JSON / Excel 文件）")
 async def import_questions_file(
     exam_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
     file: Annotated[UploadFile, File(description=".json 或 .xlsx")],
     replace: Annotated[bool, Query(description="是否先清空已有题目")] = False,
 ) -> dict[str, Any]:
     data = await file.read()
-    return ok(
-        await service.import_questions_from_file(
-            db, exam_id, filename=file.filename, data=data, replace=replace
-        )
+    result = await service.import_questions_from_file(
+        db, exam_id, filename=file.filename, data=data, replace=replace
     )
+    search_service.schedule_question_sync(background, exam_id)
+    return ok(result)
 
 
 @router.get("/exams/{exam_id}/questions", summary="题目列表（含答案）")
@@ -283,10 +299,13 @@ async def list_exam_questions(
 async def delete_exam_question(
     exam_id: int,
     question_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
     await service.delete_exam_question(db, exam_id, question_id)
+    # 题目已删，sync_question 查不到记录会自动从索引摘掉
+    search_service.schedule_question_sync(background, exam_id, question_id=question_id)
     return ok(None)
 
 

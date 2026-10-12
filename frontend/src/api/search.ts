@@ -1,0 +1,27 @@
+/** 聚合搜索 API（规划书第十二章）。 */
+import { http } from './client'
+import type { SearchKind, SearchResult } from './types'
+
+export interface SearchQuery {
+  q: string
+  type?: SearchKind
+  /** 检索题目时必填：考题按考试隔离，不允许跨考试搜 */
+  examToken?: string
+  limit?: number
+}
+
+export function search({
+  q,
+  type = 'all',
+  examToken,
+  limit,
+}: SearchQuery): Promise<SearchResult> {
+  return http.get<SearchResult>('/search', {
+    params: {
+      q,
+      type,
+      limit,
+      ...(examToken ? { exam_token: examToken } : {}),
+    },
+  })
+}

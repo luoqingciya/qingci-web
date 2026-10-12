@@ -862,6 +862,145 @@ P6b 落地后接入真实待评判数。
 
 Meilisearch 集成与聚合搜索。
 
+## 二十五、搜索（P8）实现要点
+
+### 三层验证，各管一段
+
+搜索是唯一依赖**外部服务**的模块，因此验证拆成三层，缺一层就有盲区：
+
+| 层 | 文件 | 验证什么 | 需要真引擎？ |
+|---|---|---|---|
+| 服务层单测 | `tests/test_search.py` | 分组、类型过滤、题目隔离、写入钩子、降级路径 | 否（内存假引擎） |
+| 请求契约 | `tests/test_search_meili_contract.py` | 我们发出的**请求形状**与**响应解析** | 否（本地录制服务器） |
+| 真机集成 | `tests/test_search_meili.py` | 分词、过滤语义、任务时序 | **是**（默认跳过） |
+
+**假引擎刻意保持「笨」**：filter 只支持 `status = N` 与 `exam_id = N` 两种形式。
+多支持一种语法就多一份「假引擎行为与真实引擎不一致」的假象。
+
+契约测试用 `http.server` 起一台本地录制服务器，按 Meilisearch 的 HTTP 协议回应，
+断言我们发出去的每一个请求。它能抓到「方法名写错、参数名写错、响应字段读错」这类问题
+——本次就抓到 `get_all_stats()` 返回的是 pydantic 模型，
+直接 `dict(model)` 得到的是 `database_size` 而 API 用的是 `databaseSize`。
+
+**它验证不了引擎的行为是否如文档所述**。中文分词尤其关键：Meilisearch 默认按空白与
+标点切词，若中文按整句成词，「青瓷」就搜不到「青瓷与诗」——这条只能靠真机跑
+`test_search_meili.py`。
+
+### 搜索是可选依赖，绝不能拖垮主流程
+
+- **写入侧**：索引推送走 `BackgroundTasks`，异常全部吞掉只记日志。博客照常能写，只是搜不到。
+- **读取侧**：引擎挂了抛 `SEARCH_UNAVAILABLE`(34001) 而不是 500——
+  搜索坏了不该让前端看到「服务端错误」这种无从下手的提示。
+- `MEILI_ENABLED=false` 时 `get_provider()` 返回 `None`，写入侧静默跳过，
+  读取侧统一 34001。**注意不是「降级为 SQL LIKE」**（早期注释写错了）。
+
+测试里默认注入假引擎，否则博客/题目的写接口会真的去连 `127.0.0.1:7700` 并等超时，
+每个用例白等几秒，整个套件会慢到不可用。
+
+### 题目检索必须带 exam_token
+
+考题在开考前是保密的。若允许跨考试检索，任何人都能把别人的卷子搜出来。
+因此 `type=question` 强制要求 `exam_token`，并**复用考生入口的两道校验**：
+
+```python
+exam = await submission_service.require_exam_for_take(db, token)   # 存在 + 未软删
+submission_service.ensure_exam_open(exam)                          # 未发布/未开始/已结束
+```
+
+第二道容易漏：`require_exam_for_take` 只查存在与软删除，**不查开放状态**。
+
+索引文档里**不存 answer / analysis**，从根上杜绝「搜题目把答案带出来」。
+
+### 只索引已发布的文章
+
+草稿进索引等于把未完成内容放到公网搜索里。`sync_post` 按状态分流：
+已发布则写入，草稿或已删除则从索引移除。检索时还额外加 `filter=status = 1`，
+防住历史脏数据。
+
+### 整场重推题目时先按 exam_id 清旧文档
+
+导入题目支持 `replace`。只 upsert 的话，被替换掉的题会永远留在索引里
+（直到下一次全量重建）。因此 `sync_exam_questions` 是：
+
+```python
+await delete_by_filter(QUESTIONS_INDEX, f"exam_id = {exam_id}")   # 先清
+await upsert_documents(QUESTIONS_INDEX, documents)                # 再写
+```
+
+同理，考试被删除或进回收站时要摘掉它的题目（`schedule_exam_questions_drop`），
+还原时再推回去。
+
+### 索引设置是异步任务，必须等它落地
+
+`update_settings` 返回的是任务，不等它完成就写入，会因 `filterable_attributes`
+还没生效而失败。`ensure_indexes` 里逐个 `wait_for_task`。
+
+### 高亮片段不能直接 v-html
+
+命中片段里的 `<em>` 是**搜索引擎**插入的，而片段原文来自用户内容、**没有被转义**。
+前端用 DOMPurify 只放行 `<em>` 一种标签：
+
+```ts
+DOMPurify.sanitize(value, { ALLOWED_TAGS: ['em'], ALLOWED_ATTR: [] })
+```
+
+**标题也要取高亮版本**。引擎侧配了 `attributes_to_highlight`，
+但 `_hit()` 一开始只读纯文本 `title`，把 `_formatted.title` 丢掉了——
+结果是「标题命中在哪」看不出来，而引擎其实已经算好了。
+现在优先取 `_formatted`，取不到才退回纯文本。
+
+### 没有 Meilisearch 时如何验证前端
+
+E2E 里搜索相关的两步写成**双分支**断言：
+
+- 有结果（`.count` 存在）→ 必须渲染出条目，且高亮 `<em>` 真的在 DOM 里
+  （顺带验证 DOMPurify 没把标签一起清掉）；
+- 无结果 → 必须给出可读提示（「搜索服务暂不可用」/「搜索功能未启用」），不能白屏。
+
+于是同一份脚本在两种环境下都能跑：
+
+| 环境 | 走的分支 | 验证到什么 |
+|---|---|---|
+| 未启用搜索（新克隆仓库的默认状态） | unavailable | 路由、API 客户端、错误分支不崩 |
+| 指向真实 Meilisearch 或 Meilisearch 形状的桩 | results | 结果渲染、分组、高亮净化 |
+
+本机因为下不到 Meilisearch 二进制，用了一个 `_smoke/meili_stub.py`（不提交）
+按 Meilisearch 的 HTTP 协议回应，把后端指向它（`MEILI_ENABLED=true MEILI_MASTER_KEY=devkey`
+作为环境变量启动 uvicorn，环境变量优先于 `.env`），从而跑通 results 分支。
+
+### 每日全量重建靠外部定时任务
+
+项目不引入调度组件（与 D18 的惰性超时同理）。1Panel 里加一条定时任务：
+
+```bash
+curl -X POST https://admin.example.com/api/search/rebuild \
+  -H "Cookie: <管理员会话>"
+```
+
+端点**同步执行**并返回各索引文档数：调用方是定时任务，需要知道这次到底成功没有。
+
+### 部署 Meilisearch
+
+```bash
+./meilisearch --master-key "<强随机串>" --db-path /www/data/meilisearch --no-analytics
+```
+
+`MEILI_MASTER_KEY` 必须与启动参数一致；生产建议只监听 `127.0.0.1:7700`，
+由后端进程访问，不对外暴露。
+
+### 本机无法下载 Meilisearch 时的替代验证
+
+GitHub release 的 CDN（`objects.githubusercontent.com`）在部分网络环境下会被重置，
+`api.github.com` 能通但资源下不来。此时：
+
+1. 服务层与契约层测试照常跑（不依赖真引擎）；
+2. `test_search_meili.py` 会跳过，**必须在能访问 CDN 的机器上补跑一次**；
+3. 不要因为「测试全绿」就认为分词与过滤语义已经验证过了。
+
+### P9 / P10 待补
+
+AI 前端入口（P9）；生产部署与备份演练（P10）。
+
 ## 二十三、P7b 修掉的两个真实缺陷
 
 这两个都不是新写错的代码，而是 P6b 起就潜伏、直到 P7b 的 E2E 才暴露的问题。

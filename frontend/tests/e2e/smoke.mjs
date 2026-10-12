@@ -499,6 +499,29 @@ async function main() {
     await waitFor(sessionId, `!!document.querySelector('.card__stem')`, '刷题页')
     console.log('步骤 16 进入刷题页：OK（', shareUrl, '）')
 
+    // 17) 题内搜索（规划书第十二章：type=question + exam_token）
+    //
+    // 本机没有 Meilisearch（release CDN 不可达），所以这里断言的是
+    // **前端接线是否正确**：搜索框提交后要么列出命中、要么给出可读的错误，
+    // 不能白屏或抛异常。检索结果本身由后端测试覆盖。
+    await evaluate(sessionId, setInputBySelector('.search__input', 'pip'))
+    await evaluate(sessionId, clickByText('搜索题目'))
+    await waitFor(
+      sessionId,
+      `!!document.querySelector('.search__hits li') || document.body.innerText.includes('搜索服务暂不可用') || document.body.innerText.includes('搜索功能未启用')`,
+      '题内搜索给出结果或可读错误',
+    )
+    const questionSearchState = await evaluate(
+      sessionId,
+      `(() => {
+        const hits = document.querySelectorAll('.search__hits li');
+        if (hits.length) return { branch: 'results', count: hits.length };
+        return { branch: 'unavailable', text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 80) };
+      })()`,
+    )
+    console.log('步骤 17 题内搜索接线：OK（', JSON.stringify(questionSearchState), '）')
+
+    // 18) 刷题页：作答并即时判定
     await evaluate(sessionId, clickByText('pip'))
     await evaluate(sessionId, clickByText('提交作答'))
     await waitFor(
@@ -511,7 +534,7 @@ async function main() {
       `document.body.innerText.includes('pip 是 Python 的包管理工具')`,
     )
     if (!analysisShown) throw new Error('判题后未展示解析')
-    console.log('步骤 17 刷题判题与解析展示：OK')
+    console.log('步骤 18 刷题判题与解析展示：OK')
 
     // 14) 考试模式闭环：建考试（mode=2）→ 名单 → 题目 → 开放
     await send('Page.navigate', { url: `${APP}/admin/exams` }, sessionId)
@@ -580,7 +603,7 @@ async function main() {
       `document.querySelector('.share__url').textContent.trim()`,
     )
     const examUrl = examPath.startsWith('http') ? examPath : `${APP}${examPath}`
-    console.log('步骤 18 创建考试模式并导入名单与题目：OK')
+    console.log('步骤 19 创建考试模式并导入名单与题目：OK')
 
     // 15) 考生入口：名单校验 + 知情同意
     await send('Page.navigate', { url: examUrl }, sessionId)
@@ -592,7 +615,7 @@ async function main() {
     await evaluate(sessionId, STUB_DISPLAY_MEDIA_REJECT)
     await evaluate(sessionId, clickByText('开始答题'))
     await waitFor(sessionId, `!!document.querySelector('.timer')`, '进入答题页（含倒计时）')
-    console.log('步骤 19 名单校验与知情同意：OK')
+    console.log('步骤 20 名单校验与知情同意：OK')
 
     // 16) 监考：环境信息上报 + 屏幕共享被拒后降级为仅切屏检测
     await waitFor(sessionId, `!!document.querySelector('.proctor')`, '监考状态条出现')
@@ -610,7 +633,7 @@ async function main() {
       sessionId,
       `document.querySelector('.proctor').innerText.replace(/\\s+/g, ' ')`,
     )
-    console.log('步骤 20 监考状态条与共享降级：OK（', proctorStrip, '）')
+    console.log('步骤 21 监考状态条与共享降级：OK（', proctorStrip, '）')
 
     // 17) 切屏与失焦上报
     //
@@ -646,7 +669,7 @@ async function main() {
     )
     const after = await evaluate(sessionId, READ_PROCTOR_COUNTERS)
     console.log(
-      `步骤 21 切屏与失焦上报：OK（切屏 ${before.tab}→${after.tab}，失焦 ${before.blur}→${after.blur}）`,
+      `步骤 22 切屏与失焦上报：OK（切屏 ${before.tab}→${after.tab}，失焦 ${before.blur}→${after.blur}）`,
     )
 
     // 18) 作答并提交（提交前的确认框由上方的对话框处理器自动确认）
@@ -661,7 +684,7 @@ async function main() {
       `document.body.innerText.includes('答卷已提交') || document.body.innerText.includes('成绩')`,
       '答卷提交成功',
     )
-    console.log('步骤 22 考试作答与提交：OK')
+    console.log('步骤 23 考试作答与提交：OK')
 
     // 19) 后台监控面板能看到刚才的异常与设备信息
     await send('Page.navigate', { url: `${APP}/admin/exams/${examId}/monitor` }, sessionId)
@@ -691,7 +714,7 @@ async function main() {
     if (!(anomalyCell >= 2)) {
       throw new Error(`异常次数应至少为 2，实际 ${anomalyCell}`)
     }
-    console.log('步骤 23 监控面板聚合：OK（', monitorSummary, '）')
+    console.log('步骤 24 监控面板聚合：OK（', monitorSummary, '）')
 
     // 20) 展开详情：环境信息与抓拍区
     await evaluate(sessionId, clickByText('详情'))
@@ -704,7 +727,7 @@ async function main() {
     if (!/Chrome|Chromium/.test(clientText)) {
       throw new Error(`环境信息里没有识别出浏览器：${clientText}`)
     }
-    console.log('步骤 24 监控详情环境信息：OK')
+    console.log('步骤 25 监控详情环境信息：OK')
 
     // 21) 统计分析页（规划书 11.7 / 11.13）
     await send('Page.navigate', { url: `${APP}/admin/exams/${examId}/stats` }, sessionId)
@@ -742,7 +765,7 @@ async function main() {
     if (questionRows !== 1) {
       throw new Error(`题目分析应有 1 行，实际 ${questionRows}`)
     }
-    console.log('步骤 25 统计分析页：OK（', statsCards, '）')
+    console.log('步骤 26 统计分析页：OK（', statsCards, '）')
 
     // 22) 单人成绩报告（规划书 11.7 / 11.13）
     const submissionId = await evaluate(
@@ -796,7 +819,7 @@ async function main() {
     if (!/[0-9]+秒/.test(answerDuration)) {
       throw new Error(`逐题明细缺少答题耗时：${answerDuration}`)
     }
-    console.log('步骤 26 单人成绩报告：OK（', reportCards, '｜首题耗时', answerDuration, '）')
+    console.log('步骤 27 单人成绩报告：OK（', reportCards, '｜首题耗时', answerDuration, '）')
 
     // 23) 成绩与评判页提供报告入口
     await send(
@@ -816,7 +839,7 @@ async function main() {
     if (!reportLink || !reportLink.includes('/report/')) {
       throw new Error(`成绩列表缺少报告入口：${reportLink}`)
     }
-    console.log('步骤 27 成绩报告入口：OK（', reportLink, '）')
+    console.log('步骤 28 成绩报告入口：OK（', reportLink, '）')
 
     // 24) 导出中心：三个格式都要真的能下下来
     await send('Page.navigate', { url: `${APP}/admin/exams/${examId}/export` }, sessionId)
@@ -852,7 +875,7 @@ async function main() {
       throw new Error('CSV 缺少 UTF-8 BOM，Excel 打开会乱码')
     }
     console.log(
-      `步骤 28 导出中心：OK（xlsx ${xlsx.size} 字节 / csv 带 BOM）`,
+      `步骤 29 导出中心：OK（xlsx ${xlsx.size} 字节 / csv 带 BOM）`,
     )
 
     // 25) 单人报告 PDF 下载
@@ -871,7 +894,7 @@ async function main() {
     if (pdf.status !== 200 || pdf.magic !== '%PDF-') {
       throw new Error(`PDF 导出无效：${JSON.stringify(pdf)}`)
     }
-    console.log(`步骤 29 单人报告 PDF：OK（${pdf.size} 字节）`)
+    console.log(`步骤 30 单人报告 PDF：OK（${pdf.size} 字节）`)
 
     // 26) 彻底删除：先结束 → 移入回收站 → 输入标题确认
     //
@@ -926,7 +949,51 @@ async function main() {
       `!document.querySelector('.dialog') && document.body.innerText.includes('已彻底删除')`,
       '彻底删除完成',
     )
-    console.log('步骤 30 彻底删除（标题确认）：OK（', purgeText, '）')
+    console.log('步骤 31 彻底删除（标题确认）：OK（', purgeText, '）')
+
+    // 27) 博客搜索页（规划书第十二章）
+    //
+    // 与题内搜索同理：本机没有 Meilisearch，这里验证的是**页面接线**——
+    // 从列表页进入搜索页、查询串回填、提交后要么出结果要么给出可读错误。
+    await send('Page.navigate', { url: `${APP}/blog` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.head__links')`, '文章列表页出现搜索入口')
+    // 入口是 <a>（RouterLink），clickByText 只找 button，这里用选择器点
+    await evaluate(sessionId, clickSelector('.head__links a'))
+    await waitFor(sessionId, `!!document.querySelector('.input')`, '进入搜索页')
+    await evaluate(sessionId, setInputBySelector('.input', '端到端'))
+    await evaluate(sessionId, clickByText('搜索'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('共找到') ||
+       document.body.innerText.includes('搜索服务暂不可用') ||
+       document.body.innerText.includes('搜索功能未启用')`,
+      '搜索页给出结果或可读错误',
+    )
+    const blogSearchState = await evaluate(
+      sessionId,
+      `(() => {
+        const count = document.querySelector('.count');
+        if (!count) {
+          return { branch: 'unavailable', text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 80) };
+        }
+        const em = document.querySelector('.item__title em, .item__snippet em');
+        return {
+          branch: 'results',
+          count: count.innerText.replace(/\\s+/g, ' '),
+          items: document.querySelectorAll('.item').length,
+          highlighted: !!em,
+          highlightText: em ? em.textContent : null,
+        };
+      })()`,
+    )
+    if (blogSearchState.branch === 'results') {
+      // 结果分支：必须真的渲染出条目与高亮
+      if (blogSearchState.items < 1) throw new Error('搜索有结果但没有渲染任何条目')
+      if (!blogSearchState.highlighted) {
+        throw new Error('命中标题没有渲染高亮 <em>，DOMPurify 可能把标签也清掉了')
+      }
+    }
+    console.log('步骤 32 博客搜索页：OK（', JSON.stringify(blogSearchState), '）')
     console.log('RESULT: PASS')
   } finally {
     try {

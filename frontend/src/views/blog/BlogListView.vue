@@ -80,7 +80,13 @@ watch(() => route.query, load)
 
 <template>
   <ContentPage>
-    <h1 class="title">文章</h1>
+    <div class="head">
+      <h1 class="title">文章</h1>
+      <div class="head__links">
+        <RouterLink class="link" :to="areaPath('blog', '/search')">搜索</RouterLink>
+        <RouterLink class="link" :to="areaPath('blog', '/archive')">归档</RouterLink>
+      </div>
+    </div>
 
     <div v-if="categories.length" class="filters">
       <button
@@ -166,10 +172,36 @@ watch(() => route.query, load)
 </template>
 
 <style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.head__links {
+  display: flex;
+  gap: 0.9rem;
+}
+
 .title {
   margin: 0 0 1.5rem;
   font-size: 1.5rem;
   font-weight: 600;
+}
+
+.head .title {
+  margin-bottom: 1.5rem;
+}
+
+.link {
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+}
+
+.link:hover {
+  color: var(--color-accent);
 }
 
 .filters {

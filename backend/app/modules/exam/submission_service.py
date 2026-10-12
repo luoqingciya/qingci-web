@@ -177,7 +177,8 @@ async def require_exam_for_take(db: AsyncSession, token: str) -> Exam:
     return exam
 
 
-def _require_running(exam: Exam) -> None:
+def ensure_exam_open(exam: Exam) -> None:
+    """校验考试处于可作答状态（未发布 / 未开始 / 已结束都拒绝）。"""
     status = int(exam.status)
     if status == int(ExamStatus.UNPUBLISHED):
         raise BizError(ErrorCode.EXAM_NOT_STARTED, "该考试尚未开放")
@@ -198,7 +199,7 @@ async def start_exam(db: AsyncSession, token: str, payload: StartExamRequest) ->
     exam = await require_exam_for_take(db, token)
     if int(exam.mode) != int(ExamMode.EXAM):
         raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "该链接是刷题模式，无需名单校验")
-    _require_running(exam)
+    ensure_exam_open(exam)
 
     participant = await sub_repo.get_participant_by_student_no(db, exam.id, payload.student_no)
     # 学号与姓名都要匹配，避免拿别人的学号进入

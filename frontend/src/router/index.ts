@@ -19,6 +19,7 @@ const AboutView = () => import('../views/home/AboutView.vue')
 const BlogListView = () => import('../views/blog/BlogListView.vue')
 const BlogDetailView = () => import('../views/blog/BlogDetailView.vue')
 const ArchiveView = () => import('../views/blog/ArchiveView.vue')
+const SearchView = () => import('../views/blog/SearchView.vue')
 const ShareTimelineView = () => import('../views/share/ShareTimelineView.vue')
 const LoginView = () => import('../views/auth/LoginView.vue')
 const SetupView = () => import('../views/auth/SetupView.vue')
@@ -49,11 +50,13 @@ const HOME_ROUTES: RouteRecordRaw[] = [
   { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView },
 ]
 
-/** 博客板块：列表、归档、详情（详情放最后，避免吞掉静态路径）。 */
+/** 博客板块：列表、归档、搜索、详情（详情放最后，避免吞掉静态路径）。 */
 const BLOG_ROUTES: RouteRecordRaw[] = [
   { path: '/', name: 'blog', component: BlogListView },
   { path: '/archive', name: 'blog-archive', component: ArchiveView },
   { path: '/archive/:year', name: 'blog-archive-year', component: ArchiveView },
+  // 必须排在 /:slug 之前，否则会被详情页的 slug 通配吞掉
+  { path: '/search', name: 'blog-search', component: SearchView },
   { path: '/:slug', name: 'blog-post', component: BlogDetailView },
 ]
 

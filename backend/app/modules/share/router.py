@@ -14,11 +14,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
+from app.modules.search import service as search_service
 from app.modules.share import service
 from app.modules.share.schemas import ShareCreate, ShareUpdate
 
@@ -39,27 +40,36 @@ async def get_share(share_id: int, db: DbSession) -> dict[str, Any]:
 @router.post("/admin/shares", status_code=201, summary="发动态")
 async def create_share(
     body: ShareCreate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.create_share(db, body))
+    data = await service.create_share(db, body)
+    # 生活分享默认不索引（规划书第十二章），开关关闭时 schedule 内部直接跳过
+    search_service.schedule_share_sync(background, data["id"])
+    return ok(data)
 
 
 @router.patch("/admin/shares/{share_id}", summary="更新动态")
 async def update_share(
     share_id: int,
     body: ShareUpdate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.update_share(db, share_id, body))
+    data = await service.update_share(db, share_id, body)
+    search_service.schedule_share_sync(background, share_id)
+    return ok(data)
 
 
 @router.delete("/admin/shares/{share_id}", summary="删除动态")
 async def delete_share(
     share_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
     await service.delete_share(db, share_id)
+    search_service.schedule_share_sync(background, share_id)
     return ok(None)

@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     MEILI_URL: str = "http://127.0.0.1:7700"
     MEILI_MASTER_KEY: str = Field(..., description="Meilisearch master key")
     MEILI_ENABLED: bool = True
+    #: 单次请求超时（秒）。搜索是锦上添花，不能让它拖慢或拖垮主流程。
+    MEILI_TIMEOUT: int = 5
+    #: 是否把生活分享也纳入索引（规划书第十二章：默认不索引，可选开关）
+    SEARCH_INDEX_SHARES: bool = False
 
     # ---------- AI（可选） ----------
     AI_ENABLED: bool = False

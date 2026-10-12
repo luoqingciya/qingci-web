@@ -28,6 +28,7 @@ from app.core.logging import setup_logging
 from app.core.response import ok
 from app.core.utils import to_iso8601, utc_now
 from app.modules import ROOT_ROUTERS, ROUTERS
+from app.modules.search.provider import close_provider as close_search_provider
 
 API_PREFIX = "/api"
 
@@ -43,6 +44,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         __version__,
     )
     yield
+    # 搜索是可选依赖：未启用时 close_provider 是空操作
+    await close_search_provider()
     await dispose_engine()
     logger.info("{} 已停止", settings.APP_NAME)
 

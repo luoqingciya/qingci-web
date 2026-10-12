@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, BackgroundTasks, Query
 
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
@@ -30,6 +30,7 @@ from app.modules.blog.schemas import (
     PostUpdate,
     TagCreate,
 )
+from app.modules.search import service as search_service
 
 router = APIRouter(prefix="/blog", tags=["blog"])
 
@@ -99,10 +100,15 @@ async def admin_list_posts(
 @router.post("/admin/posts", status_code=201, summary="新建文章（草稿）")
 async def admin_create_post(
     body: PostCreate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.create_post(db, body))
+    data = await service.create_post(db, body)
+    # 草稿不进索引（search_service 内部会判断状态），但先建草稿再发布时
+    # 发布那一步会推送，这里保持一致地挂一次任务
+    search_service.schedule_post_sync(background, data["id"])
+    return ok(data)
 
 
 @router.get("/admin/posts/{post_id}", summary="文章详情（按 id，含草稿）")
@@ -118,38 +124,51 @@ async def admin_get_post(
 async def admin_update_post(
     post_id: int,
     body: PostUpdate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.update_post(db, post_id, body))
+    data = await service.update_post(db, post_id, body)
+    search_service.schedule_post_sync(background, post_id)
+    return ok(data)
 
 
 @router.post("/admin/posts/from-share", status_code=201, summary="把分享转为博客草稿")
 async def admin_create_post_from_share(
     body: PostFromShareRequest,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.create_post_from_share(db, body))
+    data = await service.create_post_from_share(db, body)
+    search_service.schedule_post_sync(background, data["id"])
+    return ok(data)
 
 
 @router.post("/admin/posts/{post_id}/publish", summary="发布 / 转草稿")
 async def admin_set_status(
     post_id: int,
     body: PostStatusUpdate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.set_post_status(db, post_id, body.status, auto_share=body.auto_share))
+    data = await service.set_post_status(db, post_id, body.status, auto_share=body.auto_share)
+    # 发布 → 写入索引；转回草稿 → 从索引移除（sync_post 按状态自动分流）
+    search_service.schedule_post_sync(background, post_id)
+    return ok(data)
 
 
 @router.delete("/admin/posts/{post_id}", summary="删除文章")
 async def admin_delete_post(
     post_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
     await service.delete_post(db, post_id)
+    # 文章已删除，sync_post 查不到记录，会自动从索引里摘掉
+    search_service.schedule_post_sync(background, post_id)
     return ok(None)
 
 

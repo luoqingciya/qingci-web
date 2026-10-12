@@ -38,8 +38,12 @@ openpyxl>=3.1
 # 因此不需要 matplotlib 这类重型绘图库。
 reportlab>=4.2
 
+# ---------- 搜索（P8） ----------
+# 注意是 meilisearch-python-sdk（async-first），不是官方那个 `meilisearch` 包；
+# 导入名是 meilisearch_python_sdk。搜索是可选功能：MEILI_ENABLED=false 时不加载。
+meilisearch-python-sdk>=3.0
+
 # ---------- 后续阶段按需追加 ----------
-# P8 搜索：meilisearch-python-sdk
 #
 # 注：UA 解析（规划书 11.6）最终放在**前端**用 ua-parser-js 完成，
 # 后端只存结构化结果，因此不需要 user-agents / ua-parser 这类服务端依赖。

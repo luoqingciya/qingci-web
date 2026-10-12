@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from collections.abc import Generator
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -66,6 +67,8 @@ from sqlalchemy.pool import NullPool  # noqa: E402
 from app.core.cache import clear_all_caches  # noqa: E402
 from app.core.database import Base  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.modules.search.provider import set_provider_override  # noqa: E402
+from tests.search_helpers import FakeSearchProvider  # noqa: E402
 
 TEST_URL = os.environ["DATABASE_URL"]
 
@@ -101,6 +104,24 @@ def _schema() -> None:
     if TEST_UPLOAD_DIR.exists():
         shutil.rmtree(TEST_UPLOAD_DIR)
     TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def search() -> Generator[FakeSearchProvider, None, None]:
+    """默认注入内存假搜索引擎。
+
+    两个理由：
+
+    1. 测试不该依赖一个真实运行的 Meilisearch；
+    2. 若不注入，博客/题目的写接口会真的去连 ``127.0.0.1:7700`` 并等超时，
+       每个用例白等几秒，整个测试套件会慢到不可用。
+
+    需要真实引擎的用例见 ``tests/test_search_meili.py``（默认跳过）。
+    """
+    provider = FakeSearchProvider()
+    set_provider_override(provider)
+    yield provider
+    set_provider_override(None)
 
 
 @pytest_asyncio.fixture(autouse=True)

@@ -32,6 +32,14 @@ def build_share_query(*, keyword: str | None = None) -> Select[Any]:
     return stmt
 
 
+async def list_all_shares(db: AsyncSession, *, limit: int | None = None) -> list[Share]:
+    """按时间倒序取全部动态，供搜索索引全量重建使用。"""
+    stmt = select(Share).order_by(Share.created_at.desc(), Share.id.desc())
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    return list((await db.execute(stmt)).scalars().all())
+
+
 async def add_share(db: AsyncSession, share: Share) -> Share:
     db.add(share)
     await db.flush()

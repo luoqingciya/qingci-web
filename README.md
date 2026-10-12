@@ -223,16 +223,23 @@ npm run build        # 类型检查 + 产出 dist/
 npm run preview      # 本地预览构建产物
 ```
 
-### 端到端测试（认证 + 分享 + 工作台 + 考试、监考、统计与导出）
+### 端到端测试（认证 + 分享 + 工作台 + 考试、监考、统计、导出与搜索）
 
-`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 30 步：
+`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 32 步：
 「创建账号 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 → Passkey 登录 →
 TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发布动态 → 前台时间线可见 →
-仪表盘 → 新建待办 → Ctrl+K 快速笔记 → 创建刷题 → 导入题目 → 开放 → 刷题判题 →
+仪表盘 → 新建待办 → Ctrl+K 快速笔记 → 创建刷题 → 导入题目 → 开放 →
+进入刷题页 → 题内搜索接线 → 刷题判题 →
 建考试（`mode=2`）→ 导入名单与题目 → 考生知情同意进入 →
 监考状态条与屏幕共享降级 → 切屏/失焦上报 → 作答提交 → 后台监控面板核对 →
 统计分析页（分数段与知识点图表渲染）→ 单人成绩报告（知识点雷达图）→ 报告入口 →
-导出中心（xlsx 真下载、CSV 带 BOM）→ 报告 PDF 下载 → 彻底删除（输入标题确认）」。
+导出中心（xlsx 真下载、CSV 带 BOM）→ 报告 PDF 下载 → 彻底删除（输入标题确认）→
+博客搜索页接线」。
+
+> 搜索相关的两步是**双分支**断言：有结果时验证条目与高亮 `<em>` 真的渲染出来，
+> 无结果时验证给出可读提示而不白屏。因此同一份脚本在「启用搜索」与
+> 「未启用搜索」（新克隆仓库的默认状态）两种环境下都能跑通。
+> 本机因无法下载 Meilisearch，用一个 Meilisearch 形状的桩跑通了「有结果」分支。
 
 前置条件：后端在 `127.0.0.1:8000`、前端 dev server 在 `localhost:5173` 运行，
 且 **`users` 表为空**（走首次初始化流程）。需要指定 Chrome 路径：
@@ -402,6 +409,9 @@ P6 分两步交付，均已完成：**P6a 题库与刷题**、**P6b 考试模式
 | POST | `/api/exam/exams/{id}/purge` | **彻底删除**（不可逆，需输入考试标题确认） |
 | GET | `/api/exam/submissions/{sid}/snapshots` | **某份答卷的抓拍列表** |
 | GET | `/api/exam/proctor/snapshots/{id}/file` | **取抓拍图片（需登录）** |
+| GET | `/api/search` | **聚合搜索**（公开，`q` + `type=post\|question\|share`，结果按类型分组） |
+| GET | `/api/search/status` | 索引状态（需登录） |
+| POST | `/api/search/rebuild` | 全量重建索引（需登录，供定时任务调用） |
 | GET | `/api/exam/questions/template.json` / `.xlsx` | 题目模板下载 |
 | GET | `/api/exam/participants/template.xlsx` | 名单模板下载 |
 
@@ -621,6 +631,51 @@ canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
 > **回收站里的考试仍可导出**。「先软删 → 导出留底 → 确认无误再彻底删」正是两步删除的正常用法；
 > 统计页与单人报告是实时工作视图，已删除的一律 404。
 
+## 搜索（P8）
+
+基于 **Meilisearch**，索引由写入侧异步维护：
+
+| 索引 | 内容 | 检索字段 | 过滤字段 |
+|---|---|---|---|
+| `posts` | 博客文章（**只索引已发布**） | 标题 / 摘要 / 正文 / 标签 | status、category_id |
+| `questions` | 考试题目（**按 exam_id 隔离**） | 题干 / 知识点 / 考试名 | exam_id、type |
+| `shares` | 生活分享（默认不索引，`SEARCH_INDEX_SHARES=true` 开启） | 正文 | — |
+
+### 接口
+
+| 端点 | 可见性 | 说明 |
+|---|---|---|
+| `GET /api/search?q=&type=all\|post\|question\|share&exam_token=&limit=` | 公开 | 聚合搜索，结果按类型分组，空组不返回 |
+| `GET /api/search/status` | 需登录 | 索引连通性与各索引文档数 |
+| `POST /api/search/rebuild` | 需登录 | 全量重建（同步执行并返回文档数） |
+
+**题目检索必须带 `exam_token`**：考题在开考前是保密的，若允许跨考试检索，
+任何人都能把别人的卷子搜出来。后端会校验该考试处于开放状态（与考生入口同一套校验），
+且索引文档里**不存答案与解析**。`type=all` 时题目是「给了 token 才搜」的附加项。
+
+### 同步策略
+
+- 写入 MySQL 后由 `BackgroundTasks` 异步推送，并轮询任务直到 `succeeded`；
+- **索引失败不影响主流程**：博客照常能写，只是搜不到；检索失败返回 `34001` 而不是 500；
+- 整场重推题目时先按 `exam_id` 清旧文档，避免 `replace` 导入留下僵尸题；
+- 考试删除 / 进回收站时摘掉它的题目，还原时推回；
+- 每日凌晨由 **1Panel 定时任务**调用 `POST /api/search/rebuild` 全量重建兜底
+  （项目不引入调度组件）。
+
+### 本地启用
+
+```bash
+# 1. 起一个 Meilisearch（数据目录随意）
+./meilisearch --master-key devkey --db-path ./meili-data --no-analytics
+
+# 2. 后端 .env 里打开
+MEILI_ENABLED=true
+MEILI_MASTER_KEY=devkey
+```
+
+未启用（`MEILI_ENABLED=false`）时搜索端点返回 `34001`、索引同步静默跳过，
+**其余功能完全不受影响**。前端搜索页会把这种状态显示成可读提示，不会白屏。
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
@@ -637,6 +692,20 @@ canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
    location ^~ /uploads/proctor/ { return 404; }
    ```
 
+9. 可选：部署 Meilisearch（不部署则把 `MEILI_ENABLED` 置为 `false`，其余功能不受影响）：
+
+   ```bash
+   ./meilisearch --master-key "<强随机串>" --db-path /www/data/meilisearch --no-analytics
+   ```
+
+   只监听 `127.0.0.1:7700`，由后端进程访问，不对外暴露；
+   `.env` 里填同一个 `MEILI_MASTER_KEY` 并置 `MEILI_ENABLED=true`。
+   再加一条**每日凌晨**的定时任务做全量重建兜底：
+
+   ```bash
+   curl -X POST https://admin.example.com/api/search/rebuild -H "Cookie: <管理员会话>"
+   ```
+
 详见 `docs/plan.md` 第十四章。
 
 ## 开发进度
@@ -651,6 +720,6 @@ canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
 | P5 | 工作台 | ✅ 已完成 |
 | P6 | 考试 | ✅ 已完成（P6a 题库与刷题 / P6b 考试模式与判分） |
 | P7 | 监控与分析 | ✅ 已完成（P7a 监控闭环 / P7b 统计与分析 / P7c 导出与彻底删除） |
-| P8 | 搜索 | 待开始 |
+| P8 | 搜索 | ✅ 已完成（Meilisearch 集成、聚合搜索、索引同步与全量重建） |
 | P9 | AI | 待开始 |
 | P10 | 部署 | 待开始 |
