@@ -1,10 +1,15 @@
 """认证业务逻辑。
 
-流程依据规划书第六章：
+流程依据规划书第六章，并按实际使用需要做了一处调整（记入附录 A D50）：
 
-- 首次初始化：``users`` 为空时创建单账号 → 注册 Passkey → 绑定 TOTP → 生成恢复码；
-- 登录：Passkey 断言 → 若已绑定 TOTP 则要求第二因子（TOTP 或恢复码）→ 签发会话；
+- **首次初始化**：``users`` 为空时创建账号（**用户名 + 密码**）→ 注册第一枚
+  Passkey（**必需**）→ 绑定 TOTP（**可选**）→ 绑定了 TOTP 才生成恢复码；
+- **日常登录**两条独立路径：
+  1. **Passkey 断言** → 直接签发会话（不再要求 TOTP）；
+  2. **密码** → 若已绑定 TOTP 则要求第二因子（TOTP 或恢复码）→ 签发会话；
+     未绑定 TOTP 时密码直接通过。
 - 第二因子前的中间态用无状态签名令牌承载（不落库，多 worker 可用）。
+- 密码连续失败会按指数退避锁定（计数存库，跨 worker 有效）。
 """
 
 from __future__ import annotations
@@ -12,7 +17,7 @@ from __future__ import annotations
 import base64
 import binascii
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import bcrypt
@@ -44,6 +49,12 @@ from app.modules.auth.passkey_store import (
     SqlCredentialRepository,
     build_passkey_services,
     passkey_user,
+)
+from app.modules.auth.password import (
+    hash_password,
+    lock_seconds_for,
+    validate_password_strength,
+    verify_password,
 )
 
 # 恢复码数量（规划书 6.1：8 组）
@@ -100,7 +111,9 @@ async def get_setup_status(db: AsyncSession) -> dict[str, Any]:
     return {"initialized": await repo.count_users(db) > 0}
 
 
-async def create_initial_user(db: AsyncSession, *, username: str, display_name: str) -> User:
+async def create_initial_user(
+    db: AsyncSession, *, username: str, display_name: str, password: str
+) -> User:
     """创建唯一账号。仅当 users 表为空时允许。
 
     并发说明：检查与插入之间存在极小的竞态窗口（两个请求同时通过检查）。
@@ -108,8 +121,14 @@ async def create_initial_user(db: AsyncSession, *, username: str, display_name: 
     """
     if await repo.count_users(db) > 0:
         raise BizError(ErrorCode.SETUP_ALREADY_DONE)
+    reason = validate_password_strength(password, username=username)
+    if reason is not None:
+        raise BizError(ErrorCode.PASSWORD_TOO_WEAK, reason)
     user = repo.build_user(username=username, display_name=display_name)
     await repo.add_user(db, user)
+    # 走与「改密码」同一条写入路径：这样 password_changed_at 之类的一致性
+    # 由一处保证，不会出现「初始化设的密码没有改动时间」这种半吊子状态。
+    await repo.set_password_hash(db, user, hash_password(password))
     await db.commit()
     await db.refresh(user)
     return user
@@ -212,11 +231,10 @@ async def finish_passkey_registration(
 async def begin_passkey_login(db: AsyncSession) -> tuple[dict[str, Any], str]:
     """发起登录断言。单账号体系下先按账号限定 allowCredentials。
 
-    若 ``users`` 尚未初始化或没有可用 Passkey，返回 ``None`` 之外的统一错误。
+    若 ``users`` 尚未初始化或没有可用 Passkey，返回统一错误。
     """
-    users = await repo.count_users(db)
-    if users == 0:
-        raise BizError(ErrorCode.SETUP_ALREADY_DONE, "尚未初始化，请先完成初始化")
+    if await repo.count_users(db) == 0:
+        raise BizError(ErrorCode.UNAUTHENTICATED, "尚未初始化，请先完成初始化")
     user = await _single_user(db)
     _, authentication = build_passkey_services(db)
     try:
@@ -230,8 +248,13 @@ async def finish_passkey_login(
     *,
     credential: dict[str, Any] | str,
     state: str,
-) -> tuple[User, bool]:
-    """校验断言，返回 ``(账号, 是否需要第二因子)``。"""
+) -> User:
+    """校验断言并返回账号。
+
+    **不再要求 TOTP**：Passkey 本身已包含「设备持有 + 生物识别/PIN」两道，
+    再叠一层动态码只是让每次登录多一步。密码那条路仍然强制第二因子，
+    两条路的安全性由各自的因子保证（见附录 A D50）。
+    """
     _, authentication = build_passkey_services(db)
     try:
         result = await authentication.finish(response=credential, handle=state)
@@ -243,8 +266,100 @@ async def finish_passkey_login(
     user = await repo.get_user(db, int(result.user_id))
     if user is None:
         raise BizError(ErrorCode.UNAUTHENTICATED)
+    # Passkey 登录成功也算一次「证明身份」，顺手解除密码失败锁定，
+    # 否则用户明明能用 Passkey 进来，却还被密码的锁挡着改不了密码。
+    if user.failed_login_count or user.locked_until is not None:
+        await repo.reset_login_failures(db, user)
+        await db.commit()
+    return user
+
+
+# ---------------- 密码登录 ----------------
+
+
+async def _register_login_failure(db: AsyncSession, user: User) -> None:
+    """记一次失败并按指数退避决定是否锁定。"""
+    user.failed_login_count += 1
+    seconds = lock_seconds_for(user.failed_login_count)
+    if seconds:
+        user.locked_until = utc_now_naive() + timedelta(seconds=seconds)
+    await db.commit()
+
+
+def _locked_seconds_left(user: User, now: datetime) -> int:
+    if user.locked_until is None:
+        return 0
+    remaining = (user.locked_until - now).total_seconds()
+    return max(0, int(remaining))
+
+
+async def login_with_password(db: AsyncSession, *, password: str) -> tuple[User, bool]:
+    """密码登录，返回 ``(账号, 是否需要第二因子)``。
+
+    第二因子只在**已绑定 TOTP** 时要求；TOTP 是可选步骤，
+    没绑的账号只用密码即可登录（否则跳过 TOTP 的用户将无法用密码登录）。
+
+    错误处理上刻意区分三种情况，前端要给出完全不同的引导：
+    - 锁定中 → 告诉还要等多久；
+    - 账号未设密码 → 引导改用 Passkey；
+    - 密码错误 → 不透露账号是否存在（单账号场景下意义有限，但保持一致）。
+    """
+    user = await _single_user(db)
+    now = utc_now_naive()
+
+    left = _locked_seconds_left(user, now)
+    if left > 0:
+        raise BizError(ErrorCode.LOGIN_LOCKED, f"登录尝试过于频繁，请在 {left} 秒后重试")
+
+    if not user.password_hash:
+        raise BizError(ErrorCode.PASSWORD_NOT_SET)
+
+    if not verify_password(password, user.password_hash):
+        await _register_login_failure(db, user)
+        raise BizError(ErrorCode.PASSWORD_INVALID)
+
+    await repo.reset_login_failures(db, user)
+    await db.commit()
+
     totp = await repo.get_totp(db, user.id)
     return user, bool(totp is not None and totp.confirmed)
+
+
+async def change_password(
+    db: AsyncSession,
+    user: User,
+    *,
+    new_password: str,
+    current_password: str | None = None,
+    totp_code: str | None = None,
+    keep_session_token: str | None = None,
+) -> int:
+    """修改密码，返回被作废的其它会话数。
+
+    已设密码的账号必须证明身份（旧密码或 TOTP 动态码）；未设密码的历史账号
+    可直接设置——会话本身已经证明了身份，再要一个不存在的旧密码是死循环。
+    """
+    reason = validate_password_strength(new_password, username=user.username)
+    if reason is not None:
+        raise BizError(ErrorCode.PASSWORD_TOO_WEAK, reason)
+
+    if user.password_hash:
+        proven = bool(current_password) and verify_password(
+            current_password or "", user.password_hash
+        )
+        if not proven and totp_code:
+            await verify_totp_login(db, user, totp_code)
+            proven = True
+        if not proven:
+            raise BizError(ErrorCode.PASSWORD_INVALID, "请填写当前密码，或使用验证器动态码")
+
+    await repo.set_password_hash(db, user, hash_password(new_password))
+    # 密码可能已经泄露给别人，其它会话必须失效；改密码的这台设备保留。
+    revoked = 0
+    if keep_session_token:
+        revoked = await repo.delete_other_sessions(db, user.id, sha256_hex(keep_session_token))
+    await db.commit()
+    return revoked
 
 
 async def _single_user(db: AsyncSession) -> User:
@@ -402,6 +517,9 @@ async def get_account_state(db: AsyncSession, user: User) -> dict[str, Any]:
         "passkey_count": len(credentials),
         "totp_enabled": bool(totp is not None and totp.confirmed),
         "recovery_codes_remaining": await repo.count_unused_recovery_codes(db, user.id),
+        # 前端据此决定「密码登录」入口是否可用、以及安全页显示「设置密码」还是「修改密码」
+        "password_set": bool(user.password_hash),
+        "password_changed_at": to_iso8601(user.password_changed_at),
     }
 
 
@@ -429,11 +547,15 @@ async def rename_passkey(db: AsyncSession, user: User, credential_id: str, name:
 
 
 async def delete_passkey(db: AsyncSession, user: User, credential_id: str) -> None:
-    """删除一枚 Passkey。仅剩一枚时拒绝，避免把自己锁死。"""
+    """删除一枚 Passkey。
+
+    仅剩一枚时拒绝：Passkey 是**必需**的登录方式（见附录 A D50），
+    删光就只剩密码一条腿，与初始化时的硬要求矛盾。
+    """
     credentials = await SqlCredentialRepository(db).list_by_user(str(user.id))
     if len(credentials) <= 1:
         raise BizError(
-            ErrorCode.PARAM_INVALID,
+            ErrorCode.PASSKEY_REQUIRED,
             "至少需要保留一枚 Passkey，请先注册新设备再删除当前设备",
         )
     raw = _b64url_decode(credential_id)

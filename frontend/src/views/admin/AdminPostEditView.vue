@@ -638,10 +638,6 @@ watch(form, () => {
 .field__input {
   width: 100%;
   padding: 0.5rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
   font-size: 0.875rem;
 }
 

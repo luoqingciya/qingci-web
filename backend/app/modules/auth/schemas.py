@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.modules.auth.password import MAX_PASSWORD_LENGTH
+
 # 用户名：仅字母数字与 _ . -，避免后续用于 URL / 文件名时的转义问题
 USERNAME_PATTERN = r"^[A-Za-z0-9_.-]+$"
 
@@ -13,6 +15,29 @@ USERNAME_PATTERN = r"^[A-Za-z0-9_.-]+$"
 class SetupRequest(BaseModel):
     username: str = Field(min_length=3, max_length=64, pattern=USERNAME_PATTERN)
     display_name: str = Field(min_length=1, max_length=64)
+    # 强度规则放在 service 的 validate_password_strength 里，不写进 Field：
+    # 那里能返回「为什么不行」的具体原因，而 pydantic 只会给一串英文约束描述。
+    # 这里只挡长度上界，避免超长输入白跑一次 bcrypt。
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+
+class PasswordLoginRequest(BaseModel):
+    """密码登录。单账号体系，不需要用户名。"""
+
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+
+class PasswordChangeRequest(BaseModel):
+    """修改密码。
+
+    已设密码的账号必须证明身份：给 ``current_password`` 或（已绑 TOTP 时）
+    给 ``totp_code``。未设密码的账号（历史账号）可直接设置——会话本身已经
+    证明了身份，再要求一个不存在的旧密码是死循环。
+    """
+
+    new_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    current_password: str | None = Field(default=None, max_length=MAX_PASSWORD_LENGTH)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=8)
 
 
 class PasskeyRegisterFinishRequest(BaseModel):

@@ -39,14 +39,38 @@ async def get_first_user(db: AsyncSession) -> User | None:
     return result.scalar_one_or_none()
 
 
-def build_user(*, username: str, display_name: str) -> User:
-    return User(username=username, display_name=display_name, created_at=utc_now_naive())
+def build_user(*, username: str, display_name: str, password_hash: str | None = None) -> User:
+    return User(
+        username=username,
+        display_name=display_name,
+        password_hash=password_hash,
+        failed_login_count=0,
+        created_at=utc_now_naive(),
+    )
 
 
 async def add_user(db: AsyncSession, user: User) -> User:
     db.add(user)
     await db.flush()
     return user
+
+
+async def set_password_hash(db: AsyncSession, user: User, password_hash: str) -> None:
+    """写入新密码哈希，并记录改动时间。
+
+    改密码**不在这里**清空失败计数——清空与否是业务判断（登录成功才清），
+    由 service 决定。
+    """
+    user.password_hash = password_hash
+    user.password_changed_at = utc_now_naive()
+    await db.flush()
+
+
+async def reset_login_failures(db: AsyncSession, user: User) -> None:
+    """清零失败计数并解除锁定。登录成功时调用。"""
+    user.failed_login_count = 0
+    user.locked_until = None
+    await db.flush()
 
 
 # ---------------- sessions ----------------
@@ -75,6 +99,18 @@ async def delete_session(db: AsyncSession, session: Session) -> None:
 
 async def delete_sessions_for_user(db: AsyncSession, user_id: int) -> int:
     result = await db.execute(delete(Session).where(Session.user_id == user_id))
+    return affected_rows(result)
+
+
+async def delete_other_sessions(db: AsyncSession, user_id: int, keep_token_hash: str) -> int:
+    """作废该用户除当前会话外的全部会话。
+
+    改密码后调用：密码可能已经泄露给别人，对方手里的会话必须失效，
+    但改密码的这台设备不该被踢下线。
+    """
+    result = await db.execute(
+        delete(Session).where(Session.user_id == user_id, Session.token_hash != keep_token_hash)
+    )
     return affected_rows(result)
 
 

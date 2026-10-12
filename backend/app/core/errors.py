@@ -34,6 +34,11 @@ class ErrorCode(IntEnum):
     SETUP_ALREADY_DONE = 20004
     FORBIDDEN = 20005
     SESSION_EXPIRED = 20006
+    PASSWORD_INVALID = 20007
+    PASSWORD_TOO_WEAK = 20008
+    LOGIN_LOCKED = 20009
+    PASSWORD_NOT_SET = 20010
+    PASSKEY_REQUIRED = 20011
 
     # ---------- 博客 30000–30999 ----------
     POST_NOT_FOUND = 30001
@@ -81,6 +86,11 @@ DEFAULT_MESSAGES: dict[int, str] = {
     ErrorCode.SETUP_ALREADY_DONE: "初始化已完成",
     ErrorCode.FORBIDDEN: "无权限",
     ErrorCode.SESSION_EXPIRED: "会话已过期",
+    ErrorCode.PASSWORD_INVALID: "账号或密码不正确",
+    ErrorCode.PASSWORD_TOO_WEAK: "密码强度不足",
+    ErrorCode.LOGIN_LOCKED: "登录尝试过于频繁，请稍后再试",
+    ErrorCode.PASSWORD_NOT_SET: "该账号尚未设置密码，请使用 Passkey 登录",
+    ErrorCode.PASSKEY_REQUIRED: "至少需要保留一枚 Passkey",
     ErrorCode.POST_NOT_FOUND: "文章不存在",
     ErrorCode.POST_SLUG_CONFLICT: "文章 slug 已存在",
     ErrorCode.CATEGORY_NOT_FOUND: "分类不存在",
@@ -117,6 +127,13 @@ _HTTP_STATUS_OVERRIDES: dict[int, int] = {
     ErrorCode.PASSKEY_VERIFY_FAILED: 401,
     ErrorCode.TOTP_VERIFY_FAILED: 401,
     ErrorCode.RECOVERY_CODE_INVALID: 401,
+    ErrorCode.PASSWORD_INVALID: 401,
+    # 密码不合规是入参问题，不是「凭据错误」——用 400 让前端区分「提示怎么改」
+    # 与「账号密码不对」两种完全不同的处置方式。
+    ErrorCode.PASSWORD_TOO_WEAK: 400,
+    ErrorCode.PASSWORD_NOT_SET: 400,
+    ErrorCode.LOGIN_LOCKED: 429,
+    ErrorCode.PASSKEY_REQUIRED: 409,
     ErrorCode.FORBIDDEN: 403,
     ErrorCode.SETUP_ALREADY_DONE: 409,
     ErrorCode.POST_SLUG_CONFLICT: 409,

@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from tests.auth_helpers import (
     bind_totp,
     login_with_passkey,
+    login_with_password,
+    pending_token_via_password,
     prepare_account,
     register_passkey,
     setup_account,
@@ -66,11 +68,31 @@ def test_totp_confirm_returns_eight_recovery_codes(client: TestClient) -> None:
     assert not any(ch in "IO01" for code in codes for ch in code.replace("-", ""))
 
 
-def test_passkey_login_requires_totp_when_bound(client: TestClient) -> None:
+def test_passkey_login_skips_totp_even_when_bound(client: TestClient) -> None:
+    """Passkey 是完整的一条登录路径，不再追加 TOTP（附录 A D50）。
+
+    这条**刻意固化**了「Passkey 免二次因子」这个取舍：Passkey 本身已经包含
+    「设备持有 + 生物识别/PIN」两道，再叠一层动态码只是让每次登录多一步。
+    如果哪天要改回强制二次因子，这里会失败，提醒去更新 D50 的说明。
+    """
     authenticator, _secret, _codes = prepare_account(client)
     client.post("/api/auth/logout")
 
     body = login_with_passkey(client, authenticator)
+
+    assert body["code"] == 0
+    assert body["data"]["status"] == "authenticated"
+    assert "pending_token" not in body["data"]
+    # 会话已签发，可以直接访问后台
+    assert client.get("/api/auth/me").status_code == 200
+
+
+def test_password_login_requires_totp_when_bound(client: TestClient) -> None:
+    """TOTP 的强制点从「Passkey 之后」搬到了「密码之后」。"""
+    prepare_account(client)
+    client.post("/api/auth/logout")
+
+    body = login_with_password(client)
 
     assert body["code"] == 0
     assert body["data"]["status"] == "totp_required"
@@ -80,10 +102,26 @@ def test_passkey_login_requires_totp_when_bound(client: TestClient) -> None:
     assert client.get("/api/auth/me").status_code == 401
 
 
-def test_totp_verify_completes_login(client: TestClient) -> None:
-    authenticator, secret, _codes = prepare_account(client)
+def test_password_login_without_totp_issues_session_directly(client: TestClient) -> None:
+    """TOTP 是可选步骤——没绑的账号只用密码就能登录。
+
+    否则「初始化时跳过了 TOTP」的用户将永远无法用密码登录。
+    """
+    setup_account(client)
+    register_passkey(client)
     client.post("/api/auth/logout")
-    pending = login_with_passkey(client, authenticator)["data"]["pending_token"]
+
+    body = login_with_password(client)
+
+    assert body["code"] == 0
+    assert body["data"]["status"] == "authenticated"
+    assert client.get("/api/auth/me").status_code == 200
+
+
+def test_totp_verify_completes_login(client: TestClient) -> None:
+    _authenticator, secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    pending = pending_token_via_password(client)
 
     body = client.post(
         "/api/auth/totp/verify",
@@ -96,9 +134,9 @@ def test_totp_verify_completes_login(client: TestClient) -> None:
 
 
 def test_totp_verify_rejects_wrong_code(client: TestClient) -> None:
-    authenticator, _secret, _codes = prepare_account(client)
+    _authenticator, _secret, _codes = prepare_account(client)
     client.post("/api/auth/logout")
-    pending = login_with_passkey(client, authenticator)["data"]["pending_token"]
+    pending = pending_token_via_password(client)
 
     response = client.post(
         "/api/auth/totp/verify", json={"pending_token": pending, "code": "000000"}
@@ -109,9 +147,9 @@ def test_totp_verify_rejects_wrong_code(client: TestClient) -> None:
 
 
 def test_totp_verify_rejects_tampered_pending_token(client: TestClient) -> None:
-    authenticator, secret, _codes = prepare_account(client)
+    _authenticator, secret, _codes = prepare_account(client)
     client.post("/api/auth/logout")
-    pending = login_with_passkey(client, authenticator)["data"]["pending_token"]
+    pending = pending_token_via_password(client)
 
     response = client.post(
         "/api/auth/totp/verify",
@@ -123,9 +161,9 @@ def test_totp_verify_rejects_tampered_pending_token(client: TestClient) -> None:
 
 
 def test_recovery_code_completes_login_and_is_consumed(client: TestClient) -> None:
-    authenticator, _secret, codes = prepare_account(client)
+    _authenticator, _secret, codes = prepare_account(client)
     client.post("/api/auth/logout")
-    pending = login_with_passkey(client, authenticator)["data"]["pending_token"]
+    pending = pending_token_via_password(client)
 
     body = client.post(
         "/api/auth/recovery/verify", json={"pending_token": pending, "code": codes[0]}
@@ -137,13 +175,13 @@ def test_recovery_code_completes_login_and_is_consumed(client: TestClient) -> No
 
 
 def test_recovery_code_cannot_be_reused(client: TestClient) -> None:
-    authenticator, _secret, codes = prepare_account(client)
+    _authenticator, _secret, codes = prepare_account(client)
     client.post("/api/auth/logout")
-    pending = login_with_passkey(client, authenticator)["data"]["pending_token"]
+    pending = pending_token_via_password(client)
     client.post("/api/auth/recovery/verify", json={"pending_token": pending, "code": codes[0]})
     client.post("/api/auth/logout")
 
-    pending2 = login_with_passkey(client, authenticator)["data"]["pending_token"]
+    pending2 = pending_token_via_password(client)
     response = client.post(
         "/api/auth/recovery/verify", json={"pending_token": pending2, "code": codes[0]}
     )
@@ -153,9 +191,9 @@ def test_recovery_code_cannot_be_reused(client: TestClient) -> None:
 
 
 def test_recovery_code_accepts_lowercase_input(client: TestClient) -> None:
-    authenticator, _secret, codes = prepare_account(client)
+    _authenticator, _secret, codes = prepare_account(client)
     client.post("/api/auth/logout")
-    pending = login_with_passkey(client, authenticator)["data"]["pending_token"]
+    pending = pending_token_via_password(client)
 
     body = client.post(
         "/api/auth/recovery/verify",
@@ -166,14 +204,14 @@ def test_recovery_code_accepts_lowercase_input(client: TestClient) -> None:
 
 
 def test_regenerate_invalidates_old_codes(client: TestClient) -> None:
-    authenticator, _secret, old_codes = prepare_account(client)
+    _authenticator, _secret, old_codes = prepare_account(client)
 
     regenerated = client.post("/api/auth/recovery/regenerate").json()["data"]["recovery_codes"]
     assert len(regenerated) == 8
     assert set(regenerated).isdisjoint(old_codes)
 
     client.post("/api/auth/logout")
-    pending = login_with_passkey(client, authenticator)["data"]["pending_token"]
+    pending = pending_token_via_password(client)
     response = client.post(
         "/api/auth/recovery/verify", json={"pending_token": pending, "code": old_codes[0]}
     )

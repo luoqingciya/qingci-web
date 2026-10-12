@@ -1,9 +1,13 @@
 <script setup lang="ts">
 /**
- * 首次初始化引导（规划书 6.1）。
+ * 首次初始化引导（规划书 6.1，流程见附录 A D50）。
  *
- * 四步：创建账号 → 注册第一枚 Passkey（可跳过第二枚）→ 绑定 TOTP → 保存恢复码。
+ * 四步：创建账号与密码 → 注册第一枚 Passkey（**必需，不可跳过**）→
+ * 绑定 TOTP（**可跳过**）→ 保存恢复码（绑了 TOTP 才有）。
  * 仅当 users 表为空时可进入，由路由守卫保证。
+ *
+ * 「Passkey 必需」是有意的：它是免二次因子的那条登录路径，也是丢密码时的
+ * 唯一可靠退路。允许跳过等于把账号的强度交给一个可选步骤。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -17,12 +21,17 @@ import { areaPath } from '../../utils/nav'
 
 type Step = 'account' | 'passkey' | 'totp' | 'recovery'
 
+/** 与后端 MIN_PASSWORD_LENGTH 保持一致；后端仍会再校验一次。 */
+const MIN_PASSWORD_LENGTH = 10
+
 const router = useRouter()
 const auth = useAuthStore()
 
 const step = ref<Step>('account')
 const username = ref('')
 const displayName = ref('')
+const password = ref('')
+const passwordConfirm = ref('')
 const deviceName = ref('')
 const passkeyCount = ref(0)
 const recoveryCodes = ref<string[]>([])
@@ -40,6 +49,19 @@ const suggestedDeviceName = computed(() => {
   return '我的设备'
 })
 
+/** 密码两端不一致时提前拦住，省掉一次往返（也避免误建出记不住的密码）。 */
+const passwordMismatch = computed(
+  () => passwordConfirm.value.length > 0 && password.value !== passwordConfirm.value,
+)
+
+const canCreateAccount = computed(
+  () =>
+    username.value.trim().length >= 3 &&
+    displayName.value.trim().length > 0 &&
+    password.value.length >= MIN_PASSWORD_LENGTH &&
+    password.value === passwordConfirm.value,
+)
+
 async function submitAccount(): Promise<void> {
   error.value = null
   busy.value = true
@@ -47,6 +69,7 @@ async function submitAccount(): Promise<void> {
     await createAccount({
       username: username.value.trim(),
       display_name: displayName.value.trim(),
+      password: password.value,
     })
     await auth.markInitialized()
     deviceName.value = suggestedDeviceName.value
@@ -87,6 +110,11 @@ function onTotpBound(codes: string[]): void {
   step.value = 'recovery'
 }
 
+/** 跳过 TOTP：不绑也能用，只是密码路径少一层保护。 */
+async function skipTotp(): Promise<void> {
+  await finish()
+}
+
 async function copyRecoveryCodes(): Promise<void> {
   try {
     await navigator.clipboard.writeText(recoveryCodes.value.join('\n'))
@@ -108,7 +136,7 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
     <div class="setup__panel">
       <h1 class="setup__title">初始化站点</h1>
       <ol class="steps">
-        <li :class="{ 'is-active': step === 'account' }">1 创建账号</li>
+        <li :class="{ 'is-active': step === 'account' }">1 账号与密码</li>
         <li :class="{ 'is-active': step === 'passkey' }">2 注册 Passkey</li>
         <li :class="{ 'is-active': step === 'totp' }">3 绑定 TOTP</li>
         <li :class="{ 'is-active': step === 'recovery' }">4 保存恢复码</li>
@@ -116,7 +144,7 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
 
       <p v-if="error" class="alert">{{ error }}</p>
 
-      <!-- 1 创建账号 -->
+      <!-- 1 创建账号与密码 -->
       <section v-if="step === 'account'" class="section">
         <p class="section__hint">
           单账号体系，仅能创建一次。用户名用于标识，显示名会出现在 Passkey 选择界面。
@@ -129,31 +157,55 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
           <span class="field__label">显示名</span>
           <input v-model="displayName" class="field__input" type="text" placeholder="青瓷" />
         </label>
+        <label class="field">
+          <span class="field__label">密码</span>
+          <input
+            v-model="password"
+            class="field__input"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="`至少 ${MIN_PASSWORD_LENGTH} 位`"
+          />
+        </label>
+        <label class="field">
+          <span class="field__label">确认密码</span>
+          <input
+            v-model="passwordConfirm"
+            class="field__input"
+            type="password"
+            autocomplete="new-password"
+          />
+        </label>
+        <p v-if="passwordMismatch" class="hint hint--error">两次输入的密码不一致</p>
+        <p class="section__hint">
+          密码用于「密码 + 动态码」这条登录路径。不强制大小写数字符号混合，但会拒绝
+          常见弱口令、与用户名相同、以及纯顺序或重复字符。
+        </p>
         <button
           class="button button--primary"
           type="button"
-          :disabled="busy || username.trim().length < 3 || !displayName.trim()"
+          :disabled="busy || !canCreateAccount"
           @click="submitAccount"
         >
           {{ busy ? '创建中…' : '创建账号' }}
         </button>
       </section>
 
-      <!-- 2 注册 Passkey -->
+      <!-- 2 注册 Passkey（必需） -->
       <section v-else-if="step === 'passkey'" class="section">
         <p class="section__hint">
-          注册第一枚 Passkey。建议之后再注册第二台设备，防止单设备丢失后无法登录。
+          <strong>这一步不可跳过。</strong>Passkey 是免二次因子的登录方式，也是忘记密码时的
+          主要退路。建议注册完再补一枚第二台设备，防止单设备丢失。
         </p>
         <p v-if="!webAuthnAvailable" class="alert">
-          当前浏览器不支持 WebAuthn，无法使用 Passkey。请改用支持 Passkey 的浏览器。
+          当前浏览器不支持 WebAuthn，无法注册 Passkey。请改用支持 Passkey 的浏览器
+          （Chrome / Edge / Safari / Firefox 均可）后重新进入本页。
         </p>
         <label class="field">
           <span class="field__label">设备别名</span>
           <input v-model="deviceName" class="field__input" type="text" />
         </label>
-        <p v-if="passkeyCount" class="ok">
-          已注册 {{ passkeyCount }} 枚 Passkey
-        </p>
+        <p v-if="passkeyCount" class="ok">已注册 {{ passkeyCount }} 枚 Passkey</p>
         <div class="actions">
           <button
             class="button button--primary"
@@ -174,9 +226,18 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
         </div>
       </section>
 
-      <!-- 3 绑定 TOTP -->
+      <!-- 3 绑定 TOTP（可跳过） -->
       <section v-else-if="step === 'totp'" class="section">
+        <p class="section__hint">
+          可选。绑定后，用密码登录时会额外要求一次动态码（Passkey 登录不受影响）。
+          跳过的话，密码就是这条路径的唯一凭据。
+        </p>
         <TotpBindPanel @bound="onTotpBound" />
+        <div class="actions">
+          <button class="button" type="button" :disabled="busy" @click="skipTotp">
+            暂时跳过，直接进入后台
+          </button>
+        </div>
       </section>
 
       <!-- 4 恢复码 -->
@@ -269,16 +330,7 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
 .field__input {
   width: 100%;
   padding: 0.5rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
   font-size: 0.875rem;
-}
-
-.field__input:focus {
-  outline: none;
-  border-color: var(--color-accent);
 }
 
 .actions {

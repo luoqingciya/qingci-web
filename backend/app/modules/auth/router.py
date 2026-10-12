@@ -20,6 +20,8 @@ from app.modules.auth.schemas import (
     CredentialRenameRequest,
     PasskeyLoginFinishRequest,
     PasskeyRegisterFinishRequest,
+    PasswordChangeRequest,
+    PasswordLoginRequest,
     RecoveryVerifyRequest,
     SetupRequest,
     TotpConfirmRequest,
@@ -44,7 +46,10 @@ async def setup_status(db: DbSession) -> dict[str, Any]:
 )
 async def setup(body: SetupRequest, response: Response, db: DbSession) -> dict[str, Any]:
     user = await service.create_initial_user(
-        db, username=body.username, display_name=body.display_name
+        db,
+        username=body.username,
+        display_name=body.display_name,
+        password=body.password,
     )
     # 初始化者即所有者，直接签发会话，便于紧接着注册第一枚 Passkey
     token = await service.create_session(db, user)
@@ -54,6 +59,7 @@ async def setup(body: SetupRequest, response: Response, db: DbSession) -> dict[s
             "id": user.id,
             "username": user.username,
             "display_name": user.display_name,
+            # 第一步走完只完成「账号密码」，还必须注册 Passkey（见 6.1 的硬要求）
             "next_step": "register_passkey",
         }
     )
@@ -110,11 +116,29 @@ async def passkey_login_begin(db: DbSession) -> dict[str, Any]:
 async def passkey_login_finish(
     body: PasskeyLoginFinishRequest, response: Response, db: DbSession
 ) -> dict[str, Any]:
-    user, totp_required = await service.finish_passkey_login(
-        db, credential=body.credential, state=body.state
+    # Passkey 是完整的一条登录路径，不再追加 TOTP（见 service 的说明）
+    user = await service.finish_passkey_login(db, credential=body.credential, state=body.state)
+    token = await service.create_session(db, user)
+    set_session_cookie(response, token)
+    return ok(
+        {
+            "status": "authenticated",
+            "username": user.username,
+            "display_name": user.display_name,
+        }
     )
+
+
+# ---------------- 密码登录（公开） ----------------
+
+
+@router.post("/password/login", summary="使用密码登录")
+async def password_login(
+    body: PasswordLoginRequest, response: Response, db: DbSession
+) -> dict[str, Any]:
+    user, totp_required = await service.login_with_password(db, password=body.password)
     if totp_required:
-        # 不签发会话，改为下发短期第二因子令牌（规划书 6.2）
+        # 不签发会话，改为下发短期第二因子令牌（与规划书 6.2 一致）
         return ok(
             {
                 "status": "totp_required",
@@ -131,6 +155,21 @@ async def passkey_login_finish(
             "display_name": user.display_name,
         }
     )
+
+
+@router.post("/password/change", summary="修改密码（需登录）")
+async def password_change(
+    body: PasswordChangeRequest, user: CurrentUser, db: DbSession, token: SessionToken = None
+) -> dict[str, Any]:
+    revoked = await service.change_password(
+        db,
+        user,
+        new_password=body.new_password,
+        current_password=body.current_password,
+        totp_code=body.totp_code,
+        keep_session_token=token,
+    )
+    return ok({"sessions_revoked": revoked})
 
 
 # ---------------- TOTP ----------------

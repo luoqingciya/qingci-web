@@ -46,6 +46,10 @@ const PORT = 9333
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// 端到端测试用的账号密码。满足后端强度规则（≥10 位、非弱口令、与用户名不同）。
+const PASSWORD = 'e2etest-password-2026'
+const NEW_PASSWORD = 'e2etest-renamed-2026'
+
 // ---------- 后台页面截图（视觉验证用） ----------
 /**
  * 后台页面在登录态下才能打开，公共页面的截图脚本（`_smoke/visual_check.mjs`）
@@ -227,6 +231,20 @@ function clickByText(text) {
   })()`
 }
 
+/**
+ * 点击内容区里的主按钮（`.section .button--primary`）。
+ *
+ * 登录页的提交按钮文案是「登录」，而标签栏里还有一个「密码登录」——
+ * 按文本匹配会**先命中标签**，把页面切回自己、看起来像「点了没反应」。
+ * 按结构定位才可靠。
+ */
+const CLICK_SECTION_PRIMARY = `(() => {
+  const el = document.querySelector('.section .button--primary');
+  if (!el || el.disabled) return false;
+  el.click();
+  return true;
+})()`
+
 function setInput(placeholder, value) {
   return `(() => {
     const el = document.querySelector('input[placeholder=' + ${JSON.stringify(
@@ -286,6 +304,23 @@ function clickSelector(selector) {
 function setInputBySelector(selector, value) {
   return `(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`
+}
+
+/**
+ * 写入第 n 个 `input[type=password]` 的值。
+ *
+ * 初始化页与安全设置页都有多个密码框（密码 / 确认密码 / 当前密码），
+ * 它们的占位符不固定（含动态的长度提示），因此按下标定位。
+ */
+function setPasswordInput(index, value) {
+  return `(() => {
+    const el = document.querySelectorAll('input[type=password]')[${index}];
     if (!el) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(el, ${JSON.stringify(value)});
@@ -380,12 +415,14 @@ async function main() {
     await send('Page.navigate', { url: `${APP}/admin/setup` }, sessionId)
     await waitFor(sessionId, `!!document.querySelector('.setup__title')`, '初始化页')
 
-    // 1) 创建账号
+    // 1) 创建账号与密码
     await evaluate(sessionId, setInput('qingci', 'e2etest'))
     await evaluate(sessionId, setInput('青瓷', '端到端测试'))
+    await evaluate(sessionId, setPasswordInput(0, PASSWORD))
+    await evaluate(sessionId, setPasswordInput(1, PASSWORD))
     await evaluate(sessionId, clickByText('创建账号'))
     await waitFor(sessionId, clickProbe('注册 Passkey'), '进入 Passkey 步骤')
-    console.log('步骤 1 创建账号：OK')
+    console.log('步骤 1 创建账号与密码：OK')
 
     // 2) 注册 Passkey（真实 navigator.credentials.create + 虚拟认证器）
     await evaluate(sessionId, setFirstTextInput('E2E 虚拟设备'))
@@ -441,15 +478,37 @@ async function main() {
     await waitFor(sessionId, `!!document.querySelector('.login__title')`, '登出后回到登录页')
     console.log('步骤 6 登出：OK')
 
-    // 6) Passkey 断言登录 + 第二因子
+    // 6) Passkey 断言登录：**不再要求第二因子**（附录 A D50）
     await evaluate(sessionId, clickByText('使用 Passkey 登录'))
     await waitFor(
       sessionId,
-      `document.body.innerText.includes('Passkey 已通过')`,
-      '进入第二因子环节',
+      `!!document.querySelector('.shell') && !document.querySelector('.login__title')`,
+      'Passkey 登录后直接进入后台',
     )
-    console.log('步骤 7 Passkey 断言登录：OK（需第二因子）')
+    if (await evaluate(sessionId, `document.body.innerText.includes('动态码')`)) {
+      throw new Error('Passkey 登录后不应再要求动态码')
+    }
+    console.log('步骤 7 Passkey 断言登录：OK（直接进入，无需动态码）')
 
+    // 7) 密码 + 动态码登录（第二条独立路径）
+    await send('Page.navigate', { url: `${APP}/admin/security` }, sessionId)
+    await waitFor(sessionId, clickProbe('退出登录'), '安全设置页的退出登录按钮')
+    await evaluate(sessionId, clickByText('退出登录'))
+    await waitFor(sessionId, `!!document.querySelector('.login__title')`, '登出后回到登录页')
+    await evaluate(sessionId, clickByText('密码登录'))
+    await waitFor(
+      sessionId,
+      `!!document.querySelector('.tabs__item.is-active') &&
+        document.body.innerText.includes('输入账号密码')`,
+      '切换到密码登录',
+    )
+    await evaluate(sessionId, setPasswordInput(0, PASSWORD))
+    await evaluate(sessionId, CLICK_SECTION_PRIMARY)
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('密码已通过')`,
+      '密码通过后要求第二因子',
+    )
     await evaluate(sessionId, setInput('000000', totpCode(secret)))
     await evaluate(sessionId, clickByText('确认'))
     await waitFor(
@@ -458,7 +517,7 @@ async function main() {
       '第二因子通过并进入后台',
     )
     const finalPath = await evaluate(sessionId, 'location.pathname')
-    console.log('步骤 8 TOTP 第二因子登录：OK（落在', finalPath, '）')
+    console.log('步骤 8 密码 + 动态码登录：OK（落在', finalPath, '）')
 
     // 7) 发动态编辑器：500 字边界提示（规划书 9.5）
     await send('Page.navigate', { url: `${APP}/admin/shares/new` }, sessionId)
@@ -1165,6 +1224,82 @@ async function main() {
     } else {
       console.log('步骤 35 博客写作助手：OK（AI 未启用，入口已隐藏）')
     }
+    // 36) 错误密码被拒绝（防爆破的可见行为）
+    await send('Page.navigate', { url: `${APP}/admin/security` }, sessionId)
+    await waitFor(sessionId, clickProbe('退出登录'), '安全设置页')
+    await evaluate(sessionId, clickByText('退出登录'))
+    await waitFor(sessionId, `!!document.querySelector('.login__title')`, '登出后回到登录页')
+    await evaluate(sessionId, clickByText('密码登录'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('输入账号密码')`,
+      '切换到密码登录',
+    )
+    await evaluate(sessionId, setPasswordInput(0, 'definitely-wrong-password'))
+    await evaluate(sessionId, CLICK_SECTION_PRIMARY)
+    await waitFor(sessionId, `!!document.querySelector('.alert')`, '错误提示出现')
+    const loginError = await evaluate(
+      sessionId,
+      `document.querySelector('.alert').textContent.trim()`,
+    )
+    if (!loginError.includes('账号或密码')) {
+      throw new Error(`错误密码的提示不符合预期：${loginError}`)
+    }
+    console.log('步骤 36 错误密码被拒绝：OK（', loginError, '）')
+
+    // 37) 修改密码
+    await evaluate(sessionId, setPasswordInput(0, PASSWORD))
+    await evaluate(sessionId, CLICK_SECTION_PRIMARY)
+    await waitFor(sessionId, `document.body.innerText.includes('密码已通过')`, '密码通过')
+    await evaluate(sessionId, setInput('000000', totpCode(secret)))
+    await evaluate(sessionId, clickByText('确认'))
+    await waitFor(sessionId, `!!document.querySelector('.shell')`, '进入后台')
+
+    await send('Page.navigate', { url: `${APP}/admin/security` }, sessionId)
+    await waitFor(sessionId, clickProbe('修改密码'), '安全设置页的修改密码按钮')
+    await evaluate(sessionId, clickByText('修改密码'))
+    await waitFor(
+      sessionId,
+      `document.querySelectorAll('input[type=password]').length >= 3`,
+      '改密码表单展开',
+    )
+    await evaluate(sessionId, setPasswordInput(0, PASSWORD)) // 当前密码
+    await evaluate(sessionId, setPasswordInput(1, NEW_PASSWORD)) // 新密码
+    await evaluate(sessionId, setPasswordInput(2, NEW_PASSWORD)) // 确认新密码
+    await evaluate(sessionId, clickByText('确认修改'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('密码已更新')`,
+      '改密码成功提示',
+    )
+    console.log('步骤 37 修改密码：OK')
+
+    // 38) 新密码生效、旧密码失效
+    await evaluate(sessionId, clickByText('退出登录'))
+    await waitFor(sessionId, `!!document.querySelector('.login__title')`, '登出')
+    await evaluate(sessionId, clickByText('密码登录'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('输入账号密码')`,
+      '切换到密码登录',
+    )
+    await evaluate(sessionId, setPasswordInput(0, PASSWORD))
+    await evaluate(sessionId, CLICK_SECTION_PRIMARY)
+    await waitFor(sessionId, `!!document.querySelector('.alert')`, '旧密码被拒')
+    console.log('步骤 38 旧密码失效：OK')
+
+    await evaluate(sessionId, setPasswordInput(0, NEW_PASSWORD))
+    await evaluate(sessionId, CLICK_SECTION_PRIMARY)
+    await waitFor(sessionId, `document.body.innerText.includes('密码已通过')`, '新密码通过')
+    await evaluate(sessionId, setInput('000000', totpCode(secret)))
+    await evaluate(sessionId, clickByText('确认'))
+    await waitFor(
+      sessionId,
+      `!!document.querySelector('.shell') && !document.querySelector('.login__title')`,
+      '用新密码登录成功',
+    )
+    console.log('步骤 39 新密码登录：OK')
+
     // ---------- 后台页面截图（视觉验证）----------
     // 放在所有功能断言之后：截图只是采集证据，失败不应影响 E2E 的结论。
     try {

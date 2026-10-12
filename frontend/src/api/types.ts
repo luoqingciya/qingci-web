@@ -138,6 +138,9 @@ export interface SessionUser {
   passkey_count?: number
   totp_enabled?: boolean
   recovery_codes_remaining?: number
+  /** 是否已设置密码。历史账号可能为 false，此时密码登录入口不可用。 */
+  password_set?: boolean
+  password_changed_at?: string | null
 }
 
 export interface SetupStatus {

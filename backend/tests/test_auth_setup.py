@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.auth_helpers import SETUP_PAYLOAD, setup_account
+from app.modules.auth.models import User
+from tests.auth_helpers import SETUP_PAYLOAD, TEST_PASSWORD, setup_account
 
 
 def test_setup_status_initially_false(client: TestClient) -> None:
@@ -40,11 +43,54 @@ def test_second_setup_is_rejected(client: TestClient) -> None:
     setup_account(client)
 
     response = client.post(
-        "/api/auth/setup", json={"username": "another", "display_name": "另一个"}
+        "/api/auth/setup",
+        json={
+            "username": "another",
+            "display_name": "另一个",
+            "password": "another-test-2026",
+        },
     )
 
     assert response.status_code == 409
     assert response.json()["code"] == 20004
+
+
+def test_setup_requires_password(client: TestClient) -> None:
+    """密码是首次初始化的必填项。"""
+    response = client.post("/api/auth/setup", json={"username": "qingci", "display_name": "青瓷"})
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 10001
+
+
+def test_setup_rejects_weak_password(client: TestClient) -> None:
+    """弱密码给 400 与「为什么不行」，而不是笼统的参数错误。
+
+    用 400（而不是 401）是有意的：前端要能区分「提示怎么改密码」与
+    「账号密码不对」这两种完全不同的处置方式。
+    """
+    response = client.post(
+        "/api/auth/setup",
+        json={"username": "qingci", "display_name": "青瓷", "password": "password123"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 20008
+    assert "弱口令" in response.json()["message"]
+
+
+async def test_setup_password_is_hashed_not_stored_plaintext(
+    client: TestClient, db: AsyncSession
+) -> None:
+    """库里必须是 bcrypt 哈希，且不能等于明文。"""
+    setup_account(client)
+
+    user = (await db.execute(select(User).order_by(User.id).limit(1))).scalar_one()
+    assert user.password_hash is not None
+    assert user.password_hash.startswith("$2b$")
+    assert TEST_PASSWORD not in user.password_hash
+    assert user.failed_login_count == 0
+    assert user.password_changed_at is not None
 
 
 def test_setup_rejects_too_short_username(client: TestClient) -> None:

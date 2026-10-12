@@ -9,7 +9,13 @@ from fastapi_passkeys.testing import SoftwareAuthenticator
 from app.core.config import settings
 
 ORIGIN = settings.RP_ORIGIN
-SETUP_PAYLOAD = {"username": "qingci", "display_name": "青瓷"}
+# 测试用密码：满足强度规则（≥10 位、不是常见弱口令、与用户名不同）
+TEST_PASSWORD = "qingci-test-2026"
+SETUP_PAYLOAD = {
+    "username": "qingci",
+    "display_name": "青瓷",
+    "password": TEST_PASSWORD,
+}
 
 
 def setup_account(client: TestClient) -> None:
@@ -60,6 +66,27 @@ def bind_totp(client: TestClient) -> tuple[str, list[str]]:
     confirm = client.post("/api/auth/totp/confirm", json={"code": pyotp.TOTP(secret).now()}).json()
     assert confirm["code"] == 0, confirm
     return secret, confirm["data"]["recovery_codes"]
+
+
+def login_with_password(client: TestClient, password: str = TEST_PASSWORD) -> dict:
+    """走密码登录，返回 ``/password/login`` 的响应体。
+
+    未绑 TOTP 时直接 ``authenticated``；已绑则 ``totp_required``，
+    由调用方接着走 ``totp_verify`` 或 ``recovery_verify``。
+    """
+    return client.post("/api/auth/password/login", json={"password": password}).json()
+
+
+def pending_token_via_password(client: TestClient, password: str = TEST_PASSWORD) -> str:
+    """用密码登录拿到第二因子令牌。
+
+    Passkey 登录不再要求 TOTP（附录 A D50），所以第二因子相关的用例
+    必须从**密码**这条路径进入。
+    """
+    body = login_with_password(client, password)
+    assert body["code"] == 0, body
+    assert body["data"]["status"] == "totp_required", body
+    return str(body["data"]["pending_token"])
 
 
 def prepare_account(client: TestClient) -> tuple[SoftwareAuthenticator, str, list[str]]:

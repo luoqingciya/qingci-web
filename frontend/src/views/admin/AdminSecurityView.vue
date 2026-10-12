@@ -1,14 +1,15 @@
 <script setup lang="ts">
 /**
- * 后台安全设置（规划书 6.2）。
+ * 后台安全设置（规划书 6.2，流程见附录 A D50）。
  *
- * Passkey 设备管理、TOTP 绑定状态与解绑、恢复码重新生成、登出。
+ * Passkey 设备管理、密码修改、TOTP 绑定状态与解绑、恢复码重新生成、登出。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
   beginPasskeyRegistration,
+  changePassword,
   deletePasskey,
   disableTotp,
   fetchPasskeys,
@@ -40,6 +41,66 @@ const freshRecoveryCodes = ref<string[]>([])
 
 const totpEnabled = computed(() => auth.user?.totp_enabled ?? false)
 const recoveryRemaining = computed(() => auth.user?.recovery_codes_remaining ?? 0)
+
+// ---------------- 密码 ----------------
+
+/** 与后端 MIN_PASSWORD_LENGTH 一致；后端仍会再校验一次。 */
+const MIN_PASSWORD_LENGTH = 10
+
+const passwordSet = computed(() => auth.user?.password_set ?? false)
+const showPasswordForm = ref(false)
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmPassword = ref('')
+const changeTotpCode = ref('')
+
+const passwordMismatch = computed(
+  () => confirmPassword.value.length > 0 && newPassword.value !== confirmPassword.value,
+)
+
+/**
+ * 已设密码的账号必须证明身份；未设密码（历史账号）可直接设置。
+ *
+ * 这里刻意不在前端做强度校验——规则在后端一处维护，前端复制一份迟早会漂移。
+ * 只拦「两次不一致」这种纯输入问题。
+ */
+const canSubmitPassword = computed(() => {
+  if (newPassword.value.length < MIN_PASSWORD_LENGTH) return false
+  if (newPassword.value !== confirmPassword.value) return false
+  if (!passwordSet.value) return true
+  // 旧密码或动态码至少给一个
+  return currentPassword.value.length > 0 || changeTotpCode.value.trim().length >= 6
+})
+
+function resetPasswordForm(): void {
+  showPasswordForm.value = false
+  currentPassword.value = ''
+  newPassword.value = ''
+  confirmPassword.value = ''
+  changeTotpCode.value = ''
+}
+
+async function submitPasswordChange(): Promise<void> {
+  busy.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const result = await changePassword({
+      new_password: newPassword.value,
+      current_password: currentPassword.value || undefined,
+      totp_code: changeTotpCode.value.trim() || undefined,
+    })
+    resetPasswordForm()
+    await auth.refreshUser()
+    notice.value = result.sessions_revoked
+      ? `密码已更新，同时下线了 ${result.sessions_revoked} 个其它会话`
+      : '密码已更新'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '修改密码失败'
+  } finally {
+    busy.value = false
+  }
+}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -212,11 +273,99 @@ onMounted(() => {
       </div>
     </section>
 
+    <!-- 密码 -->
+    <section class="block">
+      <h2 class="block__title">密码</h2>
+      <p class="block__hint">
+        密码用于「密码 + 动态码」这条登录路径。Passkey 登录不受影响。
+      </p>
+
+      <p class="status">
+        状态：<strong>{{ passwordSet ? '已设置' : '未设置' }}</strong>
+        <template v-if="passwordSet && auth.user?.password_changed_at">
+          · 最近修改 {{ formatDateTime(auth.user.password_changed_at) }}
+        </template>
+      </p>
+
+      <p v-if="!passwordSet" class="block__hint">
+        当前账号没有密码（可能是本次改动之前创建的）。设置一个即可启用密码登录。
+      </p>
+
+      <button
+        v-if="!showPasswordForm"
+        class="button"
+        type="button"
+        :disabled="busy"
+        @click="showPasswordForm = true"
+      >
+        {{ passwordSet ? '修改密码' : '设置密码' }}
+      </button>
+
+      <div v-else class="password-form">
+        <label v-if="passwordSet" class="field">
+          <span class="field__label">当前密码</span>
+          <input
+            v-model="currentPassword"
+            class="field__input"
+            type="password"
+            autocomplete="current-password"
+          />
+        </label>
+        <label v-if="passwordSet && totpEnabled" class="field">
+          <span class="field__label">或输入验证器动态码</span>
+          <input
+            v-model="changeTotpCode"
+            class="field__input"
+            type="text"
+            inputmode="numeric"
+            placeholder="000000"
+            maxlength="8"
+          />
+        </label>
+        <label class="field">
+          <span class="field__label">新密码（至少 {{ MIN_PASSWORD_LENGTH }} 位）</span>
+          <input
+            v-model="newPassword"
+            class="field__input"
+            type="password"
+            autocomplete="new-password"
+          />
+        </label>
+        <label class="field">
+          <span class="field__label">确认新密码</span>
+          <input
+            v-model="confirmPassword"
+            class="field__input"
+            type="password"
+            autocomplete="new-password"
+          />
+        </label>
+        <p v-if="passwordMismatch" class="hint hint--error">两次输入的新密码不一致</p>
+        <p class="block__hint">
+          修改成功后，其它设备上的登录会被强制下线，当前设备保持登录。
+        </p>
+        <div class="inline">
+          <button
+            class="button button--primary"
+            type="button"
+            :disabled="busy || !canSubmitPassword"
+            @click="submitPasswordChange"
+          >
+            {{ busy ? '提交中…' : '确认修改' }}
+          </button>
+          <button class="link" type="button" :disabled="busy" @click="resetPasswordForm">
+            取消
+          </button>
+        </div>
+      </div>
+    </section>
+
     <!-- TOTP -->
     <section class="block">
       <h2 class="block__title">两步验证（TOTP）</h2>
       <p class="block__hint">
-        已绑定 TOTP 时，Passkey 通过后还需输入验证器动态码。
+        绑定后，<strong>用密码登录</strong>时会额外要求一次验证器动态码
+        （Passkey 登录不需要）。未绑定时密码即该路径的唯一凭据。
       </p>
 
       <p class="status">
@@ -357,6 +506,24 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
+}
+
+/* 改密码表单：字段竖排，标签在上、输入框在下 */
+.password-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  max-width: 26rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.field__label {
+  font-size: 0.8125rem;
 }
 
 .input {

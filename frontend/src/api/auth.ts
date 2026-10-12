@@ -21,8 +21,29 @@ export function fetchSetupStatus(): Promise<SetupStatus> {
 export function createAccount(payload: {
   username: string
   display_name: string
+  password: string
 }): Promise<SessionUser> {
   return http.post<SessionUser>('/auth/setup', payload)
+}
+
+// ---------------- 密码登录（公开） ----------------
+
+export function loginWithPassword(payload: { password: string }): Promise<LoginFinishResult> {
+  return http.post<LoginFinishResult>('/auth/password/login', payload)
+}
+
+/**
+ * 修改密码。
+ *
+ * 已设密码的账号必须给 `current_password` 或（已绑 TOTP 时）`totp_code`；
+ * 未设密码的历史账号可直接设置。
+ */
+export function changePassword(payload: {
+  new_password: string
+  current_password?: string
+  totp_code?: string
+}): Promise<{ sessions_revoked: number }> {
+  return http.post<{ sessions_revoked: number }>('/auth/password/change', payload)
 }
 
 // ---------------- Passkey 注册（需登录） ----------------

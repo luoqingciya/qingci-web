@@ -14,7 +14,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, LargeBinary, String
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    text,
+)
 from sqlalchemy.dialects.mysql import VARBINARY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,13 +31,27 @@ from app.core.database import Base
 
 
 class User(Base):
-    """单账号体系的唯一账号。"""
+    """单账号体系的唯一账号。
+
+    ``password_hash`` 可空：本项目的密码是「第一条腿」，但历史账号（以及
+    刻意只用 Passkey 的场景）可能没有。为空时密码登录直接拒绝并提示改用
+    Passkey —— 比在迁移里塞一个假哈希诚实得多。
+    """
 
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    # 连续失败次数与锁定截止时间。放数据库而不是进程内存：
+    # manager.sh 以 --workers 2 启动，进程内计数等于把爆破次数翻倍。
+    # server_default 与迁移保持一致，否则 alembic check 会报模型与库有差异。
+    failed_login_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime)
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 

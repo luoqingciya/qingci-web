@@ -173,13 +173,18 @@ def test_replayed_registration_is_rejected_as_duplicate(client: TestClient) -> N
 
 
 def test_cannot_delete_the_only_passkey(client: TestClient) -> None:
+    """Passkey 是必需的登录方式，不能删到一枚不剩（附录 A D50）。
+
+    返回 409 而不是 400：这不是「参数写错了」，而是「当前状态不允许」。
+    """
     setup_account(client)
     register_passkey(client)
     credential_id = client.get("/api/auth/passkey/credentials").json()["data"][0]["credential_id"]
 
     response = client.delete(f"/api/auth/passkey/credentials/{credential_id}")
 
-    assert response.status_code == 400
+    assert response.status_code == 409
+    assert response.json()["code"] == 20011
     assert "至少需要保留一枚" in response.json()["message"]
 
 
@@ -212,7 +217,13 @@ def test_rename_passkey(client: TestClient) -> None:
 
 
 def test_login_begin_before_setup_is_rejected(client: TestClient) -> None:
+    """未初始化时发起登录 → 401。
+
+    原先返回的是 409/SETUP_ALREADY_DONE，语义正好说反了
+    （那个码的意思是「初始化已完成」），顺手改正。
+    """
     response = client.post("/api/auth/passkey/login/begin")
 
-    assert response.status_code == 409
-    assert response.json()["code"] == 20004
+    assert response.status_code == 401
+    assert response.json()["code"] == 20000
+    assert "尚未初始化" in response.json()["message"]

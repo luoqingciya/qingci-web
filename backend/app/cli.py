@@ -1,0 +1,155 @@
+"""服务器端运维命令。
+
+**为什么需要它**：本项目的密码是登录的一条腿，但站点没有邮箱，发不了重置链接。
+一旦「忘记密码 + Passkey 设备全丢」，用户就被彻底锁在门外。能登上服务器的人
+按定义就是这台机器的所有者，因此把重置入口放在这里，而不是做成一个
+公开的重置接口——后者在没有邮箱验证的前提下等于给攻击者留门。
+
+用法（在 ``backend/`` 目录下）::
+
+    .venv/bin/python -m app.cli status                    # 看账号状态
+    .venv/bin/python -m app.cli reset-password            # 交互式输入新密码（推荐）
+    .venv/bin/python -m app.cli reset-password --stdin    # 从标准输入读，便于脚本
+    .venv/bin/python -m app.cli unlock                    # 只解除登录锁定
+
+``reset-password`` 会同时解除登录锁定（否则改完密码仍被锁着，很困惑）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import getpass
+import sys
+from collections.abc import Callable
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import SessionLocal
+from app.core.utils import to_iso8601, utc_now_naive
+from app.modules.auth import repository as repo
+from app.modules.auth.models import User
+from app.modules.auth.passkey_store import SqlCredentialRepository
+from app.modules.auth.password import (
+    hash_password,
+    validate_password_strength,
+)
+
+SessionFactory = Callable[[], AsyncSession]
+
+
+async def _load_user(db: AsyncSession, username: str | None) -> User:
+    """取账号。单账号体系，默认取唯一那个。"""
+    if username:
+        user = await repo.get_user_by_username(db, username)
+    else:
+        user = (await db.execute(select(User).order_by(User.id).limit(1))).scalar_one_or_none()
+    if user is None:
+        raise SystemExit("找不到账号" + (f"：{username}" if username else "（users 表为空）"))
+    return user
+
+
+async def cmd_status(db: AsyncSession, args: argparse.Namespace) -> int:
+    user = await _load_user(db, args.username)
+    credentials = await SqlCredentialRepository(db).list_by_user(str(user.id))
+    totp = await repo.get_totp(db, user.id)
+    now = utc_now_naive()
+    locked = user.locked_until is not None and user.locked_until > now
+
+    print(f"账号            {user.username}（{user.display_name}）")
+    print(f"密码            {'已设置' if user.password_hash else '未设置'}")
+    print(f"最近改密        {to_iso8601(user.password_changed_at) or '—'}")
+    print(f"Passkey         {len(credentials)} 枚")
+    print(f"TOTP            {'已绑定' if totp and totp.confirmed else '未绑定'}")
+    print(f"未用恢复码      {await repo.count_unused_recovery_codes(db, user.id)} 个")
+    print(f"连续失败        {user.failed_login_count} 次")
+    if locked:
+        left = int((user.locked_until - now).total_seconds())  # type: ignore[operator]
+        print(f"登录锁定        还有 {left} 秒")
+    else:
+        print("登录锁定        无")
+    return 0
+
+
+def _read_new_password(args: argparse.Namespace) -> str:
+    if args.stdin:
+        return sys.stdin.readline().rstrip("\n")
+    password = getpass.getpass("新密码：")
+    confirm = getpass.getpass("再输一次：")
+    if password != confirm:
+        raise SystemExit("两次输入不一致")
+    return password
+
+
+async def cmd_reset_password(db: AsyncSession, args: argparse.Namespace) -> int:
+    password = _read_new_password(args)
+    user = await _load_user(db, args.username)
+    reason = validate_password_strength(password, username=user.username)
+    if reason is not None:
+        raise SystemExit(f"密码强度不足：{reason}")
+
+    await repo.set_password_hash(db, user, hash_password(password))
+    # 一并解锁：改完密码却仍被锁着会让人以为没生效
+    await repo.reset_login_failures(db, user)
+    # 密码可能已泄露，重置后必须踢掉所有会话
+    revoked = await repo.delete_sessions_for_user(db, user.id)
+    await db.commit()
+
+    print(f"已重置 {user.username} 的密码，已解除锁定，作废 {revoked} 个会话")
+    print("提示：Passkey 与 TOTP 不受影响，仍可照常使用。")
+    return 0
+
+
+async def cmd_unlock(db: AsyncSession, args: argparse.Namespace) -> int:
+    user = await _load_user(db, args.username)
+    await repo.reset_login_failures(db, user)
+    await db.commit()
+    print(f"已解除 {user.username} 的登录锁定")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="app.cli", description="qingci-web 运维命令")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add(name: str, help_text: str, handler: Any) -> argparse.ArgumentParser:
+        item = sub.add_parser(name, help=help_text)
+        item.add_argument("--username", default=None, help="账号名；单账号体系可省略")
+        item.set_defaults(handler=handler)
+        return item
+
+    add("status", "查看账号状态", cmd_status)
+    add("unlock", "解除登录失败锁定", cmd_unlock)
+    reset = add("reset-password", "重置密码（同时解锁并作废全部会话）", cmd_reset_password)
+    reset.add_argument(
+        "--stdin",
+        action="store_true",
+        help="从标准输入读密码，便于脚本；默认交互式输入（避免密码进入 shell 历史）",
+    )
+    return parser
+
+
+async def run(
+    argv: list[str] | None = None, *, session_factory: SessionFactory | None = None
+) -> int:
+    """异步入口。
+
+    ``session_factory`` 可注入是为了让测试能传一个 NullPool 的会话工厂——
+    应用默认的全局引擎带连接池，而 ``asyncio.run`` 每次都会新建事件循环，
+    池里的连接是上一个循环创建的，直接复用会抛
+    ``got Future attached to a different loop``。
+    """
+    args = build_parser().parse_args(argv)
+    factory = session_factory or SessionLocal
+    async with factory() as db:
+        return int(await args.handler(db, args))
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(run(argv))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

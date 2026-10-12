@@ -1,9 +1,13 @@
 <script setup lang="ts">
 /**
- * 后台登录（规划书 6.2）。
+ * 后台登录（规划书 6.2，流程见附录 A D50）。
  *
- * Passkey 断言 → 若已绑定 TOTP 则要求第二因子（TOTP 或恢复码）→ 进入后台。
- * 单账号体系，无需输入用户名。
+ * 两条**独立**的登录路径，由顶部标签切换：
+ *
+ * 1. **Passkey**：断言通过即签发会话，不再要求动态码；
+ * 2. **密码**：已绑 TOTP 则继续要求第二因子（动态码或恢复码），未绑则直接通过。
+ *
+ * 单账号体系，两条路径都不需要输入用户名。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -11,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   beginPasskeyLogin,
   finishPasskeyLogin,
+  loginWithPassword,
   verifyRecoveryCode,
   verifyTotp,
 } from '../../api/auth'
@@ -23,8 +28,13 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
-const phase = ref<'passkey' | 'second-factor'>('passkey')
+type Method = 'passkey' | 'password'
+type Phase = 'credential' | 'second-factor'
+
+const method = ref<Method>('passkey')
+const phase = ref<Phase>('credential')
 const useRecoveryCode = ref(false)
+const password = ref('')
 const code = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -39,23 +49,52 @@ const secondFactorLabel = computed(() =>
   useRecoveryCode.value ? '恢复码' : '验证器动态码',
 )
 
+function resetState(): void {
+  error.value = null
+  phase.value = 'credential'
+  useRecoveryCode.value = false
+  password.value = ''
+  code.value = ''
+  auth.setPendingToken(null)
+}
+
+function switchMethod(next: Method): void {
+  if (busy.value) return
+  method.value = next
+  resetState()
+}
+
 async function loginWithPasskey(): Promise<void> {
   error.value = null
   busy.value = true
   try {
     const { publicKey, state } = await beginPasskeyLogin()
     const credential = await getAssertion(publicKey)
-    const result = await finishPasskeyLogin({ credential, state })
+    // Passkey 是完整的一条路径：返回 authenticated 即可直接进后台
+    await finishPasskeyLogin({ credential, state })
+    await auth.refreshUser()
+    await router.replace(redirectTarget.value)
+  } catch (err) {
+    error.value = describePasskeyError(err)
+  } finally {
+    busy.value = false
+  }
+}
 
+async function submitPassword(): Promise<void> {
+  error.value = null
+  busy.value = true
+  try {
+    const result = await loginWithPassword({ password: password.value })
     if (result.status === 'totp_required') {
       auth.setPendingToken(result.pending_token)
       phase.value = 'second-factor'
       return
     }
-    await auth.completeSecondFactor()
+    await auth.refreshUser()
     await router.replace(redirectTarget.value)
   } catch (err) {
-    error.value = describePasskeyError(err)
+    error.value = err instanceof Error ? err.message : '登录失败'
   } finally {
     busy.value = false
   }
@@ -65,7 +104,7 @@ async function submitSecondFactor(): Promise<void> {
   const token = auth.pendingToken
   if (!token) {
     error.value = '第二因子会话已失效，请重新登录'
-    phase.value = 'passkey'
+    phase.value = 'credential'
     return
   }
   error.value = null
@@ -85,8 +124,8 @@ async function submitSecondFactor(): Promise<void> {
   }
 }
 
-function backToPasskey(): void {
-  phase.value = 'passkey'
+function backToCredential(): void {
+  phase.value = 'credential'
   useRecoveryCode.value = false
   code.value = ''
   error.value = null
@@ -101,12 +140,38 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
     <div class="login__panel">
       <h1 class="login__title">登录后台</h1>
 
+      <div v-if="phase === 'credential'" class="tabs" role="tablist">
+        <button
+          class="tabs__item"
+          :class="{ 'is-active': method === 'passkey' }"
+          type="button"
+          role="tab"
+          :aria-selected="method === 'passkey'"
+          @click="switchMethod('passkey')"
+        >
+          Passkey
+        </button>
+        <button
+          class="tabs__item"
+          :class="{ 'is-active': method === 'password' }"
+          type="button"
+          role="tab"
+          :aria-selected="method === 'password'"
+          @click="switchMethod('password')"
+        >
+          密码登录
+        </button>
+      </div>
+
       <p v-if="error" class="alert">{{ error }}</p>
 
-      <section v-if="phase === 'passkey'" class="section">
-        <p class="section__hint">使用已注册的 Passkey 验证身份。</p>
+      <!-- Passkey -->
+      <section v-if="phase === 'credential' && method === 'passkey'" class="section">
+        <p class="section__hint">
+          用已注册的 Passkey 验证身份。设备确认后即可进入，无需再输动态码。
+        </p>
         <p v-if="!webAuthnAvailable" class="alert">
-          当前浏览器不支持 WebAuthn。若你已绑定验证器，可通过恢复码登录。
+          当前浏览器不支持 WebAuthn。请改用「密码登录」，或换一个支持 Passkey 的浏览器。
         </p>
         <button
           class="button button--primary"
@@ -118,9 +183,35 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
         </button>
       </section>
 
+      <!-- 密码 -->
+      <section v-else-if="phase === 'credential'" class="section">
+        <p class="section__hint">
+          输入账号密码。若已绑定验证器，下一步还会要求一次动态码。
+        </p>
+        <label class="field">
+          <span class="field__label">密码</span>
+          <input
+            v-model="password"
+            class="field__input"
+            type="password"
+            autocomplete="current-password"
+            @keyup.enter="password && submitPassword()"
+          />
+        </label>
+        <button
+          class="button button--primary"
+          type="button"
+          :disabled="busy || password.length === 0"
+          @click="submitPassword"
+        >
+          {{ busy ? '登录中…' : '登录' }}
+        </button>
+      </section>
+
+      <!-- 第二因子 -->
       <section v-else class="section">
         <p class="section__hint">
-          Passkey 已通过。请输入{{ secondFactorLabel }}完成登录。
+          密码已通过。请输入{{ secondFactorLabel }}完成登录。
         </p>
         <label class="field">
           <span class="field__label">{{ secondFactorLabel }}</span>
@@ -152,7 +243,7 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
           >
             {{ useRecoveryCode ? '改用验证器动态码' : '使用恢复码' }}
           </button>
-          <button class="link" type="button" @click="backToPasskey">返回</button>
+          <button class="link" type="button" @click="backToCredential">返回</button>
         </div>
       </section>
     </div>
@@ -177,6 +268,42 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
   margin: 0 0 1.5rem;
   font-size: 1.5rem;
   font-weight: 600;
+}
+
+/* 两条登录路径的切换标签。做成胶囊 + 主色底纹，与全站导航同一套语言。 */
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 1.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+.tabs__item {
+  flex: 1;
+  padding: 0.4rem 0.9rem;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: none;
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition:
+    color 0.2s ease,
+    background 0.2s ease;
+}
+
+.tabs__item:hover {
+  color: var(--color-text);
+}
+
+.tabs__item.is-active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .section {
@@ -205,17 +332,7 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
 .field__input {
   width: 100%;
   padding: 0.5rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
   font-size: 0.9375rem;
-  letter-spacing: 0.08em;
-}
-
-.field__input:focus {
-  outline: none;
-  border-color: var(--color-accent);
 }
 
 .actions {

@@ -144,11 +144,27 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 
 首次部署后访问 `/admin/setup`（本地 `localhost:5173/admin/setup`），流程为：
 
-1. `POST /api/auth/setup` 创建单账号（仅当 `users` 为空）→ 立即签发会话
-2. `POST /api/auth/passkey/register/begin` + `finish` 注册第一枚 Passkey
-3. `POST /api/auth/totp/setup` + `confirm` 绑定 TOTP，返回 8 组恢复码（仅显示一次）
+1. `POST /api/auth/setup` 创建单账号（**用户名 + 密码**，仅当 `users` 为空）→ 立即签发会话
+2. `POST /api/auth/passkey/register/begin` + `finish` 注册第一枚 Passkey（**必需，不可跳过**）
+3. `POST /api/auth/totp/setup` + `confirm` 绑定 TOTP（**可选**，可跳过），
+   绑定后返回 8 组恢复码（仅显示一次）
 
-之后登录为：Passkey 断言 → 若已绑定 TOTP 则要求第二因子（TOTP 或恢复码）→ 签发会话。
+之后登录有**两条独立路径**：
+
+| 路径 | 步骤 |
+|---|---|
+| Passkey | 断言通过 → 直接签发会话（**不再要求动态码**） |
+| 密码 | 密码 → 已绑 TOTP 则要求动态码或恢复码；未绑则直接签发会话 |
+
+**为什么 Passkey 免除 TOTP**：Passkey 本身已包含「设备持有 + 生物识别/PIN」两道，
+再叠一层动态码只是让每次登录多一步。这是有意的取舍，已用测试固化
+（`test_passkey_login_skips_totp_even_when_bound`），详见 `docs/plan.md` 附录 A D50。
+
+**密码规则**：至少 10 位，不限字符类型（NIST SP 800-63B 建议长度优先），
+但拒绝常见弱口令、与用户名相同、纯重复字符、纯顺序字符。
+
+**防爆破**：连续失败按指数退避锁定——5 次起 30 秒，每次翻倍，封顶 15 分钟；
+锁定是自愈的，成功登录（含 Passkey 登录）会清零。
 
 | 方法 | 路径 | 鉴权 |
 |---|---|---|
@@ -156,8 +172,10 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 | POST | `/api/auth/setup` | 公开（仅 `users` 为空时可用） |
 | POST | `/api/auth/passkey/register/begin` / `finish` | 需登录 |
 | GET | `/api/auth/passkey/credentials` | 需登录 |
-| PATCH / DELETE | `/api/auth/passkey/credentials/{id}` | 需登录 |
+| PATCH / DELETE | `/api/auth/passkey/credentials/{id}` | 需登录（不能删到一枚不剩） |
 | POST | `/api/auth/passkey/login/begin` / `finish` | 公开 |
+| POST | `/api/auth/password/login` | 公开 |
+| POST | `/api/auth/password/change` | 需登录 |
 | POST | `/api/auth/totp/setup` / `confirm` / `disable` | 需登录 |
 | POST | `/api/auth/totp/verify` | 公开（需 `pending_token`） |
 | POST | `/api/auth/recovery/verify` | 公开（需 `pending_token`） |
@@ -167,25 +185,42 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 
 认证实现要点与已知权衡见 `docs/dev-guide.md`。
 
+### 忘记密码怎么办
+
+站点没有邮箱，发不了重置链接，因此把兜底放在**服务器端**——能登上服务器的人
+按定义就是这台机器的所有者：
+
+```bash
+cd backend
+.venv/bin/python -m app.cli status            # 看账号状态（密码/Passkey/TOTP/锁定）
+.venv/bin/python -m app.cli reset-password    # 交互式输入新密码（推荐）
+.venv/bin/python -m app.cli unlock            # 只解除登录失败锁定
+```
+
+`reset-password` 会一并解除锁定、作废全部会话，**不影响** Passkey 与 TOTP。
+另外，已绑 TOTP 的账号还可以在登录页用「使用恢复码」替代动态码。
+
 ### 后台前端入口
 
 | 路径（本地） | 说明 |
 |---|---|
 | `localhost:5173/admin/setup` | 首次初始化引导（仅 `users` 为空时可用） |
-| `localhost:5173/admin/login` | 登录（Passkey → TOTP / 恢复码） |
+| `localhost:5173/admin/login` | 登录（Passkey / 密码 + 动态码两条路径） |
 | `localhost:5173/admin` | 重定向到仪表盘 |
 | `localhost:5173/admin/dashboard` | 仪表盘（登录后的落地页） |
 | `localhost:5173/admin/posts`、`/posts/new`、`/posts/:id` | 文章管理 / 编辑器 |
 | `localhost:5173/admin/shares`、`/shares/new`、`/shares/:id` | 动态管理 / 发动态 |
 | `localhost:5173/admin/todos` | 待办清单 |
 | `localhost:5173/admin/notes` | 快速笔记（Ctrl/⌘ + K 全局唤起） |
-| `localhost:5173/admin/security` | 安全设置（设备管理、TOTP 解绑、重生成恢复码、登出） |
+| `localhost:5173/admin/security` | 安全设置（设备管理、修改密码、TOTP 绑定/解绑、重生成恢复码、登出） |
+| `localhost:5173/admin/settings` | 站点设置（外观 / 站点信息 / 备案） |
 
 后台区域带登录守卫：未初始化跳 `/admin/setup`，未登录跳 `/admin/login`，
 已登录再访问登录/初始化页会回到后台首页。
 
 **首次使用**：确保 `users` 表为空 → 打开 `http://localhost:5173/admin/setup`，
-按引导创建账号、注册 Passkey、绑定 TOTP，并保存好 8 组恢复码（仅显示一次）。
+按引导设置账号密码、注册 Passkey（必需）、按需绑定 TOTP，
+若绑定了 TOTP 记得保存 8 组恢复码（仅显示一次）。
 
 ## 首页与站点设置（P2）
 
@@ -278,22 +313,28 @@ npm run preview      # 本地预览构建产物
 
 ### 端到端测试（认证 + 分享 + 工作台 + 考试、监考、统计、导出、搜索与 AI）
 
-`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 35 步：
-「创建账号 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 → Passkey 登录 →
-TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发布动态 → 前台时间线可见 →
+`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 39 步：
+「创建账号与密码 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 →
+**Passkey 登录（直接进入，不要求动态码）** → **密码 + 动态码登录** → 进入后台 →
+发动态的 500 字边界提示 → 发布动态 → 前台时间线可见 →
 仪表盘 → 新建待办 → Ctrl+K 快速笔记 → 创建刷题 → 导入题目 → 开放 →
 进入刷题页 → 题内搜索 → 刷题判题 →
 建考试（`mode=2`）→ 导入名单与题目 → 考生知情同意进入 →
 监考状态条与屏幕共享降级 → 切屏/失焦上报 → 作答提交 → 后台监控面板核对 →
 统计分析页（分数段与知识点图表渲染）→ 单人成绩报告（知识点雷达图）→ 报告入口 →
 导出中心（xlsx 真下载、CSV 带 BOM）→ 报告 PDF 下载 → 彻底删除（输入标题确认）→
-博客搜索页 → 待办 AI 解析 → 笔记 AI 摘要 → 博客写作助手」。
+博客搜索页 → 待办 AI 解析 → 笔记 AI 摘要 → 博客写作助手 →
+**错误密码被拒绝** → **修改密码** → **旧密码失效** → **新密码登录生效**」。
 
 > **搜索与 AI 的四步都是双分支断言**：能力启用时验证完整交互
 > （搜索结果与高亮、AI 解析预填、摘要写入与应用），
 > 未启用时验证入口**确实不渲染或给出可读提示**。
 > 因此同一份脚本在「全默认配置」（搜索与 AI 都关闭）与「都启用」两种环境下都能跑通，
-> 实测两种配置下均 35 步全绿。
+> 实测两种配置下均全绿。
+
+> 末尾还会顺带把 8 个后台页面截图写入 `_smoke/visual/`（复用已建立的会话），
+> 交给 `_smoke/visual_analyze.py` 做像素与计算样式断言——后台页面在登录态下才打得开，
+> 公共截图脚本覆盖不到。
 
 前置条件：后端在 `127.0.0.1:8000`、前端 dev server 在 `localhost:5173` 运行，
 且 **`users` 表为空**（走首次初始化流程）。需要指定 Chrome 路径：

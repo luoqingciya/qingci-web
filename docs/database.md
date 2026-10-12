@@ -34,11 +34,20 @@ pk_<表名>                               主键
 
 | 表 | 说明 |
 |---|---|
-| `users` | 单账号：`username` UNIQUE、`display_name` |
+| `users` | 单账号：`username` UNIQUE、`display_name`；密码认证相关字段见下 |
 | `passkey_credentials` | `credential_id` **VARBINARY(255) UNIQUE**、`public_key` BLOB、`sign_count`、`transports`、设备别名 `name`；另含 `aaguid`、`backup_eligible`、`backup_state`、`is_discoverable`、`attestation_fmt`、`last_used_at` |
 | `totp_secrets` | `secret_encrypted`（Fernet 加密，VARBINARY(255)）、`confirmed` |
 | `recovery_codes` | `code_hash`（bcrypt）、`used`、`used_at` |
 | `sessions` | `token_hash`（SHA-256）UNIQUE、`expires_at` |
+
+**`users` 的密码相关字段**（迁移 `8e534232f009`，见附录 A D50）
+
+| 字段 | 说明 |
+|---|---|
+| `password_hash` | bcrypt 哈希，`VARCHAR(255)`。**可空**：新初始化的账号必填，但本次改动之前的账号可能没有；为空时密码登录被拒并提示改用 Passkey |
+| `failed_login_count` | 连续失败次数，`INT NOT NULL DEFAULT 0`。**存库而非进程内存**——`manager.sh` 用 `--workers 2`，进程内计数等于把爆破次数翻倍 |
+| `locked_until` | 锁定截止时间，可空。指数退避：5 次起 30s，翻倍封顶 15 分钟，**自愈**不需人工解锁 |
+| `password_changed_at` | 最近改密时间，可空 |
 
 **两处必须遵守的细节**
 
@@ -47,6 +56,8 @@ pk_<表名>                               主键
 2. `passkey_credentials` 的表结构是规划书 5.1 的**超集**：额外保存 WebAuthn 校验产生的
    `aaguid` / `backup_*` / `is_discoverable` / `attestation_fmt` / `last_used_at`，
    否则注册校验结果无法回写、克隆检测与设备同步状态也判断不了。
+3. 给已有数据的表加 `NOT NULL` 列**必须带 `server_default`**，否则迁移在非空表上直接失败。
+   模型侧也要声明同样的 `server_default`，否则 `alembic check` 会报模型与库有差异。
 
 ### 站点配置（P2）✅ 已落地
 
@@ -55,7 +66,6 @@ pk_<表名>                               主键
 | 表 | 说明 |
 |---|---|
 | `site_config` | 单行表：站点名、签名、首页大图数组（JSON）、关于内容、页脚、社交链接（JSON）、ICP / 公安备案字段、**外观设置（`theme` JSON）** |
-
 **关于 `theme`**（迁移 `ba7d168f6ae6_add_site_theme.py`）
 
 存 JSON 而不是拆成一堆列，因为这组参数是「一起改」的：背景图、背景模糊、遮罩深度、
