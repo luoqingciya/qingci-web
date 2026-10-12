@@ -59,6 +59,12 @@ const resultStudentNo = ref('')
 
 let countdownTimer: number | undefined
 let saveTimer: number | undefined
+/** 正在飞行中的保存请求；提交前必须等它们全部落地，否则会丢分。 */
+const inFlight = new Set<Promise<void>>()
+/** 各题累计耗时（秒），随保存一起上报，供报告页展示「每题耗时」。 */
+const timeSpent = ref<Record<number, number>>({})
+/** 当前题开始计时的时刻；切题时结算并重置。 */
+let questionEnteredAt = 0
 
 const questions = computed<ExamQuestion[]>(() => session.value?.questions ?? [])
 const current = computed<ExamQuestion | null>(() => questions.value[index.value] ?? null)
@@ -165,6 +171,8 @@ async function begin(): Promise<void> {
     phase.value = 'answering'
     index.value = 0
     syncForm()
+    // 开始为第一题计时
+    questionEnteredAt = Date.now()
     startCountdown(data.deadline)
     // 监考不阻塞答题：失败只在控制台留痕，考生界面不弹错
     void startProctor()
@@ -218,36 +226,101 @@ function commitCurrent(): void {
 }
 
 function scheduleSave(): void {
-  if (saveTimer !== undefined) window.clearTimeout(saveTimer)
+  cancelPendingSave()
   saveTimer = window.setTimeout(() => {
     void flushSave()
   }, SAVE_DEBOUNCE_MS)
 }
 
-async function flushSave(): Promise<void> {
-  const sessionData = session.value
+function cancelPendingSave(): void {
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+}
+
+/**
+ * 结算当前题的计时并重置起点。
+ *
+ * 反复调用是安全的：每次都把「本段时长」并入总数后重新起算，
+ * 因此上报的始终是**累计值**而不是增量，重复保存不会重复计时。
+ */
+function accumulateTime(): void {
   const question = current.value
-  if (!sessionData || !question) return
-  const value = answers.value[question.id] ?? ''
-  saving.value = true
-  try {
-    await saveExamAnswer(props.token, {
-      submission_token: sessionData.submission_token,
-      question_id: question.id,
-      user_answer: value,
-    })
-    notice.value = `已保存第 ${index.value + 1} 题`
-  } catch (err) {
-    if (err instanceof ApiError && err.code === 33004) {
-      notice.value = err.message
-      stopCountdown()
-      phase.value = 'submitted'
-      await loadResult()
-      return
+  if (!question || !questionEnteredAt) return
+  const elapsed = Math.round((Date.now() - questionEnteredAt) / 1000)
+  questionEnteredAt = Date.now()
+  if (elapsed > 0) {
+    timeSpent.value = {
+      ...timeSpent.value,
+      [question.id]: (timeSpent.value[question.id] ?? 0) + elapsed,
     }
-    error.value = err instanceof Error ? err.message : '保存失败'
-  } finally {
-    saving.value = false
+  }
+}
+
+/**
+ * 发一次保存请求，并把它登记到在途集合里。
+ *
+ * 在途集合是提交前「等所有保存落地」的依据：切题时的保存是 fire-and-forget，
+ * 若不等待，考生切完题立刻交卷就可能丢掉上一题。
+ */
+function sendAnswer(
+  questionId: number,
+  value: string,
+  label: string,
+  seconds: number | undefined,
+): Promise<void> {
+  const sessionData = session.value
+  if (!sessionData) return Promise.resolve()
+
+  const task = (async () => {
+    saving.value = true
+    try {
+      await saveExamAnswer(props.token, {
+        submission_token: sessionData.submission_token,
+        question_id: questionId,
+        user_answer: value,
+        time_spent_sec: seconds,
+      })
+      notice.value = `已保存${label}`
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 33004) {
+        notice.value = err.message
+        stopCountdown()
+        phase.value = 'submitted'
+        await loadResult()
+        return
+      }
+      error.value = err instanceof Error ? err.message : '保存失败'
+    } finally {
+      saving.value = false
+    }
+  })()
+
+  inFlight.add(task)
+  void task.finally(() => inFlight.delete(task))
+  return task
+}
+
+/** 保存当前题。返回的 Promise 可 await，用于提交前确保落盘。 */
+function flushSave(): Promise<void> {
+  const question = current.value
+  if (!question) return Promise.resolve()
+  // 先把本段计时并入总数，再连同作答一起上报
+  accumulateTime()
+  const position = questions.value.findIndex((item) => item.id === question.id) + 1
+  return sendAnswer(
+    question.id,
+    answers.value[question.id] ?? '',
+    `第 ${position} 题`,
+    timeSpent.value[question.id],
+  )
+}
+
+/** 等所有在途保存结束（含切题时 fire-and-forget 发出的那些）。 */
+async function waitForSaves(): Promise<void> {
+  while (inFlight.size > 0) {
+    await Promise.allSettled([...inFlight])
   }
 }
 
@@ -279,7 +352,14 @@ async function doSubmit(auto = false): Promise<void> {
   busy.value = true
   error.value = null
   stopCountdown()
-  // 先停监考并投递最后一批事件，再交卷；否则事件会撞上「答卷已提交」
+
+  // 自动保存有 800ms 防抖：考生选完最后一个选项立刻点提交时，这一题还没发出去。
+  // 必须取消防抖、把当前题补发，并等所有在途保存落地，否则会丢分。
+  cancelPendingSave()
+  await flushSave()
+  await waitForSaves()
+
+  // 再停监考并投递最后一批事件；否则事件会撞上「答卷已提交」
   await stopProctor()
   try {
     await submitExam(props.token, sessionData.submission_token)
@@ -331,10 +411,14 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopCountdown()
-  if (saveTimer !== undefined) window.clearTimeout(saveTimer)
+  cancelPendingSave()
 })
 
-watch(index, syncForm)
+watch(index, () => {
+  syncForm()
+  // 切到新题：重新起算计时（离开的那题已在 flushSave 里结算过）
+  questionEnteredAt = Date.now()
+})
 </script>
 
 <template>

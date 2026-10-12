@@ -6,6 +6,7 @@ import type {
   ExamListQuery,
   ExamQuestion,
   ExamResult,
+  ExamStatistics,
   ExamWritePayload,
   JudgeResult,
   ListQuery,
@@ -15,6 +16,7 @@ import type {
   ProctorEventPayload,
   QuestionWritePayload,
   StartExamResult,
+  StudentReport,
   SubmissionDetail,
   SubmissionRow,
   SubmissionSnapshot,
@@ -270,6 +272,21 @@ export function fetchSubmissionSnapshots(
 /** 抓拍图片的鉴权访问地址（`<img src>` 直接用，Cookie 由浏览器自动带上）。 */
 export function snapshotFileUrl(snapshotId: number): string {
   return `/api/exam/proctor/snapshots/${snapshotId}/file`
+}
+
+// ---------------- 统计分析（规划书 11.7） ----------------
+
+/** 单场考试统计分析（实时计算，同时刷新快照表）。 */
+export function fetchExamStats(examId: number): Promise<ExamStatistics> {
+  return http.get<ExamStatistics>(`/exam/exams/${examId}/stats`)
+}
+
+/** 单考生成绩报告（排名、百分位、逐题明细、知识点雷达、监考数据）。 */
+export function fetchStudentReport(
+  examId: number,
+  submissionId: number,
+): Promise<StudentReport> {
+  return http.get<StudentReport>(`/exam/exams/${examId}/report/${submissionId}`)
 }
 
 export type { ListQuery }

@@ -334,6 +334,36 @@ def test_submit_with_essay_goes_to_pending_review(client: TestClient) -> None:
     assert result["total_score"] == 8.0
 
 
+def test_time_spent_is_recorded_on_first_save(client: TestClient) -> None:
+    """首次保存就要落耗时。
+
+    考生选完选项立刻交卷时，前端会取消防抖、只保存一次——走的正是**新建分支**。
+    若新建分支漏掉 ``time_spent_sec``，报告页的「每题耗时」会全是「—」。
+    """
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    started = _start(client, exam["token"]).json()["data"]
+    token = started["submission_token"]
+
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={
+            "submission_token": token,
+            "question_id": ids[0],
+            "user_answer": "A",
+            "time_spent_sec": 42,
+        },
+    )
+    client.post(f"/api/exam/take/{exam['token']}/submit", json={"submission_token": token})
+
+    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    detail = client.get(f"/api/exam/submissions/{submissions[0]['submission_id']}").json()["data"]
+    answered = next(item for item in detail["answers"] if item["question_id"] == ids[0])
+
+    assert answered["time_spent_sec"] == 42
+
+
 def test_unanswered_questions_are_recorded(client: TestClient) -> None:
     setup_account(client)
     exam = _setup_exam(client)

@@ -123,7 +123,7 @@ pk_<表名>                               主键
 
 | 表 | 说明 |
 |---|---|
-| `exams` | `title`、`token` UNIQUE（默认随机 6 位，可自定义）、`mode`(1刷题/2考试)、`duration_min`、`start_at`/`end_at`、`status`(0未发布/1进行中/2已结束)、`archived`、`archived_at`、`deleted_at`（软删除）、`created_at` |
+| `exams` | `title`、`token` UNIQUE（默认随机 6 位，可自定义）、`mode`(1刷题/2考试)、`duration_min`、`start_at`/`end_at`、`status`(0未发布/1进行中/2已结束)、`pass_score` DECIMAL(6,2) NULL（及格线，空则按满分 60%）、`archived`、`archived_at`、`deleted_at`（软删除）、`created_at` |
 | `exam_questions` | `exam_id` FK CASCADE（索引）、`order_no`、`type`(1-6)、`stem`、`options` JSON、`answer`、`analysis`、`knowledge_tags` JSON、`score` DECIMAL(5,2)、`created_at` |
 | `exam_participants` | `exam_id` FK、`name`、`student_no`、`created_at`；**UNIQUE(exam_id, student_no)** |
 | `exam_submissions` | `exam_id` FK、`participant_id` FK、`started_at`、`submitted_at`、`total_score` DECIMAL(6,2)、`status`(0进行中/1待评判/2已完成)；**UNIQUE(exam_id, participant_id)** |
@@ -159,6 +159,11 @@ pk_<表名>                               主键
 
 **`exam_stats` / `question_stats` 本阶段只建表**，计算与展示属 P7b；表结构一次到位是为了
 避免 P7b 再动 schema，而迁移链越长越容易在 MySQL 上出问题。
+
+> **P7b 更新**：两表已由 `stats_service` 实际写入——每次查询统计都实时计算并
+> **幂等 upsert**（一场考试恒为一行）。`exams.pass_score` 也由 P7b 新增
+> （迁移 `3edc2334e983`），缺省按满分 60% 解析为及格线。
+> 知识点掌握度**不落库**（表里无对应列），随每次计算返回。
 
 **抓拍落盘路径**：`uploads/proctor/{exam_id}/{submission_id}/{uuid}.webp`。
 该前缀**不可静态访问**，见 `docs/dev-guide.md` 的「抓拍访问」一节。

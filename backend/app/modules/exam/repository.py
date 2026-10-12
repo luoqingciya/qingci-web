@@ -67,6 +67,7 @@ def build_exam(*, title: str, token: str, mode: int, status: int, **extra: Any) 
         duration_min=extra.get("duration_min"),
         start_at=extra.get("start_at"),
         end_at=extra.get("end_at"),
+        pass_score=extra.get("pass_score"),
         archived=False,
         archived_at=None,
         deleted_at=None,

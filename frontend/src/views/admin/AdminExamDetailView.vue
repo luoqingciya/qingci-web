@@ -225,6 +225,13 @@ onMounted(() => {
           >
             实时监控
           </RouterLink>
+          <RouterLink
+            v-if="!isPractice"
+            class="button"
+            :to="areaPath('admin', `/exams/${examId}/stats`)"
+          >
+            统计分析
+          </RouterLink>
           <button class="button" type="button" :disabled="busy" @click="renameExam">
             改名称
           </button>

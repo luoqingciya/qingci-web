@@ -1,5 +1,5 @@
 /**
- * 浏览器端冒烟测试（认证全链路 + 分享边界固化 + 考试与监考闭环）。
+ * 浏览器端冒烟测试（认证全链路 + 分享边界固化 + 考试、监考与统计分析闭环）。
  *
  * 通过 CDP 给无头 Chrome 装一个虚拟认证器（virtual authenticator），真实走完：
  *   创建账号 → 注册 Passkey → 绑定 TOTP → 拿到 8 组恢复码
@@ -9,11 +9,13 @@
  *   → 创建刷题 → 导入题目 → 开放 → 进入刷题页作答并即时判定
  *   → 建考试（mode=2）→ 名单 → 题目 → 开放 → 考生进入（知情同意）
  *   → 监考状态条与屏幕共享降级 → 切屏/失焦上报 → 作答提交 → 后台监控面板核对
+ *   → 统计分析页（分数段与知识点图表）→ 单人成绩报告（知识点雷达）→ 报告入口
  *
  * 验证的是浏览器侧的真实代码路径：usePasskey.ts 的 base64url ↔ ArrayBuffer 转换、
  * navigator.credentials.create/get 的参数形状、回传后端的响应结构、
- * 「超过 500 字提示改为博客」这条只在前端生效的规划书约束（9.5），
- * 以及 useProctor.ts 的 sendBeacon 上报链路与 ua-parser-js 环境解析——
+ * 「超过 500 字提示改为博客」这条只在前端生效的规划书约束（9.5）、
+ * useProctor.ts 的 sendBeacon 上报链路与 ua-parser-js 环境解析、
+ * 以及 ECharts 图表在真实数据下能否渲染出 canvas——
  * 这些都无法用后端单测覆盖。
  *
  * 前置条件（缺一不可）：
@@ -544,6 +546,9 @@ async function main() {
             ],
             answer: 'A',
             score: 5,
+            // 三个标签是为了让单人报告页的知识点雷达图真的渲染出来
+            // （少于 3 个维度时前端改用条形列表）
+            knowledge_tags: ['Python', '工具', '基础'],
           },
         ]),
       ),
@@ -631,6 +636,10 @@ async function main() {
     )
 
     // 18) 作答并提交（提交前的确认框由上方的对话框处理器自动确认）
+    //
+    // 刻意停留 1.2 秒再作答：这样「每题耗时」会累计到 ≥1 秒，
+    // 报告页的耗时才有一个可断言的真实值（否则可能四舍五入成 0）。
+    await sleep(1200)
     await evaluate(sessionId, clickByText('pip'))
     await evaluate(sessionId, clickByText('提交答卷'))
     await waitFor(
@@ -682,6 +691,118 @@ async function main() {
       throw new Error(`环境信息里没有识别出浏览器：${clientText}`)
     }
     console.log('步骤 24 监控详情环境信息：OK')
+
+    // 21) 统计分析页（规划书 11.7 / 11.13）
+    await send('Page.navigate', { url: `${APP}/admin/exams/${examId}/stats` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.cards')`, '统计分析页汇总卡')
+    const statsCards = await evaluate(
+      sessionId,
+      `document.querySelector('.cards').innerText.replace(/\\s+/g, ' ')`,
+    )
+    // 1 人应考、1 人交卷且答对 → 参考率与及格率都是 100%
+    // 注意卡片 DOM 顺序是「值在前、标签在后」，因此断言串是「100% 参考率」
+    if (!statsCards.includes('100% 参考率')) {
+      throw new Error(`参考率应为 100%：${statsCards}`)
+    }
+    // 未设置 pass_score 时按满分 5 的 60% = 3 计算
+    if (!statsCards.includes('及格率（≥3）')) {
+      throw new Error(`及格率标签未反映缺省及格线：${statsCards}`)
+    }
+    // 分数段分布与知识点掌握度两张图都要真的画出来（canvas 存在）
+    await waitFor(
+      sessionId,
+      `document.querySelectorAll('.chart canvas').length >= 2`,
+      '分数段与知识点图表渲染',
+    )
+    const statSections = await evaluate(
+      sessionId,
+      `[...document.querySelectorAll('.panel__title')].map((el) => el.textContent.trim())`,
+    )
+    if (!statSections.includes('题目分析') || !statSections.includes('知识点分析')) {
+      throw new Error(`统计页缺少分析板块：${statSections.join('/')}`)
+    }
+    const questionRows = await evaluate(
+      sessionId,
+      `document.querySelectorAll('.table')[0].querySelectorAll('tbody tr').length`,
+    )
+    if (questionRows !== 1) {
+      throw new Error(`题目分析应有 1 行，实际 ${questionRows}`)
+    }
+    console.log('步骤 25 统计分析页：OK（', statsCards, '）')
+
+    // 22) 单人成绩报告（规划书 11.7 / 11.13）
+    const submissionId = await evaluate(
+      sessionId,
+      `(async () => {
+        const res = await fetch('/api/exam/exams/${examId}/submissions');
+        const body = await res.json();
+        return body.data[0].submission_id;
+      })()`,
+    )
+    await send(
+      'Page.navigate',
+      { url: `${APP}/admin/exams/${examId}/report/${submissionId}` },
+      sessionId,
+    )
+    await waitFor(sessionId, `!!document.querySelector('.facts')`, '成绩报告页')
+    const reportCards = await evaluate(
+      sessionId,
+      `document.querySelector('.cards').innerText.replace(/\\s+/g, ' ')`,
+    )
+    if (!reportCards.includes('5 / 5')) {
+      throw new Error(`报告总分应为 5 / 5：${reportCards}`)
+    }
+    if (!reportCards.includes('1 / 1')) {
+      throw new Error(`报告名次应为 1 / 1：${reportCards}`)
+    }
+    // 3 个知识点 → 雷达图而非条形列表
+    await waitFor(sessionId, `!!document.querySelector('.chart canvas')`, '知识点雷达图渲染')
+    const reportFacts = await evaluate(
+      sessionId,
+      `document.querySelector('.facts').innerText.replace(/\\s+/g, ' ')`,
+    )
+    if (!reportFacts.includes('切屏')) {
+      throw new Error(`报告缺少监考数据：${reportFacts}`)
+    }
+    const answerRows = await evaluate(
+      sessionId,
+      `document.querySelectorAll('.table tbody tr').length`,
+    )
+    if (answerRows !== 1) {
+      throw new Error(`逐题明细应有 1 行，实际 ${answerRows}`)
+    }
+    // 「每题耗时」由考生端在保存作答时上报，报告页应显示真实秒数
+    const answerDuration = await evaluate(
+      sessionId,
+      `(() => {
+        const tds = document.querySelectorAll('.table tbody tr')[0].querySelectorAll('td');
+        return tds[3].textContent.trim();
+      })()`,
+    )
+    if (!/[0-9]+秒/.test(answerDuration)) {
+      throw new Error(`逐题明细缺少答题耗时：${answerDuration}`)
+    }
+    console.log('步骤 26 单人成绩报告：OK（', reportCards, '｜首题耗时', answerDuration, '）')
+
+    // 23) 成绩与评判页提供报告入口
+    await send(
+      'Page.navigate',
+      { url: `${APP}/admin/exams/${examId}/submissions` },
+      sessionId,
+    )
+    await waitFor(sessionId, `!!document.querySelector('.item')`, '成绩列表')
+    const reportLink = await evaluate(
+      sessionId,
+      `(() => {
+        const link = [...document.querySelectorAll('a')]
+          .find((el) => el.textContent.trim() === '成绩报告');
+        return link ? link.getAttribute('href') : null;
+      })()`,
+    )
+    if (!reportLink || !reportLink.includes('/report/')) {
+      throw new Error(`成绩列表缺少报告入口：${reportLink}`)
+    }
+    console.log('步骤 27 成绩报告入口：OK（', reportLink, '）')
     console.log('RESULT: PASS')
   } finally {
     try {

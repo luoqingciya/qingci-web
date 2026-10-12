@@ -102,6 +102,7 @@ async def create_exam(db: AsyncSession, payload: ExamCreate) -> dict[str, Any]:
         duration_min=payload.duration_min,
         start_at=payload.start_at,
         end_at=payload.end_at,
+        pass_score=payload.pass_score,
     )
     await repo.add_exam(db, exam)
     await db.commit()

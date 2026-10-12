@@ -98,6 +98,9 @@ class Exam(Base):
     start_at: Mapped[datetime | None] = mapped_column(DateTime)
     end_at: Mapped[datetime | None] = mapped_column(DateTime)
     status: Mapped[int] = mapped_column(TINYINT, nullable=False, default=ExamStatus.UNPUBLISHED)
+    # 及格线（规划书 11.7 的「及格率」需要它）。留空时按满分 60% 计算，
+    # 见 ``app.modules.exam.statistics.resolve_pass_score``。
+    pass_score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)

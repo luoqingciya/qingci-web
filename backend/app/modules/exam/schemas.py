@@ -98,6 +98,7 @@ class ExamCreate(BaseModel):
     start_at: datetime | None = None
     end_at: datetime | None = None
     status: int = Field(default=0, ge=0, le=2)
+    pass_score: Decimal | None = Field(default=None, ge=0, le=Decimal("9999.99"))
 
     @field_validator("token")
     @classmethod
@@ -126,6 +127,7 @@ class ExamUpdate(BaseModel):
     start_at: datetime | None = None
     end_at: datetime | None = None
     status: int | None = Field(default=None, ge=0, le=2)
+    pass_score: Decimal | None = Field(default=None, ge=0, le=Decimal("9999.99"))
 
     @field_validator("start_at", "end_at")
     @classmethod
@@ -199,6 +201,7 @@ def exam_payload(exam: Exam, *, question_count: int | None = None) -> dict[str, 
         "start_at": to_iso8601(exam.start_at),
         "end_at": to_iso8601(exam.end_at),
         "status": int(exam.status),
+        "pass_score": float(exam.pass_score) if exam.pass_score is not None else None,
         "archived": bool(exam.archived),
         "archived_at": to_iso8601(exam.archived_at),
         "deleted_at": to_iso8601(exam.deleted_at),

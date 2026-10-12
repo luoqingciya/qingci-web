@@ -164,6 +164,25 @@ async def list_answers(db: AsyncSession, submission_id: int) -> list[ExamAnswer]
     return list(result.scalars().all())
 
 
+async def list_answers_by_exam(db: AsyncSession, exam_id: int) -> dict[int, list[ExamAnswer]]:
+    """一次取回整场考试的作答，按 ``submission_id`` 分组。
+
+    统计需要全场每份答卷的每题得分，逐份查询会变成 N+1；
+    班级规模虽小，但一次 JOIN 更省事也更好读。
+    """
+    result = await db.execute(
+        select(ExamAnswer)
+        .join(ExamSubmission, ExamSubmission.id == ExamAnswer.submission_id)
+        .join(ExamQuestion, ExamQuestion.id == ExamAnswer.question_id)
+        .where(ExamSubmission.exam_id == exam_id)
+        .order_by(ExamAnswer.submission_id, ExamQuestion.order_no, ExamQuestion.id)
+    )
+    grouped: dict[int, list[ExamAnswer]] = {}
+    for answer in result.scalars().all():
+        grouped.setdefault(answer.submission_id, []).append(answer)
+    return grouped
+
+
 async def get_answer(db: AsyncSession, answer_id: int) -> ExamAnswer | None:
     result = await db.execute(select(ExamAnswer).where(ExamAnswer.id == answer_id))
     return result.scalar_one_or_none()
@@ -196,6 +215,9 @@ async def upsert_answer(
             submission_id=submission_id,
             question_id=question_id,
             user_answer=user_answer,
+            # 首次保存就要落耗时：若这里漏掉，考生答完不再改动这道题时
+            # 耗时永远为空（报告页的「每题耗时」全变成「—」）
+            time_spent_sec=time_spent_sec,
             score=0,
             auto_scored=False,
             needs_manual_review=False,

@@ -171,6 +171,14 @@ onMounted(() => {
             {{ row.pending_review_count }} 题待评
           </span>
           <span class="item__time">{{ formatDateTime(row.submitted_at) }}</span>
+          <RouterLink
+            class="link"
+            :to="areaPath('admin', `/exams/${examId}/report/${row.submission_id}`)"
+            target="_blank"
+            rel="noopener"
+          >
+            成绩报告
+          </RouterLink>
           <button class="link" type="button" @click="openDetail(row.submission_id)">
             {{ detail?.submission_id === row.submission_id ? '收起' : '查看答卷' }}
           </button>

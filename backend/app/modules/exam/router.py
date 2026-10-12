@@ -23,7 +23,7 @@ from openpyxl import Workbook
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
-from app.modules.exam import proctor_router, service, submission_service
+from app.modules.exam import proctor_router, service, stats_router, submission_service
 from app.modules.exam import repository as repo
 from app.modules.exam.schemas import (
     ExamCreate,
@@ -394,6 +394,7 @@ async def get_result(
     return ok(await submission_service.get_result(db, token, student_no))
 
 
-# ---------------- 监控与统计（P7a / P7b，见 proctor_router） ----------------
+# ---------------- 监控与统计（P7a / P7b，见 proctor_router / stats_router） ----------------
 
 router.include_router(proctor_router.router)
+router.include_router(stats_router.router)

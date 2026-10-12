@@ -37,6 +37,8 @@ const AdminExamParticipantsView = () =>
 const AdminExamSubmissionsView = () =>
   import('../views/admin/AdminExamSubmissionsView.vue')
 const AdminExamMonitorView = () => import('../views/admin/AdminExamMonitorView.vue')
+const AdminExamStatsView = () => import('../views/admin/AdminExamStatsView.vue')
+const AdminExamReportView = () => import('../views/admin/AdminExamReportView.vue')
 const ExamTakeView = () => import('../views/exam/ExamTakeView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
 
@@ -159,6 +161,18 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/exams/:id/monitor',
     name: 'admin-exam-monitor',
     component: AdminExamMonitorView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/exams/:id/stats',
+    name: 'admin-exam-stats',
+    component: AdminExamStatsView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/exams/:id/report/:sid',
+    name: 'admin-exam-report',
+    component: AdminExamReportView,
     meta: { requiresAuth: true },
   },
 ]
