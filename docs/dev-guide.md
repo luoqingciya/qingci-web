@@ -1068,6 +1068,101 @@ AI_ENABLED=true AI_API_KEY=test AI_BASE_URL=http://127.0.0.1:8899/v1 AI_MODEL=st
 
 生产部署（1Panel + OpenResty 反向代理、启动脚本、备份恢复演练）与上线前检查。
 
+## 二十七、部署与运维（P10）实现要点
+
+### 两个脚本的分工
+
+| 脚本 | 职责 | 关键设计 |
+|---|---|---|
+| `deploy.sh` | 发版：预检 → 备份 → 拉代码 → 装依赖 → 迁移 → 构建前端 → 重启 | 任一环节失败**立即中止**；迁移前自动备份 |
+| `backend/manager.sh` | 启停：`start` / `stop` / `restart` / `status` / `logs` / `health` | 启动后**轮询健康检查**，不只报告「进程起来了」 |
+
+`deploy.sh` 支持 `--skip-pull` / `--skip-deps` / `--skip-migrate` / `--skip-frontend` / `--no-backup`。
+
+### 部署脚本最怕「前半段成功、后半段失败」
+
+所以每个环节都 `|| fail`，绝不在半成品状态继续往后跑。迁移是唯一可能造成
+**不可逆数据变更**的步骤，因此：
+
+- 迁移前自动 `mysqldump` 到 `.backups/`；
+- **校验文件里有 `Dump completed` 标记**——`mysqldump` 失败时也会留下半截文件，
+  只看「文件存在」会误判。
+
+数据库连接参数从 `.env` 读（用 Python 解析 DSN），不把口令写死在脚本里。
+注意 Windows 上 Python 输出 CRLF，`readarray` 只按 `\n` 切会残留 `\r`，
+让 `mysqldump` 报「Unknown suffix '\r' used for variable 'port'」——脚本里加了 `tr -d '\r'`。
+
+### manager.sh 的三处改进
+
+1. **目录按脚本位置推导**（`QINGCI_APP_DIR` 可覆盖）。硬编码 `/www/wwwroot/...`
+   让脚本换个部署位置就失效，也无法在本地验证。
+2. **启动后轮询健康检查**。只报告「进程起来了」是不够的：配置错误、端口被占、
+   迁移没跑都会让进程活着但不服务。失败时打印 `manager.log` 尾部。
+3. **stdout 与 loguru 分文件**：`logs/manager.log`（uvicorn 启动信息、崩溃栈）
+   与 `logs/app.log`（应用日志，带轮转）。写同一个文件会同时出现
+   「两个写入者交错」与「loguru 轮转改名后 shell 仍握着旧 inode、日志看似消失」。
+
+> 写 shell 时注意重定向顺序：`tail ... 2>/dev/null >&2` 里的 `>&2` 复制的是
+> **已被改成 `/dev/null` 的 fd2**，输出会被静默丢弃。这个 bug 恰好出现在
+> 「启动失败时打印日志」这条路径上——最需要它的时候它不工作。
+
+### 多 worker 下 Passkey 挑战必须跨进程
+
+`manager.sh` 用 `--workers 2` 启动，而 Passkey 的挑战在 `begin` 时生成、`finish` 时校验。
+若挑战存在**进程内存**里，两次请求落到不同 worker 就会随机失败。
+`StatelessChallengeStore`（HMAC 签名，无服务端状态）正是为此存在，
+但此前所有测试都跑在单进程的 TestClient 上，**这个假设从未被真实多进程验证过**。
+
+P10 补上了这次验证，并做了**反向对照**（否则「0 失败」可能只是因为请求恰好都落在同一个 worker）：
+
+| 挑战存储 | 2 worker 下的结果 |
+|---|---|
+| `StatelessChallengeStore`（当前实现） | 注册 12 轮 + 登录 6 轮，**0 失败** |
+| `InMemoryChallengeStore`（反向对照） | 第 3–12 轮注册全部报「挑战已失效」 |
+
+验证脚本见 `_smoke/multiworker_passkey.py`（不提交）。两个注意点：
+
+- **必须每次新建连接**。httpx 默认复用长连接，同一连接会被同一个 worker 一直服务，
+  测试就成了空转；但又**必须保留会话 Cookie**（否则后台端点一律 401），
+  所以只能自己管 Cookie 罐。
+- 脚本要求**空库**。账号已存在时拿不到会话，后续 401 与「挑战跨不跨进程」无关，
+  脚本会直接停下并提示重置数据库。
+
+### 生产环境的默认差异
+
+| 项 | 开发 | 生产 | 覆盖方式 |
+|---|---|---|---|
+| 错误响应 `detail` | 有 | **无** | `EXPOSE_ERROR_DETAIL=true` |
+| `/docs`、`/openapi.json` | 开 | **关** | `API_DOCS_ENABLED=true` |
+
+理由：字段名与校验原因能帮攻击者推断内部结构，完整 schema 更是一份免费的内部说明。
+服务端日志始终记全，排障不受影响。
+
+### OpenResty 配置里最容易漏的一条
+
+```nginx
+location ^~ /uploads/proctor/ { return 404; }
+```
+
+漏了它，考生的屏幕截图就是**公开可下载的**。应用层虽然注册了拦截路由，
+但生产环境由 OpenResty 直服 `/uploads`，会绕过应用。
+
+配置模板在 `deploy/openresty/`：`qingci-locations.conf`（各站点 include 的片段）
+与 `qingci-web.conf.example`（完整 server 块示例）。
+
+`/api` 转发必须带上 `X-Real-IP` 与 `X-Forwarded-For`，否则监考记录的 IP 全是代理地址。
+
+### 上线前检查清单
+
+见 `docs/launch-checklist.md`，按「环境变量 → 数据与迁移 → 反向代理 → 服务与进程 →
+搜索 → 功能自检 → 移动端与隐私 → 回滚预案」八段走，每项都有可执行的验证方式。
+
+### 恢复演练的两条实测结论
+
+- **不要用 `information_schema.table_rows` 校验恢复结果**：它是 InnoDB 的估算值，
+  刚恢复完的表显示 0，看起来像数据丢了。用 `SELECT COUNT(*)`。
+- **校验备份文件完整性**：看有没有 `Dump completed` 标记。
+
 ## 二十三、P7b 修掉的两个真实缺陷
 
 这两个都不是新写错的代码，而是 P6b 起就潜伏、直到 P7b 的 E2E 才暴露的问题。

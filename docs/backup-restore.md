@@ -55,7 +55,7 @@ mysql -h 127.0.0.1 -u root -p -e "DROP DATABASE IF EXISTS qingci_web;
 mysql -h 127.0.0.1 -u root -p qingci_web < /www/backup/mysql/qingci_web_YYYYMMDD_HHMMSS.sql
 
 # 3. 校验迁移版本与应用期望一致
-.venv/Scripts/python.exe -m alembic current
+.venv/bin/python -m alembic current
 
 # 4. 启动
 ./manager.sh start
@@ -74,14 +74,27 @@ tar -xzf /www/backup/uploads/uploads_YYYYMMDD.tar.gz -C /www/wwwroot/qingci-web/
 
 ### 4.3 重建搜索索引
 
-Meilisearch 不备份，恢复数据库后全量重建：
+Meilisearch 不备份，恢复数据库后全量重建（P8 已实现）：
 
 ```bash
-# P8 阶段提供：POST /api/search/rebuild（需登录）
-curl -X POST -H "Cookie: qingci_session=<...>" https://admin.example.com/api/search/rebuild
+curl -X POST -H "Cookie: qingci_session=<管理员会话>"   https://admin.example.com/api/search/rebuild
 ```
 
-或等待每日凌晨的兜底全量重建任务。
+接口同步执行并返回各索引的文档数，能直接看出这次到底成功没有。
+也可以等每日凌晨的兜底全量重建任务。
+
+### 4.4 恢复演练的实测结论
+
+本项目的恢复流程已在本机真实演练过一遍（`mysqldump` → 恢复到临时库 → 逐表比对 → 删库），
+有两条经验值得记住：
+
+- **不要用 `information_schema.table_rows` 校验恢复结果**。它是 InnoDB 的**估算值**，
+  刚恢复完的表会显示 0（统计信息还没更新），看起来像「数据丢了」。
+  本次演练中 `sessions` / `site_config` / `users` 三张表就出现了这种假差异，
+  而 `SELECT COUNT(*)` 逐表比对**完全一致**。
+- **校验备份文件本身是否完整**。`mysqldump` 失败时也会留下半截文件，
+  只看「文件存在」会误判。可靠判据是文件里有没有 `Dump completed` 标记
+  （`deploy.sh` 的自动备份就是这么校验的）。
 
 ## 五、恢复后自检
 

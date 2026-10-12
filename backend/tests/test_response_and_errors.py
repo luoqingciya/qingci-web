@@ -143,3 +143,101 @@ def test_unhandled_exception_returns_500_envelope(lenient_client: TestClient) ->
     body = response.json()
     assert body["code"] == 10500
     assert body["message"] == "服务端错误"
+
+
+# ---------------- 生产环境差异（P10） ----------------
+
+
+def test_validation_detail_is_present_in_development(client: TestClient) -> None:
+    """开发环境保留 detail：字段名与原因对排障很重要。"""
+    response = client.post("/api/auth/setup", json={"username": "x"})
+
+    assert "detail" in response.json()
+
+
+def test_validation_detail_is_hidden_in_production(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """生产环境不输出 detail：字段名与校验原因能帮攻击者推断内部结构。
+
+    注意日志里仍然记全（见 exceptions.py），排障不受影响。
+    """
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+
+    response = client.post("/api/auth/setup", json={"username": "x"})
+
+    body = response.json()
+    assert response.status_code == 400
+    assert body["code"] == 10001
+    assert body["data"] is None
+    assert "detail" not in body
+
+
+def test_business_error_detail_is_present_in_development(error_client: TestClient) -> None:
+    response = error_client.get("/biz-with-detail")
+
+    assert response.json()["detail"] == {"title": "不能为空"}
+
+
+def test_business_error_detail_is_hidden_in_production(
+    error_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """业务异常自带的 detail 同样要按环境开关，不能只挡校验错误那一路。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+
+    body = error_client.get("/biz-with-detail").json()
+
+    assert body["code"] == 10001
+    assert body["message"] == "标题不能为空"
+    assert body["data"] is None
+    assert "detail" not in body
+
+
+def test_docs_are_available_in_development() -> None:
+    from app.main import create_app
+
+    paths = {getattr(route, "path", None) for route in create_app().routes}
+
+    assert "/docs" in paths
+    assert "/openapi.json" in paths
+
+
+def test_docs_are_disabled_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    """生产不暴露接口文档：完整 schema 相当于一份免费的内部结构说明。"""
+    from app.core.config import settings
+    from app.main import create_app
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+
+    paths = {getattr(route, "path", None) for route in create_app().routes}
+
+    assert "/docs" not in paths
+    assert "/openapi.json" not in paths
+
+
+def test_docs_can_be_forced_on_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    """需要时可用 API_DOCS_ENABLED 显式打开，不是硬编码。"""
+    from app.core.config import settings
+    from app.main import create_app
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "API_DOCS_ENABLED", True)
+
+    paths = {getattr(route, "path", None) for route in create_app().routes}
+
+    assert "/docs" in paths
+
+
+def test_expose_error_detail_can_be_forced_in_development(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+    monkeypatch.setattr(settings, "EXPOSE_ERROR_DETAIL", False)
+
+    assert settings.expose_error_detail is False

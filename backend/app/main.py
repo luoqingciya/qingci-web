@@ -52,6 +52,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 def create_app() -> FastAPI:
     """构建 FastAPI 应用。"""
+    # 接口文档在生产默认关闭：完整的 schema 相当于一份免费的内部结构说明。
+    # 需要时用 API_DOCS_ENABLED=true 打开。
+    docs_enabled = settings.api_docs_enabled
     app = FastAPI(
         title=f"{settings.APP_NAME} API",
         version=__version__,
@@ -60,9 +63,9 @@ def create_app() -> FastAPI:
             "统一响应格式：`{code, message, data}`，失败时 `data` 为 `null`。"
         ),
         lifespan=lifespan,
-        docs_url="/docs",
+        docs_url="/docs" if docs_enabled else None,
         redoc_url=None,
-        openapi_url="/openapi.json",
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     app.add_middleware(

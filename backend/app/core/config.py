@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     APP_NAME: str = "qingci-web"
     SECRET_KEY: str = Field(..., min_length=16, description="会话签名密钥")
     LOG_LEVEL: str = "INFO"
+    #: 错误响应是否包含 detail（规划书 3.1：生产环境可关闭）。
+    #: 留空则跟随环境：开发开、生产关；需要时用环境变量显式覆盖。
+    EXPOSE_ERROR_DETAIL: bool | None = None
+    #: 是否暴露 /docs 与 /openapi.json。同上，留空则开发开、生产关。
+    API_DOCS_ENABLED: bool | None = None
 
     # ---------- 数据库 ----------
     DATABASE_URL: str = Field(..., description="mysql+asyncmy://user:password@host:3306/qingci_web")
@@ -99,6 +104,20 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.APP_ENV == "production"
+
+    @property
+    def expose_error_detail(self) -> bool:
+        """错误响应是否带 ``detail``（字段名与校验原因对攻击者有用，生产默认关）。"""
+        if self.EXPOSE_ERROR_DETAIL is not None:
+            return self.EXPOSE_ERROR_DETAIL
+        return not self.is_production
+
+    @property
+    def api_docs_enabled(self) -> bool:
+        """是否暴露接口文档。生产默认关：完整的 schema 是一份免费的内部结构说明。"""
+        if self.API_DOCS_ENABLED is not None:
+            return self.API_DOCS_ENABLED
+        return not self.is_production
 
     @property
     def cors_origin_list(self) -> list[str]:

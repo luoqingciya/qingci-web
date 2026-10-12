@@ -36,12 +36,18 @@ qingci-web/
 │   ├── requirements.txt
 │   ├── requirements-dev.txt
 │   ├── pyproject.toml           # pytest / ruff / black / mypy 配置
-│   └── manager.sh               # 生产启停脚本
+│   └── manager.sh               # 生产启停脚本（含健康检查）
+├── frontend/                    # Vue 3 + TS + Vite
+├── deploy/openresty/            # OpenResty 站点配置模板
+│   ├── qingci-locations.conf    # 各站点 include 的 location 片段
+│   └── qingci-web.conf.example  # 完整 server 块示例
+├── deploy.sh                    # 发版脚本（备份 → 迁移 → 构建 → 重启）
 └── docs/
     ├── plan.md                  # 规划书
     ├── dev-guide.md             # 开发约定
     ├── database.md              # 表结构说明
-    └── backup-restore.md        # 备份与恢复
+    ├── backup-restore.md        # 备份与恢复
+    └── launch-checklist.md      # 上线前检查清单
 ```
 
 ## 本地开发
@@ -694,35 +700,69 @@ MEILI_MASTER_KEY=devkey
 
 ## 部署（1Panel）
 
+**完整清单见 [`docs/launch-checklist.md`](docs/launch-checklist.md)**，每项都有可执行的验证方式。
+
+### 首次部署
+
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
 2. 上传代码到 `/www/wwwroot/qingci-web/`
-3. `cp .env.example .env` 并填写生产变量（`APP_ENV=production`、各子域名、`RP_ID`/`RP_ORIGIN` 等）
-4. 安装后端依赖并执行 `alembic upgrade head`
+3. `cp .env.example .env` 并填写生产变量（`APP_ENV=production`、各子域名、`RP_ID`/`RP_ORIGIN` 等）。
+   `SECRET_KEY` 与 `FERNET_KEY` **必须重新生成**，且 `.env` 单独离线保管
+4. 创建虚拟环境并安装依赖：`.venv/bin/python -m pip install -r requirements.txt`
 5. 构建前端：`cd frontend && npm ci && npm run build`，产物在 `frontend/dist/`
-6. `chmod +x manager.sh && ./manager.sh start`
-7. 1Panel「网站」中为各子域名创建反向代理站点，目标 `http://127.0.0.1:8000`；
-   前端静态产物与 `/uploads` 由站点静态目录直服
-8. **务必为抓拍目录加一条拒绝规则**，否则考生的屏幕截图会被公开下载：
-
-   ```nginx
-   location ^~ /uploads/proctor/ { return 404; }
-   ```
-
-9. 可选：部署 Meilisearch（不部署则把 `MEILI_ENABLED` 置为 `false`，其余功能不受影响）：
+6. `chmod +x backend/manager.sh && cd backend && ./manager.sh start`
+   （启动后会自己做健康检查，通过才算成功）
+7. 1Panel「网站」中为各子域名创建反向代理站点，合并
+   `deploy/openresty/qingci-locations.conf` 的内容（完整示例见同目录的
+   `qingci-web.conf.example`）
+8. 访问 `/admin/setup` 创建账号（Passkey + TOTP，**恢复码只显示一次**）
+9. 可选：部署 Meilisearch（不部署则 `MEILI_ENABLED=false`，其余功能不受影响）：
 
    ```bash
    ./meilisearch --master-key "<强随机串>" --db-path /www/data/meilisearch --no-analytics
    ```
 
-   只监听 `127.0.0.1:7700`，由后端进程访问，不对外暴露；
-   `.env` 里填同一个 `MEILI_MASTER_KEY` 并置 `MEILI_ENABLED=true`。
-   再加一条**每日凌晨**的定时任务做全量重建兜底：
+   只监听 `127.0.0.1:7700`，由后端进程访问，不对外暴露。
+   首次上线后执行一次全量重建，并加一条每日凌晨的定时任务兜底：
 
    ```bash
    curl -X POST https://admin.example.com/api/search/rebuild -H "Cookie: <管理员会话>"
    ```
 
-详见 `docs/plan.md` 第十四章。
+### 发版
+
+```bash
+cd /www/wwwroot/qingci-web
+./deploy.sh                     # 预检 → 备份 → 拉代码 → 装依赖 → 迁移 → 构建 → 重启
+./deploy.sh --skip-frontend     # 只改后端
+./deploy.sh --help              # 查看全部参数
+```
+
+迁移前会自动把数据库导出到 `.backups/` 并校验文件完整性（`Dump completed` 标记）；
+任一环节失败立即中止，不会带着半成品重启服务。
+
+### 运维
+
+```bash
+cd /www/wwwroot/qingci-web/backend
+./manager.sh start|stop|restart|status|health
+./manager.sh logs 100      # 看应用日志尾部
+```
+
+两个日志文件：`logs/app.log`（应用日志，loguru 写，自动轮转保留 30 天）、
+`logs/manager.log`（进程 stdout/stderr，含未捕获的崩溃栈）。
+
+### 三处最容易出错的地方
+
+1. **`/uploads/proctor/` 的拒绝规则**（漏了考生屏幕截图就是公开可下载的）：
+
+   ```nginx
+   location ^~ /uploads/proctor/ { return 404; }
+   ```
+
+2. **`/api` 转发要带 `X-Real-IP` 与 `X-Forwarded-For`**，否则监考记录的 IP 全是代理地址。
+3. **`RP_ID` / `RP_ORIGIN` 必须与实际访问的域名完全一致**，否则 Passkey 登录会抛
+   `SecurityError`（本地开发同理：必须用 `localhost` 而不是 `127.0.0.1`）。
 
 ## 开发进度
 
@@ -738,4 +778,4 @@ MEILI_MASTER_KEY=devkey
 | P7 | 监控与分析 | ✅ 已完成（P7a 监控闭环 / P7b 统计与分析 / P7c 导出与彻底删除） |
 | P8 | 搜索 | ✅ 已完成（Meilisearch 集成、聚合搜索、索引同步与全量重建） |
 | P9 | AI | ✅ 已完成（待办解析、笔记摘要/改写、博客写作助手） |
-| P10 | 部署 | 待开始 |
+| P10 | 部署 | ✅ 已完成（manager.sh / deploy.sh、OpenResty 模板、备份恢复演练、上线清单） |
