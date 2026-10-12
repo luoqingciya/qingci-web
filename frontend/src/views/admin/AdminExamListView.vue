@@ -1,19 +1,26 @@
 <script setup lang="ts">
 /**
  * 考试列表（规划书 11.3 / 11.9）：按分组浏览、创建、发布/结束、归档与回收站。
+ *
+ * 删除分两级，界面上也刻意分开：
+ * - 「删除」= 移入回收站（可还原），有待评判答卷时后端要求二次确认（33007）；
+ * - 「彻底删除」= 物理删除且不可逆，必须先看清将删掉多少数据、再逐字输入考试标题。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { ApiError } from '../../api/client'
 import {
   createExam,
   deleteExam,
   fetchExams,
+  fetchPurgePreview,
+  purgeExam,
   restoreExam,
   setExamArchived,
   updateExam,
 } from '../../api/exam'
-import { EXAM_MODE, EXAM_STATUS, type Exam } from '../../api/types'
+import { EXAM_MODE, EXAM_STATUS, type Exam, type PurgePreview } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -131,14 +138,78 @@ async function archive(exam: Exam): Promise<void> {
 }
 
 async function remove(exam: Exam): Promise<void> {
-  if (!window.confirm(`把《${exam.title}》移入回收站？`)) return
+  if (!window.confirm(`把《${exam.title}》移入回收站？之后可在回收站还原。`)) return
+  busy.value = true
+  error.value = null
+  notice.value = null
+  try {
+    await deleteExam(exam.id)
+    notice.value = '已移入回收站'
+    await load()
+  } catch (err) {
+    // 33007：还有待评判的答卷，删掉就得先还原才能继续评卷，必须显式确认
+    if (err instanceof ApiError && err.code === 33007) {
+      if (!window.confirm(`${err.message}。仍要移入回收站吗？`)) return
+      try {
+        const data = await deleteExam(exam.id, true)
+        notice.value = `已移入回收站（含 ${data.pending_reviews} 份待评判答卷）`
+        await load()
+      } catch (retryErr) {
+        error.value = retryErr instanceof Error ? retryErr.message : '删除失败'
+      }
+      return
+    }
+    error.value = err instanceof Error ? err.message : '删除失败'
+  } finally {
+    busy.value = false
+  }
+}
+
+// ---------------- 彻底删除（规划书 11.9，不可逆） ----------------
+
+const purgeTarget = ref<Exam | null>(null)
+const purgePreview = ref<PurgePreview | null>(null)
+const purgeTitle = ref('')
+const purgeLoading = ref(false)
+
+const purgeReady = computed(
+  () => Boolean(purgePreview.value) && purgeTitle.value.trim() === purgePreview.value?.title,
+)
+
+async function openPurge(exam: Exam): Promise<void> {
+  purgeTarget.value = exam
+  purgePreview.value = null
+  purgeTitle.value = ''
+  purgeLoading.value = true
+  error.value = null
+  try {
+    purgePreview.value = await fetchPurgePreview(exam.id)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '无法获取删除预览'
+    purgeTarget.value = null
+  } finally {
+    purgeLoading.value = false
+  }
+}
+
+function closePurge(): void {
+  purgeTarget.value = null
+  purgePreview.value = null
+  purgeTitle.value = ''
+}
+
+async function confirmPurge(): Promise<void> {
+  const exam = purgeTarget.value
+  if (!exam || !purgeReady.value) return
   busy.value = true
   error.value = null
   try {
-    await deleteExam(exam.id)
+    const data = await purgeExam(exam.id, purgeTitle.value.trim())
+    notice.value = `已彻底删除《${data.title}》，同时清理 ${data.removed_files} 个抓拍文件`
+    closePurge()
     await load()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '删除失败'
+    error.value = err instanceof Error ? err.message : '彻底删除失败'
   } finally {
     busy.value = false
   }
@@ -270,6 +341,15 @@ watch(() => route.query, load)
             还原
           </button>
           <button
+            v-if="group === 'trash'"
+            class="link link--danger"
+            type="button"
+            :disabled="busy"
+            @click="openPurge(exam)"
+          >
+            彻底删除
+          </button>
+          <button
             v-else
             class="link link--danger"
             type="button"
@@ -301,6 +381,56 @@ watch(() => route.query, load)
         下一页
       </button>
     </nav>
+
+    <!-- 彻底删除确认：不可逆操作，先摆出代价，再要求逐字输入标题 -->
+    <div v-if="purgeTarget" class="overlay" @click.self="closePurge">
+      <div class="dialog">
+        <h2 class="dialog__title">彻底删除《{{ purgeTarget.title }}》</h2>
+
+        <p class="dialog__warning">
+          此操作<strong>不可逆</strong>：数据库记录与磁盘上的抓拍文件都会被物理删除，
+          无法通过回收站还原。
+        </p>
+
+        <p v-if="purgeLoading" class="hint">正在统计将删除的数据…</p>
+        <template v-else-if="purgePreview">
+          <ul class="dialog__stats">
+            <li><span>考生名单</span>{{ purgePreview.participants }} 人</li>
+            <li><span>答卷</span>{{ purgePreview.submissions }} 份</li>
+            <li><span>作答记录</span>{{ purgePreview.answers }} 条</li>
+            <li><span>题目</span>{{ purgePreview.questions }} 道</li>
+            <li><span>监考事件</span>{{ purgePreview.proctor_events }} 条</li>
+            <li>
+              <span>抓拍文件</span>
+              {{ purgePreview.snapshot_files }} 个（记录 {{ purgePreview.proctor_snapshots }} 条）
+            </li>
+          </ul>
+
+          <p class="dialog__ask">
+            请输入考试标题 <code>{{ purgePreview.title }}</code> 以确认：
+          </p>
+          <input
+            v-model="purgeTitle"
+            class="dialog__input"
+            type="text"
+            :placeholder="purgePreview.title"
+            autocomplete="off"
+          />
+        </template>
+
+        <div class="dialog__actions">
+          <button class="button" type="button" @click="closePurge">取消</button>
+          <button
+            class="button button--danger"
+            type="button"
+            :disabled="!purgeReady || busy"
+            @click="confirmPurge"
+          >
+            {{ busy ? '删除中…' : '确认彻底删除' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </ContentPage>
 </template>
 
@@ -502,5 +632,96 @@ watch(() => route.query, load)
 .pager__info {
   font-size: 0.8125rem;
   color: var(--color-text-muted);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: rgba(6, 8, 11, 0.72);
+}
+
+.dialog {
+  width: 100%;
+  max-width: 30rem;
+  padding: 1.1rem 1.25rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.6rem;
+  background: var(--color-surface);
+}
+
+.dialog__title {
+  margin: 0 0 0.6rem;
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+.dialog__warning {
+  margin: 0 0 0.9rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid rgba(247, 118, 142, 0.5);
+  border-radius: 0.375rem;
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  color: #f7768e;
+}
+
+.dialog__stats {
+  margin: 0 0 0.9rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+}
+
+.dialog__stats li {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.28rem 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.dialog__stats li span {
+  color: var(--color-text-muted);
+}
+
+.dialog__ask {
+  margin: 0 0 0.45rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.dialog__ask code {
+  color: var(--color-text);
+}
+
+.dialog__input {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text);
+  font-size: 0.875rem;
+}
+
+.dialog__input:focus {
+  outline: none;
+  border-color: #f7768e;
+}
+
+.dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1.1rem;
+}
+
+.button--danger {
+  border-color: #f7768e;
+  color: #f7768e;
 }
 </style>

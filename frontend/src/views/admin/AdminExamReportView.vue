@@ -36,6 +36,9 @@ const error = ref<string | null>(null)
 
 const knowledge = computed(() => report.value?.knowledge ?? [])
 const radarReady = computed(() => knowledge.value.length >= MIN_RADAR_AXES)
+const reportPdfUrl = computed(
+  () => `/api/exam/exams/${examId.value}/report/${submissionId.value}/pdf`,
+)
 const pendingCount = computed(
   () => report.value?.answers.filter((item) => item.needs_manual_review).length ?? 0,
 )
@@ -130,9 +133,12 @@ onMounted(() => {
           · {{ report.exam.title }}
         </p>
       </div>
-      <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}/submissions`)">
-        返回成绩与评判
-      </RouterLink>
+      <div class="head__actions">
+        <a class="button button--primary" :href="reportPdfUrl">下载 PDF</a>
+        <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}/submissions`)">
+          返回成绩与评判
+        </RouterLink>
+      </div>
     </div>
 
     <p v-if="error" class="hint hint--error">{{ error }}</p>
@@ -490,5 +496,17 @@ onMounted(() => {
   background: transparent;
   font-size: 0.8125rem;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.button--primary {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
 }
 </style>

@@ -7,16 +7,21 @@ P6a 覆盖：考试 CRUD、题目导入（JSON/Excel）、刷题模式闭环。
 
 from __future__ import annotations
 
+import asyncio
 import secrets
+import shutil
 from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
 from app.core.utils import utc_now_naive
+from app.modules.exam import proctor_repository as proctor_repo
 from app.modules.exam import repository as repo
+from app.modules.exam import submission_repository as sub_repo
 from app.modules.exam.grading import judge_answer
 from app.modules.exam.importers import parse_questions
 from app.modules.exam.models import Exam, ExamStatus
@@ -140,11 +145,109 @@ async def set_archived(db: AsyncSession, exam_id: int, archived: bool) -> dict[s
     return exam_payload(exam, question_count=await repo.count_questions(db, exam_id))
 
 
-async def soft_delete_exam(db: AsyncSession, exam_id: int) -> None:
+async def soft_delete_exam(
+    db: AsyncSession, exam_id: int, *, confirm: bool = False
+) -> dict[str, Any]:
+    """移入回收站（软删除，可还原）。
+
+    有待评判的答卷时必须二次确认（规划书 11.9）：删掉之后评判入口就没了，
+    老师得先还原才能继续评。这里不直接拒绝，只要求显式确认——
+    刚考完还没评卷是常态，不让删反而会逼人去改数据库。
+    """
     exam = await _require_exam(db, exam_id)
     _ensure_not_running(exam, "删除")
+
+    pending = len(await sub_repo.list_pending_review_submissions(db, exam_id))
+    if pending and not confirm:
+        raise BizError(
+            ErrorCode.EXAM_DELETE_NEEDS_CONFIRM,
+            f"有 {pending} 份答卷待评判，删除后需从回收站还原才能继续评判",
+            detail={"pending_reviews": pending},
+        )
+
     exam.deleted_at = utc_now_naive()
     await db.commit()
+    return {"deleted": True, "pending_reviews": pending}
+
+
+def _remove_proctor_dir(exam_id: int) -> int:
+    """删除该考试的抓拍目录，返回删掉的文件数。
+
+    刻意做成**同步函数**：一是指纹清晰、可直接单测；二是由调用方决定是否丢进线程，
+    避免在 async 函数体里直接写阻塞的文件操作（ruff ASYNC240 也会拦）。
+    """
+    root = settings.upload_path.resolve()
+    directory = (root / "proctor" / str(exam_id)).resolve()
+    # 路径由整数拼接而来，理论上不会越界，仍校验一次
+    if not directory.is_relative_to(root) or not directory.exists():
+        return 0
+
+    removed = sum(1 for path in directory.rglob("*") if path.is_file())
+    shutil.rmtree(directory, ignore_errors=True)
+    return removed
+
+
+async def purge_preview(db: AsyncSession, exam_id: int) -> dict[str, Any]:
+    """彻底删除前的「将删除什么」预览（规划书 11.9）。
+
+    不可逆操作必须让用户看到代价：只说「确定要删除吗」，没人知道会丢多少东西。
+    """
+    exam = await repo.get_exam(db, exam_id)
+    if exam is None:
+        raise BizError(ErrorCode.EXAM_NOT_FOUND)
+    if exam.deleted_at is None:
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "请先移入回收站，再执行彻底删除")
+
+    answers = await sub_repo.list_answers_by_exam(db, exam_id)
+    events = await proctor_repo.count_events_grouped(db, exam_id)
+    snapshots = await proctor_repo.list_snapshots(db, exam_id)
+    root = settings.upload_path.resolve()
+    directory = (root / "proctor" / str(exam_id)).resolve()
+    files = (
+        sum(1 for path in directory.rglob("*") if path.is_file())
+        if directory.is_relative_to(root) and directory.exists()
+        else 0
+    )
+
+    return {
+        "title": exam.title,
+        "participants": len(await sub_repo.list_participants(db, exam_id)),
+        "submissions": len(await sub_repo.list_submissions(db, exam_id)),
+        "answers": sum(len(items) for items in answers.values()),
+        "questions": await repo.count_questions(db, exam_id),
+        "proctor_events": sum(events.values()),
+        "proctor_snapshots": len(snapshots),
+        "snapshot_files": files,
+    }
+
+
+async def purge_exam(db: AsyncSession, exam_id: int, *, title: str) -> dict[str, Any]:
+    """彻底删除：物理删除全部关联数据与磁盘抓拍文件（规划书 11.9，不可逆）。
+
+    两道闸门：
+
+    1. **必须先在回收站里**。否则「彻底删除」就成了随手可点的按钮，
+       误操作的代价是整场考试的数据消失。
+    2. **必须逐字输入考试标题**。标题是用户唯一确定「删对了」的依据。
+    """
+    exam = await repo.get_exam(db, exam_id)
+    if exam is None:
+        raise BizError(ErrorCode.EXAM_NOT_FOUND)
+    if exam.deleted_at is None:
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "请先移入回收站，再执行彻底删除")
+    if title.strip() != exam.title:
+        raise BizError(ErrorCode.PARAM_INVALID, "输入的考试标题不一致，已取消彻底删除")
+    _ensure_not_running(exam, "彻底删除")
+
+    summary = await purge_preview(db, exam_id)
+    # 先清磁盘再删库：库删掉之后 file_path 就再也查不到了，文件会变成孤儿
+    removed = await asyncio.to_thread(_remove_proctor_dir, exam_id)
+
+    # 其余关联表由 ON DELETE CASCADE 连带清理（规划书 11.9）
+    await db.delete(exam)
+    await db.commit()
+
+    return {"purged": True, "removed_files": removed, **summary}
 
 
 async def restore_exam(db: AsyncSession, exam_id: int) -> dict[str, Any]:

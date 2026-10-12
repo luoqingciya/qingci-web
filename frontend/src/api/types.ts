@@ -346,6 +346,18 @@ export interface ExamWritePayload {
   pass_score?: number | null
 }
 
+/** 彻底删除前的数据量预览（规划书 11.9）。 */
+export interface PurgePreview {
+  title: string
+  participants: number
+  submissions: number
+  answers: number
+  questions: number
+  proctor_events: number
+  proctor_snapshots: number
+  snapshot_files: number
+}
+
 export interface QuestionOption {
   key: string
   text: string

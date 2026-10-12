@@ -37,6 +37,7 @@ from app.modules.exam.schemas import (
     question_payload,
 )
 from app.modules.exam.submission_models import (
+    SUBMISSION_STATUS_LABELS,
     ExamParticipant,
     ExamSubmission,
     SubmissionStatus,
@@ -336,11 +337,7 @@ def _submission_result_payload(submission: ExamSubmission) -> dict[str, Any]:
     return {
         "submission_id": submission.id,
         "status": int(submission.status),
-        "status_label": {
-            int(SubmissionStatus.IN_PROGRESS): "进行中",
-            int(SubmissionStatus.PENDING_REVIEW): "待评判",
-            int(SubmissionStatus.COMPLETED): "已完成",
-        }[int(submission.status)],
+        "status_label": SUBMISSION_STATUS_LABELS.get(int(submission.status), "未知"),
         "total_score": float(submission.total_score or 0),
         "started_at": to_iso8601(submission.started_at),
         "submitted_at": to_iso8601(submission.submitted_at),

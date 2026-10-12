@@ -31,6 +31,15 @@ Pillow>=11.0
 # 后端统一代理 AI 请求，前端不接触 key；未启用 AI 时该依赖不会被调用
 httpx>=0.27
 
+# ---------- 考试模块（P6/P7） ----------
+# 题目与名单的 Excel 导入/模板下载（P6）、统计导出（P7c）
+openpyxl>=3.1
+# 单人成绩报告 PDF（P7c）。纯 Python、无系统依赖，雷达图用 canvas 图元手绘，
+# 因此不需要 matplotlib 这类重型绘图库。
+reportlab>=4.2
+
 # ---------- 后续阶段按需追加 ----------
-# P6/P7 考试：openpyxl、reportlab、user-agents
 # P8 搜索：meilisearch-python-sdk
+#
+# 注：UA 解析（规划书 11.6）最终放在**前端**用 ua-parser-js 完成，
+# 后端只存结构化结果，因此不需要 user-agents / ua-parser 这类服务端依赖。

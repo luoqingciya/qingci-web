@@ -35,7 +35,11 @@ from app.modules.exam.proctor_models import (
     ProctorEventType,
 )
 from app.modules.exam.proctor_schemas import ClientInfoRequest, ProctorEventsRequest
-from app.modules.exam.submission_models import ExamSubmission, SubmissionStatus
+from app.modules.exam.submission_models import (
+    SUBMISSION_STATUS_LABELS,
+    ExamSubmission,
+    SubmissionStatus,
+)
 from app.modules.upload import service as upload_service
 from app.modules.upload.scenes import PROCTOR_SNAPSHOT_LIMIT
 
@@ -43,12 +47,6 @@ SNAPSHOT_SCENE = "proctor_snapshot"
 
 #: 前端抓拍原因（存进 snapshot 事件的 payload，便于回溯为什么抓）
 SNAPSHOT_REASONS = frozenset({"first", "interval", "tab_hidden"})
-
-_STATUS_LABELS = {
-    int(SubmissionStatus.IN_PROGRESS): "进行中",
-    int(SubmissionStatus.PENDING_REVIEW): "待评判",
-    int(SubmissionStatus.COMPLETED): "已完成",
-}
 
 
 async def _resolve(
@@ -318,7 +316,7 @@ async def get_monitor_overview(db: AsyncSession, exam_id: int) -> dict[str, Any]
                 "name": participant.name if participant else "",
                 "student_no": participant.student_no if participant else "",
                 "status": status,
-                "status_label": _STATUS_LABELS.get(status, "未知"),
+                "status_label": SUBMISSION_STATUS_LABELS.get(status, "未知"),
                 "started_at": to_iso8601(submission.started_at),
                 "submitted_at": to_iso8601(submission.submitted_at),
                 "total_score": float(submission.total_score or 0),

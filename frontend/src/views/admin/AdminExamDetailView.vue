@@ -232,6 +232,13 @@ onMounted(() => {
           >
             统计分析
           </RouterLink>
+          <RouterLink
+            v-if="!isPractice"
+            class="button"
+            :to="areaPath('admin', `/exams/${examId}/export`)"
+          >
+            导出
+          </RouterLink>
           <button class="button" type="button" :disabled="busy" @click="renameExam">
             改名称
           </button>

@@ -27,6 +27,7 @@ from app.modules.exam import proctor_router, service, stats_router, submission_s
 from app.modules.exam import repository as repo
 from app.modules.exam.schemas import (
     ExamCreate,
+    ExamPurgeRequest,
     ExamUpdate,
     JudgeRequest,
     QuestionImportRequest,
@@ -211,14 +212,33 @@ async def restore_exam(
     return ok(await service.restore_exam(db, exam_id))
 
 
-@router.delete("/exams/{exam_id}", summary="移入回收站（软删除）")
+@router.delete("/exams/{exam_id}", summary="移入回收站（软删除，可还原）")
 async def delete_exam(
     exam_id: int,
     user: CurrentUser,
     db: DbSession,
+    confirm: Annotated[bool, Query(description="有待评判答卷时需显式确认为 true")] = False,
 ) -> dict[str, Any]:
-    await service.soft_delete_exam(db, exam_id)
-    return ok(None)
+    return ok(await service.soft_delete_exam(db, exam_id, confirm=confirm))
+
+
+@router.get("/exams/{exam_id}/purge-preview", summary="彻底删除前的数据量预览")
+async def purge_preview(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.purge_preview(db, exam_id))
+
+
+@router.post("/exams/{exam_id}/purge", summary="彻底删除（不可逆，需输入标题确认）")
+async def purge_exam(
+    exam_id: int,
+    body: ExamPurgeRequest,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.purge_exam(db, exam_id, title=body.title))
 
 
 # ---------------- 题目（需登录） ----------------

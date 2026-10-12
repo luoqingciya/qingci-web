@@ -26,6 +26,7 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any
 
 from app.core.utils import to_iso8601
+from app.modules.exam.models import QUESTION_TYPE_LABELS
 
 #: 满分中用于及格线的比例（考试未显式设置 ``pass_score`` 时使用）
 DEFAULT_PASS_RATIO = Decimal("0.6")
@@ -280,6 +281,7 @@ def _build_question_statistics(
                 "question_id": question.id,
                 "order_no": question.order_no,
                 "type": question.type,
+                "type_label": QUESTION_TYPE_LABELS.get(int(question.type), "未知"),
                 "score": float(full),
                 "knowledge_tags": list(question.knowledge_tags),
                 "answered_count": answered,
@@ -387,19 +389,7 @@ def build_student_report(
     if target is None:
         return {}
 
-    ordered = sorted(
-        submissions,
-        key=lambda item: (item.total_score, item.submission_id),
-        reverse=True,
-    )
-    # 并列名次：与本人同分的人共享同一个名次（1,2,2,4）
-    rank = next(
-        index + 1 for index, item in enumerate(ordered) if item.total_score == target.total_score
-    )
-    # 百分位 = 成绩严格低于本人的人数 / 总人数 × 100，即「超过了百分之多少的同学」
-    below = sum(1 for item in ordered if item.total_score < target.total_score)
-    # 只有 1 份答卷时「超过了 0% 的同学」毫无意义，返回 None 让前端显示「—」
-    percentile = _opt_float(rate(below, len(ordered))) if len(ordered) >= 2 else None
+    placement = rank_submissions(submissions).get(submission_id, {})
 
     answers = _answer_map(target)
     details: list[dict[str, Any]] = []
@@ -426,14 +416,51 @@ def build_student_report(
         "status": target.status,
         "total_score": float(_as_decimal(target.total_score)),
         "max_score": float(_max_score(questions)),
-        "rank": rank,
-        "total_students": len(ordered),
-        "percentile": percentile,
+        "rank": placement.get("rank", 1),
+        "total_students": placement.get("total_students", len(submissions)),
+        "percentile": placement.get("percentile"),
         "submitted_at": to_iso8601(target.submitted_at),
         "answers": details,
         "knowledge": _student_knowledge(questions, answers),
         "time_spent_sec": sum(item.time_spent_sec or 0 for item in target.answers),
     }
+
+
+def rank_submissions(submissions: list[SubmissionInfo]) -> dict[int, dict[str, Any]]:
+    """按总分给全部答卷排名并算出各自百分位。
+
+    一次算全场，供单考生报告、统计页与导出复用（否则每个考生各跑一遍是 O(N²)）。
+
+    并列名次按 1,2,2,4 规则；百分位 = 成绩**严格低于**本人的人数 / 总人数 × 100，
+    因此并列者百分位相同。只有 1 份答卷时百分位无意义，返回 ``None``。
+    """
+    total = len(submissions)
+    if total == 0:
+        return {}
+
+    counts: dict[Decimal, int] = {}
+    for item in submissions:
+        score = _as_decimal(item.total_score)
+        counts[score] = counts.get(score, 0) + 1
+
+    # 从高到低累计，一次得到每个分数的名次与「严格低于它的人数」
+    rank_of: dict[Decimal, int] = {}
+    below_of: dict[Decimal, int] = {}
+    seen = 0
+    for score in sorted(counts, reverse=True):
+        rank_of[score] = seen + 1
+        below_of[score] = total - seen - counts[score]
+        seen += counts[score]
+
+    result: dict[int, dict[str, Any]] = {}
+    for item in submissions:
+        score = _as_decimal(item.total_score)
+        result[item.submission_id] = {
+            "rank": rank_of[score],
+            "percentile": _opt_float(rate(below_of[score], total)) if total >= 2 else None,
+            "total_students": total,
+        }
+    return result
 
 
 def _student_knowledge(

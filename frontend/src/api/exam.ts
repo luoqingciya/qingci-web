@@ -14,6 +14,7 @@ import type {
   Paged,
   Participant,
   ProctorEventPayload,
+  PurgePreview,
   QuestionWritePayload,
   StartExamResult,
   StudentReport,
@@ -58,8 +59,18 @@ export function restoreExam(id: number): Promise<Exam> {
   return http.post<Exam>(`/exam/exams/${id}/restore`)
 }
 
-export function deleteExam(id: number): Promise<null> {
-  return http.delete<null>(`/exam/exams/${id}`)
+export function deleteExam(id: number, confirm = false): Promise<{ deleted: boolean; pending_reviews: number }> {
+  return http.delete(`/exam/exams/${id}${confirm ? '?confirm=true' : ''}`)
+}
+
+/** 彻底删除前的「将删除什么」预览（不可逆操作要让用户看到代价）。 */
+export function fetchPurgePreview(id: number): Promise<PurgePreview> {
+  return http.get<PurgePreview>(`/exam/exams/${id}/purge-preview`)
+}
+
+/** 彻底删除：必须逐字输入考试标题（后端会校验）。 */
+export function purgeExam(id: number, title: string): Promise<PurgePreview & { purged: boolean; removed_files: number }> {
+  return http.post(`/exam/exams/${id}/purge`, { title })
 }
 
 // ---------------- 题目 ----------------

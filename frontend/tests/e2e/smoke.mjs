@@ -10,12 +10,14 @@
  *   → 建考试（mode=2）→ 名单 → 题目 → 开放 → 考生进入（知情同意）
  *   → 监考状态条与屏幕共享降级 → 切屏/失焦上报 → 作答提交 → 后台监控面板核对
  *   → 统计分析页（分数段与知识点图表）→ 单人成绩报告（知识点雷达）→ 报告入口
+ *   → 导出中心（xlsx 真下载、csv 带 BOM）→ 报告 PDF 下载 → 彻底删除（标题确认）
  *
  * 验证的是浏览器侧的真实代码路径：usePasskey.ts 的 base64url ↔ ArrayBuffer 转换、
  * navigator.credentials.create/get 的参数形状、回传后端的响应结构、
  * 「超过 500 字提示改为博客」这条只在前端生效的规划书约束（9.5）、
  * useProctor.ts 的 sendBeacon 上报链路与 ua-parser-js 环境解析、
- * 以及 ECharts 图表在真实数据下能否渲染出 canvas——
+ * ECharts 图表在真实数据下能否渲染出 canvas，
+ * 以及导出文件的真实字节特征（xlsx 的 PK 头、CSV 的 UTF-8 BOM、PDF 的 %PDF-）——
  * 这些都无法用后端单测覆盖。
  *
  * 前置条件（缺一不可）：
@@ -180,6 +182,18 @@ function clickSelector(selector) {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return false;
     el.click();
+    return true;
+  })()`
+}
+
+/** 按选择器写入 input 的值（占位符不固定时用）。 */
+function setInputBySelector(selector, value) {
+  return `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
   })()`
 }
@@ -803,6 +817,116 @@ async function main() {
       throw new Error(`成绩列表缺少报告入口：${reportLink}`)
     }
     console.log('步骤 27 成绩报告入口：OK（', reportLink, '）')
+
+    // 24) 导出中心：三个格式都要真的能下下来
+    await send('Page.navigate', { url: `${APP}/admin/exams/${examId}/export` }, sessionId)
+    await waitFor(sessionId, `document.querySelectorAll('.option').length === 3`, '导出中心三个格式')
+    const xlsx = await evaluate(
+      sessionId,
+      `(async () => {
+        const res = await fetch('/api/exam/exams/${examId}/export/xlsx');
+        const buf = new Uint8Array(await res.arrayBuffer());
+        return {
+          status: res.status,
+          magic: String.fromCharCode(buf[0], buf[1]),
+          size: buf.length,
+          disposition: res.headers.get('content-disposition') || '',
+        };
+      })()`,
+    )
+    if (xlsx.status !== 200 || xlsx.magic !== 'PK') {
+      throw new Error(`Excel 导出不是有效的 zip：${JSON.stringify(xlsx)}`)
+    }
+    if (!xlsx.disposition.includes('attachment')) {
+      throw new Error(`Excel 缺少下载头：${xlsx.disposition}`)
+    }
+    const csvHead = await evaluate(
+      sessionId,
+      `(async () => {
+        const res = await fetch('/api/exam/exams/${examId}/export/csv');
+        const buf = new Uint8Array(await res.arrayBuffer());
+        return { status: res.status, bom: buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf };
+      })()`,
+    )
+    if (!csvHead.bom) {
+      throw new Error('CSV 缺少 UTF-8 BOM，Excel 打开会乱码')
+    }
+    console.log(
+      `步骤 28 导出中心：OK（xlsx ${xlsx.size} 字节 / csv 带 BOM）`,
+    )
+
+    // 25) 单人报告 PDF 下载
+    const pdf = await evaluate(
+      sessionId,
+      `(async () => {
+        const res = await fetch('/api/exam/exams/${examId}/report/${submissionId}/pdf');
+        const buf = new Uint8Array(await res.arrayBuffer());
+        return {
+          status: res.status,
+          magic: String.fromCharCode(...buf.slice(0, 5)),
+          size: buf.length,
+        };
+      })()`,
+    )
+    if (pdf.status !== 200 || pdf.magic !== '%PDF-') {
+      throw new Error(`PDF 导出无效：${JSON.stringify(pdf)}`)
+    }
+    console.log(`步骤 29 单人报告 PDF：OK（${pdf.size} 字节）`)
+
+    // 26) 彻底删除：先结束 → 移入回收站 → 输入标题确认
+    //
+    // 状态流转用页面内 fetch（等价于点界面按钮），但**确认对话框走真实 UI**——
+    // 「不可逆操作必须先看清代价再逐字输入标题」正是要验证的部分。
+    await evaluate(
+      sessionId,
+      `(async () => {
+        await fetch('/api/exam/exams/${examId}', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 2 }),
+        });
+        await fetch('/api/exam/exams/${examId}', { method: 'DELETE' });
+        return true;
+      })()`,
+    )
+    await send('Page.navigate', { url: `${APP}/admin/exams?group=trash` }, sessionId)
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('端到端考试')`,
+      '回收站出现该考试',
+    )
+    await evaluate(sessionId, clickByText('彻底删除'))
+    await waitFor(sessionId, `!!document.querySelector('.dialog')`, '彻底删除确认框')
+    // 预览是异步拉的，先等它到位再断言文案，否则只会读到「正在统计…」
+    await waitFor(sessionId, `!!document.querySelector('.dialog__stats')`, '删除代价统计出现')
+    const purgeText = await evaluate(
+      sessionId,
+      `document.querySelector('.dialog').innerText.replace(/\\s+/g, ' ')`,
+    )
+    if (!purgeText.includes('不可逆') || !purgeText.includes('作答记录')) {
+      throw new Error(`确认框未展示删除代价：${purgeText}`)
+    }
+    // 标题没输对之前按钮必须禁用
+    const disabledBefore = await evaluate(
+      sessionId,
+      `[...document.querySelectorAll('.dialog__actions button')].pop().disabled`,
+    )
+    if (!disabledBefore) {
+      throw new Error('未输入标题时「确认彻底删除」不应可用')
+    }
+    await evaluate(sessionId, setInputBySelector('.dialog__input', '端到端考试'))
+    await waitFor(
+      sessionId,
+      `![...document.querySelectorAll('.dialog__actions button')].pop().disabled`,
+      '标题匹配后按钮可用',
+    )
+    await evaluate(sessionId, clickByText('确认彻底删除'))
+    await waitFor(
+      sessionId,
+      `!document.querySelector('.dialog') && document.body.innerText.includes('已彻底删除')`,
+      '彻底删除完成',
+    )
+    console.log('步骤 30 彻底删除（标题确认）：OK（', purgeText, '）')
     console.log('RESULT: PASS')
   } finally {
     try {

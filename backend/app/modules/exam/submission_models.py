@@ -45,6 +45,14 @@ class SubmissionStatus(IntEnum):
     COMPLETED = 2
 
 
+#: 答卷状态中文标签。统计、监控、报告三处都要用，集中定义避免各写一份后漂移。
+SUBMISSION_STATUS_LABELS: dict[int, str] = {
+    int(SubmissionStatus.IN_PROGRESS): "进行中",
+    int(SubmissionStatus.PENDING_REVIEW): "待评判",
+    int(SubmissionStatus.COMPLETED): "已完成",
+}
+
+
 class ExamParticipant(Base):
     """考生名单。"""
 

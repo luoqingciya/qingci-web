@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BizError, ErrorCode
-from app.core.utils import to_iso8601
+from app.core.utils import to_iso8601, utc_now_naive
 from app.modules.exam import proctor_repository as proctor_repo
 from app.modules.exam import repository as repo
 from app.modules.exam import statistics as stats
@@ -33,6 +33,7 @@ from app.modules.exam.models import (
 )
 from app.modules.exam.proctor_models import ProctorEventType
 from app.modules.exam.submission_models import (
+    SUBMISSION_STATUS_LABELS,
     ExamAnswer,
     ExamParticipant,
     ExamSubmission,
@@ -46,9 +47,16 @@ _SUBMITTED_STATUSES = (
 )
 
 
-async def _require_exam(db: AsyncSession, exam_id: int) -> Exam:
+async def _require_exam(db: AsyncSession, exam_id: int, *, allow_deleted: bool = False) -> Exam:
+    """取考试。
+
+    ``allow_deleted`` 只给导出用：**回收站里的考试仍可导出**。
+    「先软删 → 导出留底 → 确认无误再彻底删」正是两步删除的正常用法，
+    若导出也按「已删除即不存在」处理，用户就没机会在删之前留一份底。
+    统计页与单人报告则是实时工作视图，已删除的一律 404。
+    """
     exam = await repo.get_exam(db, exam_id)
-    if exam is None or exam.deleted_at is not None:
+    if exam is None or (exam.deleted_at is not None and not allow_deleted):
         raise BizError(ErrorCode.EXAM_NOT_FOUND)
     return exam
 
@@ -91,10 +99,10 @@ def _to_submission_info(
 
 
 async def _load(
-    db: AsyncSession, exam_id: int
+    db: AsyncSession, exam_id: int, *, allow_deleted: bool = False
 ) -> tuple[Exam, list[stats.QuestionInfo], list[stats.SubmissionInfo], int]:
     """装配统计输入：题目、**已提交**的答卷、名单人数。"""
-    exam = await _require_exam(db, exam_id)
+    exam = await _require_exam(db, exam_id, allow_deleted=allow_deleted)
     questions = await repo.list_questions(db, exam_id)
     participants = await sub_repo.list_participants(db, exam_id)
     participant_map = {item.id: item for item in participants}
@@ -158,9 +166,18 @@ def _decimal_or_none(value: float | None) -> Decimal | None:
     return None if value is None else Decimal(str(value))
 
 
-async def get_exam_statistics(db: AsyncSession, exam_id: int) -> dict[str, Any]:
-    """单场考试统计（实时计算 + 快照落库）。"""
-    exam, questions, submissions, participant_count = await _load(db, exam_id)
+async def get_exam_statistics(
+    db: AsyncSession, exam_id: int, *, allow_deleted: bool = False
+) -> dict[str, Any]:
+    """单场考试统计（实时计算 + 快照落库）。
+
+    返回体同时供三处使用：统计页展示、导出中心生成文件、单考生报告取排名。
+    因此 ``students`` 里把排名、百分位、监考计数与设备信息一并装配好——
+    三处各查一遍数据库既慢又容易口径漂移。
+    """
+    exam, questions, submissions, participant_count = await _load(
+        db, exam_id, allow_deleted=allow_deleted
+    )
 
     payload = stats.build_exam_statistics(
         questions,
@@ -175,10 +192,139 @@ async def get_exam_statistics(db: AsyncSession, exam_id: int) -> dict[str, Any]:
         "status": int(exam.status),
         "pass_score": float(exam.pass_score) if exam.pass_score is not None else None,
     }
-    payload["shared_identities"] = await detect_shared_identities(db, exam_id)
+    shared = await detect_shared_identities(db, exam_id)
+    payload["shared_identities"] = shared
+    payload["students"] = await _build_student_rows(db, exam, questions, submissions, shared)
 
     await _persist_snapshot(db, exam_id, payload)
     await db.commit()
+    return payload
+
+
+async def _build_student_rows(
+    db: AsyncSession,
+    exam: Exam,
+    questions: list[stats.QuestionInfo],
+    submissions: list[stats.SubmissionInfo],
+    shared: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """逐生一行：分数与排名 + 监考计数 + 设备信息（导出 Sheet1/Sheet4 直接用）。"""
+    ranking = stats.rank_submissions(submissions)
+    max_score = float(sum((item.score for item in questions), Decimal("0")))
+
+    event_counts = await proctor_repo.count_events_grouped(db, exam.id)
+    clients = {
+        item.submission_id: item for item in await proctor_repo.list_client_info(db, exam.id)
+    }
+    snapshot_ids: dict[int, list[int]] = {}
+    for snapshot in await proctor_repo.list_snapshots(db, exam.id):
+        snapshot_ids.setdefault(snapshot.submission_id, []).append(snapshot.id)
+
+    flagged = set(shared.get("flagged_student_nos") or [])
+    rows: list[dict[str, Any]] = []
+    for item in submissions:
+        counts = {
+            event_type: count
+            for (submission_id, event_type), count in event_counts.items()
+            if submission_id == item.submission_id
+        }
+        client = clients.get(item.submission_id)
+        placement = ranking.get(item.submission_id, {})
+        rows.append(
+            {
+                "submission_id": item.submission_id,
+                "student_no": item.student_no,
+                "name": item.name,
+                "status": item.status,
+                "status_label": SUBMISSION_STATUS_LABELS.get(item.status, "未知"),
+                "total_score": float(item.total_score),
+                "max_score": max_score,
+                "rank": placement.get("rank"),
+                "percentile": placement.get("percentile"),
+                "submitted_at": to_iso8601(item.submitted_at),
+                "tab_hidden_count": counts.get(ProctorEventType.TAB_HIDDEN, 0),
+                "window_blur_count": counts.get(ProctorEventType.WINDOW_BLUR, 0),
+                "anomaly_count": sum(
+                    count
+                    for event_type, count in counts.items()
+                    if event_type in ProctorEventType.ANOMALY_TYPES
+                ),
+                "snapshot_count": len(snapshot_ids.get(item.submission_id, [])),
+                "snapshot_ids": snapshot_ids.get(item.submission_id, []),
+                "ip": client.ip if client else None,
+                "browser": _join_version(
+                    client.browser_name if client else None,
+                    client.browser_version if client else None,
+                ),
+                "os": _join_version(
+                    client.os_name if client else None,
+                    client.os_version if client else None,
+                ),
+                "device_type": client.device_type if client else None,
+                "fingerprint": client.fingerprint if client else None,
+                # 同一 IP/指纹下出现多学号时标记，供导出 Sheet4 与统计页高亮
+                "flagged": item.student_no in flagged,
+            }
+        )
+    rows.sort(key=lambda row: (row["rank"] or 0, row["student_no"]))
+    return rows
+
+
+def _join_version(name: str | None, version: str | None) -> str | None:
+    parts = [part for part in (name, version) if part]
+    return " ".join(parts) if parts else None
+
+
+async def get_full_export(db: AsyncSession, exam_id: int) -> dict[str, Any]:
+    """导出用的完整数据：统计 + 逐生行 + 题库原文 + 逐题作答明细。
+
+    比统计接口多两块，因为 JSON 导出的定位是「完整原始数据，供二次分析」：
+    没有题库原文与逐题作答，拿到的人无法复核判分。
+    """
+    payload = await get_exam_statistics(db, exam_id, allow_deleted=True)
+    exam = await _require_exam(db, exam_id, allow_deleted=True)
+
+    questions = await repo.list_questions(db, exam_id)
+    payload["question_bank"] = [
+        {
+            "id": item.id,
+            "order_no": item.order_no,
+            "type": int(item.type),
+            "type_label": QUESTION_TYPE_LABELS.get(int(item.type), "未知"),
+            "stem": item.stem,
+            "options": list(item.options or []),
+            "answer": item.answer,
+            "analysis": item.analysis,
+            "knowledge_tags": list(item.knowledge_tags or []),
+            "score": float(item.score or 0),
+        }
+        for item in questions
+    ]
+
+    answers_map = await sub_repo.list_answers_by_exam(db, exam_id)
+    order_of = {item.id: item.order_no for item in questions}
+    payload["submissions"] = [
+        {
+            "submission_id": submission_id,
+            "answers": [
+                {
+                    "question_id": answer.question_id,
+                    "order_no": order_of.get(answer.question_id, 0),
+                    "user_answer": answer.user_answer,
+                    "score": float(answer.score or 0),
+                    "auto_scored": bool(answer.auto_scored),
+                    "needs_manual_review": bool(answer.needs_manual_review),
+                    "reviewer_comment": answer.reviewer_comment,
+                    "time_spent_sec": answer.time_spent_sec,
+                }
+                for answer in answers
+            ],
+        }
+        for submission_id, answers in sorted(answers_map.items())
+    ]
+
+    payload["generated_at"] = to_iso8601(utc_now_naive())
+    payload["exam"]["token"] = exam.token
     return payload
 
 

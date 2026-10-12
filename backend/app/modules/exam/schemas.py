@@ -188,6 +188,16 @@ class ScoreAnswerRequest(BaseModel):
     comment: str | None = Field(default=None, max_length=2000)
 
 
+class ExamPurgeRequest(BaseModel):
+    """彻底删除（规划书 11.9）。
+
+    必须逐字输入考试标题：这是用户唯一能确定「删对了」的依据，
+    也把「手滑点一下」和「确实要删这场」区分开。
+    """
+
+    title: str = Field(min_length=1, max_length=255, description="逐字输入考试标题以确认")
+
+
 # ---------------- 序列化 ----------------
 
 

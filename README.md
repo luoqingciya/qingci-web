@@ -223,15 +223,16 @@ npm run build        # 类型检查 + 产出 dist/
 npm run preview      # 本地预览构建产物
 ```
 
-### 端到端测试（认证 + 分享 + 工作台 + 考试、监考与统计分析）
+### 端到端测试（认证 + 分享 + 工作台 + 考试、监考、统计与导出）
 
-`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 27 步：
+`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 30 步：
 「创建账号 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 → Passkey 登录 →
 TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发布动态 → 前台时间线可见 →
 仪表盘 → 新建待办 → Ctrl+K 快速笔记 → 创建刷题 → 导入题目 → 开放 → 刷题判题 →
 建考试（`mode=2`）→ 导入名单与题目 → 考生知情同意进入 →
 监考状态条与屏幕共享降级 → 切屏/失焦上报 → 作答提交 → 后台监控面板核对 →
-统计分析页（分数段与知识点图表渲染）→ 单人成绩报告（知识点雷达图）→ 报告入口」。
+统计分析页（分数段与知识点图表渲染）→ 单人成绩报告（知识点雷达图）→ 报告入口 →
+导出中心（xlsx 真下载、CSV 带 BOM）→ 报告 PDF 下载 → 彻底删除（输入标题确认）」。
 
 前置条件：后端在 `127.0.0.1:8000`、前端 dev server 在 `localhost:5173` 运行，
 且 **`users` 表为空**（走首次初始化流程）。需要指定 Chrome 路径：
@@ -375,9 +376,10 @@ P6 分两步交付，均已完成：**P6a 题库与刷题**、**P6b 考试模式
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET/POST | `/api/exam/exams` | 列表（`group=default\|archived\|trash`）、创建 |
-| GET/PATCH/DELETE | `/api/exam/exams/{id}` | 详情 / 更新 / 移入回收站 |
+| GET/PATCH | `/api/exam/exams/{id}` | 详情 / 更新 |
 | POST | `/api/exam/exams/{id}/archive` | 归档 / 取消归档（`{"archived": true}`） |
 | POST | `/api/exam/exams/{id}/restore` | 从回收站还原 |
+| DELETE | `/api/exam/exams/{id}` | 移入回收站（软删除，可还原）；`?confirm=true` 用于有待评判答卷时确认 |
 | POST | `/api/exam/exams/{id}/import/questions` | 导入题目（JSON 请求体） |
 | POST | `/api/exam/exams/{id}/import/questions/file` | 导入题目（`.json` / `.xlsx`） |
 | GET | `/api/exam/exams/{id}/questions` | 题目列表（**含答案**） |
@@ -392,6 +394,12 @@ P6 分两步交付，均已完成：**P6a 题库与刷题**、**P6b 考试模式
 | GET | `/api/exam/exams/{id}/monitor` | **实时监控面板聚合数据**（10 秒轮询） |
 | GET | `/api/exam/exams/{id}/stats` | **统计分析**（实时计算并刷新快照） |
 | GET | `/api/exam/exams/{id}/report/{sid}` | **单考生成绩报告**（排名 / 百分位 / 雷达） |
+| GET | `/api/exam/exams/{id}/export/xlsx` | **导出 Excel**（总成绩 / 题目分析 / 知识点分析 / 行为异常） |
+| GET | `/api/exam/exams/{id}/export/csv` | **导出总成绩单 CSV**（带 UTF-8 BOM） |
+| GET | `/api/exam/exams/{id}/export/json` | **导出完整原始数据 JSON**（含题库原文与逐题作答） |
+| GET | `/api/exam/exams/{id}/report/{sid}/pdf` | **导出单人成绩报告 PDF**（含知识点雷达图） |
+| GET | `/api/exam/exams/{id}/purge-preview` | **彻底删除前的数据量预览** |
+| POST | `/api/exam/exams/{id}/purge` | **彻底删除**（不可逆，需输入考试标题确认） |
 | GET | `/api/exam/submissions/{sid}/snapshots` | **某份答卷的抓拍列表** |
 | GET | `/api/exam/proctor/snapshots/{id}/file` | **取抓拍图片（需登录）** |
 | GET | `/api/exam/questions/template.json` / `.xlsx` | 题目模板下载 |
@@ -482,10 +490,9 @@ type | stem | option_a | option_b | option_c | option_d | answer | analysis | kn
 - **进行中的考试禁止归档与删除**（规划书 11.9），需先「结束」。
 - 删除是**软删除**（进回收站），可还原。
 
-## 监控与分析（P7a / P7b）
+## 监控与分析（P7a / P7b / P7c）
 
-P7 分三步交付：**P7a 监控闭环**（已完成）、**P7b 统计与分析**（已完成）、
-**P7c 导出与彻底删除**（待开始）。
+P7 分三步交付：**P7a 监控闭环**、**P7b 统计与分析**、**P7c 导出与彻底删除**（均已完成）。
 
 ### 考生端采集（仅考试模式启用，刷题模式不采集）
 
@@ -582,6 +589,38 @@ canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
 
 一个出口 IP 下几十个学号完全正常，把它当异常只会产生噪声并掩盖真信号。
 
+## 导出与彻底删除（P7c）
+
+### 导出格式（`/admin/exams/:id/export`）
+
+| 格式 | 内容 | 用途 |
+|---|---|---|
+| Excel `.xlsx` | 四张表：总成绩 / 题目分析 / 知识点分析 / 行为异常 | 归档、上报 |
+| CSV `.csv` | 总成绩单（学号、姓名、总分、排名、百分位、切屏与抓拍次数、提交时间） | 快速处理 |
+| JSON `.json` | 统计结果 + 题库原文 + 逐题作答明细与判分字段 | 二次分析、数据备份 |
+| PDF `.pdf` | 单人成绩报告（知识点雷达图、逐题明细、监考数据） | 发给考生 |
+
+- **CSV 带 UTF-8 BOM**：国内用户双击 CSV 默认用 Excel 打开，无 BOM 会整片乱码。
+- **PDF 用 reportlab 内置的中文 CID 字体**，不需要随包附带几 MB 的字体文件。
+- 「行为异常」表给出抓拍链接，但**需要管理员登录**才能在系统内查看，不提供匿名直链。
+- 导出是**同步生成**的（班级规模下几十毫秒），没有引入后台任务与临时下载链接。
+
+### 删除分两级
+
+| 操作 | 行为 | 可逆 | 前置条件 |
+|---|---|---|---|
+| 删除 | 移入回收站 | ✅ 可还原 | 考试不能处于「进行中」；**有待评判答卷时需二次确认**（`?confirm=true`） |
+| 彻底删除 | 物理删除全部关联数据 + 磁盘抓拍文件 | ❌ | **必须已在回收站**，且**逐字输入考试标题** |
+
+彻底删除前会先给出「将删除什么」的预览（名单 / 答卷 / 作答 / 题目 / 监考事件 / 抓拍文件数），
+确认框里逐项列出——只说「确定要删除吗」，没人知道会丢多少东西。
+
+删除顺序是**先清磁盘再删库**：库删掉之后 `file_path` 就再也查不到了，文件会变成孤儿；
+数据库侧由 `ON DELETE CASCADE` 连带清理。
+
+> **回收站里的考试仍可导出**。「先软删 → 导出留底 → 确认无误再彻底删」正是两步删除的正常用法；
+> 统计页与单人报告是实时工作视图，已删除的一律 404。
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
@@ -611,7 +650,7 @@ canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
 | P4 | 分享 | ✅ 已完成 |
 | P5 | 工作台 | ✅ 已完成 |
 | P6 | 考试 | ✅ 已完成（P6a 题库与刷题 / P6b 考试模式与判分） |
-| P7 | 监控与分析 | 🚧 进行中（P7a 监控闭环、P7b 统计与分析已完成；P7c 导出与彻底删除待开始） |
+| P7 | 监控与分析 | ✅ 已完成（P7a 监控闭环 / P7b 统计与分析 / P7c 导出与彻底删除） |
 | P8 | 搜索 | 待开始 |
 | P9 | AI | 待开始 |
 | P10 | 部署 | 待开始 |

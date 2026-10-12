@@ -168,6 +168,20 @@ pk_<表名>                               主键
 **抓拍落盘路径**：`uploads/proctor/{exam_id}/{submission_id}/{uuid}.webp`。
 该前缀**不可静态访问**，见 `docs/dev-guide.md` 的「抓拍访问」一节。
 
+### 彻底删除的连带清理（P7c）✅ 已落地
+
+规划书 11.9 要求「彻底删除时物理删除全部关联数据与磁盘文件」。实现方式：
+
+1. **先清磁盘**：删掉 `uploads/proctor/{exam_id}/`。库删掉之后 `file_path` 就再也查不到了，
+   文件会变成孤儿，所以顺序不能反。
+2. **再删 `exams` 行**：其余关联表全部由 `ON DELETE CASCADE` 连带清理，
+   沿 `exams → exam_questions / exam_participants → exam_submissions → exam_answers`、
+   以及 `exam_submissions → exam_client_info / proctor_events / proctor_snapshots`、
+   `exams → exam_stats / question_stats` 这几条外键链走，无需手写删除顺序。
+
+因此**每一张考试相关表的外键都必须是 `ON DELETE CASCADE`**——漏一个就会留下脏数据。
+新增考试相关表时务必照此声明。
+
 ## 四、迁移流程
 
 ```bash
