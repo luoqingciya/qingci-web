@@ -6,6 +6,7 @@
  *   → 安全设置列出设备 → 登出 → Passkey 断言登录 → TOTP 第二因子 → 进入后台
  *   → 发动态编辑器的 500 字边界提示 → 发布动态 → 前台时间线可见
  *   → 仪表盘（后台首页重定向）→ 新建待办 → Ctrl+K 快速笔记
+ *   → 创建刷题 → 导入题目 → 开放 → 进入刷题页作答并即时判定
  *
  * 验证的是浏览器侧的真实代码路径：usePasskey.ts 的 base64url ↔ ArrayBuffer 转换、
  * navigator.credentials.create/get 的参数形状、回传后端的响应结构，
@@ -147,9 +148,9 @@ function setFirstTextInput(value) {
   })()`
 }
 
-function setTextarea(value) {
+function setTextarea(selector, value) {
   return `(() => {
-    const el = document.querySelector('.textarea');
+    const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
     setter.call(el, ${JSON.stringify(value)});
@@ -316,7 +317,7 @@ async function main() {
     await send('Page.navigate', { url: `${APP}/admin/shares/new` }, sessionId)
     await waitFor(sessionId, `!!document.querySelector('.textarea')`, '发动态编辑器')
 
-    await evaluate(sessionId, setTextarea('短内容'))
+    await evaluate(sessionId, setTextarea('.textarea', '短内容'))
     await sleep(400)
     const hintOnShort = await evaluate(
       sessionId,
@@ -324,7 +325,7 @@ async function main() {
     )
     if (hintOnShort) throw new Error('未超过 500 字时不应出现改为博客的提示')
 
-    await evaluate(sessionId, setTextarea('字'.repeat(600)))
+    await evaluate(sessionId, setTextarea('.textarea', '字'.repeat(600)))
     await waitFor(
       sessionId,
       `!!document.querySelector('.boundary')`,
@@ -338,7 +339,7 @@ async function main() {
 
     // 8) 发布动态并在前台时间线看到（同时证明超 500 字只是提示、不阻断）
     const marker = '端到端动态内容'
-    await evaluate(sessionId, setTextarea(marker))
+    await evaluate(sessionId, setTextarea('.textarea', marker))
     await evaluate(sessionId, clickByText('发布'))
     await waitFor(
       sessionId,
@@ -394,6 +395,72 @@ async function main() {
       'Ctrl+K 唤起快速笔记',
     )
     console.log('步骤 13 Ctrl+K 快速笔记：OK')
+
+    // 12) 考试：创建刷题 → 导入题目 → 开放
+    await send('Page.navigate', { url: `${APP}/admin/exams` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.composer__title')`, '考试列表')
+    await evaluate(sessionId, setInput('考试名称，如「Python 基础练习」', '端到端刷题'))
+    await evaluate(sessionId, clickByText('创建'))
+    await waitFor(sessionId, `!!document.querySelector('.import__input')`, '考试详情页')
+    console.log('步骤 14 创建刷题：OK')
+
+    const questionPayload = JSON.stringify([
+      {
+        type: 1,
+        stem: '以下哪个是 Python 的包管理工具？',
+        options: [
+          { key: 'A', text: 'pip' },
+          { key: 'B', text: 'npm' },
+        ],
+        answer: 'A',
+        analysis: 'pip 是 Python 的包管理工具。',
+        score: 5,
+      },
+      {
+        type: 3,
+        stem: 'HTTP 是无状态协议。',
+        options: [],
+        answer: '对',
+        analysis: 'HTTP 本身不保存状态。',
+        score: 3,
+      },
+    ])
+    await evaluate(sessionId, setTextarea('.import__input', questionPayload))
+    await evaluate(sessionId, clickByText('导入 JSON'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('已导入 2 题')`,
+      '题目导入成功',
+    )
+    console.log('步骤 15 导入题目：OK')
+
+    await evaluate(sessionId, clickByText('开放'))
+    await waitFor(sessionId, `document.body.innerText.includes('已开放')`, '考试已开放')
+    const sharePath = await evaluate(
+      sessionId,
+      `document.querySelector('.share__url').textContent.trim()`,
+    )
+    // 本地环境下分享链接是相对路径（/exam/xxx），CDP 导航需要绝对地址
+    const shareUrl = sharePath.startsWith('http') ? sharePath : `${APP}${sharePath}`
+
+    // 13) 刷题页：作答并即时判定
+    await send('Page.navigate', { url: shareUrl }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.card__stem')`, '刷题页')
+    console.log('步骤 16 进入刷题页：OK（', shareUrl, '）')
+
+    await evaluate(sessionId, clickByText('pip'))
+    await evaluate(sessionId, clickByText('提交作答'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('回答正确')`,
+      '判题结果为回答正确',
+    )
+    const analysisShown = await evaluate(
+      sessionId,
+      `document.body.innerText.includes('pip 是 Python 的包管理工具')`,
+    )
+    if (!analysisShown) throw new Error('判题后未展示解析')
+    console.log('步骤 17 刷题判题与解析展示：OK')
     console.log('RESULT: PASS')
   } finally {
     try {

@@ -7,23 +7,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import affected_rows
 from app.core.utils import utc_now_naive
 from app.modules.auth.models import RecoveryCode, Session, TotpSecret, User
-
-
-def _affected_rows(result: Any) -> int:
-    """取 DELETE 的受影响行数。
-
-    ``AsyncSession.execute`` 的静态类型是 ``Result``，但 DML 在运行时返回
-    ``CursorResult``（带 ``rowcount``），故此处显式收窄类型。
-    """
-    return int(cast("CursorResult[Any]", result).rowcount or 0)
-
 
 # ---------------- users ----------------
 
@@ -85,12 +75,12 @@ async def delete_session(db: AsyncSession, session: Session) -> None:
 
 async def delete_sessions_for_user(db: AsyncSession, user_id: int) -> int:
     result = await db.execute(delete(Session).where(Session.user_id == user_id))
-    return _affected_rows(result)
+    return affected_rows(result)
 
 
 async def purge_expired_sessions(db: AsyncSession, now: datetime) -> int:
     result = await db.execute(delete(Session).where(Session.expires_at <= now))
-    return _affected_rows(result)
+    return affected_rows(result)
 
 
 # ---------------- totp ----------------
@@ -128,7 +118,7 @@ async def upsert_totp(
 
 async def delete_totp(db: AsyncSession, user_id: int) -> int:
     result = await db.execute(delete(TotpSecret).where(TotpSecret.user_id == user_id))
-    return _affected_rows(result)
+    return affected_rows(result)
 
 
 # ---------------- recovery codes ----------------
@@ -153,7 +143,7 @@ async def count_unused_recovery_codes(db: AsyncSession, user_id: int) -> int:
 async def delete_recovery_codes(db: AsyncSession, user_id: int) -> int:
     """作废该用户全部恢复码。"""
     result = await db.execute(delete(RecoveryCode).where(RecoveryCode.user_id == user_id))
-    return _affected_rows(result)
+    return affected_rows(result)
 
 
 async def add_recovery_codes(

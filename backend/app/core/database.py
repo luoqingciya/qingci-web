@@ -10,8 +10,9 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from typing import Any, cast
 
-from sqlalchemy import MetaData, text
+from sqlalchemy import CursorResult, MetaData, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -73,3 +74,12 @@ async def check_database() -> tuple[bool, str]:
 async def dispose_engine() -> None:
     """关闭连接池，应用退出时调用。"""
     await engine.dispose()
+
+
+def affected_rows(result: Any) -> int:
+    """取 DML（DELETE/UPDATE）的受影响行数。
+
+    ``AsyncSession.execute`` 的静态类型是 ``Result``，但 DML 在运行时返回
+    ``CursorResult``（带 ``rowcount``），故此处显式收窄类型。
+    """
+    return int(cast("CursorResult[Any]", result).rowcount or 0)

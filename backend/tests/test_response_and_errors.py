@@ -82,9 +82,20 @@ def test_http_status_mapping_by_segment() -> None:
     assert http_status_for(ErrorCode.EXAM_TOKEN_CONFLICT) == 409
     assert http_status_for(ErrorCode.SEARCH_UNAVAILABLE) == 503
     assert http_status_for(ErrorCode.INTERNAL_ERROR) == 500
-    # 未显式覆盖时按段位回退
-    assert http_status_for(ErrorCode.EXAM_NOT_STARTED) == 400
-    assert http_status_for(ErrorCode.SHARE_NOT_FOUND) == 404
+    # 显式覆盖优先于段位回退
+    assert http_status_for(ErrorCode.EXAM_NOT_FOUND) == 404
+    assert http_status_for(ErrorCode.EXAM_NOT_STARTED) == 403
+    assert http_status_for(ErrorCode.EXAM_IMPORT_INVALID) == 400
+
+
+def test_http_status_falls_back_by_segment_for_undefined_codes() -> None:
+    """未在覆盖表里的业务码按段位回退，保证新增错误码不会漏配。"""
+    assert http_status_for(10500 + 1) == 400  # 通用段
+    assert http_status_for(20600) == 401  # 认证段
+    assert http_status_for(30500) == 400  # 博客段
+    assert http_status_for(33999) == 400  # 考试段
+    assert http_status_for(34999) == 400  # 搜索段
+    assert http_status_for(99999) == 500  # 未定义段位
 
 
 def test_biz_error_handler(error_client: TestClient) -> None:

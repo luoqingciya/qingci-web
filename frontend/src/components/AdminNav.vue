@@ -6,6 +6,7 @@ const links = [
   { path: '/dashboard', label: '仪表盘' },
   { path: '/posts', label: '文章' },
   { path: '/shares', label: '动态' },
+  { path: '/exams', label: '考试' },
   { path: '/todos', label: '待办' },
   { path: '/notes', label: '笔记' },
   { path: '/security', label: '安全' },

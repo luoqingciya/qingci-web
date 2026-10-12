@@ -130,6 +130,8 @@ _HTTP_STATUS_OVERRIDES: dict[int, int] = {
     ErrorCode.NOTE_NOT_FOUND: 404,
     ErrorCode.EXAM_NOT_FOUND: 404,
     ErrorCode.EXAM_PARTICIPANT_NOT_FOUND: 404,
+    ErrorCode.EXAM_NOT_STARTED: 403,
+    ErrorCode.EXAM_IMPORT_INVALID: 400,
     ErrorCode.AI_DISABLED: 403,
     ErrorCode.AI_UPSTREAM_ERROR: 502,
     ErrorCode.SEARCH_UNAVAILABLE: 503,

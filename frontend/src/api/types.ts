@@ -291,3 +291,110 @@ export interface AIParsedTodo {
   due_at: string | null
   priority: number
 }
+
+// ---------------- 考试 ----------------
+
+/** 考试模式，与规划书 5.6 的数值语义一致。 */
+export const EXAM_MODE = {
+  PRACTICE: 1,
+  EXAM: 2,
+} as const
+
+/** 考试状态：0 未发布 / 1 进行中 / 2 已结束。 */
+export const EXAM_STATUS = {
+  UNPUBLISHED: 0,
+  RUNNING: 1,
+  FINISHED: 2,
+} as const
+
+/** 题型：1 单选 2 多选 3 判断 4 填空 5 代码 6 简答。 */
+export const QUESTION_TYPE_LABELS: Record<number, string> = {
+  1: '单选',
+  2: '多选',
+  3: '判断',
+  4: '填空',
+  5: '代码',
+  6: '简答',
+}
+
+export interface Exam {
+  id: number
+  title: string
+  token: string
+  mode: number
+  duration_min: number | null
+  start_at: string | null
+  end_at: string | null
+  status: number
+  archived: boolean
+  archived_at: string | null
+  deleted_at: string | null
+  created_at: string | null
+  question_count?: number
+}
+
+export interface ExamWritePayload {
+  title?: string
+  token?: string | null
+  mode?: number
+  duration_min?: number | null
+  start_at?: string | null
+  end_at?: string | null
+  status?: number
+}
+
+export interface QuestionOption {
+  key: string
+  text: string
+}
+
+export interface ExamQuestion {
+  id: number
+  order_no: number
+  type: number
+  type_label: string
+  stem: string
+  options: QuestionOption[]
+  score: number
+  knowledge_tags: string[]
+  /** 仅后台视图包含 */
+  answer?: string | null
+  analysis?: string | null
+}
+
+export interface QuestionWritePayload {
+  type: number
+  stem: string
+  options?: QuestionOption[]
+  answer?: string | null
+  analysis?: string | null
+  knowledge_tags?: string[]
+  score?: number
+  order_no?: number
+}
+
+export interface TakeInfo {
+  title: string
+  token: string
+  mode: number
+  mode_label: string
+  status: number
+  duration_min: number | null
+  question_count: number
+  total_score: number
+}
+
+export interface JudgeResult {
+  question_id: number
+  type: number
+  auto_scored: boolean
+  correct: boolean | null
+  score: number
+  needs_manual_review: boolean
+  answer: string | null
+  analysis: string | null
+}
+
+export interface ExamListQuery extends ListQuery {
+  group?: 'default' | 'archived' | 'trash'
+}

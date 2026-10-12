@@ -358,6 +358,79 @@ AI_BASE_URL=https://api.example.com/v1
 AI_MODEL=...
 ```
 
+## 考试与刷题（P6a）
+
+P6 分两步交付：**P6a 题库与刷题闭环（已完成）**、P6b 考试模式与判分（待开始）。
+
+### 后台接口（需登录）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/api/exam/exams` | 列表（`group=default\|archived\|trash`）、创建 |
+| GET/PATCH/DELETE | `/api/exam/exams/{id}` | 详情 / 更新 / 移入回收站 |
+| POST | `/api/exam/exams/{id}/archive` | 归档 / 取消归档（`{"archived": true}`） |
+| POST | `/api/exam/exams/{id}/restore` | 从回收站还原 |
+| POST | `/api/exam/exams/{id}/import/questions` | 导入题目（JSON 请求体） |
+| POST | `/api/exam/exams/{id}/import/questions/file` | 导入题目（`.json` / `.xlsx` 文件） |
+| GET | `/api/exam/exams/{id}/questions` | 题目列表（**含答案**） |
+| DELETE | `/api/exam/exams/{id}/questions/{qid}` | 删除题目 |
+| GET | `/api/exam/questions/template.json` / `.xlsx` | 题目模板下载 |
+
+### 刷题接口（公开，凭 token）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/exam/take/{token}` | 入口信息（标题、题数、满分） |
+| GET | `/api/exam/take/{token}/questions` | 题目列表（**不含答案与解析**） |
+| POST | `/api/exam/take/{token}/check` | 提交单题作答，返回对错、得分、标准答案与解析 |
+
+> **答案不下发**：题目列表接口刻意不返回 `answer` / `analysis`，只有判题接口才给，
+> 避免考生直接从前端拿到答案。
+
+### 题目导入格式
+
+JSON（顶层为数组或 `{"questions": [...]}`）：
+
+```json
+[
+  {
+    "type": 1,
+    "stem": "以下哪个是 Python 的包管理工具？",
+    "options": [{"key": "A", "text": "pip"}, {"key": "B", "text": "npm"}],
+    "answer": "A",
+    "analysis": "pip 是 Python 的包管理工具。",
+    "knowledge_tags": ["Python"],
+    "score": 5
+  }
+]
+```
+
+Excel 表头（`type` 支持数字或中文标签，`knowledge_tags` 逗号分隔）：
+
+```
+type | stem | option_a | option_b | option_c | option_d | answer | analysis | knowledge_tags | score
+```
+
+题型：`1` 单选 / `2` 多选 / `3` 判断 / `4` 填空 / `5` 代码 / `6` 简答。
+导入是**事务性**的：任一行校验失败则整体不落库，错误信息带行号。
+
+### 判分规则（规划书 11.4）
+
+| 题型 | 判定 |
+|---|---|
+| 单选 / 多选 / 判断 | 精确比对 → 对给满分、错给 0 |
+| 填空 / 代码 | 完全一致给满分；**不一致转人工评判（不判 0）**，留出部分给分空间 |
+| 简答 | 一律转人工评判 |
+
+归一化处理：单选取首个字母、多选忽略顺序与分隔符、判断接受
+`对/错`、`true/false`、`是/否`、`√/×` 等等价写法、填空忽略空白与大小写。
+
+### 状态与保护规则
+
+- 考试 `status`：`0` 未发布 / `1` 进行中 / `2` 已结束；`mode`：`1` 刷题 / `2` 考试。
+- **进行中的考试禁止归档与删除**（规划书 11.9），需先「结束」。
+- 删除是**软删除**（进回收站），可还原。
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
@@ -381,7 +454,7 @@ AI_MODEL=...
 | P3 | 博客 | ✅ 已完成 |
 | P4 | 分享 | ✅ 已完成 |
 | P5 | 工作台 | ✅ 已完成 |
-| P6 | 考试 | 待开始 |
+| P6 | 考试 | 🚧 进行中（P6a 题库与刷题已完成） |
 | P7 | 监控与分析 | 待开始 |
 | P8 | 搜索 | 待开始 |
 | P9 | AI | 待开始 |

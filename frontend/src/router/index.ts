@@ -30,8 +30,10 @@ const AdminDashboardView = () => import('../views/admin/AdminDashboardView.vue')
 const AdminTodosView = () => import('../views/admin/AdminTodosView.vue')
 const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
 const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
+const AdminExamListView = () => import('../views/admin/AdminExamListView.vue')
+const AdminExamDetailView = () => import('../views/admin/AdminExamDetailView.vue')
+const PracticeView = () => import('../views/exam/PracticeView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
-const PlaceholderView = () => import('../views/common/PlaceholderView.vue')
 
 const HOME_ROUTES: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: HomeView },
@@ -45,6 +47,12 @@ const BLOG_ROUTES: RouteRecordRaw[] = [
   { path: '/archive', name: 'blog-archive', component: ArchiveView },
   { path: '/archive/:year', name: 'blog-archive-year', component: ArchiveView },
   { path: '/:slug', name: 'blog-post', component: BlogDetailView },
+]
+
+/** 考试板块：考生凭 token 访问，无需登录。 */
+const EXAM_ROUTES: RouteRecordRaw[] = [
+  { path: '/', name: 'exam-root', component: NotFoundView },
+  { path: '/:token', name: 'exam-take', component: PracticeView },
 ]
 
 /** 生活分享板块：单页时间线。 */
@@ -118,6 +126,18 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     component: AdminNotesView,
     meta: { requiresAuth: true },
   },
+  {
+    path: '/exams',
+    name: 'admin-exams',
+    component: AdminExamListView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/exams/:id',
+    name: 'admin-exam-detail',
+    component: AdminExamDetailView,
+    meta: { requiresAuth: true },
+  },
 ]
 
 function withPrefix(prefix: string, routes: RouteRecordRaw[]): RouteRecordRaw[] {
@@ -133,7 +153,7 @@ function devRoutes(): RouteRecordRaw[] {
     ...withPrefix('/blog', BLOG_ROUTES),
     ...withPrefix('/share', SHARE_ROUTES),
     ...withPrefix('/admin', ADMIN_ROUTES),
-    { path: '/exam/:token', name: 'exam', component: PlaceholderView, meta: { area: '考试' } },
+    ...withPrefix('/exam', EXAM_ROUTES),
   ]
 }
 
@@ -143,16 +163,7 @@ function prodRoutes(): RouteRecordRaw[] {
   if (area === 'blog') return BLOG_ROUTES
   if (area === 'share') return SHARE_ROUTES
   if (area === 'admin') return ADMIN_ROUTES
-  if (area === 'exam') {
-    return [
-      {
-        path: '/:pathMatch(.*)*',
-        name: 'exam',
-        component: PlaceholderView,
-        meta: { area: '考试' },
-      },
-    ]
-  }
+  if (area === 'exam') return EXAM_ROUTES
   return HOME_ROUTES
 }
 

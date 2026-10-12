@@ -1,37 +1,262 @@
 """考试模块路由（规划书第十一章）。
 
-P0 仅占位；实现在 P6「考试」与 P7「监控与分析」阶段。
+P6a 覆盖：考试 CRUD、题目导入与管理、刷题模式（凭 token 公开访问）。
+考试模式（名单、时限、提交、人工评判、监控、统计导出）属 P6b。
+
+**答案不下发**：`/take/{token}/questions` 返回的题目不含答案与解析，
+只有 `/take/{token}/check` 判题时才返回，避免考生从前端直接拿到答案。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import json
+from io import BytesIO
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, Query, UploadFile
+from fastapi.responses import Response
+from openpyxl import Workbook
+
+from app.core.pagination import PageDep, page_response
+from app.core.response import ok
+from app.modules.auth.dependencies import CurrentUser, DbSession
+from app.modules.exam import repository as repo
+from app.modules.exam import service
+from app.modules.exam.schemas import (
+    ExamCreate,
+    ExamUpdate,
+    JudgeRequest,
+    QuestionImportRequest,
+)
 
 router = APIRouter(prefix="/exam", tags=["exam"])
 
-# 后台（需登录）
-#   GET    /api/exam/exams                     考试列表（含归档、回收站分组）
-#   POST   /api/exam/exams                     创建考试
-#   GET    /api/exam/exams/{id}                考试详情
-#   PUT    /api/exam/exams/{id}                编辑考试
-#   POST   /api/exam/exams/{id}/archive        归档
-#   POST   /api/exam/exams/{id}/restore        从回收站还原
-#   DELETE /api/exam/exams/{id}                软删除
-#   DELETE /api/exam/exams/{id}/purge          彻底删除（需标题确认）
-#   POST   /api/exam/exams/{id}/import/questions   导入题目
-#   POST   /api/exam/exams/{id}/import/participants 导入考生名单
-#   GET    /api/exam/exams/{id}/monitor        实时监控数据（轮询）
-#   GET    /api/exam/exams/{id}/stats          统计分析
-#   GET    /api/exam/exams/{id}/export         导出（Excel / CSV / PDF / JSON）
-#   GET    /api/exam/exams/{id}/review         待评判列表
-#   POST   /api/exam/answers/{id}/score        人工评分
-#
-# 考生端（凭 token 公开访问）
-#   GET    /api/exam/take/{token}              校验 token 与考试状态
-#   POST   /api/exam/take/{token}/consent      知情同意 + 名单校验，开始答题
-#   GET    /api/exam/take/{token}/questions    获取题目
-#   POST   /api/exam/take/{token}/answers      保存单题作答
-#   POST   /api/exam/take/{token}/submit       交卷
-#   POST   /api/exam/take/{token}/proctor       切屏 / 心跳 / 抓拍上报
-#   GET    /api/exam/take/{token}/result       查询本人成绩
-#   GET    /api/exam/snapshot/{id}             抓拍图片（需鉴权）
+#: Excel 模板表头（与 importers 的解析列一致）
+_TEMPLATE_HEADER = [
+    "type",
+    "stem",
+    "option_a",
+    "option_b",
+    "option_c",
+    "option_d",
+    "answer",
+    "analysis",
+    "knowledge_tags",
+    "score",
+]
+_TEMPLATE_SAMPLE_ROWS: list[list[Any]] = [
+    [
+        "单选",
+        "以下哪个是 Python 的包管理工具？",
+        "pip",
+        "npm",
+        "gem",
+        "",
+        "A",
+        "pip 是 Python 的包管理工具。",
+        "Python,工具",
+        5,
+    ],
+    [
+        "多选",
+        "以下哪些属于 HTTP 方法？",
+        "GET",
+        "POST",
+        "PUSH",
+        "DELETE",
+        "A,B,D",
+        "PUSH 不是 HTTP 方法。",
+        "网络",
+        5,
+    ],
+    ["判断", "HTTP 是无状态协议。", "", "", "", "", "对", "HTTP 本身不保存状态。", "网络", 3],
+    ["填空", "Python 中定义函数使用 ____ 关键字。", "", "", "", "", "def", "", "Python", 2],
+]
+
+
+# ---------------- 模板 ----------------
+
+
+@router.get("/questions/template.json", include_in_schema=False)
+async def download_json_template() -> Response:
+    """JSON 题目模板，供作者参照格式。"""
+    sample = {
+        "questions": [
+            {
+                "type": 1,
+                "stem": "以下哪个是 Python 的包管理工具？",
+                "options": [
+                    {"key": "A", "text": "pip"},
+                    {"key": "B", "text": "npm"},
+                ],
+                "answer": "A",
+                "analysis": "pip 是 Python 的包管理工具。",
+                "knowledge_tags": ["Python"],
+                "score": 5,
+            }
+        ]
+    }
+    return Response(
+        json.dumps(sample, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="questions-template.json"'},
+    )
+
+
+@router.get("/questions/template.xlsx", include_in_schema=False)
+async def download_excel_template() -> Response:
+    """Excel 题目模板，含表头与示例行。"""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "questions"
+    sheet.append(_TEMPLATE_HEADER)
+    for row in _TEMPLATE_SAMPLE_ROWS:
+        sheet.append(row)
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return Response(
+        buffer.getvalue(),
+        media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        headers={"Content-Disposition": 'attachment; filename="questions-template.xlsx"'},
+    )
+
+
+# ---------------- 考试 CRUD（需登录） ----------------
+
+
+@router.get("/exams", summary="考试列表（按分组）")
+async def list_exams(
+    params: PageDep,
+    user: CurrentUser,
+    db: DbSession,
+    group: Annotated[
+        str, Query(description="default 默认 / archived 已归档 / trash 回收站")
+    ] = repo.GROUP_DEFAULT,
+) -> dict[str, Any]:
+    items, total = await service.list_exams(db, params, group=group)
+    return page_response(items, total, params)
+
+
+@router.post("/exams", status_code=201, summary="创建考试 / 刷题")
+async def create_exam(
+    body: ExamCreate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.create_exam(db, body))
+
+
+@router.get("/exams/{exam_id}", summary="考试详情")
+async def get_exam(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.get_exam(db, exam_id))
+
+
+@router.patch("/exams/{exam_id}", summary="更新考试")
+async def update_exam(
+    exam_id: int,
+    body: ExamUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.update_exam(db, exam_id, body))
+
+
+@router.post("/exams/{exam_id}/archive", summary="归档 / 取消归档")
+async def archive_exam(
+    exam_id: int,
+    body: dict[str, bool],
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.set_archived(db, exam_id, bool(body.get("archived", True))))
+
+
+@router.post("/exams/{exam_id}/restore", summary="从回收站还原")
+async def restore_exam(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.restore_exam(db, exam_id))
+
+
+@router.delete("/exams/{exam_id}", summary="移入回收站（软删除）")
+async def delete_exam(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    await service.soft_delete_exam(db, exam_id)
+    return ok(None)
+
+
+# ---------------- 题目（需登录） ----------------
+
+
+@router.post("/exams/{exam_id}/import/questions", summary="导入题目（JSON 请求体）")
+async def import_questions(
+    exam_id: int,
+    body: QuestionImportRequest,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.import_questions(db, exam_id, body))
+
+
+@router.post("/exams/{exam_id}/import/questions/file", summary="导入题目（JSON / Excel 文件）")
+async def import_questions_file(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+    file: Annotated[UploadFile, File(description=".json 或 .xlsx")],
+    replace: Annotated[bool, Query(description="是否先清空已有题目")] = False,
+) -> dict[str, Any]:
+    data = await file.read()
+    return ok(
+        await service.import_questions_from_file(
+            db, exam_id, filename=file.filename, data=data, replace=replace
+        )
+    )
+
+
+@router.get("/exams/{exam_id}/questions", summary="题目列表（含答案）")
+async def list_exam_questions(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.list_exam_questions(db, exam_id))
+
+
+@router.delete("/exams/{exam_id}/questions/{question_id}", summary="删除题目")
+async def delete_exam_question(
+    exam_id: int,
+    question_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    await service.delete_exam_question(db, exam_id, question_id)
+    return ok(None)
+
+
+# ---------------- 刷题（公开，凭 token） ----------------
+
+
+@router.get("/take/{token}", summary="考生入口信息（公开）")
+async def get_take_info(token: str, db: DbSession) -> dict[str, Any]:
+    return ok(await service.get_take_info(db, token))
+
+
+@router.get("/take/{token}/questions", summary="取题目（不含答案，公开）")
+async def list_take_questions(token: str, db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_take_questions(db, token))
+
+
+@router.post("/take/{token}/check", summary="刷题判题（返回答案与解析，公开）")
+async def check_answer(token: str, body: JudgeRequest, db: DbSession) -> dict[str, Any]:
+    return ok(await service.judge_question(db, token, body))
