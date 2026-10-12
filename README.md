@@ -223,12 +223,14 @@ npm run build        # 类型检查 + 产出 dist/
 npm run preview      # 本地预览构建产物
 ```
 
-### 端到端测试（认证 + 分享 + 工作台）
+### 端到端测试（认证 + 分享 + 工作台 + 考试与监考）
 
-`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 13 步：
+`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 24 步：
 「创建账号 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 → Passkey 登录 →
 TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发布动态 → 前台时间线可见 →
-仪表盘 → 新建待办 → Ctrl+K 快速笔记」。
+仪表盘 → 新建待办 → Ctrl+K 快速笔记 → 创建刷题 → 导入题目 → 开放 → 刷题判题 →
+建考试（`mode=2`）→ 导入名单与题目 → 考生知情同意进入 →
+监考状态条与屏幕共享降级 → 切屏/失焦上报 → 作答提交 → 后台监控面板核对」。
 
 前置条件：后端在 `127.0.0.1:8000`、前端 dev server 在 `localhost:5173` 运行，
 且 **`users` 表为空**（走首次初始化流程）。需要指定 Chrome 路径：
@@ -237,6 +239,9 @@ TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发�
 cd frontend
 CHROME="/path/to/chrome" npm run test:e2e
 ```
+
+> 无头 Chrome 没有屏幕可选，`getDisplayMedia` 会**永久挂起**（既 resolve 也不 reject），
+> 因此脚本会显式把它替换为必然 reject 的函数，确定性地走「考生拒绝授权」降级分支。
 
 前端实现约定（路由分发、API 客户端、依赖版本约束）见 `docs/dev-guide.md` 第十三节。
 
@@ -361,7 +366,8 @@ AI_MODEL=...
 ## 考试与刷题（P6）
 
 P6 分两步交付，均已完成：**P6a 题库与刷题**、**P6b 考试模式与判分**。
-切屏检测、屏幕抓拍、环境采集、统计分析、多格式导出属 P7。
+切屏检测、屏幕抓拍、环境采集与实时监控面板见下方「监控与分析（P7a）」；
+统计分析与多格式导出属 P7b。
 
 ### 后台接口（需登录）
 
@@ -382,6 +388,9 @@ P6 分两步交付，均已完成：**P6a 题库与刷题**、**P6b 考试模式
 | GET | `/api/exam/exams/{id}/review` | 待评判答卷列表 |
 | GET | `/api/exam/submissions/{sid}` | 答卷详情（含标准答案，仅后台） |
 | POST | `/api/exam/answers/{aid}/score` | 人工评分（分数上限为该题满分） |
+| GET | `/api/exam/exams/{id}/monitor` | **实时监控面板聚合数据**（10 秒轮询） |
+| GET | `/api/exam/submissions/{sid}/snapshots` | **某份答卷的抓拍列表** |
+| GET | `/api/exam/proctor/snapshots/{id}/file` | **取抓拍图片（需登录）** |
 | GET | `/api/exam/questions/template.json` / `.xlsx` | 题目模板下载 |
 | GET | `/api/exam/participants/template.xlsx` | 名单模板下载 |
 
@@ -403,6 +412,9 @@ P6 分两步交付，均已完成：**P6a 题库与刷题**、**P6b 考试模式
 | POST | `/api/exam/take/{token}/save` | 保存单题作答（不判分） |
 | POST | `/api/exam/take/{token}/submit` | 提交答卷并判分 |
 | GET | `/api/exam/take/{token}/result` | 凭学号查询本人成绩与评语（**不含标准答案**） |
+| POST | `/api/exam/take/{token}/client-info` | 上报考试环境信息（OS / 浏览器 / 屏幕 / 时区 / 指纹） |
+| POST | `/api/exam/take/{token}/events` | 批量上报监考事件（切屏 / 失焦 / 心跳 / 共享降级） |
+| POST | `/api/exam/take/{token}/snapshot` | 上传屏幕抓拍（640×360，JPEG，单人单场上限 30 张） |
 
 > **答案不下发**：题目列表接口刻意不返回 `answer` / `analysis`；
 > 成绩查询接口也只给分数与评语，不给标准答案。
@@ -467,6 +479,73 @@ type | stem | option_a | option_b | option_c | option_d | answer | analysis | kn
 - **进行中的考试禁止归档与删除**（规划书 11.9），需先「结束」。
 - 删除是**软删除**（进回收站），可还原。
 
+## 监控与分析（P7a）
+
+P7 分两步交付：**P7a 监控闭环**（已完成）、**P7b 统计与导出**（待开始）。
+
+### 考生端采集（仅考试模式启用，刷题模式不采集）
+
+| 采集项 | 节奏 / 方式 |
+|---|---|
+| 环境信息 | 进入考试时上报一次；刷新页面会覆盖同一份答卷的记录 |
+| 切屏 / 失焦 | `visibilitychange` / `blur` 触发即报，走 `navigator.sendBeacon` |
+| 心跳 | 每 15 秒一次，携带当前题号、已抓拍数、屏幕共享状态 |
+| 屏幕抓拍 | 首次 30 秒抓一张，之后按 60–180 秒随机间隔；切屏后 3 秒内补抓一张 |
+
+**降级处理**（规划书 11.5）——任何一种都不阻断答题：
+
+| 情况 | 事件 | 表现 |
+|---|---|---|
+| 考生拒绝授权 | `screen_share_denied` | 提示「监考将仅依赖切屏数据」，并提供重新授权入口 |
+| 中途停止共享 | `screen_share_stopped` | 同上 |
+| 浏览器不支持 | `screen_share_unsupported` | 降级为仅切屏检测 |
+
+### 抓拍压缩
+
+canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
+服务端按质量阶梯 `(50, 40, 35)` 依次重编码为 WebP，取第一个 ≤ **30KB** 的结果。
+真实屏幕（白底黑字）在首档即 ~2KB，远低于目标；
+即使整条阶梯都超限（如不可压缩的噪点图），也**照常保存而不拒收**——监考证据不能丢。
+
+单人单场最多 **30 张**，超出返回业务码 `33009`。
+
+### 抓拍访问必须鉴权
+
+抓拍是考生的屏幕内容，因此 `/uploads/proctor/**` **不可静态访问**：
+
+1. 应用层在静态挂载之前注册拦截路由，直连一律返回 404；
+2. 只能通过 `GET /api/exam/proctor/snapshots/{id}/file`（需登录）取图；
+3. **生产 OpenResty 必须同步加一条规则**：
+
+   ```nginx
+   location ^~ /uploads/proctor/ { return 404; }
+   ```
+
+### 实时监控面板
+
+后台 `/admin/exam/{id}/monitor`，每 10 秒轮询；标签页不可见时暂停轮询，回来立即补拉。
+展示应考 / 已开始 / 进行中 / 已交卷 / 在线 / 离线 / 异常 / 抓拍八项汇总，
+考生行显示在线状态、答题进度、当前题号、切屏与失焦次数、异常数、抓拍数与屏幕共享状态，
+**按异常数降序排列**。展开某行可看完整环境信息（IP、系统、浏览器、屏幕、时区、指纹、UA）
+与该考生的抓拍缩略图。
+
+> 交卷后前端即停发心跳，因此面板中**答卷状态优先于在线状态**：
+> 已交卷显示「已完成」，不会因为心跳停止而显示成「离线」。
+
+### 环境信息
+
+| 类别 | 字段 |
+|---|---|
+| 网络 | IP（取 `X-Forwarded-For` 第一段，其次 `X-Real-IP`） |
+| 系统 | OS 名称、版本 |
+| 浏览器 | 名称、版本（前端 `ua-parser-js` 解析后上报） |
+| 设备 | 类型、屏幕分辨率、像素比 |
+| 语言 | `navigator.language` |
+| 时区 | `Intl.DateTimeFormat().resolvedOptions().timeZone` |
+| 指纹 | canvas 渲染 + 字体探测（不写 Cookie / localStorage，仅用于同场识别同一设备） |
+
+`ip_region` 字段已保留但恒定写入 `NULL`——需要外部 IP 地理库，当前未选供应商。
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
@@ -477,6 +556,11 @@ type | stem | option_a | option_b | option_c | option_d | answer | analysis | kn
 6. `chmod +x manager.sh && ./manager.sh start`
 7. 1Panel「网站」中为各子域名创建反向代理站点，目标 `http://127.0.0.1:8000`；
    前端静态产物与 `/uploads` 由站点静态目录直服
+8. **务必为抓拍目录加一条拒绝规则**，否则考生的屏幕截图会被公开下载：
+
+   ```nginx
+   location ^~ /uploads/proctor/ { return 404; }
+   ```
 
 详见 `docs/plan.md` 第十四章。
 
@@ -491,7 +575,7 @@ type | stem | option_a | option_b | option_c | option_d | answer | analysis | kn
 | P4 | 分享 | ✅ 已完成 |
 | P5 | 工作台 | ✅ 已完成 |
 | P6 | 考试 | ✅ 已完成（P6a 题库与刷题 / P6b 考试模式与判分） |
-| P7 | 监控与分析 | 待开始 |
+| P7 | 监控与分析 | 🚧 进行中（P7a 监控闭环已完成；P7b 统计与导出待开始） |
 | P8 | 搜索 | 待开始 |
 | P9 | AI | 待开始 |
 | P10 | 部署 | 待开始 |

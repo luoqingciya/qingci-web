@@ -61,6 +61,8 @@ class ErrorCode(IntEnum):
     EXAM_STATE_CONFLICT = 33006
     EXAM_DELETE_NEEDS_CONFIRM = 33007
     EXAM_IMPORT_INVALID = 33008
+    PROCTOR_SNAPSHOT_LIMIT = 33009
+    PROCTOR_SNAPSHOT_NOT_FOUND = 33010
 
     # ---------- 搜索 34000–34999 ----------
     SEARCH_UNAVAILABLE = 34001
@@ -98,6 +100,8 @@ DEFAULT_MESSAGES: dict[int, str] = {
     ErrorCode.EXAM_STATE_CONFLICT: "考试当前状态不允许该操作",
     ErrorCode.EXAM_DELETE_NEEDS_CONFIRM: "该操作需要二次确认",
     ErrorCode.EXAM_IMPORT_INVALID: "导入文件格式不正确",
+    ErrorCode.PROCTOR_SNAPSHOT_LIMIT: "抓拍数量已达上限",
+    ErrorCode.PROCTOR_SNAPSHOT_NOT_FOUND: "抓拍记录不存在",
     ErrorCode.SEARCH_UNAVAILABLE: "搜索服务暂不可用",
 }
 
@@ -132,6 +136,8 @@ _HTTP_STATUS_OVERRIDES: dict[int, int] = {
     ErrorCode.EXAM_PARTICIPANT_NOT_FOUND: 404,
     ErrorCode.EXAM_NOT_STARTED: 403,
     ErrorCode.EXAM_IMPORT_INVALID: 400,
+    ErrorCode.PROCTOR_SNAPSHOT_LIMIT: 429,
+    ErrorCode.PROCTOR_SNAPSHOT_NOT_FOUND: 404,
     ErrorCode.AI_DISABLED: 403,
     ErrorCode.AI_UPSTREAM_ERROR: 502,
     ErrorCode.SEARCH_UNAVAILABLE: 503,

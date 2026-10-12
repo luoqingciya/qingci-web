@@ -36,6 +36,7 @@ const AdminExamParticipantsView = () =>
   import('../views/admin/AdminExamParticipantsView.vue')
 const AdminExamSubmissionsView = () =>
   import('../views/admin/AdminExamSubmissionsView.vue')
+const AdminExamMonitorView = () => import('../views/admin/AdminExamMonitorView.vue')
 const ExamTakeView = () => import('../views/exam/ExamTakeView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
 
@@ -152,6 +153,12 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/exams/:id/submissions',
     name: 'admin-exam-submissions',
     component: AdminExamSubmissionsView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/exams/:id/monitor',
+    name: 'admin-exam-monitor',
+    component: AdminExamMonitorView,
     meta: { requiresAuth: true },
   },
 ]

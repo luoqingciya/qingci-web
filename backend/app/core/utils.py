@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
 
@@ -63,3 +64,24 @@ def client_day_bounds(
     local_now = reference - offset
     local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
     return local_start + offset, local_start + timedelta(days=1) + offset
+
+
+def resolve_client_ip(headers: Mapping[str, str], fallback: str | None = None) -> str | None:
+    """取客户端真实 IP（规划书 11.6）。
+
+    生产环境前面有 1Panel OpenResty 反向代理，直连地址永远是代理自身，
+    因此优先读 ``X-Forwarded-For`` 的第一段（最靠近客户端的那个），
+    其次 ``X-Real-IP``，最后才用直连地址。
+
+    只取第一段是刻意的：后续段由各级代理追加，可被伪造；
+    而第一段由最外层代理写入，相对可信。
+    """
+    forwarded = headers.get("x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first[:64]
+    real_ip = headers.get("x-real-ip")
+    if real_ip and real_ip.strip():
+        return real_ip.strip()[:64]
+    return fallback[:64] if fallback else None

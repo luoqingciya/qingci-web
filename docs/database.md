@@ -139,8 +139,29 @@ pk_<表名>                               主键
 
 `needs_manual_review` 建了索引，因为后台的「待评判」队列按它筛选。
 
-P7 将在此基础上追加 `exam_client_info` / `proctor_events` / `proctor_snapshots` /
-`exam_stats` / `question_stats`（监控与统计）。
+### 监控与统计（P7a）✅ 已落地
+
+迁移：`alembic/versions/05e210eb39fb_create_proctor_tables.py`
+
+| 表 | 说明 |
+|---|---|
+| `exam_client_info` | `submission_id` FK CASCADE；**UNIQUE(submission_id)**；IP、UA、OS / 浏览器名与版本、`device_type`、`screen`、`pixel_ratio` DECIMAL(3,2)、`language`、`timezone`、`fingerprint`、`created_at` |
+| `proctor_events` | `submission_id` FK CASCADE（索引）、`event_type` VARCHAR(32)（索引）、`payload` JSON、`occurred_at`（前端时间）、`server_at`（服务端时间） |
+| `proctor_snapshots` | `submission_id` FK CASCADE（索引）、`file_path` VARCHAR(255)、`file_size`、`captured_at`、`ip` |
+| `exam_stats` | `exam_id` FK CASCADE；**UNIQUE(exam_id)**；参考 / 提交人数、平均 / 中位 / 标准差 / 最高 / 最低分、及格率、`score_distribution` JSON、`computed_at` |
+| `question_stats` | `exam_id` FK、`question_id` FK、答题数、正确数、平均得分率、区分度；**UNIQUE(exam_id, question_id)** |
+
+**`exam_client_info` 按答卷覆盖而非追加**：考生刷新页面会重新上报，一份答卷只保留
+最后一次采集到的环境，否则监控面板会出现重复行。
+
+**`proctor_events` 同时记前端时间与服务端时间**：`occurred_at` 用于还原现场顺序，
+`server_at` 用于防篡改（在线判定只认后者）。`event_type` 建索引是因为面板要按类型聚合。
+
+**`exam_stats` / `question_stats` 本阶段只建表**，计算与展示属 P7b；表结构一次到位是为了
+避免 P7b 再动 schema，而迁移链越长越容易在 MySQL 上出问题。
+
+**抓拍落盘路径**：`uploads/proctor/{exam_id}/{submission_id}/{uuid}.webp`。
+该前缀**不可静态访问**，见 `docs/dev-guide.md` 的「抓拍访问」一节。
 
 ## 四、迁移流程
 

@@ -22,6 +22,7 @@ from loguru import logger
 from app import __version__
 from app.core.config import settings
 from app.core.database import check_database, dispose_engine
+from app.core.errors import BizError, ErrorCode
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.response import ok
@@ -81,6 +82,22 @@ def create_app() -> FastAPI:
     # 开发环境由应用直接服务 /uploads；生产由 1Panel OpenResty 直服同名路径（性能更好），
     # 若 OpenResty 已配置静态目录，该挂载不会生效也不会冲突。
     settings.upload_path.mkdir(parents=True, exist_ok=True)
+
+    # 抓拍含考生屏幕内容，必须鉴权访问（规划书 11.5 隐私条款）。
+    # 静态挂载在路由表中排在后面，因此这里先注册一条拦截路由，
+    # 让 /uploads/proctor/** 的直连请求一律 404，只能走
+    # GET /api/exam/proctor/snapshots/{id}/file。
+    # 生产环境 OpenResty 直服 /uploads，需同步配置
+    # `location ^~ /uploads/proctor/ { return 404; }`（见 docs/dev-guide.md）。
+    @app.api_route(
+        "/uploads/proctor/{rest:path}",
+        methods=["GET", "HEAD"],
+        include_in_schema=False,
+        tags=["upload"],
+    )
+    async def block_proctor_static(rest: str) -> dict[str, Any]:
+        raise BizError(ErrorCode.RESOURCE_NOT_FOUND, "抓拍图片需通过监控接口鉴权访问")
+
     app.mount(
         "/uploads",
         StaticFiles(directory=str(settings.upload_path)),

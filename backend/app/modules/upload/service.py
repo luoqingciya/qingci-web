@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -120,6 +122,51 @@ def _url_for(path: Path) -> str:
     return f"/uploads/{relative.as_posix()}"
 
 
+def _relative_for(path: Path) -> str:
+    """上传根目录下的相对路径，存库用（不依赖 URL 前缀）。"""
+    return path.relative_to(settings.upload_path).as_posix()
+
+
+def _encode_with_ladder(
+    encode: Callable[[int], bytes],
+    *,
+    spec: SceneSpec,
+    base_quality: int,
+) -> tuple[bytes, int]:
+    """按质量阶梯编码，返回 ``(字节, 实际质量)``。
+
+    取第一个不超过 ``spec.max_output_bytes`` 的结果；若整条阶梯都超限，
+    则返回末位（已是最省）——抓拍宁可体积略大也不能丢帧。
+    未设置 ``quality_ladder`` 时退化为按 ``base_quality`` 编码一次。
+    """
+    qualities = spec.quality_ladder or (base_quality,)
+    encoded = b""
+    for quality in qualities:
+        encoded = encode(quality)
+        if spec.max_output_bytes is None or len(encoded) <= spec.max_output_bytes:
+            return encoded, quality
+    return encoded, qualities[-1]
+
+
+def _resolve_directory(spec: SceneSpec, now: datetime, context: dict[str, Any] | None) -> Path:
+    """渲染 ``path_template`` 并确保结果落在上传根目录内。"""
+    try:
+        rendered = spec.path_template.format(
+            year=f"{now.year:04d}",
+            month=f"{now.month:02d}",
+            **(context or {}),
+        )
+    except KeyError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, f"scene 缺少路径参数：{exc}") from exc
+
+    root = settings.upload_path.resolve()
+    directory = (root / rendered).resolve()
+    # 占位符由调用方提供，防止 ../ 之类的值把文件写到根目录之外
+    if not directory.is_relative_to(root):
+        raise BizError(ErrorCode.PARAM_INVALID, "非法的上传路径")
+    return directory
+
+
 def _valid_raw_content(extension: str, data: bytes) -> bool:
     """RAW 场景的内容校验。"""
     if extension == "svg":
@@ -138,6 +185,7 @@ def _store_raw(directory: Path, stem: str, extension: str, data: bytes) -> dict[
     target.write_bytes(data)
     return {
         "url": _url_for(target),
+        "path": _relative_for(target),
         "thumb_url": None,
         "size": len(data),
         "mime": _guess_mime(extension),
@@ -172,12 +220,20 @@ def _store_image(
 
             if animated:
                 try:
-                    encoded = _encode_animated_webp(image, max_edge=max_edge, quality=quality)
+                    encoded, used_quality = _encode_with_ladder(
+                        lambda q: _encode_animated_webp(image, max_edge=max_edge, quality=q),
+                        spec=spec,
+                        base_quality=quality,
+                    )
                 except Exception:
                     logger.warning("动图转 WebP 失败，回退为原格式存储")
                     return _store_raw(directory, stem, extension, data)
             else:
-                encoded = _encode_webp(_resize_to_edge(_normalize_mode(image), max_edge), quality)
+                encoded, used_quality = _encode_with_ladder(
+                    lambda q: _encode_webp(_resize_to_edge(_normalize_mode(image), max_edge), q),
+                    spec=spec,
+                    base_quality=quality,
+                )
 
             thumb_bytes: bytes | None = None
             if spec.thumbnail:
@@ -187,7 +243,7 @@ def _store_image(
                     image.seek(0)
                     thumb_source = _normalize_mode(image.copy())
                 thumb_bytes = _encode_webp(
-                    _resize_to_edge(thumb_source, THUMBNAIL_MAX_EDGE), quality
+                    _resize_to_edge(thumb_source, THUMBNAIL_MAX_EDGE), used_quality
                 )
     except UnidentifiedImageError as exc:
         raise BizError(ErrorCode.PARAM_INVALID, "文件不是有效的图片") from exc
@@ -203,14 +259,25 @@ def _store_image(
 
     return {
         "url": _url_for(target),
+        "path": _relative_for(target),
         "thumb_url": thumb_url,
         "size": len(encoded),
         "mime": WEBP_MIME,
+        "quality": used_quality,
     }
 
 
-async def save_upload(*, scene: str, upload: UploadFile) -> dict[str, Any]:
-    """校验并保存上传文件，返回 ``{url, thumb_url, size, mime}``。"""
+async def save_upload(
+    *,
+    scene: str,
+    upload: UploadFile,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """校验并保存上传文件，返回 ``{url, thumb_url, size, mime, quality}``。
+
+    ``context`` 用于填充 ``path_template`` 里的额外占位符，
+    例如 ``proctor_snapshot`` 需要 ``exam_id`` 与 ``submission_id``。
+    """
     spec = SCENES.get(scene)
     if spec is None:
         raise BizError(
@@ -228,9 +295,7 @@ async def save_upload(*, scene: str, upload: UploadFile) -> dict[str, Any]:
     data = await _read_limited(upload, max_bytes)
 
     now = utc_now()
-    directory = settings.upload_path / spec.path_template.format(
-        year=f"{now.year:04d}", month=f"{now.month:02d}"
-    )
+    directory = _resolve_directory(spec, now, context)
     directory.mkdir(parents=True, exist_ok=True)
     stem = uuid.uuid4().hex
 

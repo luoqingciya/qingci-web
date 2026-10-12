@@ -1,6 +1,7 @@
 /** 考试 API（规划书第十一章）。 */
 import { http } from './client'
 import type {
+  ClientInfoPayload,
   Exam,
   ExamListQuery,
   ExamQuestion,
@@ -8,12 +9,15 @@ import type {
   ExamWritePayload,
   JudgeResult,
   ListQuery,
+  MonitorOverview,
   Paged,
   Participant,
+  ProctorEventPayload,
   QuestionWritePayload,
   StartExamResult,
   SubmissionDetail,
   SubmissionRow,
+  SubmissionSnapshot,
   SubmissionSummary,
   TakeInfo,
 } from './types'
@@ -201,5 +205,71 @@ export function checkAnswer(
 export const QUESTION_TEMPLATE_JSON = '/api/exam/questions/template.json'
 export const QUESTION_TEMPLATE_XLSX = '/api/exam/questions/template.xlsx'
 export const PARTICIPANT_TEMPLATE_XLSX = '/api/exam/participants/template.xlsx'
+
+// ---------------- 防作弊监控（规划书 11.5 / 11.6） ----------------
+
+/** 上报环境信息（考生端，凭 token + 答卷凭证）。 */
+export function reportClientInfo(
+  token: string,
+  payload: ClientInfoPayload,
+): Promise<{ recorded: boolean; submission_id: number; ip: string | null }> {
+  return http.post(`/exam/take/${encodeURIComponent(token)}/client-info`, payload)
+}
+
+/**
+ * 批量上报监考事件。
+ *
+ * 走普通 POST 而不是 `sendBeacon`：axios 能拿到失败原因，便于在控制台排查。
+ * 只有**页面正在被切走**的场景才用 `sendBeacon`（见 `useProctor`），
+ * 因为那种时刻普通 fetch 会被浏览器取消。
+ */
+export function reportProctorEvents(
+  token: string,
+  submissionToken: string,
+  events: ProctorEventPayload[],
+): Promise<{ accepted: number; server_at: string | null }> {
+  return http.post(`/exam/take/${encodeURIComponent(token)}/events`, {
+    submission_token: submissionToken,
+    events,
+  })
+}
+
+/** 上报抓拍图片。 */
+export function uploadProctorSnapshot(
+  token: string,
+  submissionToken: string,
+  blob: Blob,
+  reason: 'first' | 'interval' | 'tab_hidden' = 'interval',
+): Promise<{
+  id: number
+  url: string
+  size: number | null
+  captured_at: string | null
+  used: number
+  limit: number
+}> {
+  const form = new FormData()
+  form.append('submission_token', submissionToken)
+  form.append('reason', reason)
+  form.append('file', blob, 'snapshot.jpg')
+  return http.post(`/exam/take/${encodeURIComponent(token)}/snapshot`, form)
+}
+
+/** 监控面板聚合数据（后台，10 秒轮询）。 */
+export function fetchMonitorOverview(examId: number): Promise<MonitorOverview> {
+  return http.get<MonitorOverview>(`/exam/exams/${examId}/monitor`)
+}
+
+/** 某份答卷的抓拍列表（后台）。 */
+export function fetchSubmissionSnapshots(
+  submissionId: number,
+): Promise<{ submission_id: number; items: SubmissionSnapshot[] }> {
+  return http.get(`/exam/submissions/${submissionId}/snapshots`)
+}
+
+/** 抓拍图片的鉴权访问地址（`<img src>` 直接用，Cookie 由浏览器自动带上）。 */
+export function snapshotFileUrl(snapshotId: number): string {
+  return `/api/exam/proctor/snapshots/${snapshotId}/file`
+}
 
 export type { ListQuery }

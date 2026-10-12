@@ -23,6 +23,7 @@ from app.core.database import Base
 from app.modules.auth import models  # noqa: F401
 from app.modules.blog import models as blog_models  # noqa: F401
 from app.modules.exam import models as exam_models  # noqa: F401
+from app.modules.exam import proctor_models as exam_proctor_models  # noqa: F401
 from app.modules.exam import submission_models as exam_submission_models  # noqa: F401
 from app.modules.home import models as home_models  # noqa: F401
 from app.modules.share import models as share_models  # noqa: F401

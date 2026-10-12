@@ -5,13 +5,13 @@
 **校验策略**：扩展名只用于快速拒绝，真正的判据是内容——位图交给 Pillow 实际打开，
 SVG 检查是否为 XML/SVG 文本。仅凭扩展名或 Content-Type 放行是不安全的。
 
-**未实现的 scene**：``exam_import`` 与 ``proctor_snapshot`` 需要 ``exam_id`` /
-``submission_id`` 参与路径，属 P6/P7 考试模块，届时在此追加并复用同一套处理流程。
+**带上下文的场景**：``path_template`` 可引用调用方通过 ``context`` 传入的占位符，
+例如 ``proctor_snapshot`` 的 ``proctor/{exam_id}/{submission_id}``。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 _KB = 1024
@@ -33,8 +33,11 @@ class SceneSpec:
     """单个上传场景的规则。
 
     ``max_edge`` / ``quality`` 为 ``None`` 时使用全局配置
-    （``IMAGE_MAX_EDGE`` / ``IMAGE_QUALITY``）。规划书只为「屏幕抓拍」规定了
-    640×360 与质量 0.5 这类例外，该场景属 P7，届时在此覆盖。
+    （``IMAGE_MAX_EDGE`` / ``IMAGE_QUALITY``）。
+
+    ``quality_ladder`` 与 ``max_output_bytes`` 用于「体积优先」场景：
+    按 ``quality_ladder`` 依次编码，取第一个不超过 ``max_output_bytes`` 的结果；
+    若全部超限，则退回阶梯末位（已是最省）并照常保存，不因体积拒收考生抓拍。
     """
 
     kind: UploadKind
@@ -44,6 +47,10 @@ class SceneSpec:
     max_edge: int | None = None
     quality: int | None = None
     thumbnail: bool = False
+    #: 质量降级阶梯，仅 IMAGE 且设置了 max_output_bytes 时生效
+    quality_ladder: tuple[int, ...] = field(default_factory=tuple)
+    #: 目标输出体积（字节）
+    max_output_bytes: int | None = None
 
 
 SCENES: dict[str, SceneSpec] = {
@@ -75,10 +82,27 @@ SCENES: dict[str, SceneSpec] = {
         max_bytes=200 * _KB,
         path_template="beian",
     ),
+    "proctor_snapshot": SceneSpec(
+        # 考生端 canvas 抓拍：640×360 起步、质量 0.5、目标 ≤30KB（规划书 5.6）
+        # 200KB 是「上传体积」上限（规划书 3.4 scene 表），30KB 是压缩目标，
+        # 二者不是一回事：先按 200KB 拒收异常大包，再压缩到 30KB 以内。
+        kind=UploadKind.IMAGE,
+        extensions=frozenset({"jpg", "jpeg", "png", "webp"}),
+        max_bytes=200 * _KB,
+        path_template="proctor/{exam_id}/{submission_id}",
+        max_edge=640,
+        quality=50,
+        thumbnail=False,
+        quality_ladder=(50, 40, 35),
+        max_output_bytes=30 * _KB,
+    ),
 }
 
 # 缩略图长边（规划书 3.4）
 THUMBNAIL_MAX_EDGE = 400
+
+# 单人单场抓拍数量上限（规划书 5.6）
+PROCTOR_SNAPSHOT_LIMIT = 30
 
 
 def format_size(num_bytes: int) -> str:

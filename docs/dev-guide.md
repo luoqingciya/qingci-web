@@ -547,9 +547,126 @@ P6b 落地后接入真实待评判数。
 涉及分数汇总的地方必须写 `sum(..., Decimal("0"))`；
 且生成器表达式作为 `sum()` 的第一个参数、同时还有第二个参数时**需要额外一层括号**。
 
-### P7 待补
+## 二十一、监控（P7a）实现要点
 
-切屏检测、屏幕抓拍、环境信息采集、实时监控面板、统计分析与多格式导出。
-仪表盘的 `pending_reviews` 已接入真实的待评判答卷数。
+### 抓拍访问必须鉴权——三层都要有
+
+抓拍图是考生的屏幕内容，属于最敏感的数据。规划书 11.5 同时写了
+「OpenResty 直服 `/uploads`」和「抓拍访问需鉴权」，这两句直接冲突：
+只要 OpenResty 直服整个 `/uploads`，抓拍就是公开可下载的。
+
+因此本项目的做法是**三层**，缺一层都不安全：
+
+1. **应用层拦截**（`app/main.py`）：在 `app.mount("/uploads", ...)` **之前**注册
+   `GET|HEAD /uploads/proctor/{rest:path}` → 404。Starlette 按注册顺序匹配路由，
+   挂载在后，所以这条拦截生效。开发环境与未配置 OpenResty 时靠它兜底。
+2. **鉴权接口**：`GET /api/exam/proctor/snapshots/{id}/file`（需登录），
+   内部会把库里的相对路径与上传根目录做 `is_relative_to` 校验，防脏数据穿越。
+3. **生产 OpenResty** 必须加一条：
+
+   ```nginx
+   location ^~ /uploads/proctor/ { return 404; }
+   ```
+
+前端用 `<img src="/api/exam/proctor/snapshots/{id}/file">` 直接取图
+（同源请求浏览器自动带 Cookie），点开大图走 `window.open` 同一路径。
+
+### 抓拍压缩：质量阶梯 + 体积目标，但绝不拒收
+
+场景定义在 `app/modules/upload/scenes.py` 的 `proctor_snapshot`：
+输入上限 200KB、长边 640、质量阶梯 `(50, 40, 35)`、输出目标 30KB。
+`_encode_with_ladder` 依次试阶梯，取第一个 ≤ 30KB 的结果；
+**整条阶梯都超限时保留末位照常入库**。
+
+实测数据（640×360）：
+
+| 素材 | q50 | q40 | q35 |
+|---|---|---|---|
+| 纯色 | 0.5KB | 0.5KB | 0.5KB |
+| 渐变 | 2.1KB | 2.0KB | 1.9KB |
+| 纯噪点（理论最坏） | 71.5KB | 64.3KB | 58.4KB |
+
+真实屏幕是白底黑字，落在前两行，首档就远低于 30KB；噪点图 30KB 物理上不可达。
+拒收会直接丢掉监考证据，所以选择「体积略大也要留下」。
+
+注意 **200KB 与 30KB 不是一回事**：200KB 是上传体积的拒收线（规划书 3.4 的 scene 表），
+30KB 是压缩目标（规划书 5.6）。
+
+### sendBeacon 只用于「页面正在被切走」的时刻
+
+| 场景 | 投递方式 | 原因 |
+|---|---|---|
+| 切屏 / 失焦 / 共享被拒 | `navigator.sendBeacon` | 页面可能马上被挂起，普通 `fetch` 会被取消 |
+| 心跳 / 队列积压补送 | 普通 POST | 需要拿到失败原因，且此刻页面是活的 |
+
+队列上限 200 条；投递失败时**只在网络错误（`NETWORK_ERROR_CODE`）时放回队列**，
+业务拒绝（如已交卷返回 409）直接丢弃——否则队列会无限增长。
+
+### 监控上报一律不阻断答题
+
+所有上报的失败只写进 `lastError`，考生界面不弹错。
+监考数据丢失是遗憾，让考生答不完卷是事故。
+唯一的例外是**服务端的时限**：上报走的是与保存答案同一套 `ensure_active`，
+超时会触发惰性自动提交（这是期望行为）。
+
+### 交卷顺序：先 stop 再 submit
+
+`useProctor` 的 `stop()` 是 async 的，会投递最后一批事件。
+`ExamPanel.doSubmit` 必须 `await stopProctor()` 之后再调提交接口，
+否则最后一批事件会撞上「答卷已提交」被 409 拒绝。
+
+### 在线判定：阈值在服务端，且已交卷优先
+
+心跳每 15 秒一次（`HEARTBEAT_INTERVAL_MS`），服务端按
+`OFFLINE_AFTER_SECONDS = 45`（3 个周期）判离线。阈值必须由服务端定，前端时间可篡改。
+
+面板显示时**答卷状态优先于在线状态**：交卷后前端即停发心跳，
+若仍按心跳判在线，已交卷考生会显示成「离线」，属误导。
+
+### 环境信息：结构化字段来自前端，原始 UA 以后端为准
+
+`ua-parser-js` 在**前端**跑，后端只做白名单与长度校验后落库，不重复解析。
+但 `user_agent` 字段以请求头为准——前端字段是解析结果，原始头更可信且前端可能漏报。
+
+`ip` 从 `X-Forwarded-For` 第一段取（最外层代理写入，相对可信），
+其次 `X-Real-IP`，最后直连地址；见 `core/utils.py` 的 `resolve_client_ip`。
+
+`ip_region` **恒定写入 NULL**：需要外部 IP 地理库，当前未选供应商。
+写假值比留空更糟。
+
+设备指纹（`utils/fingerprint.ts`）只用 canvas 渲染 + 字体探测两项，
+**不写 Cookie / localStorage**，仅用于同一场考试内识别「同一台设备多次登录」。
+
+### 上传目录的路径上下文
+
+`proctor_snapshot` 的 `path_template` 需要 `exam_id` / `submission_id`。
+`save_upload` 新增 `context` 参数填充占位符，并由 `_resolve_directory`
+校验渲染结果落在上传根目录内（防 `../` 穿越）。
+返回值新增 `path`（相对路径，存库用）与 `quality`（实际使用的质量，便于排查）。
+
+### 测试时踩到的两个坑
+
+1. **无头 Chrome 的 `getDisplayMedia` 会永久挂起**：没有屏幕可选、也没有选源弹窗，
+   Promise 既不 resolve 也不 reject，状态会一直停在「准备中」。
+   E2E 脚本因此显式把 `navigator.mediaDevices.getDisplayMedia` 替换为必然 reject 的函数，
+   确定性地走「考生拒绝授权」降级分支。
+2. **上传目录跨用例不清空**：`conftest` 只在会话开始时清理 `.pytest_uploads`，
+   靠 `os.listdir` 数文件会数到上一个用例的残留。
+   需要定位文件时用数据库里的 `snapshot.file_path`，不要猜目录内容。
+
+### 后端门禁
+
+`ruff` / `black` / `mypy` 全绿；`alembic check` 无差异；
+`alembic downgrade base && upgrade head` 双向可逆。
+
+注意 `tests/test_exam_proctor.py` 里不能用 `os.path` / `pathlib` 的阻塞调用
+（ruff `ASYNC240` 会拦），文件存在性改为通过鉴权接口的 200 响应间接验证——
+这反而是更强的端到端断言。
+
+### P7b 待补
+
+统计计算（参考率、平均 / 中位 / 标准差、分数段分布、及格率、各题正确率与得分率、
+知识点掌握度、区分度）与多格式导出（Excel 多 Sheet / CSV / JSON）。
+表结构（`exam_stats` / `question_stats`）与仓储读写已在 P7a 就位。
 
 

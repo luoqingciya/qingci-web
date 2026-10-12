@@ -1,5 +1,5 @@
 /**
- * 浏览器端冒烟测试（认证全链路 + 分享边界固化）。
+ * 浏览器端冒烟测试（认证全链路 + 分享边界固化 + 考试与监考闭环）。
  *
  * 通过 CDP 给无头 Chrome 装一个虚拟认证器（virtual authenticator），真实走完：
  *   创建账号 → 注册 Passkey → 绑定 TOTP → 拿到 8 组恢复码
@@ -7,10 +7,13 @@
  *   → 发动态编辑器的 500 字边界提示 → 发布动态 → 前台时间线可见
  *   → 仪表盘（后台首页重定向）→ 新建待办 → Ctrl+K 快速笔记
  *   → 创建刷题 → 导入题目 → 开放 → 进入刷题页作答并即时判定
+ *   → 建考试（mode=2）→ 名单 → 题目 → 开放 → 考生进入（知情同意）
+ *   → 监考状态条与屏幕共享降级 → 切屏/失焦上报 → 作答提交 → 后台监控面板核对
  *
  * 验证的是浏览器侧的真实代码路径：usePasskey.ts 的 base64url ↔ ArrayBuffer 转换、
- * navigator.credentials.create/get 的参数形状、回传后端的响应结构，
- * 以及「超过 500 字提示改为博客」这条只在前端生效的规划书约束（9.5）——
+ * navigator.credentials.create/get 的参数形状、回传后端的响应结构、
+ * 「超过 500 字提示改为博客」这条只在前端生效的规划书约束（9.5），
+ * 以及 useProctor.ts 的 sendBeacon 上报链路与 ua-parser-js 环境解析——
  * 这些都无法用后端单测覆盖。
  *
  * 前置条件（缺一不可）：
@@ -566,11 +569,68 @@ async function main() {
     await evaluate(sessionId, setInput('请输入姓名', '张三'))
     await evaluate(sessionId, setInput('请输入学号', '20260001'))
     await evaluate(sessionId, clickSelector('.confirm input[type="checkbox"]'))
+    // 先桩掉屏幕共享，保证确定性地走「拒绝授权」降级分支（见上方注释）
+    await evaluate(sessionId, STUB_DISPLAY_MEDIA_REJECT)
     await evaluate(sessionId, clickByText('开始答题'))
     await waitFor(sessionId, `!!document.querySelector('.timer')`, '进入答题页（含倒计时）')
     console.log('步骤 19 名单校验与知情同意：OK')
 
-    // 16) 作答并提交（提交前的确认框由上方的对话框处理器自动确认）
+    // 16) 监考：环境信息上报 + 屏幕共享被拒后降级为仅切屏检测
+    await waitFor(sessionId, `!!document.querySelector('.proctor')`, '监考状态条出现')
+    await waitFor(
+      sessionId,
+      `!!document.querySelector('.proctor--denied')`,
+      '屏幕共享被拒后状态条转为 denied',
+    )
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('监考将仅依赖切屏数据')`,
+      '提示降级为仅切屏检测',
+    )
+    const proctorStrip = await evaluate(
+      sessionId,
+      `document.querySelector('.proctor').innerText.replace(/\\s+/g, ' ')`,
+    )
+    console.log('步骤 20 监考状态条与共享降级：OK（', proctorStrip, '）')
+
+    // 17) 切屏与失焦上报
+    //
+    // headless 下无法真的切标签页，这里改写成「真实事件 + 真实监听器」：
+    // 覆盖 visibilityState 后派发真正的 visibilitychange / blur 事件，
+    // 因此走的是 useProctor 里同一套 sendBeacon 上报路径。
+    const before = await evaluate(sessionId, READ_PROCTOR_COUNTERS)
+    await evaluate(
+      sessionId,
+      `(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('blur'));
+        return true;
+      })()`,
+    )
+    await waitFor(
+      sessionId,
+      `(() => {
+        const c = ${READ_PROCTOR_COUNTERS};
+        return !!c && c.tab >= ${before.tab + 1} && c.blur >= ${before.blur + 1};
+      })()`,
+      '切屏与失焦计数递增',
+    )
+    // sendBeacon 是异步投递，给它一点时间落库
+    await sleep(600)
+    await evaluate(
+      sessionId,
+      `(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        return true;
+      })()`,
+    )
+    const after = await evaluate(sessionId, READ_PROCTOR_COUNTERS)
+    console.log(
+      `步骤 21 切屏与失焦上报：OK（切屏 ${before.tab}→${after.tab}，失焦 ${before.blur}→${after.blur}）`,
+    )
+
+    // 18) 作答并提交（提交前的确认框由上方的对话框处理器自动确认）
     await evaluate(sessionId, clickByText('pip'))
     await evaluate(sessionId, clickByText('提交答卷'))
     await waitFor(
@@ -578,7 +638,50 @@ async function main() {
       `document.body.innerText.includes('答卷已提交') || document.body.innerText.includes('成绩')`,
       '答卷提交成功',
     )
-    console.log('步骤 20 考试作答与提交：OK')
+    console.log('步骤 22 考试作答与提交：OK')
+
+    // 19) 后台监控面板能看到刚才的异常与设备信息
+    await send('Page.navigate', { url: `${APP}/admin/exams/${examId}/monitor` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.table tbody tr')`, '监控面板出现考生行')
+    const monitorText = await evaluate(
+      sessionId,
+      `document.querySelector('.table tbody tr').innerText.replace(/\\s+/g, ' ')`,
+    )
+    const monitorSummary = await evaluate(
+      sessionId,
+      `document.querySelector('.cards').innerText.replace(/\\s+/g, ' ')`,
+    )
+    if (!monitorText.includes('20260001')) {
+      throw new Error(`监控面板缺少该考生：${monitorText}`)
+    }
+    if (!monitorText.includes('已完成')) {
+      throw new Error(`监控面板未反映答卷状态：${monitorText}`)
+    }
+    // 异常列（第 8 列）应 >= 2：一次切屏 + 至少一次失焦
+    const anomalyCell = await evaluate(
+      sessionId,
+      `(() => {
+        const tds = document.querySelector('.table tbody tr').querySelectorAll('td');
+        return Number(tds[7].textContent.trim());
+      })()`,
+    )
+    if (!(anomalyCell >= 2)) {
+      throw new Error(`异常次数应至少为 2，实际 ${anomalyCell}`)
+    }
+    console.log('步骤 23 监控面板聚合：OK（', monitorSummary, '）')
+
+    // 20) 展开详情：环境信息与抓拍区
+    await evaluate(sessionId, clickByText('详情'))
+    await waitFor(sessionId, `!!document.querySelector('.detail__grid')`, '展开监控详情')
+    const clientText = await evaluate(
+      sessionId,
+      `document.querySelector('.detail__block').innerText.replace(/\\s+/g, ' ')`,
+    )
+    // 无头 Chrome 的 UA 里应能解析出浏览器名，证明 ua-parser-js 链路通了
+    if (!/Chrome|Chromium/.test(clientText)) {
+      throw new Error(`环境信息里没有识别出浏览器：${clientText}`)
+    }
+    console.log('步骤 24 监控详情环境信息：OK')
     console.log('RESULT: PASS')
   } finally {
     try {
@@ -595,6 +698,38 @@ function clickProbe(text) {
     text,
   )}))`
 }
+
+/**
+ * 读取监考状态条上的切屏 / 失焦计数。
+ *
+ * 用数字而不是文案断言：无头浏览器自身就可能触发一次 blur，
+ * 写死「1 次」会变成偶发失败。
+ */
+const READ_PROCTOR_COUNTERS = `(() => {
+  const strip = document.querySelector('.proctor');
+  if (!strip) return null;
+  const text = strip.innerText;
+  const pick = (label) => {
+    const match = text.match(new RegExp(label + ' ([0-9]+) 次'));
+    return match ? Number(match[1]) : 0;
+  };
+  return { tab: pick('切屏'), blur: pick('失焦') };
+})()`
+
+/**
+ * 把 getDisplayMedia 换成必然拒绝。
+ *
+ * 无头 Chrome 没有屏幕可选，`getDisplayMedia` 会**既不 resolve 也不 reject**
+ * （没有选源弹窗可点），状态会一直停在「准备中」，无法验证降级分支。
+ * 因此显式替换成 NotAllowedError，确定性地走「考生拒绝授权」这条真实路径。
+ */
+const STUB_DISPLAY_MEDIA_REJECT = `(() => {
+  Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+    configurable: true,
+    value: () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError')),
+  });
+  return true;
+})()`
 
 main().catch((error) => {
   console.error('RESULT: FAIL -', error.message)

@@ -1,0 +1,260 @@
+"""防作弊监控数据访问层：环境信息、事件流、抓拍、统计快照。
+
+聚合查询刻意做成「按维度取原始行、在 Python 里归并」，而不是一条大 SQL：
+一场考试的考生数是班级规模（几十人），一次全量拉取的代价远低于 SQL 复杂度，
+而可读性与可测试性收益明显。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.utils import utc_now_naive
+from app.modules.exam.proctor_models import (
+    ExamClientInfo,
+    ExamStats,
+    ProctorEvent,
+    ProctorSnapshot,
+    QuestionStats,
+)
+from app.modules.exam.submission_models import ExamAnswer, ExamSubmission
+
+# ---------------- 环境信息 ----------------
+
+
+async def get_client_info(db: AsyncSession, submission_id: int) -> ExamClientInfo | None:
+    result = await db.execute(
+        select(ExamClientInfo).where(ExamClientInfo.submission_id == submission_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def upsert_client_info(db: AsyncSession, submission_id: int, **fields: Any) -> ExamClientInfo:
+    """写入或覆盖环境信息。
+
+    考生刷新页面会重新上报，故按 ``submission_id`` 覆盖而非追加：
+    一份答卷只保留最后一次采集到的环境，避免面板里出现重复行。
+    """
+    existing = await get_client_info(db, submission_id)
+    if existing is None:
+        existing = ExamClientInfo(submission_id=submission_id, created_at=utc_now_naive(), **fields)
+        db.add(existing)
+    else:
+        for key, value in fields.items():
+            setattr(existing, key, value)
+    await db.flush()
+    return existing
+
+
+async def list_client_info(db: AsyncSession, exam_id: int) -> list[ExamClientInfo]:
+    result = await db.execute(
+        select(ExamClientInfo)
+        .join(ExamSubmission, ExamSubmission.id == ExamClientInfo.submission_id)
+        .where(ExamSubmission.exam_id == exam_id)
+    )
+    return list(result.scalars().all())
+
+
+# ---------------- 事件流 ----------------
+
+
+def build_event(
+    *,
+    submission_id: int,
+    event_type: str,
+    payload: dict[str, Any] | None = None,
+    occurred_at: datetime | None = None,
+) -> ProctorEvent:
+    return ProctorEvent(
+        submission_id=submission_id,
+        event_type=event_type,
+        payload=payload,
+        occurred_at=occurred_at,
+        server_at=utc_now_naive(),
+    )
+
+
+async def add_events(db: AsyncSession, rows: Sequence[ProctorEvent]) -> int:
+    if not rows:
+        return 0
+    db.add_all(list(rows))
+    await db.flush()
+    return len(rows)
+
+
+async def count_events_grouped(db: AsyncSession, exam_id: int) -> dict[tuple[int, str], int]:
+    """按 (答卷, 事件类型) 统计条数。"""
+    result = await db.execute(
+        select(ProctorEvent.submission_id, ProctorEvent.event_type, func.count())
+        .join(ExamSubmission, ExamSubmission.id == ProctorEvent.submission_id)
+        .where(ExamSubmission.exam_id == exam_id)
+        .group_by(ProctorEvent.submission_id, ProctorEvent.event_type)
+    )
+    return {(int(sid), str(etype)): int(count) for sid, etype, count in result.all()}
+
+
+async def last_server_at_grouped(
+    db: AsyncSession, exam_id: int, *, event_type: str | None = None
+) -> dict[int, datetime]:
+    """各答卷最近一次事件的服务端时间，可按类型过滤（用于在线判定）。"""
+    stmt = (
+        select(ProctorEvent.submission_id, func.max(ProctorEvent.server_at))
+        .join(ExamSubmission, ExamSubmission.id == ProctorEvent.submission_id)
+        .where(ExamSubmission.exam_id == exam_id)
+        .group_by(ProctorEvent.submission_id)
+    )
+    if event_type is not None:
+        stmt = stmt.where(ProctorEvent.event_type == event_type)
+    result = await db.execute(stmt)
+    return {int(sid): stamp for sid, stamp in result.all() if stamp is not None}
+
+
+async def latest_heartbeat_payloads(db: AsyncSession, exam_id: int) -> dict[int, dict[str, Any]]:
+    """各答卷最近一条心跳的 payload（面板用它显示「当前题号」）。"""
+    result = await db.execute(
+        select(ProctorEvent.submission_id, ProctorEvent.payload)
+        .join(ExamSubmission, ExamSubmission.id == ProctorEvent.submission_id)
+        .where(
+            ExamSubmission.exam_id == exam_id,
+            ProctorEvent.event_type == "heartbeat",
+        )
+        .order_by(ProctorEvent.submission_id, ProctorEvent.id)
+    )
+    latest: dict[int, dict[str, Any]] = {}
+    # 按 id 升序扫描，后者覆盖前者即为最新
+    for submission_id, payload in result.all():
+        if isinstance(payload, dict):
+            latest[int(submission_id)] = payload
+    return latest
+
+
+# ---------------- 抓拍 ----------------
+
+
+async def count_snapshots(db: AsyncSession, submission_id: int) -> int:
+    result = await db.execute(
+        select(func.count())
+        .select_from(ProctorSnapshot)
+        .where(ProctorSnapshot.submission_id == submission_id)
+    )
+    return int(result.scalar_one())
+
+
+async def add_snapshot(
+    db: AsyncSession,
+    *,
+    submission_id: int,
+    file_path: str,
+    file_size: int | None,
+    ip: str | None,
+) -> ProctorSnapshot:
+    snapshot = ProctorSnapshot(
+        submission_id=submission_id,
+        file_path=file_path,
+        file_size=file_size,
+        captured_at=utc_now_naive(),
+        ip=ip,
+    )
+    db.add(snapshot)
+    await db.flush()
+    return snapshot
+
+
+async def get_snapshot(db: AsyncSession, snapshot_id: int) -> ProctorSnapshot | None:
+    result = await db.execute(select(ProctorSnapshot).where(ProctorSnapshot.id == snapshot_id))
+    return result.scalar_one_or_none()
+
+
+async def list_snapshots(db: AsyncSession, exam_id: int) -> list[ProctorSnapshot]:
+    """一场考试的全部抓拍，按 id 升序（便于在 Python 里取每人最新一张）。"""
+    result = await db.execute(
+        select(ProctorSnapshot)
+        .join(ExamSubmission, ExamSubmission.id == ProctorSnapshot.submission_id)
+        .where(ExamSubmission.exam_id == exam_id)
+        .order_by(ProctorSnapshot.id)
+    )
+    return list(result.scalars().all())
+
+
+async def list_snapshots_for_submission(
+    db: AsyncSession, submission_id: int, *, limit: int = 30
+) -> list[ProctorSnapshot]:
+    result = await db.execute(
+        select(ProctorSnapshot)
+        .where(ProctorSnapshot.submission_id == submission_id)
+        .order_by(ProctorSnapshot.id.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
+
+
+# ---------------- 作答进度（面板用） ----------------
+
+
+async def count_answered_grouped(db: AsyncSession, exam_id: int) -> dict[int, int]:
+    """各答卷的已答题数（空串与纯空白不算已答）。"""
+    result = await db.execute(
+        select(ExamAnswer.submission_id, func.count())
+        .join(ExamSubmission, ExamSubmission.id == ExamAnswer.submission_id)
+        .where(
+            ExamSubmission.exam_id == exam_id,
+            ExamAnswer.user_answer.isnot(None),
+            func.length(func.trim(ExamAnswer.user_answer)) > 0,
+        )
+        .group_by(ExamAnswer.submission_id)
+    )
+    return {int(sid): int(count) for sid, count in result.all()}
+
+
+# ---------------- 统计快照（P7b 计算，此处只建表读写） ----------------
+
+
+async def get_exam_stats(db: AsyncSession, exam_id: int) -> ExamStats | None:
+    result = await db.execute(select(ExamStats).where(ExamStats.exam_id == exam_id))
+    return result.scalar_one_or_none()
+
+
+async def list_question_stats(db: AsyncSession, exam_id: int) -> list[QuestionStats]:
+    result = await db.execute(
+        select(QuestionStats).where(QuestionStats.exam_id == exam_id).order_by(QuestionStats.id)
+    )
+    return list(result.scalars().all())
+
+
+async def replace_exam_stats(db: AsyncSession, exam_id: int, values: dict[str, Any]) -> ExamStats:
+    """写入或覆盖单场统计（一场一条，重复计算即覆盖）。"""
+    existing = await get_exam_stats(db, exam_id)
+    if existing is None:
+        existing = ExamStats(exam_id=exam_id, computed_at=utc_now_naive(), **values)
+        db.add(existing)
+    else:
+        for key, value in values.items():
+            setattr(existing, key, value)
+        existing.computed_at = utc_now_naive()
+    await db.flush()
+    return existing
+
+
+async def replace_question_stats(
+    db: AsyncSession, exam_id: int, rows: Sequence[dict[str, Any]]
+) -> int:
+    """整体替换单场每题统计：先删后插，避免残留已删除题目的旧行。"""
+    existing = {item.question_id: item for item in await list_question_stats(db, exam_id)}
+    for values in rows:
+        question_id = int(values["question_id"])
+        item = existing.pop(question_id, None)
+        if item is None:
+            db.add(QuestionStats(exam_id=exam_id, computed_at=utc_now_naive(), **values))
+        else:
+            for key, value in values.items():
+                setattr(item, key, value)
+            item.computed_at = utc_now_naive()
+    for stale in existing.values():
+        await db.delete(stale)
+    await db.flush()
+    return len(rows)

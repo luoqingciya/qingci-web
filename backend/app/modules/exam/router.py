@@ -1,10 +1,13 @@
 """考试模块路由（规划书第十一章）。
 
 P6a 覆盖：考试 CRUD、题目导入与管理、刷题模式（凭 token 公开访问）。
-考试模式（名单、时限、提交、人工评判、监控、统计导出）属 P6b。
+P6b 覆盖：名单、时限、提交判分、人工评判、成绩查询。
+P7a 覆盖：环境采集、切屏事件、屏幕抓拍、实时监控面板。
 
 **答案不下发**：`/take/{token}/questions` 返回的题目不含答案与解析，
 只有 `/take/{token}/check` 判题时才返回，避免考生从前端直接拿到答案。
+
+监控相关端点放在 ``proctor_router`` 里，末尾统一挂进来。
 """
 
 from __future__ import annotations
@@ -20,8 +23,8 @@ from openpyxl import Workbook
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
+from app.modules.exam import proctor_router, service, submission_service
 from app.modules.exam import repository as repo
-from app.modules.exam import service, submission_service
 from app.modules.exam.schemas import (
     ExamCreate,
     ExamUpdate,
@@ -389,3 +392,8 @@ async def get_result(
     student_no: Annotated[str, Query(min_length=1, description="学号")],
 ) -> dict[str, Any]:
     return ok(await submission_service.get_result(db, token, student_no))
+
+
+# ---------------- 监控与统计（P7a / P7b，见 proctor_router） ----------------
+
+router.include_router(proctor_router.router)

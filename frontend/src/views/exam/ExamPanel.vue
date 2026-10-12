@@ -4,6 +4,9 @@
  *
  * 三个阶段：入口（名单校验 + 知情同意）→ 答题（倒计时、自动保存）→ 提交。
  * 倒计时到点会**自动提交**，与服务端的惰性超时判定形成双保险。
+ *
+ * 进入答题阶段后启动监考（`useProctor`）：环境采集、切屏上报、屏幕抓拍、心跳。
+ * 交卷前必须 `await proctor.stop()`，否则最后一批事件会撞上「答卷已提交」被拒。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
@@ -21,6 +24,8 @@ import type {
   StartExamResult,
   TakeInfo,
 } from '../../api/types'
+import { SCREEN_SHARE_LABELS } from '../../api/types'
+import { SNAPSHOT_LIMIT, useProctor } from '../../composables/useProctor'
 import ExamResultPanel from './ExamResultPanel.vue'
 
 const props = defineProps<{ info: TakeInfo; token: string }>()
@@ -62,6 +67,35 @@ const isChoice = computed(() => [1, 2, 3].includes(current.value?.type ?? 0))
 const answeredCount = computed(
   () => Object.values(answers.value).filter((value) => value.trim()).length,
 )
+
+// ---------------- 监考（规划书 11.5 / 11.6） ----------------
+
+const {
+  screenShare,
+  snapshotsUsed,
+  tabHiddenCount,
+  windowBlurCount,
+  clientInfoSent,
+  start: startProctor,
+  stop: stopProctor,
+  requestScreenShare,
+} = useProctor({
+  token: props.token,
+  // 答卷凭证要等 start 接口返回才有，故用取值函数
+  submissionToken: () => session.value?.submission_token ?? '',
+  currentQuestionNo: () => (questions.value.length ? index.value + 1 : null),
+})
+
+const screenShareLabel = computed(() =>
+  screenShare.value ? SCREEN_SHARE_LABELS[screenShare.value] : '准备中',
+)
+
+/** 屏幕共享不可用时给出重新授权的入口，而不是静默降级。 */
+const canRetryScreenShare = computed(
+  () => screenShare.value === 'denied' || screenShare.value === 'stopped',
+)
+
+const snapshotLimit = SNAPSHOT_LIMIT
 
 const displayOptions = computed<QuestionOption[]>(() => {
   const question = current.value
@@ -132,6 +166,8 @@ async function begin(): Promise<void> {
     index.value = 0
     syncForm()
     startCountdown(data.deadline)
+    // 监考不阻塞答题：失败只在控制台留痕，考生界面不弹错
+    void startProctor()
   } catch (err) {
     if (err instanceof ApiError && err.code === 33004) {
       // 已提交（含超时自动提交）：直接进入查看成绩
@@ -243,6 +279,8 @@ async function doSubmit(auto = false): Promise<void> {
   busy.value = true
   error.value = null
   stopCountdown()
+  // 先停监考并投递最后一批事件，再交卷；否则事件会撞上「答卷已提交」
+  await stopProctor()
   try {
     await submitExam(props.token, sessionData.submission_token)
     notice.value = auto ? '已超时，系统自动提交了答卷' : '答卷已提交'
@@ -379,6 +417,39 @@ watch(index, syncForm)
           <template v-else>不限时</template>
         </p>
       </header>
+
+      <p class="proctor" :class="`proctor--${screenShare ?? 'pending'}`">
+        <span class="proctor__dot" aria-hidden="true"></span>
+        <span>监考进行中</span>
+        <span class="proctor__sep">·</span>
+        <span>屏幕共享：{{ screenShareLabel }}</span>
+        <span class="proctor__sep">·</span>
+        <span>抓拍 {{ snapshotsUsed }} / {{ snapshotLimit }}</span>
+        <template v-if="tabHiddenCount > 0">
+          <span class="proctor__sep">·</span>
+          <span class="proctor__warn">切屏 {{ tabHiddenCount }} 次</span>
+        </template>
+        <template v-if="windowBlurCount > 0">
+          <span class="proctor__sep">·</span>
+          <span class="proctor__warn">失焦 {{ windowBlurCount }} 次</span>
+        </template>
+        <template v-if="!clientInfoSent">
+          <span class="proctor__sep">·</span>
+          <span>环境信息上报中…</span>
+        </template>
+        <button
+          v-if="canRetryScreenShare"
+          class="link proctor__retry"
+          type="button"
+          @click="requestScreenShare"
+        >
+          重新授权屏幕共享
+        </button>
+      </p>
+
+      <p v-if="screenShare === 'denied' || screenShare === 'unsupported'" class="hint">
+        未授权屏幕共享，监考将仅依赖切屏数据，不影响你继续答题。
+      </p>
 
       <main class="card">
         <p class="card__meta">
@@ -619,6 +690,57 @@ watch(index, syncForm)
 
 .timer--urgent {
   color: #f7768e;
+}
+
+.proctor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0 0.9rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.proctor__dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+
+.proctor--granted .proctor__dot {
+  background: #9ece6a;
+}
+
+.proctor--denied .proctor__dot,
+.proctor--stopped .proctor__dot {
+  background: #f7768e;
+}
+
+.proctor--unsupported .proctor__dot {
+  background: #e0af68;
+}
+
+.proctor__sep {
+  opacity: 0.5;
+}
+
+.proctor__warn {
+  color: #e0af68;
+}
+
+.proctor__retry {
+  margin-left: auto;
+}
+
+.hint {
+  margin: 0 0 0.9rem;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
 }
 
 .saving {

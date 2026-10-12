@@ -168,7 +168,7 @@ async def delete_participant(db: AsyncSession, exam_id: int, participant_id: int
 # ---------------- 考生端 ----------------
 
 
-async def _require_exam_for_take(db: AsyncSession, token: str) -> Exam:
+async def require_exam_for_take(db: AsyncSession, token: str) -> Exam:
     """考试模式下的入口校验（允许已结束的考试用于查成绩的场景由调用方另行判断）。"""
     exam = await repo.get_exam_by_token(db, token)
     if exam is None or exam.deleted_at is not None:
@@ -194,7 +194,7 @@ async def start_exam(db: AsyncSession, token: str, payload: StartExamRequest) ->
 
     重复进入是**幂等**的：未提交则返回原答卷继续作答；已提交则明确提示。
     """
-    exam = await _require_exam_for_take(db, token)
+    exam = await require_exam_for_take(db, token)
     if int(exam.mode) != int(ExamMode.EXAM):
         raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "该链接是刷题模式，无需名单校验")
     _require_running(exam)
@@ -239,7 +239,7 @@ async def start_exam(db: AsyncSession, token: str, payload: StartExamRequest) ->
     }
 
 
-async def _load_submission(db: AsyncSession, exam: Exam, submission_token: str) -> ExamSubmission:
+async def load_submission(db: AsyncSession, exam: Exam, submission_token: str) -> ExamSubmission:
     submission_id = _parse_submission_token(submission_token, exam)
     submission = await sub_repo.get_submission(db, submission_id)
     if submission is None or submission.exam_id != exam.id:
@@ -247,7 +247,7 @@ async def _load_submission(db: AsyncSession, exam: Exam, submission_token: str) 
     return submission
 
 
-async def _ensure_active(db: AsyncSession, exam: Exam, submission: ExamSubmission) -> None:
+async def ensure_active(db: AsyncSession, exam: Exam, submission: ExamSubmission) -> None:
     """答卷可继续作答；超时则自动提交并拒绝。"""
     if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "答卷已提交，不能继续作答")
@@ -259,9 +259,9 @@ async def _ensure_active(db: AsyncSession, exam: Exam, submission: ExamSubmissio
 
 async def save_answer(db: AsyncSession, token: str, payload: SaveAnswerRequest) -> dict[str, Any]:
     """保存单题作答（不判分）。"""
-    exam = await _require_exam_for_take(db, token)
-    submission = await _load_submission(db, exam, payload.submission_token)
-    await _ensure_active(db, exam, submission)
+    exam = await require_exam_for_take(db, token)
+    submission = await load_submission(db, exam, payload.submission_token)
+    await ensure_active(db, exam, submission)
 
     question = await repo.get_question(db, payload.question_id)
     if question is None or question.exam_id != exam.id:
@@ -285,8 +285,8 @@ async def save_answer(db: AsyncSession, token: str, payload: SaveAnswerRequest) 
 
 async def submit_exam(db: AsyncSession, token: str, payload: SubmitExamRequest) -> dict[str, Any]:
     """提交答卷并判分。"""
-    exam = await _require_exam_for_take(db, token)
-    submission = await _load_submission(db, exam, payload.submission_token)
+    exam = await require_exam_for_take(db, token)
+    submission = await load_submission(db, exam, payload.submission_token)
 
     if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "答卷已提交")
@@ -355,7 +355,7 @@ async def get_result(db: AsyncSession, token: str, student_no: str) -> dict[str,
 
     **不返回标准答案**，避免考完就把题目答案传出去。
     """
-    exam = await _require_exam_for_take(db, token)
+    exam = await require_exam_for_take(db, token)
     participant = await sub_repo.get_participant_by_student_no(db, exam.id, student_no.strip())
     if participant is None:
         raise BizError(ErrorCode.EXAM_PARTICIPANT_NOT_FOUND)

@@ -218,6 +218,13 @@ onMounted(() => {
           >
             成绩与评判
           </RouterLink>
+          <RouterLink
+            v-if="!isPractice"
+            class="button"
+            :to="areaPath('admin', `/exams/${examId}/monitor`)"
+          >
+            实时监控
+          </RouterLink>
           <button class="button" type="button" :disabled="busy" @click="renameExam">
             改名称
           </button>
