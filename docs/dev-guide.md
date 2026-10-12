@@ -171,4 +171,64 @@ Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_tok
 - Passkey 用 `fastapi_passkeys.testing.SoftwareAuthenticator` 生成真实 ES256 断言，
   因此用例覆盖的是完整密码学校验链路，而非 mock。
 - 表结构用 `create_all` 创建；迁移链路由 `alembic upgrade/downgrade` 单独验证。
+- **进程内缓存必须在用例间清空**：`conftest.py` 的 `_clean_tables` 会调用
+  `app.core.cache.clear_all_caches()`，否则上一个用例写入的缓存会污染下一个用例。
+
+## 十三、前端约定
+
+### 目录与职责
+
+| 目录 | 职责 |
+|---|---|
+| `src/api/` | 所有 HTTP 调用。**组件内不直接使用 axios** |
+| `src/stores/` | Pinia 全局状态（跨组件共享的才放这里） |
+| `src/router/` | 路由与区域分发 |
+| `src/views/` | 页面级组件，按板块分目录 |
+| `src/components/` | 可复用组件 |
+| `src/utils/` | 与框架无关的工具函数 |
+| `src/styles/` | 全局样式与 CSS 变量 |
+
+### API 客户端
+
+`src/api/client.ts` 统一解包后端的 `{code, message, data}`：
+
+- `code === 0` 时直接返回 `data`，调用方拿到业务数据；
+- 非 0 与网络错误都归一为 `ApiError`（携带业务码、`detail`、HTTP 状态）。
+
+因此**视图与 store 里不要判断 `code`，也不要写解包逻辑**，只需处理 `ApiError`。
+会话依赖 HttpOnly Cookie，客户端已开启 `withCredentials`。
+
+### 路由分发（规划书 13.2）
+
+`src/router/index.ts` 按 `import.meta.env.DEV` 切换两套路由表：
+
+- 本地：路径前缀（`/`、`/blog`、`/share`、`/admin`、`/exam/:token`），便于单端口调试；
+- 生产：按 `window.location.hostname` 决定当前子域名挂哪组路由，因此**同一份构建产物
+  可以服务所有子域名**，无需为每个域名分别构建。
+
+`src/utils/nav.ts` 的 `areaUrl()` 负责生成跨板块链接：本地返回 `/blog` 这类路径，
+生产返回 `https://blog.<根域名>` 绝对地址。
+
+### 依赖版本约束（重要）
+
+- **TypeScript 必须锁在 `~5.9.x`**：`vue-tsc`（含最新的 3.3.x）内部 `require.resolve`
+  了 `typescript/lib/tsc`，而 TypeScript 7 是原生编译器，`exports` 里已无该路径，
+  会导致 `ERR_PACKAGE_PATH_NOT_EXPORTED` 直接崩溃。升级 TS 前必须先确认 vue-tsc 已适配。
+- **`vite.config.ts` 必须显式 `host: '127.0.0.1'`**：Vite 默认只监听 `[::1]`，
+  `127.0.0.1:5173` 会连不上。两种写法都要能通，但 WebAuthn 的 origin 只有
+  `http://localhost:5173` 是对的（见 README）。
+
+### 样式
+
+- 前台自持样式（CSS 变量 + scoped style），不引入 UI 组件库；
+  后台（P5 起）按规划书可用 Element Plus。
+- 全局变量在 `src/styles/global.css`，并已通过媒体查询尊重
+  `prefers-reduced-motion`。
+
+### 待办：Markdown 渲染
+
+关于页的 `about_content` 是 Markdown，P2 阶段按纯文本 + 保留换行渲染，
+**刻意不使用 `v-html`**——未消毒的 HTML 注入有 XSS 风险。Markdown 渲染需要配合
+消毒方案（如 markdown-it + DOMPurify），属 P3 博客模块的统一决策，届时关于页一并接入。
+
 

@@ -57,6 +57,7 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
 )
 from sqlalchemy.pool import NullPool  # noqa: E402
 
+from app.core.cache import clear_all_caches  # noqa: E402
 from app.core.database import Base  # noqa: E402
 from app.main import create_app  # noqa: E402
 
@@ -95,7 +96,7 @@ def _schema() -> None:
 
 @pytest_asyncio.fixture(autouse=True)
 async def _clean_tables() -> None:
-    """每个测试前清空全部表，保证用例相互独立。"""
+    """每个测试前清空全部表与进程内缓存，保证用例相互独立。"""
     engine = new_test_engine()
     async with engine.begin() as conn:
         await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
@@ -103,6 +104,7 @@ async def _clean_tables() -> None:
             await conn.execute(text(f"TRUNCATE TABLE `{table.name}`"))
         await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
     await engine.dispose()
+    clear_all_caches()
 
 
 @pytest.fixture(scope="session")

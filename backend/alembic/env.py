@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy import pool
+from sqlalchemy import LargeBinary, pool
+from sqlalchemy.dialects import mysql
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -20,6 +21,31 @@ from app.core.database import Base
 
 # 注册模型元数据：新增模型后必须在此 import，否则 autogenerate 看不到表
 from app.modules.auth import models  # noqa: F401
+from app.modules.home import models as home_models  # noqa: F401
+
+# MySQL 把 LargeBinary(n) 渲染成 TINYBLOB/BLOB/MEDIUMBLOB/LONGBLOB，反射回来不带长度
+_BLOB_TYPES = (mysql.TINYBLOB, mysql.BLOB, mysql.MEDIUMBLOB, mysql.LONGBLOB)
+
+
+def compare_type(
+    context,
+    inspected_column,
+    metadata_column,
+    inspected_type,
+    metadata_type,
+) -> bool | None:
+    """自定义类型比较，消除 MySQL BLOB 家族的伪差异。
+
+    模型写 ``LargeBinary(16)``，MySQL 实际存成 TINYBLOB；反射回来不带长度，
+    默认比较会认为「类型变了」，于是每次 autogenerate 都生成一条无意义的
+    ``alter_column``。这类差异不改变存储语义，故判定为相同。
+
+    返回 ``False`` 表示「相同」，``None`` 表示交回默认比较逻辑。
+    """
+    if isinstance(metadata_type, LargeBinary) and isinstance(inspected_type, _BLOB_TYPES):
+        return False
+    return None
+
 
 config = context.config
 # configparser 默认启用 BasicInterpolation，会把 % 当作插值语法。
@@ -40,7 +66,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        compare_type=True,
+        compare_type=compare_type,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -50,7 +76,7 @@ def do_run_migrations(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
-        compare_type=True,
+        compare_type=compare_type,
         compare_server_default=True,
     )
     with context.begin_transaction():

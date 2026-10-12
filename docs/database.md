@@ -48,13 +48,25 @@ pk_<表名>                               主键
    `aaguid` / `backup_*` / `is_discoverable` / `attestation_fmt` / `last_used_at`，
    否则注册校验结果无法回写、克隆检测与设备同步状态也判断不了。
 
-### 站点配置（P2，待落地）
+### 站点配置（P2）✅ 已落地
+
+迁移：`alembic/versions/8fe14597d0f1_create_site_config.py`
 
 | 表 | 说明 |
 |---|---|
-| `site_config` | 单行表：站点名、签名、首页大图数组、关于内容、页脚、社交链接、ICP / 公安备案字段 |
+| `site_config` | 单行表：站点名、签名、首页大图数组（JSON）、关于内容、页脚、社交链接（JSON）、ICP / 公安备案字段 |
 
-### 博客（P3）
+**单行表的处理方式**
+
+- 默认行由**迁移**插入（对应规划书 14.6「写入默认 site_config」），主键固定为 1；
+- 应用侧 `get_public_config` 在行缺失时回退到内置默认值（不写库），因此接口不会 404，
+  即使有人误删了该行；
+- `PUT /api/home/config` 在行缺失时会补建，属兜底路径。
+
+**关于 `about_content`**：字段随表存在，但**不**出现在 `GET /api/home/config` 的响应里，
+由 `GET /api/home/about` 单独提供，避免首页壳子接口携带大字段。
+
+### 博客（P3，待落地）
 
 | 表 | 说明 |
 |---|---|

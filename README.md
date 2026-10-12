@@ -161,15 +161,59 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 
 认证实现要点与已知权衡见 `docs/dev-guide.md`。
 
+## 首页与站点设置（P2）
+
+| 方法 | 路径 | 鉴权 |
+|---|---|---|
+| GET | `/api/home/config` | 公开（带 5 分钟进程内缓存） |
+| PUT | `/api/home/config` | 需登录（更新后主动清空缓存） |
+| GET | `/api/home/about` | 公开 |
+
+`site_config` 是单行表，默认行由迁移插入；即使该行缺失，读接口也会回退到内置默认值，
+不会 404。`about_content` 不随 `/config` 返回，由 `/about` 单独提供。
+
+## 前端
+
+Vue 3 + TypeScript + Vite + Pinia + Vue Router + Axios。
+
+### 本地开发
+
+需要两个终端：
+
+```bash
+# 终端 1：后端
+cd backend && .venv/Scripts/python.exe -m uvicorn app.main:app --reload --port 8000
+
+# 终端 2：前端（5173，/api 与 /uploads 代理到 8000）
+cd frontend && npm install && npm run dev
+```
+
+打开 http://localhost:5173/ 。**请用 `localhost` 而非 `127.0.0.1` 访问**：
+WebAuthn 的 `RP_ORIGIN` 固定为 `http://localhost:5173`，用 IP 访问会得到不匹配的 origin，
+导致 Passkey 校验失败。`vite.config.ts` 已显式绑定 IPv4 回环，两种写法都能连通，
+但只有 `localhost` 是正确的 origin。
+
+### 构建与检查
+
+```bash
+cd frontend
+npm run type-check   # vue-tsc --noEmit
+npm run build        # 类型检查 + 产出 dist/
+npm run preview      # 本地预览构建产物
+```
+
+前端约定（路由分发、API 客户端、依赖版本约束）见 `docs/dev-guide.md` 第十三节。
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
 2. 上传代码到 `/www/wwwroot/qingci-web/`
 3. `cp .env.example .env` 并填写生产变量（`APP_ENV=production`、各子域名、`RP_ID`/`RP_ORIGIN` 等）
-4. 安装依赖并执行 `alembic upgrade head`
-5. `chmod +x manager.sh && ./manager.sh start`
-6. 1Panel「网站」中为各子域名创建反向代理站点，目标 `http://127.0.0.1:8000`；
-   静态目录 `/uploads` 由站点直接服务
+4. 安装后端依赖并执行 `alembic upgrade head`
+5. 构建前端：`cd frontend && npm ci && npm run build`，产物在 `frontend/dist/`
+6. `chmod +x manager.sh && ./manager.sh start`
+7. 1Panel「网站」中为各子域名创建反向代理站点，目标 `http://127.0.0.1:8000`；
+   前端静态产物与 `/uploads` 由站点静态目录直服
 
 详见 `docs/plan.md` 第十四章。
 
@@ -179,7 +223,7 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 |---|---|---|
 | P0 | 骨架：分层、MySQL 连接、迁移、统一响应、分页、配置 | ✅ 已完成 |
 | P1 | 认证：Passkey、TOTP、恢复码、会话 | ✅ 已完成 |
-| P2 | 首页与站点设置 | 待开始 |
+| P2 | 首页与站点设置 | ✅ 已完成 |
 | P3 | 博客 | 待开始 |
 | P4 | 分享 | 待开始 |
 | P5 | 工作台 | 待开始 |

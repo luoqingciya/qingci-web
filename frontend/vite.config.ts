@@ -1,0 +1,24 @@
+import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
+
+// 规划书 13.3：本地 5173，/api 代理到后端 8000。
+// /uploads 一并代理，便于本地直接预览封面图与抓拍图。
+export default defineConfig({
+  plugins: [vue()],
+  server: {
+    // 显式绑定 IPv4 回环：Vite 默认只监听 [::1]，会导致 127.0.0.1:5173 不可达，
+    // 而 WebAuthn 的 RP_ORIGIN 固定为 http://localhost:5173，两种写法都必须能通。
+    host: '127.0.0.1',
+    port: 5173,
+    strictPort: true,
+    proxy: {
+      '/api': { target: 'http://localhost:8000', changeOrigin: true },
+      '/uploads': { target: 'http://localhost:8000', changeOrigin: true },
+    },
+  },
+  build: {
+    outDir: 'dist',
+    sourcemap: false,
+    chunkSizeWarningLimit: 800,
+  },
+})
