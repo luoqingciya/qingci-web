@@ -1,0 +1,45 @@
+# ---------------- Python ----------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ---------------- 环境变量（含密钥，禁止提交） ----------------
+.env
+.env.local
+.env.production
+!.env.example
+!.env.dev
+
+# ---------------- 运行产物 ----------------
+backend/logs/
+backend/uploads/
+*.log
+*.pid
+
+# ---------------- 本地数据库备份（含真实数据，禁止提交） ----------------
+.backups/
+
+# ---------------- 前端 ----------------
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# ---------------- 编辑器 / 系统 ----------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------------- 工具工作区状态（非项目源码） ----------------
+.workbuddy-ai/

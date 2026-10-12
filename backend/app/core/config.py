@@ -1,0 +1,129 @@
+"""应用配置。
+
+全项目唯一的配置入口：所有环境变量在此声明，业务代码统一通过 ``settings`` 读取，
+禁止在其它模块直接使用 ``os.getenv``。
+
+字段名与 ``.env`` 中的键名严格一一对应（见规划书 3.5 环境变量清单）。
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# backend/ 目录：用于把 .env 中的相对路径解析为绝对路径
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+
+
+class Settings(BaseSettings):
+    """环境变量配置。"""
+
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=True,
+    )
+
+    # ---------- 通用 ----------
+    APP_ENV: Literal["development", "production"] = "development"
+    APP_NAME: str = "qingci-web"
+    SECRET_KEY: str = Field(..., min_length=16, description="会话签名密钥")
+    LOG_LEVEL: str = "INFO"
+
+    # ---------- 数据库 ----------
+    DATABASE_URL: str = Field(..., description="mysql+asyncmy://user:password@host:3306/qingci_web")
+    DB_ECHO: bool = False
+
+    # ---------- 认证 ----------
+    RP_ID: str = Field(..., description="WebAuthn RP ID：生产 admin.example.com，本地 localhost")
+    RP_NAME: str = "qingci-web"
+    RP_ORIGIN: str = Field(
+        ...,
+        description="WebAuthn Origin：生产 https://admin.example.com，本地 http://localhost:5173",
+    )
+    SESSION_EXPIRE_DAYS: int = 7
+    TOTP_ISSUER: str = "qingci-web"
+    FERNET_KEY: str = Field(..., description="TOTP secret 加密密钥")
+
+    # ---------- 搜索 ----------
+    MEILI_URL: str = "http://127.0.0.1:7700"
+    MEILI_MASTER_KEY: str = Field(..., description="Meilisearch master key")
+    MEILI_ENABLED: bool = True
+
+    # ---------- AI（可选） ----------
+    AI_ENABLED: bool = False
+    AI_API_KEY: str | None = None
+    AI_BASE_URL: str | None = None
+    AI_MODEL: str | None = None
+
+    # ---------- 上传 ----------
+    UPLOAD_DIR: str = "./uploads"
+    UPLOAD_MAX_SIZE_MB: int = 10
+    IMAGE_MAX_EDGE: int = 1920
+    IMAGE_QUALITY: int = 80
+    SNAPSHOT_RETAIN_DAYS: int = 30
+
+    # ---------- 站点 ----------
+    SITE_DOMAIN: str = Field(..., description="生产 example.com，本地 localhost:5173")
+    SITE_URL: str | None = None
+
+    # ---------- CORS ----------
+    CORS_ORIGINS: str = DEFAULT_CORS_ORIGINS
+
+    # ---------- 校验 ----------
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        """允许书写 ``mysql://``，自动补全为异步驱动 ``mysql+asyncmy://``。"""
+        if value.startswith("mysql://"):
+            return value.replace("mysql://", "mysql+asyncmy://", 1)
+        return value
+
+    @field_validator("LOG_LEVEL")
+    @classmethod
+    def _normalize_log_level(cls, value: str) -> str:
+        return value.upper()
+
+    # ---------- 派生属性 ----------
+    @property
+    def is_production(self) -> bool:
+        return self.APP_ENV == "production"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def upload_path(self) -> Path:
+        """上传根目录的绝对路径。"""
+        path = Path(self.UPLOAD_DIR)
+        return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+    @property
+    def log_dir(self) -> Path:
+        return BACKEND_DIR / "logs"
+
+    @property
+    def site_url(self) -> str:
+        """站点根 URL，用于生成考试分享链接等绝对地址。"""
+        if self.SITE_URL:
+            return self.SITE_URL.rstrip("/")
+        scheme = "https" if self.is_production else "http"
+        return f"{scheme}://{self.SITE_DOMAIN}".rstrip("/")
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """读取并缓存配置。"""
+    # 必填字段由 pydantic-settings 在运行时从环境变量 / .env 注入，mypy 无法感知
+    return Settings()  # type: ignore[call-arg]
+
+
+settings = get_settings()

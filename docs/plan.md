@@ -1,0 +1,1305 @@
+# qingci-web 项目规划书
+
+> 本文档为项目需求与设计基线（spec of record）。后续实现与本文档冲突时，以本文档为准；
+> 如需变更，请先修改本文档再改代码。
+
+## 一、项目概述
+
+**项目名**：qingci-web
+
+**定位**：单账号个人网站，集博客、生活分享、个人工作台、考试与练习于一体。
+
+**核心特征**：
+
+- 单账号体系，Passkey 为主 + TOTP 为备的双因素认证
+- 前后端彻底分离，后端模块化解耦
+- 部分功能仅后台可见，考试通过分享链接对外开放
+- 部署于 1Panel 运行环境，复用其 MySQL，反向代理走 1Panel 的 OpenResty，不额外 Docker 化
+- 本地开发统一使用 `localhost`
+
+**生产域名结构**：
+
+| 域名 | 用途 | 前台可见 |
+|---|---|---|
+| `example.com` | 301 跳转至 www | — |
+| `www.example.com` | 首页（全屏大图 + 导航入口） | ✅ |
+| `blog.example.com` | 博客 | ✅ |
+| `share.example.com` | 生活分享 | ✅ |
+| `admin.example.com` | 后台（工作台、考试管理） | ❌ |
+| `exam.example.com/{token}` | 考试/刷题入口 | 仅链接 |
+
+**本地开发路径**：
+
+| 路径 | 用途 |
+|---|---|
+| `localhost:5173/` | 首页 |
+| `localhost:5173/blog` | 博客 |
+| `localhost:5173/share` | 生活分享 |
+| `localhost:5173/admin` | 后台 |
+| `localhost:5173/exam/:token` | 考试入口 |
+
+**博客与生活分享的定位差异**：两者不重复，但边界必须人为划清。**博客是"作品"，生活分享是"状态"**。博客面向输出、沉淀、被检索；生活分享面向记录、表达、当下情绪。
+
+## 二、技术选型
+
+| 层面 | 选型 | 说明 |
+|---|---|---|
+| 后端框架 | FastAPI | 异步、自动 OpenAPI 文档 |
+| ORM | SQLAlchemy 2.0 (async) | 全异步，配合 asyncmy |
+| 数据库 | MySQL 8.0 | 复用 1Panel 实例 |
+| 数据库驱动 | asyncmy | 异步，性能优于 aiomysql |
+| 搜索 | Meilisearch | 轻量、中文可用、比 ES 简单 |
+| 认证 | fastapi-passkeys + two-fast-auth | 分离 Passkey 与 TOTP 两层 |
+| 前端 | Vue 3 + TypeScript + Vite | Composition API |
+| 状态管理 | Pinia | 官方推荐 |
+| 路由 | Vue Router 4 | 按子域名 / 路径分发 |
+| HTTP | Axios | 统一拦截器 |
+| UI 组件 | Element Plus 或 Naive UI | 后台偏 Element，前台可自定义 |
+| 图表 | ECharts | 考试统计 |
+| Markdown | markdown-it + highlight.js | 博客渲染 |
+| 图片处理 | Pillow | 格式转换与压缩 |
+| Excel | openpyxl | 导出与导入 |
+| PDF | reportlab | 成绩报告 |
+| UA 解析 | user-agents（后端）/ ua-parser-js（前端） | |
+| 部署 | 1Panel 运行环境 + supervisor | 不额外 Docker |
+| 反向代理 | 1Panel OpenResty | 面板配置，不手写配置 |
+
+## 三、技术规范
+
+### 3.1 统一响应格式
+
+**成功**：
+
+```json
+{ "code": 0, "message": "ok", "data": { } }
+```
+
+**失败**：
+
+```json
+{ "code": 40001, "message": "参数校验失败", "detail": { "field": "reason" } }
+```
+
+- `code` 为 0 表示成功，非 0 为业务错误码
+- `data` 成功时返回，失败时为 `null`
+- `detail` 可选，生产环境可关闭
+- HTTP 状态码与业务码同时使用
+
+**HTTP 状态码约定**：
+
+| 状态码 | 语义 |
+|---|---|
+| 200 | 成功 |
+| 201 | 创建成功 |
+| 400 | 请求参数错误 |
+| 401 | 未认证 |
+| 403 | 无权限 |
+| 404 | 资源不存在 |
+| 409 | 冲突 |
+| 429 | 频率限制 |
+| 500 | 服务端错误 |
+
+**业务错误码分段**：
+
+| 段位 | 范围 | 用途 |
+|---|---|---|
+| 通用 | 10000–10999 | 参数、通用错误 |
+| 认证 | 20000–20999 | Passkey、TOTP、会话 |
+| 博客 | 30000–30999 | |
+| 分享 | 31000–31999 | |
+| 工作台 | 32000–32999 | |
+| 考试 | 33000–33999 | |
+| 搜索 | 34000–34999 | |
+
+示例：10001 参数校验失败、20001 Passkey 验证失败、20002 TOTP 验证失败、33001 考试不存在或已结束、33002 考生不在名单。
+
+**实现**：后端定义 `BizError` 异常类和全局异常处理器，service 层抛 `BizError(code, message)`，中间件统一转换。路由层不写 try/except。
+
+### 3.2 分页、排序、过滤
+
+**请求参数**：
+
+| 参数 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `page` | int | 1 | 从 1 开始 |
+| `page_size` | int | 20 | 最大 100 |
+| `sort_by` | string | 各接口定义 | 白名单校验 |
+| `order` | string | `desc` | `asc` / `desc` |
+| `keyword` | string | 空 | 模糊搜索，可选 |
+
+**响应**：
+
+```json
+{ "code": 0, "data": { "items": [], "total": 128, "page": 1, "page_size": 20 } }
+```
+
+**约束**：`page_size` 超 100 截断；`sort_by` 非白名单回退默认；`order` 只接受 `asc` / `desc`；总数为 0 返回空数组。
+
+**实现**：定义 `PageParams` 依赖和 `PageResult` 泛型，各模块复用。
+
+### 3.3 时间与时区
+
+- 数据库统一存 **UTC**，字段类型 `DATETIME`
+- 应用层使用 `datetime.now(timezone.utc)`，禁止 `datetime.now()`
+- API 传输统一 **ISO 8601**，带时区标识，如 `2026-10-12T14:30:00Z`
+- 前端按浏览器本地时区渲染
+- 考试时长用分钟数存储，有效期用 `start_at` / `end_at` 存 UTC
+
+### 3.4 文件上传规范
+
+**统一接口**：`POST /api/upload`，`multipart/form-data`，参数 `file` + `scene`。
+
+**scene 取值**：
+
+| scene | 用途 | 允许格式 | 大小上限 |
+|---|---|---|---|
+| `blog_cover` | 博客封面 | jpg/png/webp | 5MB |
+| `blog_image` | 博客内嵌图 | jpg/png/webp/gif | 10MB |
+| `share_image` | 分享图片 | jpg/png/webp | 10MB |
+| `beian_icon` | 公安备案图标 | png/svg | 200KB |
+| `exam_import` | 考试导入文件 | xlsx/csv/json | 10MB |
+| `proctor_snapshot` | 屏幕抓拍 | jpg | 200KB |
+
+**统一处理流程**：
+
+```
+接收 → 校验 scene/格式/大小
+  → 图片类：统一转 WebP 并压缩
+     - 长边最大 1920px（抓拍固定 640×360）
+     - 质量 80（抓拍质量 0.5，必要时降至 0.4/0.35）
+     - 生成缩略图（长边 400px）
+  → 生成 UUID 文件名
+  → 存本地磁盘
+  → 返回 URL
+```
+
+**存储路径**：
+
+```
+uploads/
+├── blog/2026/10/{uuid}.webp
+├── blog/2026/10/{uuid}_thumb.webp
+├── share/2026/10/{uuid}.webp
+├── beian/police.png
+├── exam/{exam_id}/import/{uuid}.xlsx
+└── proctor/{exam_id}/{submission_id}/{timestamp}.jpg
+```
+
+**响应**：
+
+```json
+{ "code": 0, "data": { "url": "/uploads/...", "thumb_url": "/uploads/...", "size": 84321, "mime": "image/webp" } }
+```
+
+**访问**：静态文件由 1Panel OpenResty 直服 `/uploads`，性能更好；抓拍图片访问需鉴权，走 `/api/exam/snapshot/{id}` 由后端校验后返回。
+
+**清理**：抓拍保留 30 天定时清理；内容删除时清理关联图片；每周巡检清理孤儿文件。
+
+### 3.5 环境变量清单
+
+**通用**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `APP_ENV` | 是 | `development` | `development` / `production` |
+| `APP_NAME` | 否 | `qingci-web` | |
+| `SECRET_KEY` | 是 | — | 会话签名密钥 |
+| `LOG_LEVEL` | 否 | `INFO` | |
+
+**数据库**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `DATABASE_URL` | 是 | — | `mysql+asyncmy://user:pass@host:3306/qingci_web` |
+| `DB_ECHO` | 否 | `false` | 打印 SQL |
+
+**认证**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `RP_ID` | 是 | — | 生产 `admin.example.com`，本地 `localhost` |
+| `RP_NAME` | 否 | `qingci-web` | |
+| `RP_ORIGIN` | 是 | — | 生产 `https://admin.example.com`，本地 `http://localhost:5173` |
+| `SESSION_EXPIRE_DAYS` | 否 | `7` | |
+| `TOTP_ISSUER` | 否 | `qingci-web` | |
+| `FERNET_KEY` | 是 | — | TOTP secret 加密密钥 |
+
+**搜索**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `MEILI_URL` | 是 | `http://127.0.0.1:7700` | |
+| `MEILI_MASTER_KEY` | 是 | — | |
+| `MEILI_ENABLED` | 否 | `true` | 关闭后降级为 LIKE |
+
+**AI（可选）**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `AI_ENABLED` | 否 | `false` | |
+| `AI_API_KEY` | 否 | — | |
+| `AI_BASE_URL` | 否 | — | 兼容 OpenAI 协议 |
+| `AI_MODEL` | 否 | — | |
+
+**上传**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `UPLOAD_DIR` | 否 | `./uploads` | |
+| `UPLOAD_MAX_SIZE_MB` | 否 | `10` | |
+| `IMAGE_MAX_EDGE` | 否 | `1920` | |
+| `IMAGE_QUALITY` | 否 | `80` | |
+| `SNAPSHOT_RETAIN_DAYS` | 否 | `30` | |
+
+**站点**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `SITE_DOMAIN` | 是 | — | 生产 `example.com`，本地 `localhost:5173` |
+| `SITE_URL` | 否 | — | 生成考试分享链接 |
+
+**CORS**：
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `CORS_ORIGINS` | 否 | 本地默认 | 逗号分隔，生产填各子域名 |
+
+提供 `.env.example` 含全部变量与注释；敏感值部署时生成；本地提供 `.env.dev`。
+
+### 3.6 日志
+
+- 使用 `loguru`，输出到 `logs/app.log`，按天切割，保留 30 天
+- 同时输出控制台，1Panel 可查看
+- 不单独做审计日志表。考试删除、评分等敏感操作在应用日志记录 `INFO`，含操作人、时间、对象 ID
+
+### 3.7 备份与恢复
+
+- MySQL：1Panel 计划任务每日凌晨 3 点备份，保留 14 份，存 `/www/backup/mysql/`
+- 上传文件：每周备份一次 `uploads/` 到本地备份目录，保留 4 份
+- 站点配置：随 MySQL 备份
+- Meilisearch：不备份，可从 MySQL 全量重建
+- 恢复流程写入 `docs/backup-restore.md`
+
+### 3.8 缓存
+
+- 用 `cachetools` 进程内缓存，不引入 Redis
+- 站点配置缓存 5 分钟，更新时主动清除
+- 首页数据缓存 1 分钟
+- 博客列表缓存 30 秒
+- 缓存 key 带版本号，更新即失效
+
+### 3.9 通知
+
+- 考试提交：后台仪表盘红点提示，不做邮件
+- 待办到期：仪表盘提示，不做推送
+- 人工评判完成：考生凭 token 可查，不主动通知
+- 预留邮件接口，后续可接
+
+### 3.10 错误页
+
+- 前台、后台、考试端各自 404 页面
+- 500 页面统一
+- 考试 token 无效 / 过期 / 已结束 / 已提交，分别给出明确提示页
+
+## 四、系统架构
+
+### 4.1 分层架构
+
+```
+┌─────────────────────────────────────────────┐
+│  前端 (Vue3 SPA)                              │
+│  按子域名 / 路径加载不同路由组                 │
+└────────────────┬────────────────────────────┘
+                 │ HTTPS / JSON
+┌────────────────▼────────────────────────────┐
+│  1Panel OpenResty  子域名 → 127.0.0.1:8000    │
+└────────────────┬────────────────────────────┘
+                 │
+┌────────────────▼────────────────────────────┐
+│  FastAPI                                       │
+│  ├─ 中间件层：域名分发 / 认证 / 日志            │
+│  ├─ 路由层：按模块挂载                          │
+│  ├─ 服务层：业务逻辑，模块间唯一调用入口        │
+│  ├─ 仓储层：数据访问                            │
+│  └─ 模型层：SQLAlchemy ORM                     │
+└────────────────┬────────────────────────────┘
+                 │
+     ┌───────────┼───────────┐
+     ▼           ▼           ▼
+  MySQL     Meilisearch   AI API
+```
+
+### 4.2 后端模块划分
+
+| 模块 | 路由前缀 | 可见性 | 职责 |
+|---|---|---|---|
+| `home` | `/api/home` | 前台 | 站点配置、关于、备案信息 |
+| `auth` | `/api/auth` | 后台 | Passkey、TOTP、恢复码、会话 |
+| `blog` | `/api/blog` | 前台 | 文章、分类、标签 |
+| `share` | `/api/share` | 前台 | 动态、短内容、图片 |
+| `workspace` | `/api/ws` | 后台 | 待办、笔记、AI 助手 |
+| `exam` | `/api/exam` | 混合 | 题目、刷题、考试、判分、监控 |
+| `search` | `/api/search` | 前台 | 聚合搜索 |
+| `upload` | `/api/upload` | 混合 | 统一文件上传 |
+
+模块间通过 service 层调用，不直接跨模块访问 repository 或 model。
+
+### 4.3 项目目录结构
+
+```
+qingci-web/
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── core/                # config、database、security、dependencies、response、pagination
+│   │   ├── modules/
+│   │   │   ├── home/
+│   │   │   ├── auth/
+│   │   │   ├── blog/
+│   │   │   ├── share/
+│   │   │   ├── workspace/
+│   │   │   ├── exam/
+│   │   │   ├── search/
+│   │   │   └── upload/
+│   │   └── search/
+│   ├── alembic/
+│   ├── uploads/
+│   ├── logs/
+│   ├── .env
+│   ├── requirements.txt
+│   └── manager.sh
+├── frontend/
+│   ├── src/
+│   ├── vite.config.ts
+│   └── package.json
+└── docs/
+```
+
+## 五、数据库设计
+
+### 5.1 认证相关
+
+**users**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| username | VARCHAR(64) UNIQUE | 单账号 |
+| display_name | VARCHAR(64) | |
+| created_at | DATETIME | |
+
+**passkey_credentials**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| user_id | BIGINT FK | |
+| credential_id | VARBINARY(255) UNIQUE | |
+| public_key | BLOB | |
+| sign_count | INT | |
+| transports | VARCHAR(255) | |
+| name | VARCHAR(64) | 设备别名 |
+| created_at | DATETIME | |
+
+**totp_secrets**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| user_id | BIGINT FK | |
+| secret_encrypted | VARBINARY(255) | Fernet 加密 |
+| confirmed | BOOLEAN | |
+| created_at | DATETIME | |
+
+**recovery_codes**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| user_id | BIGINT FK | |
+| code_hash | VARCHAR(128) | bcrypt |
+| used | BOOLEAN | |
+| used_at | DATETIME | |
+
+**sessions**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| user_id | BIGINT FK | |
+| token_hash | VARCHAR(128) | SHA-256 |
+| expires_at | DATETIME | |
+| created_at | DATETIME | |
+
+### 5.2 站点配置
+
+**site_config**（单行）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| site_name | VARCHAR(64) | |
+| tagline | VARCHAR(255) | |
+| hero_images | JSON | 首页大图 URL 数组 |
+| about_content | TEXT | 关于页 Markdown |
+| footer_text | VARCHAR(255) | |
+| social_links | JSON | |
+| icp_enabled | BOOLEAN | |
+| icp_number | VARCHAR(64) | |
+| icp_link | VARCHAR(255) | 默认 `https://beian.miit.gov.cn/` |
+| police_enabled | BOOLEAN | |
+| police_number | VARCHAR(64) | |
+| police_link | VARCHAR(255) | |
+| police_icon | VARCHAR(255) | |
+| updated_at | DATETIME | |
+
+### 5.3 博客模块
+
+**posts**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| title | VARCHAR(255) | |
+| slug | VARCHAR(255) UNIQUE | |
+| summary | VARCHAR(500) | |
+| content | LONGTEXT | Markdown |
+| cover | VARCHAR(255) | |
+| status | TINYINT | 0草稿 1发布 |
+| published_at | DATETIME | |
+| created_at / updated_at | DATETIME | |
+
+**categories**：id、name、slug
+**tags**：id、name、slug
+**post_tags**：post_id、tag_id
+
+### 5.4 分享模块
+
+**shares**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| content | TEXT | |
+| images | JSON | |
+| mood | VARCHAR(32) | |
+| created_at | DATETIME | |
+
+### 5.5 工作台模块
+
+**todos**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| title | VARCHAR(255) | |
+| description | TEXT | |
+| due_at | DATETIME | |
+| priority | TINYINT | 0-3 |
+| status | TINYINT | 0待办 1完成 2归档 |
+| created_at / updated_at | DATETIME | |
+
+**notes**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| content | TEXT | Markdown |
+| tags | JSON | |
+| created_at / updated_at | DATETIME | |
+
+### 5.6 考试模块
+
+**exams**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| title | VARCHAR(255) | |
+| token | VARCHAR(32) UNIQUE | 可自定义 |
+| mode | TINYINT | 1刷题 2考试 |
+| duration_min | INT | |
+| start_at / end_at | DATETIME | |
+| status | TINYINT | 0未发布 1进行中 2已结束 |
+| archived | BOOLEAN | |
+| archived_at | DATETIME | |
+| deleted_at | DATETIME | 软删除 |
+| created_at | DATETIME | |
+
+**exam_questions**（题目主表，不设独立题库）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| exam_id | BIGINT FK | |
+| order_no | INT | |
+| type | TINYINT | 1单选 2多选 3判断 4填空 5代码 6简答 |
+| stem | TEXT | |
+| options | JSON | |
+| answer | TEXT | 标准答案 |
+| analysis | TEXT | |
+| knowledge_tags | JSON | |
+| score | DECIMAL(5,2) | |
+| created_at | DATETIME | |
+
+**exam_participants**：exam_id、name、student_no
+
+**exam_submissions**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| exam_id | BIGINT FK | |
+| participant_id | BIGINT FK | |
+| started_at / submitted_at | DATETIME | |
+| total_score | DECIMAL(6,2) | |
+| status | TINYINT | 0进行中 1待评判 2已完成 |
+
+**exam_answers**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| submission_id | BIGINT FK | |
+| question_id | BIGINT FK | |
+| user_answer | TEXT | |
+| score | DECIMAL(5,2) | |
+| auto_scored | BOOLEAN | |
+| needs_manual_review | BOOLEAN | |
+| reviewer_comment | TEXT | |
+| time_spent_sec | INT | 前端记录 |
+
+**exam_client_info**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| submission_id | BIGINT FK | |
+| ip | VARCHAR(64) | |
+| ip_region | VARCHAR(64) | 可选 |
+| user_agent | VARCHAR(512) | |
+| os_name / os_version | VARCHAR(64) | |
+| browser_name / browser_version | VARCHAR(64) | |
+| device_type | VARCHAR(32) | |
+| screen | VARCHAR(32) | |
+| pixel_ratio | DECIMAL(3,2) | |
+| language | VARCHAR(32) | |
+| timezone | VARCHAR(64) | |
+| fingerprint | VARCHAR(128) | |
+| created_at | DATETIME | |
+
+**proctor_events**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| submission_id | BIGINT FK | |
+| event_type | VARCHAR(32) | tab_hidden / window_blur / heartbeat / snapshot / screen_share_denied / screen_share_stopped / screen_share_unsupported |
+| payload | JSON | |
+| occurred_at | DATETIME | 前端时间 |
+| server_at | DATETIME | 服务端时间 |
+
+**proctor_snapshots**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| submission_id | BIGINT FK | |
+| file_path | VARCHAR(255) | |
+| file_size | INT | |
+| captured_at | DATETIME | |
+| ip | VARCHAR(64) | |
+
+**exam_stats**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| exam_id | BIGINT FK UNIQUE | |
+| participant_count | INT | |
+| submitted_count | INT | |
+| avg_score | DECIMAL(6,2) | |
+| median_score | DECIMAL(6,2) | |
+| std_score | DECIMAL(6,2) | |
+| max_score / min_score | DECIMAL(6,2) | |
+| pass_rate | DECIMAL(5,2) | |
+| score_distribution | JSON | |
+| computed_at | DATETIME | |
+
+**question_stats**（单场考试内）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK | |
+| exam_id | BIGINT FK | |
+| question_id | BIGINT FK | |
+| answered_count | INT | |
+| correct_count | INT | |
+| avg_score_rate | DECIMAL(5,2) | |
+| discrimination | DECIMAL(5,2) | |
+| computed_at | DATETIME | |
+
+## 六、认证流程设计
+
+### 6.1 首次初始化
+
+1. 部署后访问 `admin.example.com/setup`（本地 `localhost:5173/admin/setup`）
+2. 仅当 `users` 表为空时可访问，创建账号
+3. 强制注册第一枚 Passkey，引导页提示"建议注册第二枚设备，防止丢失后无法登录"，可跳过
+4. 引导绑定 TOTP，生成 8 组恢复码（仅显示一次）
+
+### 6.2 登录流程
+
+```
+用户 → 输入用户名（或固定单账号直接进入）
+     → Passkey 挑战（WebAuthn）
+     → 验证成功
+     → 若 TOTP 已绑定 → 要求输入 TOTP
+     → 若 TOTP 未绑定 → 直接签发 session
+     → 全部通过 → 下发 session cookie
+```
+
+**恢复码路径**：TOTP 环节可切换为"使用恢复码"，校验 bcrypt 哈希，标记已用。
+
+**恢复码重新生成**：后台「安全设置」可重新生成一批（8 组），旧码立即作废，新码仅显示一次。
+
+### 6.3 本地开发
+
+- WebAuthn 要求 `RP_ID` 与访问域名一致，本地 `RP_ID=localhost`，`RP_ORIGIN=http://localhost:5173`
+- 浏览器对 `localhost` 豁免 HTTPS 要求，可用 HTTP 测试 Passkey
+- Cookie `Secure=false`
+
+### 6.4 会话
+
+- Session 存 MySQL，token 用 SHA-256 哈希入库
+- Cookie `HttpOnly + Secure + SameSite=Lax`（本地 `Secure=false`）
+- 有效期 7 天，滑动续期
+- 后台路由 `Depends(require_auth)` 统一校验
+
+### 6.5 权限边界
+
+| 区域 | 访问要求 |
+|---|---|
+| 首页、博客、分享 | 公开 |
+| 后台、考试管理、考试创建 | 登录 |
+| 考试答题 | 凭 token 公开访问 |
+
+## 七、首页模块设计
+
+### 7.1 页面结构
+
+```
+┌─────────────────────────────────────────┐
+│         全屏大图（背景，可轮播）           │
+│         站点名称 / 一句话签名              │
+│     [ 博客 ]  [ 分享 ]  [ 关于 ]           │
+│         底部：版权 / ICP / 公安备案        │
+└─────────────────────────────────────────┘
+```
+
+### 7.2 功能点
+
+| 区块 | 内容 |
+|---|---|
+| 背景 | 全屏大图，多张轮播间隔 5–8 秒 |
+| 主标题 | 站点名称或签名 |
+| 副标题 | 一句话介绍 |
+| 导航按钮 | 博客、分享、关于 |
+| 关于 | 独立路由 `/about` 或弹层 |
+| 底部 | 版权、ICP、公安备案、社交链接 |
+
+### 7.3 API
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/home/config` | 获取站点配置（公开） |
+| PUT | `/api/home/config` | 更新（后台） |
+| GET | `/api/home/about` | 关于内容 |
+
+## 八、博客模块设计
+
+### 8.1 定位
+
+**博客是"作品"**：面向输出、沉淀、被检索。内容长期有效，会被反复阅读，是搜索的主要入口。
+
+### 8.2 内容规则
+
+| 维度 | 规则 |
+|---|---|
+| 写作动机 | 输出、沉淀、被检索 |
+| 内容形态 | 长文、结构化、Markdown |
+| 生命周期 | 长期有效 |
+| 组织方式 | 分类 + 标签 + 归档 |
+| 读者预期 | 来"读文章" |
+| 检索价值 | 高 |
+| 发布成本 | 高 |
+
+**判定标准**：超过 300 字或需要 Markdown 结构的内容归博客。
+
+### 8.3 技术实现
+
+- 编辑器：Markdown 全功能，支持图片粘贴上传
+- 前端展示：文章列表 + 详情页
+- 组织：分类、标签、按年份归档
+- 搜索：纳入 Meilisearch 索引
+- RSS：输出
+- SEO：`sitemap.xml`、`robots.txt`、meta、Open Graph
+- 评论：可选开启
+
+### 8.4 草稿与自动保存
+
+- 编辑页每 30 秒自动保存草稿态
+- 同时写 `localStorage`，防网络中断
+- 关闭页面前若有未保存内容，浏览器提示
+
+### 8.5 发布入口
+
+后台"写文章"入口，与"发动态"分离。
+
+## 九、生活分享模块设计
+
+### 9.1 定位
+
+**生活分享是"状态"**：面向记录、表达、当下情绪。时效性强，过后少回看，很少被搜。
+
+### 9.2 内容规则
+
+| 维度 | 规则 |
+|---|---|
+| 写作动机 | 记录、表达、当下情绪 |
+| 内容形态 | 短文本、图片为主、碎片 |
+| 生命周期 | 时效性强 |
+| 组织方式 | 时间线流 |
+| 读者预期 | 来"看你最近在干嘛" |
+| 检索价值 | 低 |
+| 发布成本 | 低 |
+
+**判定标准**：配图为主、碎片记录、情绪表达的内容归分享。
+
+### 9.3 技术实现
+
+- 编辑器：简单文本框 + 图片上传
+- 字数提示：超过 500 字提示"是否改为博客"
+- 前端展示：时间线流、图片墙
+- 搜索：默认不纳入索引，可选开关
+- RSS：不输出
+- 评论：可关闭
+
+### 9.4 发布入口
+
+后台"发动态"入口，与"写文章"分离。
+
+### 9.5 边界固化手段
+
+| 手段 | 博客 | 生活分享 |
+|---|---|---|
+| 字数提示 | 无限制 | 超过 500 字提示"是否改为博客" |
+| 编辑器 | Markdown 全功能 | 简单文本框 + 图片上传 |
+| 发布入口 | 后台"写文章" | 后台"发动态" |
+| 前端展示 | 列表 + 详情页 | 时间线流 |
+| 搜索 | 纳入索引 | 默认不纳入 |
+| RSS | 输出 | 不输出 |
+| 评论 | 可选 | 可关 |
+
+### 9.6 数据库独立
+
+`posts` 和 `shares` 两张独立表，不共用。查询模式、搜索索引、扩展方向均不同。
+
+### 9.7 桥接机制
+
+- **分享转博客**：某条分享可一键"转为博客草稿"，补充标题、分类后发布
+- **博客摘要自动发分享**：新博客发布时，可选自动在 share 域发一条"我写了新文章：《xxx》+ 链接"
+
+## 十、工作台模块设计
+
+### 10.1 待办清单
+
+- CRUD、优先级、截止时间、状态流转
+- 支持自然语言输入（AI 可选）
+
+### 10.2 快速笔记
+
+- Markdown、`#标签` 自动归类
+- 全局快捷键 `Ctrl+K` 唤起
+- 每 30 秒自动保存
+
+### 10.3 AI 助手（可选）
+
+- 开关控制，后端 `AIService` 统一代理，前端不接触 key
+- 用途：待办自然语言解析、笔记摘要/改写、写作助手
+- `provider` 抽象接口，可换任意兼容 OpenAI 协议的模型
+
+### 10.4 后台仪表盘
+
+登录后进入 `/admin/dashboard`：
+
+- 最近 5 篇文章（含草稿）
+- 待办数量、今日到期数量
+- 待评判考试列表（红点）
+- 最近 5 条分享
+- 快捷入口：写文章、发动态、创建考试、新建待办
+
+## 十一、考试模块设计
+
+### 11.1 两种模式对比
+
+| 维度 | 刷题模式 | 考试模式 |
+|---|---|---|
+| 入口 | 后台创建，生成 token | 后台创建，生成 token 分享 |
+| 题型 | 以客观题为主 | 全部题型 |
+| 判分 | 实时判定 | 客观题即时，主观题人工 |
+| 身份 | 无需登录 | 名单匹配（姓名+学号） |
+| 时限 | 无 | 有 |
+| 监控 | 不启用 | 切屏检测 + 屏幕抓拍 |
+| 结果 | 即时反馈 + 解析 | 提交后进入评判流程 |
+
+### 11.2 题目模型
+
+不设独立题库。题目直接属于某场考试，存于 `exam_questions`，通过 JSON / Excel 模板一次性导入。不同考试的同名题目相互独立。
+
+### 11.3 考试创建流程
+
+```
+1. 创建考试（标题、模式、时长、有效期、token 可自定义）
+2. 从模板导入题目（JSON / Excel）到 exam_questions
+3. 导入考生名单（CSV / Excel）到 exam_participants
+4. 系统确认 token
+5. 分享链接（生产）：exam.example.com/{token}
+   分享链接（本地）：localhost:5173/exam/{token}
+6. 考生访问 → 输入姓名/学号 → 校验名单 → 知情同意 → 开始答题
+```
+
+### 11.4 判分状态机
+
+```
+提交答卷
+   │
+   ├─ 单选/多选/判断 → 程序精确比对 → 立即出分
+   │
+   ├─ 填空/代码 → 精确比对
+   │     ├─ 完全一致 → 满分
+   │     └─ 不一致 → 标记 needs_manual_review
+   │
+   └─ 简答 → 一律标记 needs_manual_review
+                    │
+                    ▼
+              submission.status = 1（待评判）
+                    │
+              后台人工评分
+                    │
+                    ▼
+              status = 2（已完成）
+                    │
+                    ▼
+        触发统计计算 → exam_stats / question_stats
+                    │
+                    ▼
+        可导出 Excel / PDF / CSV / JSON
+```
+
+### 11.5 实时监控
+
+**切屏检测**：前端监听 `visibilitychange`、`blur`、`focus`，用 `navigator.sendBeacon` 上报，避免页面切走丢包。
+
+**屏幕抓拍**：
+
+- 用 Screen Capture API：`navigator.mediaDevices.getDisplayMedia({ video: true })`
+- 考生进入考试时请求屏幕共享权限
+- 前端按随机间隔（60–180 秒）从共享流截帧
+- canvas 缩放至 640×360，`toBlob('image/jpeg', 0.5)`，目标 ≤ 30KB，必要时降至 0.4/0.35
+- 切屏事件触发后 3 秒内补抓一张
+- 首次进入 30 秒抓第一张
+- 单人单场上限 30 张
+
+**降级处理**：
+
+- 拒绝共享 → 记录 `screen_share_denied`，提示"未授权屏幕共享，监考将仅依赖切屏数据"，不阻断答题
+- 共享中途停止 → `track.onended` 记录 `screen_share_stopped`，提示重新授权
+- 浏览器不支持 → 记录 `screen_share_unsupported`，降级为仅切屏检测
+
+**心跳**：前端每 15 秒上报在线状态和当前题号。
+
+**实时面板**：后台 `/admin/exam/{id}/monitor`，轮询（10 秒）拉取。考生列表显示在线/离线/已提交，每人显示当前题号、已答题数、切屏次数、最近抓拍缩略图，异常排序。
+
+### 11.6 环境信息采集
+
+| 类别 | 字段 |
+|---|---|
+| 网络 | IP（从 `X-Forwarded-For` / `X-Real-IP` 取） |
+| 系统 | OS 名称、版本 |
+| 浏览器 | 名称、版本、内核 |
+| 设备 | 类型、屏幕分辨率、像素比 |
+| 语言 | `navigator.language` |
+| 时区 | `Intl.DateTimeFormat().resolvedOptions().timeZone` |
+| 指纹 | canvas 指纹 + 字体 hash（轻量，用于识别同一设备） |
+
+前端用 `ua-parser-js` 解析后上报结构化数据，后端只存结果。
+
+### 11.7 量化分析
+
+**单场考试**：参考率、平均分、中位数、标准差、最高/最低分、分数段分布、及格率、各题正确率、各题平均得分率、知识点掌握度、区分度（高分组得分率 − 低分组得分率，各取 27%）。
+
+**单考生**：总分、排名、百分位、逐题明细、知识点雷达、每题耗时、切屏次数、抓拍次数、评语。
+
+不做跨考试维度分析。
+
+### 11.8 导出
+
+| 格式 | 内容 | 用途 |
+|---|---|---|
+| Excel（多 Sheet） | 总成绩 / 题目分析 / 知识点分析 / 行为异常 | 归档、上报 |
+| CSV | 总成绩单 | 快速处理 |
+| PDF | 单人成绩报告（含雷达图） | 发给考生 |
+| JSON | 完整原始数据 | 二次分析 |
+
+**Excel Sheet 结构**：
+
+- Sheet1「总成绩」：学号、姓名、总分、排名、百分位、切屏次数、抓拍次数、提交时间
+- Sheet2「题目分析」：题号、题型、满分、平均分、正确率、区分度
+- Sheet3「知识点分析」：知识点、平均得分率、参考人数
+- Sheet4「行为异常」：学号、姓名、切屏次数、抓拍图片链接、IP、浏览器、操作系统
+
+大数据量导出用后台任务生成，完成后给下载链接。
+
+### 11.9 归档与删除
+
+| 操作 | 行为 | 可逆 |
+|---|---|---|
+| 归档 | `archived=true`，移入"已归档"分组 | ✅ |
+| 删除 | `deleted_at=NOW()`，列表不显示 | ✅ |
+| 彻底删除 | 物理删除全部关联数据与磁盘文件 | ❌ |
+
+**彻底删除连带清理**：按顺序清理 `exam_answers` → `exam_submissions` → `exam_participants` → `exam_questions` → `exam_client_info` / `proctor_events` / `proctor_snapshots` → `exam_stats` / `question_stats` → 磁盘 `uploads/proctor/{exam_id}/` → `exams`。数据库用 `ON DELETE CASCADE`，磁盘文件由 service 层删除前单独清理。
+
+**保护规则**：
+
+- 有 `status=1（进行中）` 的考试禁止归档和删除
+- 有 `status=1（待评判）` 提交时，删除需二次确认
+- 彻底删除需输入考试标题确认
+
+**后台列表分组**：
+
+- 默认：`archived=false AND deleted_at IS NULL`
+- 已归档：`archived=true AND deleted_at IS NULL`，可展开
+- 回收站：`deleted_at IS NOT NULL`，可还原或彻底删除
+
+### 11.10 防作弊基础措施
+
+- 单 token 单次提交，提交后锁定
+- 切屏次数、抓拍、IP、指纹多维记录
+- 服务端记录开始时间，超时自动提交
+- 同一学号重复进入提示
+- 同一 IP / 指纹多学号，行为异常标记
+
+### 11.11 隐私与合规
+
+知情同意页文案：
+
+> 本次考试将：
+> 1. 记录页面切换、窗口失焦等行为
+> 2. 请求屏幕共享权限，按随机间隔截取屏幕内容用于监考
+> 3. 采集 IP、浏览器、操作系统等环境信息
+>
+> 截屏仅用于本次考试监考，考试结束后 30 天内自动删除。是否同意？
+
+考生需勾选同意才能开始。
+
+### 11.12 成绩可见性
+
+- 考试结束后，考生凭原 token 可查看本人成绩与评语
+- 不可查看他人，不可查看统计
+
+### 11.13 前端页面
+
+**考生端**：
+
+- `/exam/:token/consent` 知情同意页
+- `/exam/:token/answer` 答题页（含切屏监听、屏幕抓拍、心跳）
+- `/exam/:token/submitted` 提交完成页
+- `/exam/:token/result` 成绩查看页
+
+**后台**：
+
+- `/admin/exam` 考试列表（含归档、回收站）
+- `/admin/exam/create` 创建考试
+- `/admin/exam/:id/edit` 编辑
+- `/admin/exam/:id/monitor` 实时监控面板
+- `/admin/exam/:id/stats` 统计分析页（ECharts）
+- `/admin/exam/:id/export` 导出中心
+- `/admin/exam/:id/review` 人工评判页
+- `/admin/exam/:id/report/:sid` 单人报告页
+
+## 十二、搜索方案
+
+**Meilisearch 索引**：
+
+| 索引 | 内容 | 主要检索字段 |
+|---|---|---|
+| `posts` | 博客文章 | title、summary、content、tags |
+| `questions` | 题目（按 exam_id 隔离） | stem、knowledge_tags |
+
+生活分享默认不索引，可选开关。
+
+**同步策略**：写入 MySQL 后 `BackgroundTasks` 异步推送，轮询 `/tasks/{taskUid}` 直到 `succeeded`；每日凌晨全量重建兜底。
+
+**前端搜索**：`/api/search?q=xxx&type=post|question`，结果按类型分组。
+
+## 十三、前端设计
+
+### 13.1 项目结构
+
+```
+frontend/
+├── src/
+│   ├── api/
+│   │   ├── client.ts
+│   │   ├── auth.ts
+│   │   ├── home.ts
+│   │   ├── blog.ts
+│   │   ├── share.ts
+│   │   ├── workspace.ts
+│   │   ├── exam.ts
+│   │   ├── search.ts
+│   │   └── upload.ts
+│   ├── stores/
+│   │   ├── auth.ts
+│   │   ├── site.ts
+│   │   ├── todo.ts
+│   │   └── exam.ts
+│   ├── router/
+│   │   └── index.ts
+│   ├── composables/
+│   │   ├── usePasskey.ts
+│   │   ├── useTOTP.ts
+│   │   ├── useMarkdown.ts
+│   │   ├── useScreenCapture.ts
+│   │   └── useProctorReporter.ts
+│   ├── views/
+│   │   ├── home/
+│   │   ├── blog/
+│   │   ├── share/
+│   │   ├── admin/
+│   │   └── exam/
+│   ├── components/
+│   │   └── SiteFooter.vue
+│   └── main.ts
+├── vite.config.ts
+└── package.json
+```
+
+### 13.2 路由分发
+
+**生产**（按 `window.location.hostname`）：
+
+- `www.*` → home
+- `blog.*` → blog
+- `share.*` → share
+- `admin.*` → admin（含 auth 守卫）
+- `exam.*` → exam（按 token 解析）
+
+**本地**（按路径前缀）：
+
+- `/` → home
+- `/blog` → blog
+- `/share` → share
+- `/admin` → admin
+- `/exam/:token` → exam
+
+通过 `import.meta.env.DEV` 切换两套逻辑，生产与开发共用视图组件。
+
+### 13.3 Vite 配置
+
+```ts
+export default defineConfig({
+  server: {
+    port: 5173,
+    proxy: { '/api': { target: 'http://localhost:8000', changeOrigin: true } },
+  },
+})
+```
+
+### 13.4 代码规范
+
+- `<script setup lang="ts">`
+- 单文件超 250 行必须拆分
+- API 调用一律走 `src/api/`，组件内不直接 axios
+- 全局状态用 Pinia，局部用 `ref/reactive`
+
+### 13.5 移动端
+
+- 考试答题页必须移动端可用，响应式布局
+- 前台博客、分享做基础响应式
+- 后台以桌面为主
+
+### 13.6 错误页
+
+前台、后台、考试端各自 404；500 统一；考试 token 无效/过期/已结束/已提交分别提示。
+
+## 十四、部署方案（1Panel）
+
+### 14.1 环境准备
+
+1. 1Panel 已装 MySQL 8.0，新建库 `qingci_web`
+2. 安装 Python 3.11+（1Panel 运行环境）
+3. Meilisearch 二进制下载到 `/opt/meilisearch`，用 1Panel 进程守护管理
+4. 1Panel 已装 OpenResty，网站功能可用
+
+### 14.2 目录规划
+
+```
+/www/wwwroot/qingci-web/
+├── backend/
+│   ├── app/
+│   ├── .venv/
+│   ├── .env
+│   ├── requirements.txt
+│   └── manager.sh
+├── frontend/
+│   └── dist/
+└── logs/
+```
+
+### 14.3 一键启动脚本 `manager.sh`
+
+```bash
+#!/bin/bash
+APP_DIR="/www/wwwroot/qingci-web/backend"
+VENV="$APP_DIR/.venv/bin/uvicorn"
+PIDFILE="$APP_DIR/app.pid"
+LOG="$APP_DIR/app.log"
+
+start() {
+    if [ -f "$PIDFILE" ] && kill -0 $(cat "$PIDFILE") 2>/dev/null; then
+        echo "已运行"; exit 1
+    fi
+    cd $APP_DIR
+    nohup $VENV app.main:app --host 127.0.0.1 --port 8000 --workers 2 \
+        >> $LOG 2>&1 &
+    echo $! > $PIDFILE
+    echo "启动成功 PID=$(cat $PIDFILE)"
+}
+
+stop() {
+    [ -f "$PIDFILE" ] && kill $(cat "$PIDFILE") && rm -f $PIDFILE
+    echo "已停止"
+}
+
+restart() { stop; sleep 1; start; }
+
+case "$1" in
+    start|stop|restart) $1 ;;
+    *) echo "用法: $0 {start|stop|restart}" ;;
+esac
+```
+
+在 1Panel 计划任务中添加开机执行 `bash manager.sh start`。
+
+### 14.4 反向代理（1Panel 面板配置）
+
+在 1Panel「网站」中为每个域名创建站点，类型选「反向代理」，目标 `http://127.0.0.1:8000`。证书一键申请 Let's Encrypt 自动续期。
+
+| 站点域名 | 类型 | 目标 |
+|---|---|---|
+| `example.com` | 重定向 | `https://www.example.com` |
+| `www.example.com` | 反向代理 | `http://127.0.0.1:8000` |
+| `blog.example.com` | 反向代理 | `http://127.0.0.1:8000` |
+| `share.example.com` | 反向代理 | `http://127.0.0.1:8000` |
+| `admin.example.com` | 反向代理 | `http://127.0.0.1:8000` |
+| `exam.example.com` | 反向代理 | `http://127.0.0.1:8000` |
+
+静态资源 `/uploads` 由 1Panel 站点配置静态目录直服，`/api` 转发后端。HTTPS、gzip、HTTP/2 由 1Panel 托管。
+
+### 14.5 部署流程
+
+`deploy.sh`：拉代码 → 装依赖 → 迁移 → 前端构建 → 重启后端。前端构建产物由 1Panel 站点静态目录直服。
+
+### 14.6 首次部署初始化
+
+1. 复制 `.env.example` 为 `.env`，填关键变量
+2. 建库、跑 Alembic 迁移
+3. 访问 `/admin/setup` 创建账号
+4. 写入默认 `site_config`
+
+## 十五、开发阶段规划
+
+| 阶段 | 内容 | 产出 |
+|---|---|---|
+| P0 骨架 | FastAPI 项目结构、分层、MySQL 连接、迁移、统一响应、分页、配置 | 可运行空壳 |
+| P1 认证 | users 初始化、Passkey 注册登录、TOTP、恢复码、会话 | 可登录后台 |
+| P2 首页与站点设置 | 站点配置、关于、备案信息、页脚 | 首页可用 |
+| P3 博客 | posts CRUD、前台展示、Markdown、SEO、自动保存 | 博客可用 |
+| P4 分享 | shares CRUD、前台时间线、边界提示、桥接 | 分享可用 |
+| P5 工作台 | todos、notes、AI 服务骨架、仪表盘 | 工作台可用 |
+| P6 考试 | 题目导入、刷题、考试创建、token 分享、判分、人工评判、归档删除 | 考试闭环 |
+| P7 监控与分析 | 切屏、屏幕抓拍、环境采集、实时面板、统计分析、导出 | 监控闭环 |
+| P8 搜索 | Meilisearch 集成、聚合搜索 | 全站可搜 |
+| P9 AI | 待办解析、笔记摘要、写作助手 | AI 可选启用 |
+| P10 部署 | 反向代理、启动脚本、备份、文档 | 上线 |
+
+## 十六、风险与权衡
+
+| 风险点 | 说明 | 应对 |
+|---|---|---|
+| Passkey + TOTP 冗余 | Passkey 已是多因素 | 保留，TOTP 环节可用恢复码绕过 |
+| 单账号无注册 | 忘记全部凭证锁死 | 恢复码 + 数据库直改双保险 |
+| MySQL 中文全文检索弱 | 无原生分词 | 交给 Meilisearch |
+| 考试主观题判分 | 依赖人工 | 后台"待评判"列表集中处理 |
+| 单点部署 | 无高可用 | 个人站点可接受，备份优先 |
+| 前端多域名单 SPA | 首次加载需判断 host | 路由懒加载 |
+| 博客与分享边界模糊 | 内容趋同 | 字数提示、编辑器差异、发布入口分离 |
+| 屏幕共享被拒 | 考生拒绝授权 | 降级为仅切屏检测，异常标记 |
+| 屏幕抓拍隐私 | 可能含敏感信息 | 知情同意 + 鉴权访问 + 30 天清理 |
+| 抓拍存储增长 | 单场多人多次 | 压缩到 KB 级 + 定期清理 |
+| 实时面板性能 | 轮询频率 | 10 秒间隔，个人站点够用 |
+| 统计计算耗时 | 大考试提交多 | 后台任务 + 快照表缓存 |
+
+### 未决点处理
+
+| 问题 | 决定 |
+|---|---|
+| Passkey 是否强制两枚 | 不强制，引导页建议注册第二枚 |
+| 恢复码用完后 | 后台可重新生成，旧的作废 |
+| 考试 token 是否可自定义 | 支持，默认随机 6 位，需校验唯一 |
+| 抓拍是否刷题模式启用 | 仅考试模式启用 |
+| 人工评判协作 | 单账号，不做协作 |
+| 成绩对考生可见性 | 考试结束后凭 token 可查本人成绩与评语 |
+| 站点是否需访问密码 | 首页、博客、分享公开；后台需登录；考试凭 token 访问 |
+
+## 十七、其他规范
+
+### 17.1 测试
+
+- 后端 `pytest` + `httpx`，覆盖认证、考试判分、上传
+- 前端 `Vitest`，覆盖关键 composable 和判分展示
+- 考试判分逻辑必须有单测
+
+### 17.2 代码规范
+
+- 后端：`ruff` + `black` + `mypy`
+- 前端：`ESLint` + `Prettier`
+- Git：Conventional Commits，主分支 `main`，功能分支 `feat/*`
+
+### 17.3 依赖锁定
+
+- 后端 `requirements.txt` 用 `pip-tools` 生成 `requirements.txt` + `requirements-dev.txt`
+- 前端 `package-lock.json` 提交
+- README 声明 Python 3.11+、Node 20+
+
+### 17.4 文档
+
+- `README.md`：项目说明、本地启动、部署
+- `docs/database.md`：表结构说明
+- `docs/dev-guide.md`：开发约定、目录说明、提交规范
+- `docs/backup-restore.md`：备份与恢复
+- API 文档由 FastAPI `/docs` 提供
+
+## 十八、后续可扩展方向
+
+- 图片存储接入对象存储（1Panel 支持的 S3 兼容服务）
+- 博客 RSS、`sitemap.xml` 已有规划，可加 JSON Feed
+- 考试结果导出增加图表版 PDF
+- 错题本与艾宾浩斯复习计划（仅刷题模式）
+- 移动端 PWA 支持
+- Webhook 通知（考试提交、待办到期）
+- 访问统计接入 Umami 或自建
+- 暗色模式

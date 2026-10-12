@@ -1,0 +1,25 @@
+# ---------- Web 框架 ----------
+fastapi>=0.115
+uvicorn[standard]>=0.32
+
+# ---------- 数据库 ----------
+SQLAlchemy[asyncio]>=2.0.36
+asyncmy>=0.2.10
+# MySQL 8.x 默认 caching_sha2_password 认证，asyncmy 依赖该包完成 RSA 交换
+cryptography>=43.0
+alembic>=1.14
+
+# ---------- 配置与校验 ----------
+pydantic>=2.9
+pydantic-settings>=2.6
+python-multipart>=0.0.12
+
+# ---------- 日志与缓存 ----------
+loguru>=0.7.2
+cachetools>=5.5
+
+# ---------- 后续阶段按需追加 ----------
+# P1 认证：fastapi-passkeys、two-fast-auth、cryptography、bcrypt
+# P3 博客：markdown-it-py、Pillow
+# P6/P7 考试：openpyxl、reportlab、user-agents
+# P8 搜索：meilisearch-python-sdk

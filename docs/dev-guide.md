@@ -1,0 +1,114 @@
+# 开发约定
+
+本文件是 `docs/plan.md` 的工程落地补充：规划书回答"做什么"，本文回答"怎么写"。
+
+## 一、分层职责
+
+```
+router  →  service  →  repository  →  model
+（HTTP）    （业务）      （数据访问）    （ORM）
+```
+
+| 层 | 职责 | 禁止 |
+|---|---|---|
+| `router.py` | 参数声明、依赖注入、调用 service、返回统一响应 | 写业务逻辑、写 try/except、直接操作 ORM |
+| `service.py` | 业务规则、事务边界、抛 `BizError` | 接触 `Request`/`Response` |
+| `repository.py` | SQL / ORM 查询构造 | 写业务判断 |
+| `models.py` | SQLAlchemy 模型定义 | 写业务方法 |
+| `schemas.py` | pydantic 请求 / 响应模型 | 写数据库访问 |
+
+**模块间只能通过 service 层互相调用**，不得跨模块直接引用 repository 或 model。
+
+## 二、统一响应与错误
+
+路由返回 `ok(data)`；失败一律 `raise BizError(...)`，由全局异常处理器转换。
+
+```python
+from app.core.errors import BizError, ErrorCode
+from app.core.response import ok
+
+@router.get("/posts/{post_id}")
+async def get_post(post_id: int, db: DbSession) -> dict:
+    post = await blog_service.get_post(db, post_id)
+    return ok(post)
+```
+
+```python
+# service 层
+async def get_post(db: AsyncSession, post_id: int) -> Post:
+    post = await repo.get(db, post_id)
+    if post is None:
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+    return post
+```
+
+新增错误码时，在 `app/core/errors.py` 的 `ErrorCode` 中按段位追加，并同步 `DEFAULT_MESSAGES`；
+若 HTTP 状态码不能由段位推导（如 404 / 409），再补 `_HTTP_STATUS_OVERRIDES`。
+
+## 三、分页
+
+```python
+from app.core.dependencies import PageDep
+from app.core.pagination import paginate, page_response
+
+@router.get("/posts")
+async def list_posts(params: PageDep, db: DbSession) -> dict:
+    sort_field, order = params.resolve_sort(POST_SORT_WHITELIST, "created_at")
+    stmt = repo.build_list_stmt(sort_field, order, params.keyword)
+    rows, total = await paginate(db, stmt, params)
+    return page_response([PostBrief.model_validate(r) for r in rows], total, params)
+```
+
+排序字段白名单必须显式声明，禁止把用户输入直接拼进 `order_by`。
+
+## 四、时间与时区
+
+- 数据库统一存 UTC，字段类型 `DATETIME`
+- 取当前时间一律用 `app.core.utils.utc_now()`，**禁止 `datetime.now()`**
+- 序列化用 `to_iso8601()`，输出形如 `2026-10-12T14:30:00Z`
+- 前端按浏览器本地时区渲染
+
+## 五、配置
+
+- 所有环境变量在 `app/core/config.py` 声明，业务代码通过 `settings` 读取
+- **禁止在其它模块使用 `os.getenv`**
+- 新增变量时同步更新 `.env.example`（含注释）与 `.env.dev`
+
+## 六、数据库会话
+
+`get_db` 只负责会话生命周期与异常回滚，**不隐式提交**。写操作在 service 层显式提交：
+
+```python
+post = Post(...)
+db.add(post)
+await db.commit()
+await db.refresh(post)
+```
+
+## 七、新增一个模块
+
+1. 新建 `app/modules/<name>/`，至少含 `__init__.py` 与 `router.py`
+2. `router.py` 中定义 `router = APIRouter(prefix="/<prefix>", tags=["<name>"])`
+3. 在 `app/modules/__init__.py` 的 `ROUTERS` 元组中追加
+4. 按需补充 `service.py` / `repository.py` / `models.py` / `schemas.py`
+5. 若引入模型，在 `alembic/env.py` 中 import 该 `models` 模块，再生成迁移
+6. 补测试
+
+## 八、提交规范
+
+- Conventional Commits：`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`
+- 主分支 `main`，功能分支 `feat/<topic>`
+- 每次提交应可通过 `pytest`、`ruff check`、`black --check`
+
+## 九、测试
+
+- 后端 `pytest` + `httpx`（FastAPI `TestClient`）
+- 考试判分逻辑必须有单元测试
+- `tests/conftest.py` 用 `os.environ.setdefault` 补齐必填变量，保证无 `.env` 环境也能跑测试
+
+## 十、已知环境注意点
+
+- **`alembic.ini` 必须保持纯 ASCII**：Alembic 用 `configparser` 按系统 locale 编码读取该文件，
+  在 GBK 环境下含中文注释会直接抛 `UnicodeDecodeError`。注释统一用英文。
+- **`requirements.txt` 中的 `cryptography` 不可移除**：MySQL 8.x 默认 `caching_sha2_password`，
+  `asyncmy` 缺少该包会在认证阶段抛 `RuntimeError`。
