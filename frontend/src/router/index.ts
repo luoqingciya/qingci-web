@@ -26,6 +26,9 @@ const AdminPostListView = () => import('../views/admin/AdminPostListView.vue')
 const AdminPostEditView = () => import('../views/admin/AdminPostEditView.vue')
 const AdminShareListView = () => import('../views/admin/AdminShareListView.vue')
 const AdminShareComposeView = () => import('../views/admin/AdminShareComposeView.vue')
+const AdminDashboardView = () => import('../views/admin/AdminDashboardView.vue')
+const AdminTodosView = () => import('../views/admin/AdminTodosView.vue')
+const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
 const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
 const PlaceholderView = () => import('../views/common/PlaceholderView.vue')
@@ -51,10 +54,12 @@ const SHARE_ROUTES: RouteRecordRaw[] = [
 
 /** 后台板块。`public` 标记的是无需登录的入口页。 */
 const ADMIN_ROUTES: RouteRecordRaw[] = [
+  // 规划书 10.4：登录后进入仪表盘
+  { path: '/', redirect: { name: 'admin-dashboard' } },
   {
-    path: '/',
-    name: 'admin-posts',
-    component: AdminPostListView,
+    path: '/dashboard',
+    name: 'admin-dashboard',
+    component: AdminDashboardView,
     meta: { requiresAuth: true },
   },
   { path: '/login', name: 'admin-login', component: LoginView, meta: { public: true } },
@@ -63,6 +68,12 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/security',
     name: 'admin-security',
     component: AdminSecurityView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/posts',
+    name: 'admin-posts',
+    component: AdminPostListView,
     meta: { requiresAuth: true },
   },
   {
@@ -93,6 +104,18 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/shares/:id',
     name: 'admin-share-edit',
     component: AdminShareComposeView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/todos',
+    name: 'admin-todos',
+    component: AdminTodosView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/notes',
+    name: 'admin-notes',
+    component: AdminNotesView,
     meta: { requiresAuth: true },
   },
 ]
@@ -162,10 +185,10 @@ router.beforeEach(async (to) => {
   }
   if (to.name === 'admin-setup') {
     // 已初始化，初始化入口不再可用
-    return auth.isAuthenticated ? { name: 'admin-posts' } : { name: 'admin-login' }
+    return auth.isAuthenticated ? { name: 'admin-dashboard' } : { name: 'admin-login' }
   }
   if (to.meta.public) {
-    return auth.isAuthenticated ? { name: 'admin-posts' } : true
+    return auth.isAuthenticated ? { name: 'admin-dashboard' } : true
   }
   if (!auth.isAuthenticated) {
     return { name: 'admin-login', query: { redirect: to.fullPath } }

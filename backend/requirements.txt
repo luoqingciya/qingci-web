@@ -24,7 +24,13 @@ fastapi-passkeys>=0.1.2
 pyotp>=2.10
 bcrypt>=5.0
 
+# ---------- 图片处理（P3） ----------
+Pillow>=11.0
+
+# ---------- AI 代理（P5，可选功能但依赖常装） ----------
+# 后端统一代理 AI 请求，前端不接触 key；未启用 AI 时该依赖不会被调用
+httpx>=0.27
+
 # ---------- 后续阶段按需追加 ----------
-# P3 博客：markdown-it-py、Pillow
 # P6/P7 考试：openpyxl、reportlab、user-agents
 # P8 搜索：meilisearch-python-sdk

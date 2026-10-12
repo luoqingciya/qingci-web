@@ -24,6 +24,7 @@ from app.modules.auth import models  # noqa: F401
 from app.modules.blog import models as blog_models  # noqa: F401
 from app.modules.home import models as home_models  # noqa: F401
 from app.modules.share import models as share_models  # noqa: F401
+from app.modules.workspace import models as workspace_models  # noqa: F401
 
 # MySQL 把 LargeBinary(n) 渲染成 TINYBLOB/BLOB/MEDIUMBLOB/LONGBLOB，反射回来不带长度
 _BLOB_TYPES = (mysql.TINYBLOB, mysql.BLOB, mysql.MEDIUMBLOB, mysql.LONGBLOB)

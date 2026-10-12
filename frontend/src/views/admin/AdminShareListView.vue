@@ -7,6 +7,7 @@ import { createPostFromShare } from '../../api/blog'
 import { deleteShare, fetchShares } from '../../api/share'
 import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import AdminNav from '../../components/AdminNav.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -88,13 +89,11 @@ watch(() => route.query.page, load)
 
 <template>
   <ContentPage area="admin">
+    <AdminNav />
+
     <div class="head">
       <h1 class="title">动态管理</h1>
-      <div class="head__actions">
-        <RouterLink class="ghost" :to="areaPath('admin', '/posts')">文章管理</RouterLink>
-        <RouterLink class="ghost" :to="areaPath('admin', '/security')">安全设置</RouterLink>
-        <RouterLink class="primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
-      </div>
+      <RouterLink class="primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
     </div>
 
     <p v-if="error" class="alert">{{ error }}</p>

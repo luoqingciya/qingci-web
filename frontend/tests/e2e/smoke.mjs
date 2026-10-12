@@ -5,6 +5,7 @@
  *   创建账号 → 注册 Passkey → 绑定 TOTP → 拿到 8 组恢复码
  *   → 安全设置列出设备 → 登出 → Passkey 断言登录 → TOTP 第二因子 → 进入后台
  *   → 发动态编辑器的 500 字边界提示 → 发布动态 → 前台时间线可见
+ *   → 仪表盘（后台首页重定向）→ 新建待办 → Ctrl+K 快速笔记
  *
  * 验证的是浏览器侧的真实代码路径：usePasskey.ts 的 base64url ↔ ArrayBuffer 转换、
  * navigator.credentials.create/get 的参数形状、回传后端的响应结构，
@@ -351,6 +352,48 @@ async function main() {
       '前台时间线显示该动态',
     )
     console.log('步骤 10 发布动态并在时间线可见：OK')
+
+    // 9) 后台首页应重定向到仪表盘（规划书 10.4）
+    await send('Page.navigate', { url: `${APP}/admin` }, sessionId)
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes('快捷入口')`,
+      '后台首页重定向到仪表盘',
+    )
+    const stats = await evaluate(
+      sessionId,
+      `document.querySelector('.stats').innerText.replace(/\\s+/g, ' ')`,
+    )
+    console.log('步骤 11 仪表盘：OK（', stats, '）')
+
+    // 10) 新建待办
+    await send('Page.navigate', { url: `${APP}/admin/todos` }, sessionId)
+    await waitFor(sessionId, `!!document.querySelector('.composer__title')`, '待办页')
+    const todoMarker = '端到端待办'
+    await evaluate(sessionId, setInput('要做点什么？', todoMarker))
+    await evaluate(sessionId, clickByText('添加'))
+    await waitFor(
+      sessionId,
+      `document.body.innerText.includes(${JSON.stringify(todoMarker)})`,
+      '待办出现在列表',
+    )
+    console.log('步骤 12 新建待办：OK')
+
+    // 11) Ctrl + K 唤起快速笔记（规划书 10.2）
+    const ctrlK = {
+      modifiers: 2, // Ctrl
+      key: 'k',
+      code: 'KeyK',
+      windowsVirtualKeyCode: 75,
+    }
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', ...ctrlK }, sessionId)
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...ctrlK }, sessionId)
+    await waitFor(
+      sessionId,
+      `!!document.querySelector('.dialog')`,
+      'Ctrl+K 唤起快速笔记',
+    )
+    console.log('步骤 13 Ctrl+K 快速笔记：OK')
     console.log('RESULT: PASS')
   } finally {
     try {

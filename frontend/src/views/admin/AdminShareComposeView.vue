@@ -11,6 +11,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { createShare, fetchShare, updateShare } from '../../api/share'
 import { uploadFile } from '../../api/upload'
 import ContentPage from '../../components/ContentPage.vue'
+import AdminNav from '../../components/AdminNav.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath } from '../../utils/nav'
 
@@ -164,6 +165,8 @@ watch(form, () => {
 
 <template>
   <ContentPage area="admin">
+    <AdminNav />
+
     <div class="head">
       <h1 class="title">{{ heading }}</h1>
       <div class="head__actions">

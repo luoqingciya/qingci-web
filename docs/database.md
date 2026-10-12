@@ -104,12 +104,17 @@ pk_<表名>                               主键
 所有列表查询都追加了 `id` 作为次级排序键（`created_at DESC, id DESC`），
 `shares` 与 `posts` 均已处理。
 
-### 工作台（P5）
+### 工作台（P5）✅ 已落地
+
+迁移：`alembic/versions/e40a0195a0fc_create_workspace_tables.py`
 
 | 表 | 说明 |
 |---|---|
-| `todos` | `due_at`、`priority`(0-3)、`status`(0待办/1完成/2归档) |
-| `notes` | `content`(Markdown)、`tags`(JSON) |
+| `todos` | `title`、`description`、`due_at`（索引）、`priority`(0–3)、`status`(0待办/1完成/2归档，索引)、`created_at`、`updated_at` |
+| `notes` | `content` TEXT(Markdown)、`tags` JSON、`created_at`、`updated_at` |
+
+`notes.tags` 由服务端从正文的 ``#标签`` 自动提取后写入；显式传入时以传入为准。
+`due_at` 与 `status` 建了索引，因为列表页会按「今日到期 / 已逾期 / 按状态」过滤。
 
 ### 考试（P6 / P7）
 

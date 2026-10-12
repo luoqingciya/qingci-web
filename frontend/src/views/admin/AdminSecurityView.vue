@@ -21,6 +21,7 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import { useAuthStore } from '../../stores/auth'
 import { areaPath } from '../../utils/nav'
 import ContentPage from '../../components/ContentPage.vue'
+import AdminNav from '../../components/AdminNav.vue'
 import TotpBindPanel from '../../components/TotpBindPanel.vue'
 import type { PasskeyCredential } from '../../api/types'
 import { formatDateTime } from '../../utils/format'
@@ -154,6 +155,8 @@ onMounted(() => {
 
 <template>
   <ContentPage area="admin">
+    <AdminNav />
+
     <h1 class="title">安全设置</h1>
 
     <p v-if="error" class="alert">{{ error }}</p>

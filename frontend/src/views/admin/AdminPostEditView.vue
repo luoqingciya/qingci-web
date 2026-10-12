@@ -24,6 +24,7 @@ import { ApiError } from '../../api/client'
 import { uploadFile } from '../../api/upload'
 import { POST_STATUS, type Category, type PostWritePayload, type Tag } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import AdminNav from '../../components/AdminNav.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -349,6 +350,8 @@ watch(form, () => {
 
 <template>
   <ContentPage area="admin">
+    <AdminNav />
+
     <div class="head">
       <h1 class="title">{{ heading }}</h1>
       <div class="head__actions">
@@ -366,7 +369,7 @@ watch(form, () => {
         <button class="button button--primary" type="button" :disabled="saving" @click="togglePublish">
           {{ isPublished ? '转草稿' : '发布' }}
         </button>
-        <RouterLink class="button" :to="areaPath('admin')">返回列表</RouterLink>
+        <RouterLink class="button" :to="areaPath('admin', '/posts')">返回列表</RouterLink>
       </div>
     </div>
 

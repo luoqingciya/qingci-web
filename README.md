@@ -167,10 +167,12 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 |---|---|
 | `localhost:5173/admin/setup` | 首次初始化引导（仅 `users` 为空时可用） |
 | `localhost:5173/admin/login` | 登录（Passkey → TOTP / 恢复码） |
-| `localhost:5173/admin` | 文章管理 |
-| `localhost:5173/admin/posts/new`、`/posts/:id` | 文章编辑器 |
-| `localhost:5173/admin/shares` | 动态管理 |
-| `localhost:5173/admin/shares/new`、`/shares/:id` | 发动态编辑器 |
+| `localhost:5173/admin` | 重定向到仪表盘 |
+| `localhost:5173/admin/dashboard` | 仪表盘（登录后的落地页） |
+| `localhost:5173/admin/posts`、`/posts/new`、`/posts/:id` | 文章管理 / 编辑器 |
+| `localhost:5173/admin/shares`、`/shares/new`、`/shares/:id` | 动态管理 / 发动态 |
+| `localhost:5173/admin/todos` | 待办清单 |
+| `localhost:5173/admin/notes` | 快速笔记（Ctrl/⌘ + K 全局唤起） |
 | `localhost:5173/admin/security` | 安全设置（设备管理、TOTP 解绑、重生成恢复码、登出） |
 
 后台区域带登录守卫：未初始化跳 `/admin/setup`，未登录跳 `/admin/login`，
@@ -221,11 +223,12 @@ npm run build        # 类型检查 + 产出 dist/
 npm run preview      # 本地预览构建产物
 ```
 
-### 端到端测试（Passkey + TOTP + 分享边界）
+### 端到端测试（认证 + 分享 + 工作台）
 
-`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完
+`npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 13 步：
 「创建账号 → 注册 Passkey → 绑定 TOTP → 保存恢复码 → 登出 → Passkey 登录 →
-TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发布动态 → 前台时间线可见」。
+TOTP 第二因子 → 进入后台 → 发动态的 500 字边界提示 → 发布动态 → 前台时间线可见 →
+仪表盘 → 新建待办 → Ctrl+K 快速笔记」。
 
 前置条件：后端在 `127.0.0.1:8000`、前端 dev server 在 `localhost:5173` 运行，
 且 **`users` 表为空**（走首次初始化流程）。需要指定 Chrome 路径：
@@ -320,6 +323,41 @@ scene：`blog_cover`(jpg/png/webp, 5MB)、`blog_image`(jpg/png/webp/gif, 10MB)�
 「转为博客草稿」的端点放在**博客**模块：创建文章是博客模块的职责，
 这样依赖方向保持单向 `blog → share`，不会形成循环导入。
 
+## 工作台（P5）
+
+全部端点需登录，前缀 `/api/ws`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/ws/dashboard` | 仪表盘聚合（最近文章/动态、待办统计、笔记数） |
+| GET/POST | `/ws/todos` | 待办列表（`status` / `due=today\|overdue` 过滤）、新建 |
+| GET/PATCH/DELETE | `/ws/todos/{id}` | 待办详情 / 部分更新 / 删除 |
+| PATCH | `/ws/todos/{id}/status` | 状态流转（0 待办 / 1 完成 / 2 归档） |
+| GET/POST | `/ws/notes` | 笔记列表、新建 |
+| GET/PATCH/DELETE | `/ws/notes/{id}` | 笔记详情 / 更新 / 删除 |
+| GET | `/ws/ai/status` | AI 是否启用（前端据此隐藏入口） |
+| POST | `/ws/ai/parse-todo` | 自然语言 → 待办字段 |
+| POST | `/ws/ai/summarize` | 笔记摘要 / 改写 |
+
+- 待办 `priority` 为 0–3（无/低/中/高）；`status` 为 0/1/2，与规划书 5.5 一致。
+- 笔记的 `tags` **由正文 `#标签` 自动提取**；显式传 `tags` 时以传入为准。
+- **「今日到期」按客户端本地日历日计算**：前端传 `tz_offset_minutes`
+  （JS `getTimezoneOffset()` 语义），服务端据此换算 UTC 边界。
+  不传则按 UTC 解释。
+
+### AI（可选，默认关闭）
+
+`AI_ENABLED=false` 时相关端点统一返回业务码 `32003`，前端隐藏 AI 入口。
+启用后由后端统一代理调用，**API key 只存在于服务端**。provider 是抽象接口，
+可替换任意兼容 OpenAI `/chat/completions` 协议的模型：
+
+```
+AI_ENABLED=true
+AI_API_KEY=...
+AI_BASE_URL=https://api.example.com/v1
+AI_MODEL=...
+```
+
 ## 部署（1Panel）
 
 1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
@@ -342,7 +380,7 @@ scene：`blog_cover`(jpg/png/webp, 5MB)、`blog_image`(jpg/png/webp/gif, 10MB)�
 | P2 | 首页与站点设置 | ✅ 已完成 |
 | P3 | 博客 | ✅ 已完成 |
 | P4 | 分享 | ✅ 已完成 |
-| P5 | 工作台 | 待开始 |
+| P5 | 工作台 | ✅ 已完成 |
 | P6 | 考试 | 待开始 |
 | P7 | 监控与分析 | 待开始 |
 | P8 | 搜索 | 待开始 |

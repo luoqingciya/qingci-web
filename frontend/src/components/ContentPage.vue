@@ -11,6 +11,7 @@
 import { computed } from 'vue'
 
 import SiteFooter from './SiteFooter.vue'
+import QuickNoteDialog from './QuickNoteDialog.vue'
 import { useSiteStore } from '../stores/site'
 import { areaPath, areaUrl, homeUrl } from '../utils/nav'
 
@@ -71,6 +72,9 @@ const brandHref = computed(() => homeUrl('/'))
     <main class="shell__main">
       <slot />
     </main>
+
+    <!-- 后台任意页面都可用 Ctrl/⌘ + K 唤起快速笔记（规划书 10.2） -->
+    <QuickNoteDialog v-if="props.area === 'admin'" />
 
     <SiteFooter :config="site.config" />
   </div>

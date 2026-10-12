@@ -410,4 +410,46 @@ MySQL `DATETIME` 默认不保留微秒，同一秒内创建的多条记录主排
 只按它排序结果不确定。`shares` 与 `posts` 的列表查询都追加了 `id` 作为次级排序键。
 这个问题是靠「同一秒内创建 3 条再断言顺序」的用例暴露出来的。
 
+## 十八、工作台模块（P5）实现要点
+
+### 「今日到期」必须由客户端提供时区
+
+数据库统一存 UTC，但「今日到期」是按**用户本地日历日**定义的，服务端不知道客户端时区。
+因此：
+
+- 前端把 `new Date().getTimezoneOffset()` 的结果作为 `tz_offset_minutes` 传给后端；
+- 后端用 `core.utils.client_day_bounds(offset)` 换算成 UTC 的日区间（左闭右开），
+  再据此过滤。
+
+该函数有独立单测覆盖（UTC / 东八区 / 西五区 / 跨月边界），因为它是最容易算错的一环。
+
+### 待办与笔记
+
+- `priority` 0–3、`status` 0/1/2 沿用规划书 5.5 的数值语义，前端用常量映射。
+- `due_at` 由客户端传**带偏移**的 ISO 8601（前端用 `toISOString()`），
+  服务端统一归一化为 naive UTC；传不带偏移的值按 UTC 解释。
+- 逾期判定只在「未完成且已过期」时为真——已完成的待办不算逾期。
+- 笔记标签从正文 ``#标签`` 自动提取；**只改正文时会按新正文重新提取**，
+  这符合规划书 10.2「标签自动归类」的语义。
+
+### AI 服务骨架
+
+- provider 是 ``Protocol``，只要求实现 ``chat(messages, temperature)``；
+  默认实现走兼容 OpenAI 的 ``/chat/completions``。
+- **所有 provider 异常都被归一为 ``AI_UPSTREAM_ERROR``**（见 `AIService._call`）：
+  否则第三方 provider 抛出的异常会变成 500，前端拿不到可读提示。
+- 模型被要求输出 JSON，解析时依次尝试「直接解析 → 提取 ``` 代码块 → 提取首个 `{...}`」，
+  因为模型经常在 JSON 前后加解释文字。
+- 测试通过 `ai.set_provider_override()` 注入假 provider，**不发起真实外部请求**；
+  `AI_ENABLED=false`（默认）时不构造 provider，端点抛 `AI_DISABLED`。
+
+### 后台导航与落地页
+
+- 规划书 10.4 要求「登录后进入 `/admin/dashboard`」，因此后台根路径改为重定向到仪表盘，
+  文章列表移到 `/admin/posts`。
+- 后台各页共用 `components/AdminNav.vue`，避免每个页面各写一套链接。
+- `components/QuickNoteDialog.vue` 挂在 `ContentPage` 上（仅 admin 区域），
+  监听 `Ctrl/⌘ + K`，因此**后台任意页面**都能唤起快速笔记。
+  弹层打开期间每 30 秒自动保存，首次保存创建笔记、后续改为更新同一条，避免刷出一堆记录。
+
 

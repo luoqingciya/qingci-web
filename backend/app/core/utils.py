@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 
 def utc_now() -> datetime:
@@ -41,3 +41,25 @@ def to_iso8601(value: datetime | None) -> str | None:
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def client_day_bounds(
+    tz_offset_minutes: int = 0, *, now: datetime | None = None
+) -> tuple[datetime, datetime]:
+    """返回客户端「今天」在 UTC 下的起止时刻（左闭右开）。
+
+    数据库统一存 UTC，但「今日到期」是按**用户本地日历日**定义的，
+    服务端不知道客户端时区，因此由客户端把偏移传进来。
+
+    ``tz_offset_minutes`` 沿用 JS ``Date.getTimezoneOffset()`` 的语义：
+    值为「UTC 减本地」的分钟数，东八区为 ``-480``。
+
+    例：UTC 时刻 2026-10-12 04:00、偏移 -480（UTC+8）时，
+    本地为 10-12 12:00，本地日区间 10-12 00:00 ~ 10-13 00:00，
+    换算成 UTC 即 10-11 16:00 ~ 10-12 16:00。
+    """
+    reference = now if now is not None else utc_now_naive()
+    offset = timedelta(minutes=tz_offset_minutes)
+    local_now = reference - offset
+    local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return local_start + offset, local_start + timedelta(days=1) + offset

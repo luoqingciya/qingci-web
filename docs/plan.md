@@ -1324,5 +1324,7 @@ esac
 | D10 | 6.x 认证前端 | 13.1 列出 `usePasskey.ts` / `useTOTP.ts` | **已实现**（`usePasskey.ts` + 登录页 + 初始化引导 + 安全设置 + 后台路由守卫）；TOTP 部分并入 `TotpBindPanel.vue` 与登录页，未单独建 `useTOTP.ts` | 认证前端是 P1 的遗留部分，于 P3 之后补齐；已用浏览器端虚拟认证器完成全链路 E2E 验证 |
 | D11 | 9.7 桥接机制 | 未规定端点归属与触发时机 | 「分享转博客草稿」端点为 `POST /api/blog/admin/posts/from-share`（放在博客模块）；自动分享仅在**首次发布**触发（判据 `published_at IS NULL`） | 两端都放博客侧可让依赖方向保持单向 `blog → share`，避免循环导入；「转草稿后再发布」不应重复发动态刷屏 |
 | D12 | 9.5 边界固化 | 「超过 500 字提示是否改为博客」 | 实现为前端提示 + 「改为博客」一键交接（sessionStorage），后端不拒绝长内容 | 规划书原文是「提示」而非硬限制；把它做成可一键切换的动线，比只弹一句提示更有效 |
+| D13 | 10.3 AI 助手 | 「`provider` 抽象接口，可换任意兼容 OpenAI 协议的模型」 | 实现为 `AIProvider` Protocol + `OpenAICompatibleProvider`；`AI_ENABLED=false` 时不构造 provider，端点返回业务码 32003 | 开关关闭时不应有任何外部依赖被触达；测试用注入的假 provider，不发起真实请求 |
+| D14 | 10.4 「今日到期」 | 未定义「今日」的时区口径 | 由前端传 `tz_offset_minutes`，服务端换算成 UTC 日区间；不传按 UTC 解释 | 数据库统一存 UTC，但「今日」是用户本地日历日；服务端无法自行推断客户端时区 |
 
 以上偏差均已同步到 `README.md`、`docs/dev-guide.md` 与 `docs/database.md`。
