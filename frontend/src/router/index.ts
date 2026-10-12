@@ -31,6 +31,7 @@ const AdminDashboardView = () => import('../views/admin/AdminDashboardView.vue')
 const AdminTodosView = () => import('../views/admin/AdminTodosView.vue')
 const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
 const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
+const AdminSettingsView = () => import('../views/admin/AdminSettingsView.vue')
 const AdminExamListView = () => import('../views/admin/AdminExamListView.vue')
 const AdminExamDetailView = () => import('../views/admin/AdminExamDetailView.vue')
 const AdminExamParticipantsView = () =>
@@ -83,6 +84,12 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
   },
   { path: '/login', name: 'admin-login', component: LoginView, meta: { public: true } },
   { path: '/setup', name: 'admin-setup', component: SetupView, meta: { public: true } },
+  {
+    path: '/settings',
+    name: 'admin-settings',
+    component: AdminSettingsView,
+    meta: { requiresAuth: true },
+  },
   {
     path: '/security',
     name: 'admin-security',

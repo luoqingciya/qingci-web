@@ -554,7 +554,7 @@ watch(form, () => {
 
 .head__dirty {
   font-size: 0.75rem;
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .head__auto {
@@ -567,21 +567,7 @@ watch(form, () => {
 
 .button {
   padding: 0.35rem 0.9rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .hint {
@@ -591,11 +577,11 @@ watch(form, () => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hint--ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .restore {
@@ -605,8 +591,8 @@ watch(form, () => {
   gap: 0.75rem;
   margin-bottom: 1rem;
   padding: 0.6rem 0.9rem;
-  border: 1px solid rgba(224, 175, 104, 0.4);
-  border-radius: 0.375rem;
+  border: 1px solid var(--color-warn-soft);
+  border-radius: var(--radius-sm);
   font-size: 0.8125rem;
 }
 
@@ -641,7 +627,6 @@ watch(form, () => {
 
 .field__label {
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
 }
 
 .field__inline {
@@ -654,8 +639,8 @@ watch(form, () => {
   width: 100%;
   padding: 0.5rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.875rem;
 }
@@ -670,8 +655,8 @@ watch(form, () => {
   width: 100%;
   padding: 0.75rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.875rem;
@@ -702,7 +687,7 @@ watch(form, () => {
 
 .cover__preview {
   width: 8rem;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
 }
 
 .link {
@@ -720,7 +705,7 @@ watch(form, () => {
 }
 
 .link--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hidden {

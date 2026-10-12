@@ -35,6 +35,7 @@ PUBLIC_FIELDS: tuple[str, ...] = (
     "hero_images",
     "footer_text",
     "social_links",
+    "theme",
     "icp_enabled",
     "icp_number",
     "icp_link",
@@ -63,6 +64,15 @@ def _defaults() -> dict[str, Any]:
         "about_content": DEFAULT_ABOUT,
         "footer_text": "© qingci-web",
         "social_links": [],
+        # 外观默认值：夜空渐变背景 + 樱粉主色（见 frontend/src/styles/global.css）
+        "theme": {
+            "background_image": None,
+            "background_blur": 6,
+            "background_dim": 58,
+            "background_fixed": True,
+            "accent": None,
+            "accent_secondary": None,
+        },
         "icp_enabled": False,
         "icp_number": None,
         "icp_link": DEFAULT_ICP_LINK,
@@ -82,6 +92,9 @@ def _public_payload(values: dict[str, Any], updated_at: str | None) -> dict[str,
     # JSON 列可能为 NULL，统一成数组，前端无需判空
     payload["hero_images"] = list(payload.get("hero_images") or [])
     payload["social_links"] = list(payload.get("social_links") or [])
+    # theme 是 JSON 列，可能是 NULL 或历史遗留的不完整对象；
+    # 用默认值补齐，前端就不必到处判空
+    payload["theme"] = {**_defaults()["theme"], **(payload.get("theme") or {})}
     payload["updated_at"] = updated_at
     return payload
 
@@ -114,19 +127,33 @@ async def get_about(db: AsyncSession) -> dict[str, Any]:
 
 
 async def update_config(db: AsyncSession, payload: SiteConfigUpdate) -> dict[str, Any]:
-    """部分更新站点配置，并清空本进程缓存。"""
+    """部分更新站点配置，并清空本进程缓存。
+
+    ``theme`` 是**合并**而不是整体替换：外观设置项会越来越多，
+    只改主色时不该把背景图重置回默认值。因此对嵌套模型也取
+    ``exclude_unset``，只把真正传了的键并进去。
+    """
     values = payload.model_dump(exclude_unset=True)
-    if not values:
+    theme_patch: dict[str, Any] | None = None
+    if "theme" in values:
+        theme_patch = payload.theme.model_dump(exclude_unset=True) if payload.theme else {}
+        del values["theme"]
+
+    if not values and theme_patch is None:
         raise BizError(ErrorCode.PARAM_INVALID, "没有需要更新的字段")
 
     row = await repo.get_config(db)
     if row is None:
         # 迁移已插入默认行，此处兜住「行被误删」的情况
         row = repo.build_config(**{**_defaults(), **values})
+        if theme_patch:
+            row.theme = theme_patch
         await repo.add_config(db, row)
     else:
         for field, value in values.items():
             setattr(row, field, value)
+        if theme_patch is not None:
+            row.theme = {**(row.theme or {}), **theme_patch}
         row.updated_at = utc_now_naive()
 
     await db.commit()

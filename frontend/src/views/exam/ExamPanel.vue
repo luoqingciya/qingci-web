@@ -130,7 +130,6 @@ const isUrgent = computed(() => remainingMs.value > 0 && remainingMs.value <= 5 
 
 // ---------------- 倒计时 ----------------
 
-
 function stopCountdown(): void {
   if (countdownTimer !== undefined) {
     window.clearInterval(countdownTimer)
@@ -154,7 +153,6 @@ function startCountdown(deadline: string | null): void {
 }
 
 // ---------------- 入口 ----------------
-
 
 async function begin(): Promise<void> {
   busy.value = true
@@ -191,7 +189,6 @@ async function begin(): Promise<void> {
 }
 
 // ---------------- 作答 ----------------
-
 
 function syncForm(): void {
   const question = current.value
@@ -338,7 +335,6 @@ function jump(target: number): void {
 
 // ---------------- 提交 ----------------
 
-
 async function doSubmit(auto = false): Promise<void> {
   const sessionData = session.value
   if (!sessionData) return
@@ -379,7 +375,6 @@ async function doSubmit(auto = false): Promise<void> {
 }
 
 // ---------------- 成绩 ----------------
-
 
 async function loadResult(): Promise<void> {
   const no = resultStudentNo.value.trim()
@@ -641,9 +636,6 @@ watch(index, () => {
 
 .card {
   padding: 1.25rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.6rem;
-  background: rgba(255, 255, 255, 0.02);
 }
 
 .card__title {
@@ -672,15 +664,15 @@ watch(index, () => {
 .consent {
   margin-bottom: 1.1rem;
   padding: 0.85rem 1rem;
-  border: 1px solid rgba(224, 175, 104, 0.4);
-  border-radius: 0.5rem;
+  border: 1px solid var(--color-warn-soft);
+  border-radius: var(--radius);
 }
 
 .consent__title {
   margin: 0 0 0.4rem;
   font-size: 0.875rem;
   font-weight: 600;
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .consent__list {
@@ -700,24 +692,14 @@ watch(index, () => {
 
 .field__label {
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
 }
 
 .input {
   width: 100%;
   padding: 0.55rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--color-text);
   font-size: 0.9375rem;
   line-height: 1.7;
   resize: vertical;
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--color-accent);
 }
 
 .input--inline {
@@ -741,7 +723,7 @@ watch(index, () => {
   gap: 0.6rem;
   margin-top: 1.5rem;
   padding-top: 1rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid var(--color-border-soft);
 }
 
 .bar {
@@ -773,7 +755,7 @@ watch(index, () => {
 }
 
 .timer--urgent {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .proctor {
@@ -784,7 +766,7 @@ watch(index, () => {
   margin: 0 0 0.9rem;
   padding: 0.4rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   font-size: 0.75rem;
   color: var(--color-text-muted);
 }
@@ -797,16 +779,16 @@ watch(index, () => {
 }
 
 .proctor--granted .proctor__dot {
-  background: #9ece6a;
+  background: var(--color-ok);
 }
 
 .proctor--denied .proctor__dot,
 .proctor--stopped .proctor__dot {
-  background: #f7768e;
+  background: var(--color-danger);
 }
 
 .proctor--unsupported .proctor__dot {
-  background: #e0af68;
+  background: var(--color-warn);
 }
 
 .proctor__sep {
@@ -814,7 +796,7 @@ watch(index, () => {
 }
 
 .proctor__warn {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .proctor__retry {
@@ -828,7 +810,7 @@ watch(index, () => {
 }
 
 .saving {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .options {
@@ -843,7 +825,7 @@ watch(index, () => {
   gap: 0.6rem;
   padding: 0.6rem 0.8rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text);
   font-size: 0.9375rem;
@@ -855,7 +837,7 @@ watch(index, () => {
 }
 
 .option:hover {
-  border-color: rgba(255, 255, 255, 0.3);
+  border-color: var(--color-border-strong);
 }
 
 .option__key {
@@ -866,7 +848,7 @@ watch(index, () => {
 
 .option.is-picked {
   border-color: var(--color-accent);
-  background: rgba(122, 162, 247, 0.1);
+  background: var(--color-accent-soft);
 }
 
 .actions {
@@ -878,21 +860,7 @@ watch(index, () => {
 
 .button {
   padding: 0.45rem 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -906,8 +874,6 @@ watch(index, () => {
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
 }
 
 .dots {
@@ -922,7 +888,7 @@ watch(index, () => {
   height: 1.85rem;
   padding: 0;
   border: 1px solid var(--color-border);
-  border-radius: 0.3rem;
+  border-radius: var(--radius-sm);
   background: transparent;
   font-size: 0.75rem;
   color: var(--color-text-muted);
@@ -935,22 +901,19 @@ watch(index, () => {
 }
 
 .dot.is-answered {
-  border-color: rgba(158, 206, 106, 0.6);
-  color: #9ece6a;
+  border-color: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 
 .alert {
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(247, 118, 142, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #f7768e;
 }
 
 .ok {
   margin: 0 0 1rem;
   font-size: 0.8125rem;
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 </style>

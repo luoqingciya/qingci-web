@@ -295,7 +295,7 @@ watch(() => route.query.page, load)
   margin-bottom: 1.5rem;
   padding: 0.9rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
 }
 
 .editor__head {
@@ -309,15 +309,15 @@ watch(() => route.query.page, load)
 }
 
 .editor__dirty {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .editor__input {
   width: 100%;
   padding: 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.875rem;
@@ -341,11 +341,11 @@ watch(() => route.query.page, load)
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hint--ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .list {
@@ -360,7 +360,7 @@ watch(() => route.query.page, load)
   justify-content: space-between;
   gap: 1rem;
   padding: 0.8rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .item__main {
@@ -388,8 +388,6 @@ watch(() => route.query.page, load)
 
 .tag {
   padding: 0.05rem 0.4rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
 }
 
 .item__actions {
@@ -400,16 +398,7 @@ watch(() => route.query.page, load)
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -427,7 +416,7 @@ watch(() => route.query.page, load)
 }
 
 .link--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .pager {
@@ -440,16 +429,7 @@ watch(() => route.query.page, load)
 
 .pager__button {
   padding: 0.3rem 0.85rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.pager__button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .pager__info {

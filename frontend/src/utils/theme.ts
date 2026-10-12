@@ -1,0 +1,111 @@
+/**
+ * 外观变量推导（夜空深色 + 樱粉/天青）。
+ *
+ * 后台只能改**少量**参数（背景图、模糊、遮罩、主色、副色），
+ * 但前端需要用到更多派生值（半透明主色、渐变、发光阴影……）。
+ * 这些派生规则集中在这里，是**纯函数**，因此可以直接单测——
+ * 颜色推导算错是很难靠肉眼发现的（差一点点看着都「还行」）。
+ *
+ * 默认值必须与 `styles/global.css` 的 `:root` 保持一致：
+ * 后端返回的 theme 允许缺字段，缺的项就落回这里的默认值。
+ */
+import type { SiteTheme } from '../api/types'
+
+export const DEFAULT_ACCENT = '#ff9ec7'
+export const DEFAULT_ACCENT_SECONDARY = '#7fd7ff'
+/** 渐变中间色。取主色与副色之间的紫，是这类配色的常见过渡。 */
+export const GRADIENT_MID = '#b39dff'
+
+/** `#RRGGBB` / `#RGB` → `rgba(r, g, b, a)`。非法输入返回空串，由调用方跳过。 */
+export function hexToRgba(hex: string, alpha: number): string {
+  const value = hex.trim().replace(/^#/, '')
+  const expanded =
+    value.length === 3
+      ? value
+          .split('')
+          .map((char) => char + char)
+          .join('')
+      : value
+  if (!/^[0-9a-fA-F]{6}$/.test(expanded)) return ''
+
+  const r = Number.parseInt(expanded.slice(0, 2), 16)
+  const g = Number.parseInt(expanded.slice(2, 4), 16)
+  const b = Number.parseInt(expanded.slice(4, 6), 16)
+  const clamped = Math.min(1, Math.max(0, alpha))
+  return `rgba(${r}, ${g}, ${b}, ${clamped})`
+}
+
+/** 校验 `#RRGGBB`，用于后台表单。 */
+export function isValidHexColor(value: string): boolean {
+  return /^#[0-9a-fA-F]{6}$/.test(value.trim())
+}
+
+/**
+ * 由站点设置推导出要写入 `documentElement` 的 CSS 变量。
+ *
+ * 只返回**非默认**的项：默认值已经在 global.css 里了，
+ * 重复写入会让「清空自定义」变成「写回默认」，反而不好排查。
+ */
+export function buildThemeVars(theme: SiteTheme | null | undefined): Record<string, string> {
+  const vars: Record<string, string> = {}
+  if (!theme) return vars
+
+  const accent = theme.accent || DEFAULT_ACCENT
+  const secondary = theme.accent_secondary || DEFAULT_ACCENT_SECONDARY
+
+  if (theme.background_image) {
+    // 用引号包住，路径里出现括号或空格也不会破坏 url()
+    vars['--bg-image'] = `url("${theme.background_image}")`
+  }
+  if (typeof theme.background_blur === 'number') {
+    vars['--bg-blur'] = `${theme.background_blur}px`
+  }
+  if (typeof theme.background_dim === 'number') {
+    vars['--bg-dim'] = `${theme.background_dim}%`
+  }
+  vars['--bg-attachment'] = theme.background_fixed ? 'fixed' : 'scroll'
+
+  if (theme.accent) {
+    vars['--color-accent'] = accent
+    const soft = hexToRgba(accent, 0.15)
+    if (soft) vars['--color-accent-soft'] = soft
+    const glow = hexToRgba(accent, 0.5)
+    if (glow) vars['--shadow-glow'] = `0 0 28px -8px ${glow}`
+  }
+  if (theme.accent_secondary) {
+    vars['--color-accent-2'] = secondary
+  }
+  if (theme.accent || theme.accent_secondary) {
+    vars['--gradient-accent'] =
+      `linear-gradient(120deg, ${accent} 0%, ${GRADIENT_MID} 52%, ${secondary} 100%)`
+  }
+
+  return vars
+}
+
+/** 本模块负责的 CSS 变量。写入前会先清空这些，保证重复应用与「恢复默认」都幂等。 */
+export const MANAGED_THEME_VARS = [
+  '--bg-image',
+  '--bg-blur',
+  '--bg-dim',
+  '--bg-attachment',
+  '--color-accent',
+  '--color-accent-2',
+  '--color-accent-soft',
+  '--gradient-accent',
+  '--shadow-glow',
+] as const
+
+/** 把变量写到根元素上；先清空本模块管理的变量，未提供的项即回到样式表默认值。 */
+export function applyThemeVars(
+  vars: Record<string, string>,
+  root: HTMLElement | null = typeof document === 'undefined' ? null : document.documentElement,
+): void {
+  if (!root) return
+  for (const name of MANAGED_THEME_VARS) {
+    root.style.removeProperty(name)
+  }
+  for (const [name, value] of Object.entries(vars)) {
+    if (value) root.style.setProperty(name, value)
+  }
+}

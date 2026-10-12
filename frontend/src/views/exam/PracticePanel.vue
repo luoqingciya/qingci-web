@@ -392,8 +392,8 @@ watch(questions, syncForm)
   min-width: 12rem;
   padding: 0.45rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.875rem;
 }
@@ -411,15 +411,12 @@ watch(questions, syncForm)
 
 .search__hits li {
   padding: 0.35rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border-soft);
   font-size: 0.8125rem;
 }
 
 .card {
   padding: 1.25rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.6rem;
-  background: rgba(255, 255, 255, 0.02);
 }
 
 .card__meta {
@@ -441,8 +438,6 @@ watch(questions, syncForm)
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
 }
 
 .options {
@@ -457,7 +452,7 @@ watch(questions, syncForm)
   gap: 0.6rem;
   padding: 0.6rem 0.8rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text);
   font-size: 0.9375rem;
@@ -469,12 +464,12 @@ watch(questions, syncForm)
 }
 
 .option:hover {
-  border-color: rgba(255, 255, 255, 0.3);
+  border-color: var(--color-border-strong);
 }
 
 .option.is-picked {
   border-color: var(--color-accent);
-  background: rgba(122, 162, 247, 0.1);
+  background: var(--color-accent-soft);
 }
 
 .option__key {
@@ -486,18 +481,9 @@ watch(questions, syncForm)
 .input {
   width: 100%;
   padding: 0.55rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--color-text);
   font-size: 0.9375rem;
   line-height: 1.7;
   resize: vertical;
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--color-accent);
 }
 
 .actions {
@@ -509,21 +495,7 @@ watch(questions, syncForm)
 
 .button {
   padding: 0.45rem 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -548,7 +520,7 @@ watch(questions, syncForm)
   height: 1.85rem;
   padding: 0;
   border: 1px solid var(--color-border);
-  border-radius: 0.3rem;
+  border-radius: var(--radius-sm);
   background: transparent;
   font-size: 0.75rem;
   color: var(--color-text-muted);
@@ -561,26 +533,23 @@ watch(questions, syncForm)
 }
 
 .dot.is-correct {
-  border-color: rgba(158, 206, 106, 0.6);
-  color: #9ece6a;
+  border-color: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 
 .dot.is-wrong {
-  border-color: rgba(247, 118, 142, 0.6);
-  color: #f7768e;
+  border-color: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 
 .dot.is-done {
-  border-color: rgba(224, 175, 104, 0.6);
-  color: #e0af68;
+  border-color: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 
 .alert {
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(247, 118, 142, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #f7768e;
 }
 </style>

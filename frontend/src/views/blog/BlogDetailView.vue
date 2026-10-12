@@ -86,7 +86,7 @@ watch(slug, load)
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .post__header {
@@ -111,7 +111,7 @@ watch(slug, load)
 
 .post__cover {
   width: 100%;
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   margin-bottom: 1.5rem;
 }
 
@@ -133,7 +133,7 @@ watch(slug, load)
 .markdown {
   font-size: 1rem;
   line-height: 1.85;
-  color: rgba(232, 234, 237, 0.9);
+  color: var(--color-text);
   word-break: break-word;
 }
 
@@ -181,21 +181,21 @@ watch(slug, load)
 }
 
 .markdown img {
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   margin: 0.5rem 0;
 }
 
 .markdown code {
   padding: 0.15rem 0.35rem;
   border-radius: 0.25rem;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--color-border-soft);
   font-size: 0.875em;
 }
 
 .markdown pre {
   margin: 0 0 1.1rem;
   padding: 1rem;
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   overflow-x: auto;
   font-size: 0.875rem;
   line-height: 1.6;

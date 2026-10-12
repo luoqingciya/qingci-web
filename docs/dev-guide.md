@@ -1206,3 +1206,139 @@ fire-and-forget，若不等待，考生切完题立刻交卷同样会丢上一�
 要么重启进程再验证。
 
 
+
+---
+
+## 二十八、视觉主题与外观自定义（二次元改版）实现要点
+
+用户最初的反馈只有一句：「页面都是全黑的，我要背景可以自定义的，导航栏要用悬浮玻璃，
+主打二次元风格」。这一节记录落地方案，以及**为什么这么做**。
+
+### 三层结构：改外观时按这个顺序找
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| 变量层 | `frontend/src/styles/global.css` 的 `:root` | 颜色、圆角、阴影、玻璃模糊强度。**绝大多数样式只引用变量** |
+| 背景层 | `.app-bg` / `.app-bg__image` / `.app-bg__veil` | 夜空渐变或自定义背景图 + 模糊 + 遮罩 |
+| 基础组件层 | 同文件的「基础组件层」一节 | 按钮、输入框、卡片、面板、标签、徽章、提示条、表格的原子外观 |
+| 组件层 | 各 `.vue` 的 `<style scoped>` | **只放布局**（padding / font-size / flex / width），不放颜色 |
+
+关键设计：**变量是唯一来源**。想换整体色调，只改 `:root` 里的 `--color-accent`
+与 `--gradient-accent` 即可；想换某个组件，先在变量层找有没有对应的语义变量。
+
+### 背景层：无图时不能叠遮罩
+
+```css
+/* 没有自定义图时也不叠遮罩 */
+.app-bg--plain .app-bg__veil {
+  display: none;
+}
+```
+
+这是本次最要紧的一个坑。遮罩（`--bg-dim`）的用途是「图片上压文字」的可读性保险，
+但最初的实现是**无条件**叠一层 58% 的深色，把夜空渐变又压暗了一遍——
+结果就是「设了彩色背景却还是全黑」。
+
+排查手段：截图后统计像素，而不是用眼睛判断。
+
+```
+页面             平均亮度      近黑占比
+home         0.0125    98.32%     ← 遮罩叠加，实际是纯黑
+blog         0.0501    23.76%     ← 修好后
+```
+
+纯黑页面的平均相对亮度在 0.007–0.02、近黑像素占比 94–100%；带渐变的主题应在
+0.03 以上、近黑占比 35% 以下。这两个数就是判据。
+
+### 基础组件层：为什么要抽
+
+改造前 `.button` 在 22 个组件里各写一份、`.input` 7 份、`.badge` 10 份……
+合计 **402 条重复声明**。抽查后发现规律非常清晰：
+
+- **视觉属性**（`border` / `border-radius` / `background` / `color` / `cursor` /
+  `transition`）**完全一致**；
+- **布局属性**（`padding` / `font-size` / `flex` / `width`）各不相同。
+
+于是：视觉属性上收到全局，布局属性留在组件。抽取由
+`_smoke/unify_base_classes.py` 完成（带预演模式，可重复执行，幂等）。
+
+**为什么组件里必须删干净**：组件是 `scoped` 的，`.button[data-v-x]` 的特异性
+高于全局 `.button`。只要组件里还留着 `background: transparent`，全局的玻璃底
+就永远不生效——这类「改了没反应」的问题最难查，因为两边代码看起来都对。
+
+**`.item` 是刻意的例外**。它在项目里有两种语义：
+
+- 后台列表的「分隔行」——靠 `border-bottom` 分行；
+- 博客 / 归档里的 `<li>` 包裹层——真正的视觉是内部的 `.item__link`（自带边框圆角）。
+
+统一到全局会让后者凭空多出一条线。发现方式：写了个检查脚本，枚举「模板里用了
+但本地没定义」的类名，33 处候选里剔掉 `v-for="item in items"`、`type="button"`、
+`@input` 这类误报后，真正需要确认的只有 2 处——正是这两处。
+脚本见 `_smoke/check_base_class_usage.py`。
+
+### 主题的运行时注入
+
+后端 `site_config.theme`（JSON）→ 前端 `stores/site.ts` 的 `applyTheme()` →
+`utils/theme.ts` 的 `applyThemeVars()` → 写入 `documentElement.style`。
+
+两个约束：
+
+1. **写入前先清空全部受管变量**（`MANAGED_THEME_VARS`）。否则用户清掉背景图后，
+   内联样式里的旧 `--bg-image` 会残留，图片层继续显示。
+2. **`update_config` 对 `theme` 做合并而不是替换**。后台只提交脏字段，
+   整体替换会把没提交的项清空。
+
+`utils/theme.ts` 是纯函数模块（`hexToRgba` / `isValidHexColor` / `buildThemeVars`），
+因此有 15 个单测覆盖，不需要起浏览器。
+
+### ECharts 画布读不到 CSS 变量
+
+图表是在 `<canvas>` 上画的，`getComputedStyle` 那套对它无效。因此
+`composables/useEcharts.ts` 里的 `CHART_THEME` / `BAND_COLORS` 是**硬编码的色值**，
+必须与 `global.css` 的调色板手动保持一致。改主题色时**两处都要改**——
+这是本次唯一无法靠变量消除的重复。
+
+### 验证：用判据而不是「看一眼」
+
+```
+CHROME=/path/to/chrome node _smoke/visual_check.mjs   # 7 个公共页面：截图 + computedStyle
+CHROME=/path/to/chrome node frontend/tests/e2e/smoke.mjs   # 末尾附带 8 个后台页面截图
+./backend/.venv/Scripts/python.exe _smoke/visual_analyze.py  # 像素统计 + 断言
+```
+
+`visual_analyze.py` 断言四类东西：
+
+1. **亮度**：平均相对亮度 ≥ 0.03，近黑像素占比 ≤ 35%；
+2. **对比度**：正文对有效背景 ≥ 4.5，次要文字 ≥ 3.0（WCAG AA）；
+3. **悬浮导航**：`position` 为 `sticky`/`fixed` 且 `backdrop-filter` 含 `blur`。
+   前台查 `.shell__header`，后台查 `.admin-nav`；
+4. **基础组件层**：按钮圆角 ≥ 100px（胶囊）、纯按钮背景不透明且带模糊、
+   主按钮底为渐变、卡片/面板有 `box-shadow` 与模糊。
+
+后台页面在登录态下才能打开，公共截图脚本覆盖不到，所以复用 E2E 已建立的会话
+在末尾补 8 张后台截图（`report-admin.json`）。另写一个脚本就得重造虚拟认证器与
+Passkey 注册流程，成本远高于多跑几秒。
+
+**注意两个探针陷阱**（都踩过）：
+
+- `getPropertyValue()` **只认 kebab-case**。传 `borderRadius` 会静默返回空串，
+  断言看起来「通过」其实什么都没测。已改为传 `border-radius`；
+- 断言规则表的键必须与探针选择器**逐字一致**，否则规则被静默跳过。
+  现在键名对不上会直接报错。`.button` 的探针特意写成
+  `.button:not(.button--primary)`——主按钮的底是 `background-image` 渐变，
+  `background-color` 本就透明，混在一起会误判成「玻璃底没生效」。
+
+### 本地预览：账号状态
+
+E2E 走的是首次初始化流程，用的是**虚拟认证器**注册的 Passkey。跑完之后库里
+留下一个真人无法登录的账号（没有对应的 Passkey，也不知道 TOTP 密钥）。
+要进后台预览，先清掉认证状态：
+
+```bash
+cd backend && .venv/Scripts/python.exe ../_smoke/reset_auth.py        # 预演
+cd backend && .venv/Scripts/python.exe ../_smoke/reset_auth.py --yes  # 真删
+```
+
+它只删 `sessions` / `recovery_codes` / `totp_secrets` / `passkey_credentials` /
+`users` 五张表，**不动内容**（文章、分享、待办、笔记、考试、站点配置都保留），
+清完访问 `/admin/setup` 用自己的设备重新初始化即可。

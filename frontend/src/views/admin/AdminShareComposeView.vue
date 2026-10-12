@@ -258,7 +258,7 @@ watch(form, () => {
 
 .head__dirty {
   font-size: 0.75rem;
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .form {
@@ -282,7 +282,6 @@ watch(form, () => {
   align-items: center;
   justify-content: space-between;
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
 }
 
 .counter {
@@ -290,7 +289,7 @@ watch(form, () => {
 }
 
 .counter--over {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .textarea,
@@ -298,8 +297,8 @@ watch(form, () => {
   width: 100%;
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.9375rem;
   line-height: 1.7;
@@ -318,10 +317,10 @@ watch(form, () => {
 .boundary {
   margin: -0.5rem 0 0;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(224, 175, 104, 0.45);
-  border-radius: 0.375rem;
+  border: 1px solid var(--color-warn-soft);
+  border-radius: var(--radius-sm);
   font-size: 0.8125rem;
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .grid {
@@ -338,7 +337,7 @@ watch(form, () => {
 .grid__image {
   width: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   object-fit: cover;
 }
 
@@ -368,21 +367,7 @@ watch(form, () => {
 
 .button {
   padding: 0.45rem 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -402,15 +387,12 @@ watch(form, () => {
 .alert {
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(247, 118, 142, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #f7768e;
 }
 
 .ok {
   margin: 0 0 1rem;
   font-size: 0.8125rem;
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 </style>

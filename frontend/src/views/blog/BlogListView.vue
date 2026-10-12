@@ -217,24 +217,11 @@ watch(() => route.query, load)
 
 .chip {
   padding: 0.3rem 0.8rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: transparent;
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
-  cursor: pointer;
-  transition:
-    color 0.2s ease,
-    border-color 0.2s ease;
 }
 
 .chip:hover {
   color: var(--color-text);
-}
-
-.chip.is-active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .chip--tag {
@@ -247,7 +234,7 @@ watch(() => route.query, load)
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .list {
@@ -265,7 +252,7 @@ watch(() => route.query, load)
   gap: 1rem;
   padding: 1rem;
   border: 1px solid transparent;
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   transition:
     background 0.2s ease,
     border-color 0.2s ease;
@@ -273,14 +260,14 @@ watch(() => route.query, load)
 
 .item__link:hover {
   border-color: var(--color-border);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--color-surface-soft);
 }
 
 .item__cover {
   width: 7rem;
   height: 4.5rem;
   flex-shrink: 0;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   object-fit: cover;
 }
 
@@ -308,7 +295,7 @@ watch(() => route.query, load)
   gap: 0.4rem;
   margin: 0;
   font-size: 0.75rem;
-  color: rgba(154, 160, 166, 0.8);
+  color: var(--color-text-muted);
 }
 
 .pager {
@@ -321,16 +308,7 @@ watch(() => route.query, load)
 
 .pager__button {
   padding: 0.35rem 0.9rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.pager__button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .pager__info {

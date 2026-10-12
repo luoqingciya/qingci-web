@@ -53,7 +53,7 @@ onUnmounted(stopRotation)
 
 <template>
   <div class="home">
-    <section class="hero">
+    <section class="hero" :class="{ 'hero--plain': !heroImages.length }">
       <!-- 背景：多张图交叉淡入；无图时用渐变兜底 -->
       <div
         v-for="(image, index) in heroImages"
@@ -120,14 +120,32 @@ onUnmounted(stopRotation)
   opacity: 1;
 }
 
+/* 没有自定义大图时整段透明，露出全局的夜空背景。
+   首页曾经叠了两层深色（兜底渐变 + overlay），实测亮度 0.012、
+   近黑像素 98%——就是用户说的「全黑」。 */
 .hero__bg--fallback {
-  background-image: linear-gradient(135deg, #1b2735 0%, #090a0f 100%);
+  background-image: none;
 }
 
 .hero__overlay {
   position: absolute;
   inset: 0;
   background: var(--hero-overlay);
+}
+
+/* 没有照片时不需要压暗：没有它，夜空背景的粉蓝柔光才看得见 */
+.hero--plain .hero__overlay {
+  display: none;
+}
+
+/* 有照片时保留压暗，否则文字会糊在照片上 */
+.hero:not(.hero--plain) .hero__overlay {
+  background: linear-gradient(
+    180deg,
+    rgba(13, 11, 24, 0.55) 0%,
+    rgba(13, 11, 24, 0.35) 45%,
+    rgba(13, 11, 24, 0.85) 100%
+  );
 }
 
 .hero__content {
@@ -145,16 +163,27 @@ onUnmounted(stopRotation)
 .hero__title {
   margin: 0;
   font-size: clamp(2.25rem, 6vw, 4rem);
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.04em;
+  /* 主色渐变文字；照片模式下退回白色，避免叠在照片上看不清 */
+  background: var(--gradient-accent);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 24px rgba(255, 158, 199, 0.35));
+}
+
+.hero:not(.hero--plain) .hero__title {
+  background: none;
   color: #fff;
-  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.45);
+  -webkit-text-fill-color: #fff;
+  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.5);
 }
 
 .hero__tagline {
   margin: 1rem 0 0;
   font-size: clamp(0.95rem, 2vw, 1.125rem);
-  color: rgba(255, 255, 255, 0.82);
+  color: var(--color-text);
   letter-spacing: 0.08em;
 }
 
@@ -169,21 +198,24 @@ onUnmounted(stopRotation)
 .hero__button {
   min-width: 6.5rem;
   padding: 0.625rem 1.5rem;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
   font-size: 0.9375rem;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(6px);
+  color: var(--color-text);
+  background: var(--color-surface);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
   transition:
     background 0.25s ease,
     border-color 0.25s ease,
+    box-shadow 0.25s ease,
     transform 0.25s ease;
 }
 
 .hero__button:hover {
-  border-color: rgba(255, 255, 255, 0.9);
-  background: rgba(255, 255, 255, 0.18);
+  border-color: var(--color-accent);
+  background: var(--color-surface-strong);
+  box-shadow: var(--shadow-glow);
   transform: translateY(-2px);
 }
 
@@ -199,7 +231,7 @@ onUnmounted(stopRotation)
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.4);
+  background: var(--color-text-muted);
   cursor: pointer;
   transition:
     background 0.25s ease,

@@ -124,14 +124,14 @@ watch(() => route.query.page, load)
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .timeline {
   margin: 0;
   padding: 0 0 0 1.5rem;
   list-style: none;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 1px solid var(--color-border-soft);
 }
 
 .entry {
@@ -161,20 +161,20 @@ watch(() => route.query.page, load)
   gap: 0.6rem;
   margin-bottom: 0.5rem;
   font-size: 0.75rem;
-  color: rgba(154, 160, 166, 0.9);
+  color: var(--color-text-muted);
 }
 
 .mood {
   padding: 0.1rem 0.5rem;
   border: 1px solid var(--color-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 .entry__text {
   margin: 0;
   font-size: 0.9375rem;
   line-height: 1.8;
-  color: rgba(232, 234, 237, 0.92);
+  color: var(--color-text);
   /* 纯文本渲染，保留换行 */
   white-space: pre-wrap;
   word-break: break-word;
@@ -208,7 +208,7 @@ watch(() => route.query.page, load)
 .grid__image {
   width: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   object-fit: cover;
 }
 
@@ -222,16 +222,7 @@ watch(() => route.query.page, load)
 
 .pager__button {
   padding: 0.35rem 0.9rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.pager__button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .pager__info {

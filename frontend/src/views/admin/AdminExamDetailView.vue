@@ -416,11 +416,11 @@ onMounted(() => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hint--ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .share {
@@ -434,7 +434,7 @@ onMounted(() => {
 .share__url {
   padding: 0.35rem 0.6rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   font-size: 0.8125rem;
   word-break: break-all;
 }
@@ -444,8 +444,8 @@ onMounted(() => {
   margin-bottom: 0.75rem;
   padding: 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.8125rem;
@@ -481,7 +481,7 @@ onMounted(() => {
 
 .question {
   padding: 0.7rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .question__head {
@@ -521,7 +521,7 @@ onMounted(() => {
 
 .answer {
   margin: 0 0 0.3rem;
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .analysis {
@@ -534,39 +534,17 @@ onMounted(() => {
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
   font-size: 0.6875rem;
-  color: var(--color-text-muted);
-}
-
-.badge--on {
-  border-color: rgba(122, 162, 247, 0.6);
-  color: var(--color-accent);
 }
 
 .badge--2 {
-  border-color: rgba(224, 175, 104, 0.5);
-  color: #e0af68;
+  border-color: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -579,7 +557,7 @@ onMounted(() => {
 }
 
 .link--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hidden {

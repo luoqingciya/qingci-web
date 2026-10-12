@@ -33,9 +33,10 @@
  */
 import { spawn } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const CHROME = process.env.CHROME
 // 必须用 localhost：RP_ID / RP_ORIGIN 配置为 localhost，
@@ -44,6 +45,101 @@ const APP = 'http://localhost:5173'
 const PORT = 9333
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// ---------- 后台页面截图（视觉验证用） ----------
+/**
+ * 后台页面在登录态下才能打开，公共页面的截图脚本（`_smoke/visual_check.mjs`）
+ * 覆盖不到。这里复用已经建立的会话，把后台各页截下来交给
+ * `_smoke/visual_analyze.py` 做同一套像素与计算样式判据。
+ *
+ * 之所以放在 E2E 末尾而不是另写脚本：另写就得重造一遍虚拟认证器与
+ * Passkey 注册流程，成本远高于在这里多跑几秒。
+ *
+ * 输出目录按**脚本自身位置**推导到仓库根，而不是用相对路径——
+ * 这个脚本的调用方习惯 `cd frontend` 再执行，相对路径会落到
+ * `frontend/_smoke/` 去（踩过：截图与分析脚本读的目录对不上，
+ * 分析结果里后台页面全部消失）。
+ */
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+const SHOT_DIR = join(REPO_ROOT, '_smoke', 'visual')
+const ADMIN_SHOTS = [
+  { name: 'admin-dashboard', path: '/admin/dashboard' },
+  { name: 'admin-posts', path: '/admin/posts' },
+  { name: 'admin-shares', path: '/admin/shares' },
+  { name: 'admin-todos', path: '/admin/todos' },
+  { name: 'admin-notes', path: '/admin/notes' },
+  { name: 'admin-exams', path: '/admin/exams' },
+  { name: 'admin-settings', path: '/admin/settings' },
+  { name: 'admin-security', path: '/admin/security' },
+]
+
+/** 与 `_smoke/visual_check.mjs` 的 PROBE 保持同形，便于同一个分析脚本消费。 */
+const SHOT_PROBE = `(() => {
+  const pick = (el, props) => {
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    /* getPropertyValue 只认 kebab-case，camelCase 会静默返回空串 */
+    return Object.fromEntries(props.map((p) => [p, cs.getPropertyValue(p)]));
+  };
+  const bg = document.querySelector('.app-bg');
+  const header = document.querySelector('.shell__header');
+  const nav = document.querySelector('.admin-nav');
+  const BASE_SELECTORS = [
+    '.button:not(.button--primary)',
+    '.button--primary',
+    '.chip',
+    '.badge',
+    '.card',
+    '.panel',
+    '.input',
+    '.alert',
+  ];
+  const BASE_PROPS = [
+    'border-radius',
+    'background-color',
+    'background-image',
+    'box-shadow',
+    'backdrop-filter',
+    'color',
+    'padding',
+    'font-size',
+    'cursor',
+  ];
+  const base = {};
+  for (const sel of BASE_SELECTORS) {
+    const els = document.querySelectorAll(sel);
+    base[sel] = { count: els.length, first: els.length ? pick(els[0], BASE_PROPS) : null };
+  }
+  /* 次要文字的真实可读性：整页中位数会被大块浅色区域带偏，改为记位置局部测。 */
+  const MUTED_SELECTORS = ['.hint', '.field__label', '.item__meta', '.shell__link', '.admin-nav__link', '.sub'];
+  const mutedSamples = [];
+  for (const sel of MUTED_SELECTORS) {
+    for (const el of document.querySelectorAll(sel)) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 12 || r.height < 6) continue;
+      if (r.top < 0 || r.bottom > window.innerHeight) continue;
+      mutedSamples.push({
+        sel,
+        color: getComputedStyle(el).color,
+        rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+      });
+      if (mutedSamples.length >= 8) break;
+    }
+    if (mutedSamples.length >= 8) break;
+  }
+  return {
+    hasBackgroundLayer: !!bg,
+    backgroundImage: bg ? getComputedStyle(bg).backgroundImage.slice(0, 80) : null,
+    header: pick(header, ['position', 'top', 'border-radius', 'backdrop-filter', 'background-color']),
+    adminNav: pick(nav, ['position', 'top', 'border-radius', 'backdrop-filter', 'background-color']),
+    body: pick(document.body, ['color', 'background-color', 'font-family']),
+    link: pick(document.querySelector('.admin-nav__link'), ['color']),
+    rootAccent: getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim(),
+    base,
+    mutedSamples,
+    text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 120),
+  };
+})()`
 
 // ---------- TOTP（用于绑定验证器） ----------
 function base32Decode(input) {
@@ -1069,6 +1165,29 @@ async function main() {
     } else {
       console.log('步骤 35 博客写作助手：OK（AI 未启用，入口已隐藏）')
     }
+    // ---------- 后台页面截图（视觉验证）----------
+    // 放在所有功能断言之后：截图只是采集证据，失败不应影响 E2E 的结论。
+    try {
+      mkdirSync(SHOT_DIR, { recursive: true })
+      const shots = []
+      for (const page of ADMIN_SHOTS) {
+        await send('Page.navigate', { url: `${APP}${page.path}` }, sessionId)
+        await sleep(1600)
+        const probe = await evaluate(sessionId, SHOT_PROBE)
+        const shot = await send(
+          'Page.captureScreenshot',
+          { format: 'png', captureBeyondViewport: false },
+          sessionId,
+        )
+        writeFileSync(join(SHOT_DIR, `${page.name}.png`), Buffer.from(shot.data, 'base64'))
+        shots.push({ ...page, ...probe })
+      }
+      writeFileSync(join(SHOT_DIR, 'report-admin.json'), JSON.stringify(shots, null, 2))
+      console.log(`后台截图：OK（${shots.length} 页，已写入 ${SHOT_DIR}/）`)
+    } catch (error) {
+      console.log('后台截图：跳过（', error.message, '）')
+    }
+
     console.log('RESULT: PASS')
   } finally {
     try {

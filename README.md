@@ -198,6 +198,53 @@ mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test 
 `site_config` 是单行表，默认行由迁移插入；即使该行缺失，读接口也会回退到内置默认值，
 不会 404。`about_content` 不随 `/config` 返回，由 `/about` 单独提供。
 
+## 外观与主题（可自定义背景）
+
+视觉方向：**夜空深色 + 樱粉/天青渐变**的二次元风格。颜色、圆角、阴影、玻璃模糊
+全部收敛为 `:root` CSS 变量，改外观基本只需要改一处。
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| 变量层 | `frontend/src/styles/global.css` 的 `:root` | 颜色、圆角、阴影、玻璃强度 |
+| 背景层 | `.app-bg` | 夜空渐变，或自定义背景图 + 模糊 + 遮罩 |
+| 基础组件层 | 同文件的「基础组件层」一节 | 按钮 / 输入框 / 卡片 / 面板 / 标签 / 徽章 / 提示条 / 表格 |
+| 组件层 | 各 `.vue` 的 `<style scoped>` | 只放布局，不放颜色 |
+
+### 后台可改什么
+
+进 **后台 → 站点**（`/admin/settings`），右侧是**实时预览**：
+
+- **背景图**：上传 / 清除（走 `site_background` 场景），可调模糊与遮罩深度；
+- **主色**：预设色板或自选两个色值（主色 + 副色），即时重算渐变；
+- **站点信息**：站名、标语、页脚、关于正文（Markdown）；
+- **备案**：ICP 与公安备案号 + 图标。
+
+这些存在 `site_config.theme`（JSON）里，读接口公开下发，前端 `applyThemeVars()`
+写入 `documentElement.style`。**只提交改动过的字段**，服务端对 `theme` 做合并而非替换。
+
+### 三个容易踩的点
+
+1. **无自定义背景图时不叠遮罩**。遮罩是给「图上压字」用的；夜空渐变本身已是可读底色，
+   无条件再压一层会把彩色压成纯黑（这正是最初「设了彩色背景却还是全黑」的原因）。
+2. **玻璃用深色半透明，不用白色半透明**。背景可自定义，白色玻璃压在亮区上会把底色
+   越垫越亮，导航里的次要文字对比度掉到 2.25:1；深色玻璃无论后面是什么颜色都往下压。
+   悬浮导航另有一档更深的 `--color-glass-nav`——它压在页面最上沿（背景最亮处），
+   装的是全站对比度最脆弱的次要文字。
+3. **ECharts 画布读不到 CSS 变量**。`composables/useEcharts.ts` 里的 `CHART_THEME`
+   是硬编码色值，改主题色时**两处都要改**。
+
+### 视觉验收（可复跑）
+
+```bash
+CHROME=/path/to/chrome node _smoke/visual_check.mjs          # 7 个公共页面截图 + computedStyle
+CHROME=/path/to/chrome node frontend/tests/e2e/smoke.mjs     # 末尾附带 8 个后台页面截图
+./backend/.venv/Scripts/python.exe _smoke/visual_analyze.py  # 像素统计 + 断言
+```
+
+判据全部是数字，不靠「看一眼」：平均亮度 ≥ 0.03（黑页判据，附合成色块对照实验）、
+正文对比度 ≥ 4.5 / 次要文字 ≥ 3.0（WCAG AA）、悬浮导航 `sticky` 且带 `backdrop-filter`、
+按钮圆角为胶囊、主按钮底为渐变、卡片/面板有阴影与模糊。
+
 ## 前端
 
 Vue 3 + TypeScript + Vite + Pinia + Vue Router + Axios。
@@ -291,10 +338,12 @@ CHROME="/path/to/chrome" npm run test:e2e
 | POST | `/api/upload` | `multipart/form-data`：`file` + `scene`，需登录 |
 
 scene：`blog_cover`(jpg/png/webp, 5MB)、`blog_image`(jpg/png/webp/gif, 10MB)、
-`share_image`(10MB)、`beian_icon`(png/svg, 200KB)。
+`share_image`(10MB)、`site_background`(jpg/png/webp, 12MB)、`beian_icon`(png/svg, 200KB)。
 
 图片类统一转 WebP 并压缩（长边 1920、质量 80，可用 `IMAGE_MAX_EDGE` / `IMAGE_QUALITY` 调整），
-生成 400px 缩略图；`beian_icon` 原样保存（官方标识不应被转换）。
+生成 400px 缩略图；`beian_icon` 原样保存（官方标识不应被转换）；
+`site_background` 单独一档（长边 2560、质量 82、**不生成缩略图**）——它要铺满整屏，
+尺寸与文章配图不是一个量级，而缩略图对它没有意义。
 动图 GIF 转动图 WebP，转换失败则回退原样保存以免丢帧。
 
 ### 状态字段

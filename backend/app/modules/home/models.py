@@ -37,4 +37,10 @@ class SiteConfig(Base):
     police_link: Mapped[str | None] = mapped_column(String(255))
     police_icon: Mapped[str | None] = mapped_column(String(255))
 
+    # 外观设置（背景图、模糊、遮罩、主色）。
+    # 存 JSON 而不是拆成一堆列：这是一组「一起改」的外观参数，
+    # 后续再加一项（字体、圆角等）不必每次都动 schema 与迁移。
+    # 结构由 ``schemas.ThemeSettings`` 校验，不依赖数据库约束。
+    theme: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

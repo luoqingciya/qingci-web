@@ -154,8 +154,8 @@ onUnmounted(() => {
   max-width: 34rem;
   padding: 1.1rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.6rem;
-  background: #14171c;
+  border-radius: var(--radius);
+  background: var(--color-bg);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
 }
 
@@ -182,8 +182,8 @@ onUnmounted(() => {
   width: 100%;
   padding: 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.875rem;
@@ -199,13 +199,13 @@ onUnmounted(() => {
 .dialog__error {
   margin: 0.6rem 0 0;
   font-size: 0.8125rem;
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .dialog__status {
   margin: 0.6rem 0 0;
   font-size: 0.75rem;
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .dialog__actions {
@@ -217,20 +217,7 @@ onUnmounted(() => {
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
 }
 
-.button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
 </style>

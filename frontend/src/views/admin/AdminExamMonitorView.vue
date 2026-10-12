@@ -311,8 +311,6 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 0.2rem;
   padding: 0.6rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
 }
 
 .card__value {
@@ -326,15 +324,15 @@ onUnmounted(() => {
 }
 
 .card--ok .card__value {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .card--warn .card__value {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .card--danger .card__value {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .table {
@@ -345,26 +343,21 @@ onUnmounted(() => {
 
 .table th {
   padding: 0.4rem 0.5rem;
-  border-bottom: 1px solid var(--color-border);
   font-size: 0.6875rem;
-  font-weight: 500;
-  color: var(--color-text-muted);
-  text-align: left;
   white-space: nowrap;
 }
 
 .table td {
   padding: 0.45rem 0.5rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   vertical-align: middle;
 }
 
 .table tr.is-anomaly td {
-  background: rgba(247, 118, 142, 0.06);
+  background: var(--color-danger-soft);
 }
 
 .table tr.is-open td {
-  background: rgba(122, 162, 247, 0.07);
+  background: var(--color-accent-soft);
 }
 
 .mono {
@@ -378,31 +371,27 @@ onUnmounted(() => {
 }
 
 .cell--warn {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .cell--danger {
-  color: #f7768e;
+  color: var(--color-danger);
   font-weight: 600;
 }
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
   font-size: 0.6875rem;
-  color: var(--color-text-muted);
-  white-space: nowrap;
 }
 
 .badge--online {
-  border-color: rgba(158, 206, 106, 0.6);
-  color: #9ece6a;
+  border-color: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 
 .badge--offline {
-  border-color: rgba(247, 118, 142, 0.5);
-  color: #f7768e;
+  border-color: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 
 .detail {
@@ -466,7 +455,7 @@ onUnmounted(() => {
   gap: 0.2rem;
   padding: 0;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
   overflow: hidden;
@@ -490,16 +479,12 @@ onUnmounted(() => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
 }
 
 .link {

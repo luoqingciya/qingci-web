@@ -1,0 +1,678 @@
+<script setup lang="ts">
+/**
+ * 站点设置（规划书 7.x / 视觉改版的「外观」部分）。
+ *
+ * 分三段：站点信息 / 外观 / 备案。外观一段会**即时预览**——
+ * 改背景图、模糊、遮罩、主色时立刻把 CSS 变量写到根元素，
+ * 不必保存就能看到效果，不满意直接改回来。
+ *
+ * 保存时只提交**改动过的字段**（`dirty` 集合），避免把整份配置覆盖回去：
+ * 站点配置是多处共用的，全量覆盖容易把别处刚改的东西冲掉。
+ */
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+
+import { fetchSiteConfig, updateSiteConfig } from '../../api/home'
+import { uploadFile } from '../../api/upload'
+import type { SiteConfig, SiteTheme } from '../../api/types'
+import AdminNav from '../../components/AdminNav.vue'
+import ContentPage from '../../components/ContentPage.vue'
+import { setPageMeta } from '../../composables/usePageMeta'
+import { useSiteStore } from '../../stores/site'
+import { applyThemeVars, buildThemeVars, isValidHexColor } from '../../utils/theme'
+
+const site = useSiteStore()
+
+const loading = ref(true)
+const saving = ref(false)
+const uploading = ref(false)
+const error = ref<string | null>(null)
+const notice = ref<string | null>(null)
+
+const form = reactive({
+  site_name: '',
+  tagline: '',
+  footer_text: '',
+  about_content: '',
+})
+
+const theme = reactive<SiteTheme>({
+  background_image: null,
+  background_blur: 6,
+  background_dim: 58,
+  background_fixed: true,
+  accent: null,
+  accent_secondary: null,
+})
+
+const icp = reactive({ enabled: false, number: '', link: '' })
+const police = reactive({ enabled: false, number: '', link: '', icon: '' })
+
+/** 记录被改动过的字段，保存时只提交这些 */
+const dirty = ref(new Set<string>())
+function mark(field: string): void {
+  const next = new Set(dirty.value)
+  next.add(field)
+  dirty.value = next
+}
+
+const DEFAULT_ACCENT = '#ff9ec7'
+const DEFAULT_ACCENT_SECONDARY = '#7fd7ff'
+const PRESET_ACCENTS: { label: string; accent: string; secondary: string }[] = [
+  { label: '樱粉 · 天青', accent: '#ff9ec7', secondary: '#7fd7ff' },
+  { label: '紫罗兰 · 樱粉', accent: '#b39dff', secondary: '#ff9ec7' },
+  { label: '薄荷 · 天青', accent: '#7ee7c7', secondary: '#7fd7ff' },
+  { label: '暖橙 · 樱粉', accent: '#ffb178', secondary: '#ff9ec7' },
+]
+
+const accentPreview = computed(() =>
+  `linear-gradient(120deg, ${theme.accent || DEFAULT_ACCENT} 0%, ${
+    theme.accent_secondary || DEFAULT_ACCENT_SECONDARY
+  } 100%)`,
+)
+
+function applyPreview(): void {
+  applyThemeVars(buildThemeVars({ ...theme }))
+}
+
+function pickPreset(item: { accent: string; secondary: string }): void {
+  theme.accent = item.accent
+  theme.accent_secondary = item.secondary
+  mark('theme')
+  applyPreview()
+}
+
+function clearBackground(): void {
+  theme.background_image = null
+  mark('theme')
+  applyPreview()
+}
+
+function onThemeChange(): void {
+  mark('theme')
+  applyPreview()
+}
+
+async function onUpload(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  uploading.value = true
+  error.value = null
+  try {
+    const result = await uploadFile(file, 'site_background')
+    theme.background_image = result.url
+    mark('theme')
+    applyPreview()
+    notice.value = '背景图已上传，记得保存'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '上传失败'
+  } finally {
+    uploading.value = false
+    input.value = ''
+  }
+}
+
+async function save(): Promise<void> {
+  const fields = dirty.value
+  if (!fields.size) {
+    notice.value = '没有需要保存的改动'
+    return
+  }
+
+  const payload: Record<string, unknown> = {}
+  if (fields.has('site_name')) payload.site_name = form.site_name.trim()
+  if (fields.has('tagline')) payload.tagline = form.tagline.trim() || null
+  if (fields.has('footer_text')) payload.footer_text = form.footer_text.trim() || null
+  if (fields.has('about_content')) payload.about_content = form.about_content
+  if (fields.has('icp')) {
+    payload.icp_enabled = icp.enabled
+    payload.icp_number = icp.number.trim() || null
+    payload.icp_link = icp.link.trim() || null
+  }
+  if (fields.has('police')) {
+    payload.police_enabled = police.enabled
+    payload.police_number = police.number.trim() || null
+    payload.police_link = police.link.trim() || null
+    payload.police_icon = police.icon.trim() || null
+  }
+  if (fields.has('theme')) {
+    for (const [key, value] of Object.entries(theme)) {
+      // Object.entries 会把值放宽成 string | number | boolean，
+      // 只有颜色两项是字符串，且需要校验格式
+      if (
+        (key === 'accent' || key === 'accent_secondary') &&
+        typeof value === 'string' &&
+        value &&
+        !isValidHexColor(value)
+      ) {
+        error.value = '主色必须是 #RRGGBB 形式'
+        return
+      }
+      payload[key] = value
+    }
+  }
+
+  saving.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const next: SiteConfig = await updateSiteConfig(payload)
+    site.setConfig(next)
+    fill(next)
+    notice.value = '已保存'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+function fill(config: SiteConfig): void {
+  form.site_name = config.site_name
+  form.tagline = config.tagline ?? ''
+  form.footer_text = config.footer_text ?? ''
+  Object.assign(theme, config.theme)
+  icp.enabled = config.icp_enabled
+  icp.number = config.icp_number ?? ''
+  icp.link = config.icp_link ?? ''
+  police.enabled = config.police_enabled
+  police.number = config.police_number ?? ''
+  police.link = config.police_link ?? ''
+  police.icon = config.police_icon ?? ''
+  dirty.value = new Set()
+}
+
+async function load(): Promise<void> {
+  loading.value = true
+  error.value = null
+  try {
+    // 关于内容不在公开配置里，需要单独取
+    const [config, about] = await Promise.all([
+      fetchSiteConfig(),
+      import('../../api/home').then((mod) => mod.fetchAbout()),
+    ])
+    fill(config)
+    form.about_content = about.about_content
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => {
+  setPageMeta({ title: '站点设置' })
+  void load()
+})
+
+onUnmounted(() => {
+  // 离开页面时把预览撤掉，回到已保存的外观
+  applyThemeVars(buildThemeVars(site.config?.theme))
+})
+</script>
+
+<template>
+  <ContentPage area="admin">
+    <AdminNav />
+
+    <div class="head">
+      <h1 class="title">站点设置</h1>
+      <div class="head__actions">
+        <span v-if="dirty.size" class="head__dirty">{{ dirty.size }} 项未保存</span>
+        <button class="button button--primary" type="button" :disabled="saving" @click="save">
+          {{ saving ? '保存中…' : '保存' }}
+        </button>
+      </div>
+    </div>
+
+    <p v-if="error" class="hint hint--error">{{ error }}</p>
+    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
+    <p v-if="loading" class="hint">加载中…</p>
+
+    <template v-else>
+      <!-- 外观 -->
+      <section class="panel">
+        <h2 class="panel__title">外观</h2>
+        <p class="panel__desc">
+          背景图与主色改动会<strong>即时预览</strong>，满意后再点保存。
+        </p>
+
+        <div class="bg-preview">
+          <div
+            class="bg-preview__box"
+            :style="{
+              backgroundImage: theme.background_image ? `url('${theme.background_image}')` : 'none',
+              filter: `blur(${Math.min(theme.background_blur, 12)}px)`,
+            }"
+          >
+            <span v-if="!theme.background_image" class="bg-preview__empty">未设置背景图</span>
+          </div>
+          <div class="bg-preview__actions">
+            <label class="button button--file">
+              {{ uploading ? '上传中…' : '上传背景图' }}
+              <input type="file" accept="image/*" :disabled="uploading" @change="onUpload" />
+            </label>
+            <button
+              v-if="theme.background_image"
+              class="button"
+              type="button"
+              @click="clearBackground"
+            >
+              清除背景图
+            </button>
+          </div>
+        </div>
+
+        <label class="field">
+          <span class="field__label">背景模糊：{{ theme.background_blur }}px</span>
+          <input
+            v-model.number="theme.background_blur"
+            class="field__range"
+            type="range"
+            min="0"
+            max="40"
+            @input="onThemeChange"
+          />
+        </label>
+
+        <label class="field">
+          <span class="field__label">遮罩浓度：{{ theme.background_dim }}%（越高文字越清楚）</span>
+          <input
+            v-model.number="theme.background_dim"
+            class="field__range"
+            type="range"
+            min="0"
+            max="100"
+            @input="onThemeChange"
+          />
+        </label>
+
+        <label class="confirm">
+          <input
+            v-model="theme.background_fixed"
+            type="checkbox"
+            @change="onThemeChange"
+          />
+          <span>背景固定（滚动时不动）</span>
+        </label>
+
+        <p class="field__label">主色</p>
+        <div class="presets">
+          <button
+            v-for="item in PRESET_ACCENTS"
+            :key="item.label"
+            class="preset"
+            type="button"
+            :class="{ 'is-active': theme.accent === item.accent }"
+            @click="pickPreset(item)"
+          >
+            <span
+              class="preset__swatch"
+              :style="{ background: `linear-gradient(120deg, ${item.accent}, ${item.secondary})` }"
+            ></span>
+            {{ item.label }}
+          </button>
+        </div>
+
+        <div class="colors">
+          <label class="field field--inline">
+            <span class="field__label">主色</span>
+            <input
+              v-model="theme.accent"
+              class="field__color"
+              type="color"
+              @input="onThemeChange"
+            />
+            <input
+              v-model="theme.accent"
+              class="field__input field__input--mono"
+              type="text"
+              placeholder="留空用默认"
+              @input="onThemeChange"
+            />
+          </label>
+          <label class="field field--inline">
+            <span class="field__label">副色</span>
+            <input
+              v-model="theme.accent_secondary"
+              class="field__color"
+              type="color"
+              @input="onThemeChange"
+            />
+            <input
+              v-model="theme.accent_secondary"
+              class="field__input field__input--mono"
+              type="text"
+              placeholder="留空用默认"
+              @input="onThemeChange"
+            />
+          </label>
+        </div>
+
+        <p class="preview-bar" :style="{ background: accentPreview }">主色渐变预览</p>
+      </section>
+
+      <!-- 站点信息 -->
+      <section class="panel">
+        <h2 class="panel__title">站点信息</h2>
+        <label class="field">
+          <span class="field__label">站点名</span>
+          <input
+            v-model="form.site_name"
+            class="field__input"
+            type="text"
+            maxlength="64"
+            @input="mark('site_name')"
+          />
+        </label>
+        <label class="field">
+          <span class="field__label">签名 / 副标题</span>
+          <input
+            v-model="form.tagline"
+            class="field__input"
+            type="text"
+            maxlength="255"
+            @input="mark('tagline')"
+          />
+        </label>
+        <label class="field">
+          <span class="field__label">页脚文案</span>
+          <input
+            v-model="form.footer_text"
+            class="field__input"
+            type="text"
+            maxlength="255"
+            @input="mark('footer_text')"
+          />
+        </label>
+        <label class="field">
+          <span class="field__label">关于页内容（Markdown）</span>
+          <textarea
+            v-model="form.about_content"
+            class="field__textarea"
+            rows="8"
+            @input="mark('about_content')"
+          />
+        </label>
+      </section>
+
+      <!-- 备案 -->
+      <section class="panel">
+        <h2 class="panel__title">备案信息</h2>
+
+        <label class="confirm">
+          <input v-model="icp.enabled" type="checkbox" @change="mark('icp')" />
+          <span>显示 ICP 备案号</span>
+        </label>
+        <div class="grid">
+          <input
+            v-model="icp.number"
+            class="field__input"
+            type="text"
+            placeholder="京ICP备00000000号"
+            @input="mark('icp')"
+          />
+          <input
+            v-model="icp.link"
+            class="field__input"
+            type="text"
+            placeholder="备案查询链接"
+            @input="mark('icp')"
+          />
+        </div>
+
+        <label class="confirm">
+          <input v-model="police.enabled" type="checkbox" @change="mark('police')" />
+          <span>显示公安备案</span>
+        </label>
+        <div class="grid">
+          <input
+            v-model="police.number"
+            class="field__input"
+            type="text"
+            placeholder="京公网安备00000000号"
+            @input="mark('police')"
+          />
+          <input
+            v-model="police.link"
+            class="field__input"
+            type="text"
+            placeholder="公安备案链接"
+            @input="mark('police')"
+          />
+          <input
+            v-model="police.icon"
+            class="field__input"
+            type="text"
+            placeholder="图标地址（可留空）"
+            @input="mark('police')"
+          />
+        </div>
+      </section>
+    </template>
+  </ContentPage>
+</template>
+
+<style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.head__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.head__dirty {
+  font-size: 0.75rem;
+  color: var(--color-warn);
+}
+
+.panel {
+  margin-bottom: 1.25rem;
+  padding: 1rem 1.1rem 1.2rem;
+}
+
+.panel__title {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.panel__desc {
+  margin: 0 0 1rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.bg-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.bg-preview__box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12rem;
+  height: 6.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-bg);
+  background-size: cover;
+  background-position: center;
+  overflow: hidden;
+}
+
+.bg-preview__empty {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.bg-preview__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.button--file {
+  position: relative;
+  overflow: hidden;
+}
+
+.button--file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.9rem;
+}
+
+.field--inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.field__label {
+  font-size: 0.8125rem;
+}
+
+.field__range {
+  width: 100%;
+  accent-color: var(--color-accent);
+}
+
+.field__input,
+.field__textarea {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  color: var(--color-text);
+  font-size: 0.875rem;
+}
+
+.field__input:focus,
+.field__textarea:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.field__input--mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.field__color {
+  width: 2.5rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.preset.is-active {
+  border-color: var(--color-accent);
+  color: var(--color-text);
+}
+
+.preset__swatch {
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+}
+
+.colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+}
+
+.preview-bar {
+  margin: 1rem 0 0;
+  padding: 0.5rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.8125rem;
+  color: #1a1226;
+  text-align: center;
+  font-weight: 600;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.confirm {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.7rem;
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+}
+
+.hint {
+  color: var(--color-text-muted);
+}
+
+.hint--error {
+  color: var(--color-danger);
+}
+
+.hint--ok {
+  color: var(--color-ok);
+}
+
+.button {
+  padding: 0.4rem 0.95rem;
+  font-size: 0.8125rem;
+}
+
+</style>

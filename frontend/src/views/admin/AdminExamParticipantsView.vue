@@ -205,11 +205,11 @@ onMounted(() => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hint--ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .actions {
@@ -235,15 +235,10 @@ onMounted(() => {
 
 .table th {
   padding: 0.5rem;
-  border-bottom: 1px solid var(--color-border);
-  font-weight: 500;
-  text-align: left;
-  color: var(--color-text-muted);
 }
 
 .table td {
   padding: 0.6rem 0.5rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .mono {
@@ -252,29 +247,12 @@ onMounted(() => {
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
   font-size: 0.6875rem;
-  color: var(--color-text-muted);
-}
-
-.badge--on {
-  border-color: rgba(122, 162, 247, 0.6);
-  color: var(--color-accent);
 }
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -292,7 +270,7 @@ onMounted(() => {
 }
 
 .link--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hidden {

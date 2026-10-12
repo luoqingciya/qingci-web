@@ -72,7 +72,7 @@ onMounted(async () => {
   font-family: var(--font-sans);
   font-size: 1rem;
   line-height: 1.85;
-  color: rgba(232, 234, 237, 0.88);
+  color: var(--color-text);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -82,7 +82,7 @@ onMounted(async () => {
 }
 
 .about__hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .about__back {

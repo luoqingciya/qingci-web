@@ -382,10 +382,7 @@ onMounted(() => {
 .notice {
   margin: 0 0 1.1rem;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(224, 175, 104, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #e0af68;
 }
 
 .cards {
@@ -402,8 +399,6 @@ onMounted(() => {
   flex-direction: column;
   gap: 0.2rem;
   padding: 0.6rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
 }
 
 .card__value {
@@ -421,11 +416,11 @@ onMounted(() => {
 }
 
 .card--ok .card__value {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .card--danger .card__value {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .panels {
@@ -438,8 +433,6 @@ onMounted(() => {
 .panel {
   margin-bottom: 1rem;
   padding: 0.9rem 1rem 1.1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
 }
 
 .panel__title {
@@ -461,17 +454,12 @@ onMounted(() => {
 
 .table th {
   padding: 0.4rem 0.5rem;
-  border-bottom: 1px solid var(--color-border);
   font-size: 0.6875rem;
-  font-weight: 500;
-  color: var(--color-text-muted);
-  text-align: left;
   white-space: nowrap;
 }
 
 .table td {
   padding: 0.42rem 0.5rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }
 
 .mono {
@@ -480,15 +468,15 @@ onMounted(() => {
 }
 
 .tone--ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .tone--warn {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .tone--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .tone--muted {
@@ -513,7 +501,7 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 0.6rem;
   padding: 0.3rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .flags--muted {
@@ -532,20 +520,12 @@ onMounted(() => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
 }
 
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 </style>

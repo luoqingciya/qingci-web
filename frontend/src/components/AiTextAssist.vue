@@ -106,8 +106,8 @@ onMounted(() => {
 .ai {
   margin: 0.7rem 0;
   padding: 0.6rem 0.75rem;
-  border: 1px solid rgba(122, 162, 247, 0.35);
-  border-radius: 0.5rem;
+  border: 1px solid var(--color-accent-soft);
+  border-radius: var(--radius);
 }
 
 .ai__bar {
@@ -131,15 +131,15 @@ onMounted(() => {
 .ai__error {
   margin: 0.5rem 0 0;
   font-size: 0.75rem;
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .ai__result {
   margin-top: 0.6rem;
   padding: 0.6rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.02);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
 }
 
 .ai__result-head {
@@ -164,16 +164,7 @@ onMounted(() => {
 
 .button {
   padding: 0.35rem 0.85rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.75rem;
-  cursor: pointer;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {

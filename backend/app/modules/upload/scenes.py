@@ -82,6 +82,17 @@ SCENES: dict[str, SceneSpec] = {
         max_bytes=200 * _KB,
         path_template="beian",
     ),
+    "site_background": SceneSpec(
+        # 站点背景图：整页铺底，因此体积上限比正文插图更宽
+        kind=UploadKind.IMAGE,
+        extensions=frozenset({"jpg", "jpeg", "png", "webp"}),
+        max_bytes=12 * _MB,
+        path_template="site/{year}/{month}",
+        # 背景要铺满视口，长边放宽到 2560；不生成缩略图（用不上）
+        max_edge=2560,
+        quality=82,
+        thumbnail=False,
+    ),
     "proctor_snapshot": SceneSpec(
         # 考生端 canvas 抓拍：640×360 起步、质量 0.5、目标 ≤30KB（规划书 5.6）
         # 200KB 是「上传体积」上限（规划书 3.4 scene 表），30KB 是压缩目标，

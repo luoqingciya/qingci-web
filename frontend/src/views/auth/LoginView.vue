@@ -200,15 +200,14 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
 
 .field__label {
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
 }
 
 .field__input {
   width: 100%;
   padding: 0.5rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.9375rem;
   letter-spacing: 0.08em;
@@ -228,21 +227,7 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
 
 .button {
   padding: 0.5rem 1.1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.875rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -262,9 +247,6 @@ onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
 .alert {
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(247, 118, 142, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #f7768e;
 }
 </style>

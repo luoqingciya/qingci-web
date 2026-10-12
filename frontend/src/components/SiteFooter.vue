@@ -70,7 +70,7 @@ const footerText = computed(() => props.config?.footer_text ?? '')
   gap: 0.5rem;
   padding: 1.5rem 1.25rem 2rem;
   font-size: 0.8125rem;
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--color-text-muted);
   text-align: center;
 }
 

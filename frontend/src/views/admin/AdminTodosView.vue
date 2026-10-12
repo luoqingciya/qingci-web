@@ -381,8 +381,8 @@ watch(() => route.query, load)
   gap: 0.6rem;
   margin-bottom: 0.75rem;
   padding: 0.6rem 0.75rem;
-  border: 1px solid rgba(122, 162, 247, 0.35);
-  border-radius: 0.5rem;
+  border: 1px solid var(--color-accent-soft);
+  border-radius: var(--radius);
 }
 
 .nl__input {
@@ -390,8 +390,8 @@ watch(() => route.query, load)
   min-width: 14rem;
   padding: 0.45rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.875rem;
 }
@@ -418,8 +418,8 @@ watch(() => route.query, load)
   min-width: 12rem;
   padding: 0.45rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.875rem;
 }
@@ -427,8 +427,8 @@ watch(() => route.query, load)
 .composer__field {
   padding: 0.45rem 0.6rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.8125rem;
 }
@@ -453,22 +453,12 @@ watch(() => route.query, load)
 
 .chip {
   padding: 0.28rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: transparent;
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-
-.chip.is-active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .chip--danger.is-active {
-  border-color: #f7768e;
-  color: #f7768e;
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 .hint {
@@ -476,7 +466,7 @@ watch(() => route.query, load)
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .list {
@@ -490,7 +480,7 @@ watch(() => route.query, load)
   align-items: flex-start;
   gap: 0.75rem;
   padding: 0.7rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .item--done .item__title {
@@ -524,23 +514,23 @@ watch(() => route.query, load)
 }
 
 .is-overdue {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .priority {
   padding: 0.05rem 0.45rem;
   border: 1px solid var(--color-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 .priority--3 {
-  border-color: rgba(247, 118, 142, 0.6);
-  color: #f7768e;
+  border-color: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 
 .priority--2 {
-  border-color: rgba(224, 175, 104, 0.6);
-  color: #e0af68;
+  border-color: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 
 .item__actions {
@@ -552,21 +542,7 @@ watch(() => route.query, load)
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -584,7 +560,7 @@ watch(() => route.query, load)
 }
 
 .link--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .pager {
@@ -597,16 +573,7 @@ watch(() => route.query, load)
 
 .pager__button {
   padding: 0.3rem 0.85rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.pager__button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .pager__info {

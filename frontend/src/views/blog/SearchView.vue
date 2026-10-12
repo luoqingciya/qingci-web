@@ -146,16 +146,7 @@ watch(query, (value) => {
   flex: 1;
   min-width: 12rem;
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--color-text);
   font-size: 0.9375rem;
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--color-accent);
 }
 
 .count {
@@ -172,7 +163,7 @@ watch(query, (value) => {
 
 .item {
   padding: 1rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .item__title {
@@ -211,8 +202,6 @@ watch(query, (value) => {
 
 .tag {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
 }
 
 .hint {
@@ -220,20 +209,12 @@ watch(query, (value) => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .button {
   padding: 0.5rem 1.1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.875rem;
-  cursor: pointer;
 }
 
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
 </style>

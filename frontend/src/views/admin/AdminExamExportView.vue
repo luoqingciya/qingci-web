@@ -169,10 +169,7 @@ onMounted(() => {
 .notice {
   margin: 0 0 1.1rem;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(224, 175, 104, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #e0af68;
 }
 
 .options {
@@ -190,7 +187,7 @@ onMounted(() => {
   padding: 0.9rem 1rem;
   margin-bottom: 0.6rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
 }
 
 .option__main {
@@ -227,8 +224,6 @@ onMounted(() => {
 .panel {
   margin-bottom: 1rem;
   padding: 0.9rem 1rem 1.1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
 }
 
 .panel__title {
@@ -256,21 +251,13 @@ onMounted(() => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
   white-space: nowrap;
 }
 
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
 </style>

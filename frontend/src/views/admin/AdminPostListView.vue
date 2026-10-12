@@ -221,7 +221,7 @@ watch(() => route.query.status, load)
 .ghost {
   padding: 0.4rem 0.9rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
   color: var(--color-text-muted);
 }
@@ -233,13 +233,13 @@ watch(() => route.query.status, load)
 .primary {
   padding: 0.4rem 1rem;
   border: 1px solid var(--color-accent);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
   color: var(--color-accent);
 }
 
 .primary:hover {
-  background: rgba(122, 162, 247, 0.12);
+  background: var(--color-accent-soft);
 }
 
 .filters {
@@ -250,17 +250,7 @@ watch(() => route.query.status, load)
 
 .chip {
   padding: 0.3rem 0.8rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: transparent;
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-
-.chip.is-active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .hint {
@@ -268,7 +258,7 @@ watch(() => route.query.status, load)
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .table {
@@ -279,15 +269,10 @@ watch(() => route.query.status, load)
 
 .table th {
   padding: 0.5rem 0.5rem;
-  border-bottom: 1px solid var(--color-border);
-  font-weight: 500;
-  text-align: left;
-  color: var(--color-text-muted);
 }
 
 .table td {
   padding: 0.75rem 0.5rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   vertical-align: top;
 }
 
@@ -303,7 +288,7 @@ watch(() => route.query.status, load)
   display: block;
   margin-top: 0.2rem;
   font-size: 0.75rem;
-  color: rgba(154, 160, 166, 0.7);
+  color: var(--color-text-muted);
 }
 
 .table__time {
@@ -320,17 +305,8 @@ watch(() => route.query.status, load)
 }
 
 .badge {
-  display: inline-block;
   padding: 0.1rem 0.5rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
   font-size: 0.75rem;
-  color: var(--color-text-muted);
-}
-
-.badge--on {
-  border-color: rgba(122, 162, 247, 0.6);
-  color: var(--color-accent);
 }
 
 .link {
@@ -353,7 +329,7 @@ watch(() => route.query.status, load)
 }
 
 .link--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .total {

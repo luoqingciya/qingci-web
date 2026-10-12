@@ -111,7 +111,7 @@ watch(() => route.params.year, load)
   gap: 0.4rem;
   padding: 0.35rem 0.9rem;
   border: 1px solid var(--color-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   font-size: 0.875rem;
   color: var(--color-text-muted);
@@ -149,18 +149,18 @@ watch(() => route.params.year, load)
   display: flex;
   gap: 1rem;
   padding: 0.6rem 0.75rem;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   transition: background 0.2s ease;
 }
 
 .item__link:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--color-surface);
 }
 
 .item__date {
   flex-shrink: 0;
   font-size: 0.8125rem;
-  color: rgba(154, 160, 166, 0.85);
+  color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
 }
 

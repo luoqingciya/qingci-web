@@ -266,17 +266,7 @@ onMounted(() => {
 
 .chip {
   padding: 0.28rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: transparent;
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-
-.chip.is-active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .hint {
@@ -284,11 +274,11 @@ onMounted(() => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hint--ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .list {
@@ -299,7 +289,7 @@ onMounted(() => {
 
 .item {
   padding: 0.8rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .item__head {
@@ -316,7 +306,7 @@ onMounted(() => {
 
 .item__pending {
   font-size: 0.75rem;
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .item__time {
@@ -330,27 +320,24 @@ onMounted(() => {
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
   font-size: 0.6875rem;
-  color: var(--color-text-muted);
 }
 
 .badge--pending {
-  border-color: rgba(224, 175, 104, 0.6);
-  color: #e0af68;
+  border-color: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 
 .detail {
   margin-top: 0.8rem;
   padding: 0.8rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
 }
 
 .answer {
   padding: 0.6rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .answer:last-child {
@@ -358,7 +345,7 @@ onMounted(() => {
 }
 
 .answer--pending {
-  background: rgba(224, 175, 104, 0.05);
+  background: var(--color-warn-soft);
 }
 
 .answer__head {
@@ -405,7 +392,7 @@ onMounted(() => {
 .answer__comment {
   margin: 0.3rem 0 0 2.1rem;
   font-size: 0.8125rem;
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .scoring {
@@ -420,10 +407,6 @@ onMounted(() => {
   flex: 1;
   min-width: 10rem;
   padding: 0.4rem 0.6rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--color-text);
   font-size: 0.8125rem;
 }
 
@@ -432,28 +415,9 @@ onMounted(() => {
   min-width: 0;
 }
 
-.input:focus {
-  outline: none;
-  border-color: var(--color-accent);
-}
-
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {

@@ -27,7 +27,7 @@
   font-size: 4.5rem;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: rgba(255, 255, 255, 0.14);
+  color: var(--color-border);
 }
 
 .not-found__text {

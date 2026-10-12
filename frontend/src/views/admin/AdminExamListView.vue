@@ -453,8 +453,8 @@ watch(() => route.query, load)
   min-width: 12rem;
   padding: 0.45rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.875rem;
 }
@@ -462,8 +462,8 @@ watch(() => route.query, load)
 .composer__field {
   padding: 0.45rem 0.6rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.8125rem;
 }
@@ -483,17 +483,7 @@ watch(() => route.query, load)
 
 .chip {
   padding: 0.28rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: transparent;
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-
-.chip.is-active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .hint {
@@ -501,11 +491,11 @@ watch(() => route.query, load)
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .hint--ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .list {
@@ -521,7 +511,7 @@ watch(() => route.query, load)
   justify-content: space-between;
   gap: 1rem;
   padding: 0.9rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .item__main {
@@ -549,18 +539,11 @@ watch(() => route.query, load)
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-}
-
-.badge--on {
-  border-color: rgba(122, 162, 247, 0.6);
-  color: var(--color-accent);
 }
 
 .badge--2 {
-  border-color: rgba(224, 175, 104, 0.5);
-  color: #e0af68;
+  border-color: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 
 .item__actions {
@@ -572,21 +555,7 @@ watch(() => route.query, load)
 
 .button {
   padding: 0.4rem 0.95rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .link {
@@ -604,7 +573,7 @@ watch(() => route.query, load)
 }
 
 .link--danger {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .pager {
@@ -617,16 +586,7 @@ watch(() => route.query, load)
 
 .pager__button {
   padding: 0.3rem 0.85rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.8125rem;
-  cursor: pointer;
-}
-
-.pager__button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .pager__info {
@@ -642,7 +602,7 @@ watch(() => route.query, load)
   align-items: center;
   justify-content: center;
   padding: 1.5rem;
-  background: rgba(6, 8, 11, 0.72);
+  background: var(--color-overlay);
 }
 
 .dialog {
@@ -650,7 +610,7 @@ watch(() => route.query, load)
   max-width: 30rem;
   padding: 1.1rem 1.25rem 1.25rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.6rem;
+  border-radius: var(--radius);
   background: var(--color-surface);
 }
 
@@ -663,11 +623,11 @@ watch(() => route.query, load)
 .dialog__warning {
   margin: 0 0 0.9rem;
   padding: 0.5rem 0.7rem;
-  border: 1px solid rgba(247, 118, 142, 0.5);
-  border-radius: 0.375rem;
+  border: 1px solid var(--color-danger-soft);
+  border-radius: var(--radius-sm);
   font-size: 0.8125rem;
   line-height: 1.7;
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .dialog__stats {
@@ -681,7 +641,7 @@ watch(() => route.query, load)
   display: flex;
   justify-content: space-between;
   padding: 0.28rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .dialog__stats li span {
@@ -702,15 +662,15 @@ watch(() => route.query, load)
   width: 100%;
   padding: 0.5rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.875rem;
 }
 
 .dialog__input:focus {
   outline: none;
-  border-color: #f7768e;
+  border-color: var(--color-danger);
 }
 
 .dialog__actions {
@@ -720,8 +680,4 @@ watch(() => route.query, load)
   margin-top: 1.1rem;
 }
 
-.button--danger {
-  border-color: #f7768e;
-  color: #f7768e;
-}
 </style>

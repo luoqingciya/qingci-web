@@ -20,20 +20,28 @@ echarts.use([BarChart, RadarChart, GridComponent, TooltipComponent, CanvasRender
 
 export type ChartOption = EChartsCoreOption
 
-/** 与 `styles/global.css` 的暗色变量保持一致。 */
+/**
+ * 图表配色。
+ *
+ * **必须是字面色**：canvas 里读不到 CSS 变量。
+ * 因此这里的值要与 `styles/global.css` 的 `:root` 手工保持一致——
+ * 改主题时两处都要改（后台自定义主色只影响 DOM，不影响图表，
+ * 这是可接受的取舍：图表数量少，且主色改动不频繁）。
+ */
 export const CHART_THEME = {
-  text: '#e8eaed',
-  muted: '#9aa0a6',
-  accent: '#7aa2f7',
-  ok: '#9ece6a',
-  warn: '#e0af68',
-  danger: '#f7768e',
-  border: 'rgba(255, 255, 255, 0.12)',
-  surface: '#14171c',
+  text: '#f1edff',
+  muted: '#aca4c8',
+  accent: '#ff9ec7',
+  accentSecondary: '#7fd7ff',
+  ok: '#8fe3b8',
+  warn: '#ffd08a',
+  danger: '#ff8fae',
+  border: 'rgba(255, 255, 255, 0.13)',
+  surface: '#12101f',
 } as const
 
-/** 分数段配色：由低到高从红过渡到绿。 */
-export const BAND_COLORS = ['#f7768e', '#e0af68', '#7aa2f7', '#9ece6a', '#73daca'] as const
+/** 分数段配色：由低到高从粉红过渡到天青。 */
+export const BAND_COLORS = ['#ff8fae', '#ffd08a', '#b39dff', '#8fe3b8', '#7fd7ff'] as const
 
 /** 区分度阈值（教育测量学的常用经验值）。 */
 export const DISCRIMINATION_LEVELS = [

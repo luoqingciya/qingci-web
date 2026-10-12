@@ -236,7 +236,7 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
   padding: 0;
   list-style: none;
   font-size: 0.8125rem;
-  color: rgba(154, 160, 166, 0.6);
+  color: var(--color-text-muted);
 }
 
 .steps .is-active {
@@ -264,15 +264,14 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
 
 .field__label {
   font-size: 0.8125rem;
-  color: var(--color-text-muted);
 }
 
 .field__input {
   width: 100%;
   padding: 0.5rem 0.7rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: 0.875rem;
 }
@@ -290,36 +289,19 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
 
 .button {
   padding: 0.5rem 1.1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: transparent;
   font-size: 0.875rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.button--primary {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .alert {
   margin: 0;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(247, 118, 142, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #f7768e;
 }
 
 .ok {
   margin: 0;
   font-size: 0.8125rem;
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .codes {
@@ -329,7 +311,7 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
   margin: 0;
   padding: 0.9rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   list-style: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9375rem;

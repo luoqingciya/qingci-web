@@ -151,7 +151,7 @@ onMounted(() => {
 }
 
 .hint--error {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .stats {
@@ -167,20 +167,20 @@ onMounted(() => {
   gap: 0.3rem;
   padding: 0.9rem 1rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   transition: border-color 0.2s ease;
 }
 
 .stat:hover {
-  border-color: rgba(255, 255, 255, 0.28);
+  border-color: var(--color-border-strong);
 }
 
 .stat--warn {
-  border-color: rgba(224, 175, 104, 0.5);
+  border-color: var(--color-warn-soft);
 }
 
 .stat--danger {
-  border-color: rgba(247, 118, 142, 0.5);
+  border-color: var(--color-danger-soft);
 }
 
 .stat__value {
@@ -190,11 +190,11 @@ onMounted(() => {
 }
 
 .stat--warn .stat__value {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .stat--danger .stat__value {
-  color: #f7768e;
+  color: var(--color-danger);
 }
 
 .stat__label {
@@ -230,7 +230,7 @@ onMounted(() => {
 .action {
   padding: 0.45rem 1rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   font-size: 0.8125rem;
   color: var(--color-text-muted);
   transition:
@@ -255,7 +255,7 @@ onMounted(() => {
   align-items: center;
   gap: 0.6rem;
   padding: 0.5rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border-soft);
   font-size: 0.875rem;
 }
 
@@ -279,16 +279,7 @@ onMounted(() => {
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
   font-size: 0.6875rem;
-  color: var(--color-text-muted);
-  white-space: nowrap;
-}
-
-.badge--on {
-  border-color: rgba(122, 162, 247, 0.6);
-  color: var(--color-accent);
 }
 
 .muted {
@@ -301,6 +292,6 @@ onMounted(() => {
 .generated {
   margin: 0;
   font-size: 0.75rem;
-  color: rgba(154, 160, 166, 0.7);
+  color: var(--color-text-muted);
 }
 </style>

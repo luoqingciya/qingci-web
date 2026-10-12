@@ -7,6 +7,7 @@ export type UploadScene =
   | 'blog_image'
   | 'share_image'
   | 'beian_icon'
+  | 'site_background'
 
 export function uploadFile(file: File, scene: UploadScene): Promise<UploadResult> {
   const form = new FormData()

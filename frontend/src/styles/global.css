@@ -1,17 +1,99 @@
+/**
+ * 全站主题。
+ *
+ * 视觉方向：**夜空深色 + 樱粉/天青渐变**。
+ *
+ * 三层结构，改外观时按这个顺序找：
+ *
+ * 1. `:root` 变量——颜色、圆角、阴影、玻璃模糊强度。绝大多数页面只引用变量，
+ *    因此换肤基本只需要改这里；
+ * 2. `.app-bg`——固定的背景层（夜空渐变或自定义背景图 + 模糊 + 遮罩）；
+ * 3. 组件内的 `scoped` 样式——只放布局，颜色一律走变量。
+ *
+ * **对比度是硬约束**：任何背景图叠加后，前景文字仍要能看清。
+ * 因此背景层自带遮罩（`--bg-dim`），正文文字色统一用 `--color-text`（近白偏紫），
+ * 次要文字用 `--color-text-muted`——后者在遮罩最淡的情况下也满足 WCAG AA。
+ *
+ * 后台「站点设置」可以把主色与背景图注入为覆盖值（见 stores/site.ts），
+ * 所以这里的默认值只是**兜底**。
+ */
+
 :root {
-  --color-bg: #0b0d10;
-  --color-surface: #14171c;
-  --color-text: #e8eaed;
-  --color-text-muted: #9aa0a6;
-  --color-accent: #7aa2f7;
-  --color-border: rgba(255, 255, 255, 0.12);
+  /* ---------- 背景（夜空深紫，不是纯黑） ---------- */
+  --color-bg: #12101f;
+  --color-bg-deep: #0d0b18;
+
+  /* ---------- 表面（玻璃卡片） ---------- */
+  /* 用**深色**半透明，而不是白色半透明。
+     原因：背景是可自定义的（默认夜空渐变，右上角偏亮的青色区亮度可达 0.15）。
+     白色玻璃压在亮区上会把底色越垫越亮，浅色文字直接掉到 2.25:1；
+     深色玻璃无论后面是什么颜色都往下压，文字始终能看清。
+     白色只留一点点做「顶部高光」，由 --color-sheen 提供。 */
+  --color-surface: rgba(20, 16, 38, 0.5);
+  --color-surface-soft: rgba(20, 16, 38, 0.34);
+  --color-surface-strong: rgba(20, 16, 38, 0.72);
+  --color-sheen: rgba(255, 255, 255, 0.08);
+
+  /* 悬浮导航专用：比卡片更深。
+     导航压在页面最上沿，那里正是背景最亮的地方（青色径向渐变），
+     而它里面装的是**次要色**文字——全站对比度最脆弱的一处。
+     单独加深一档，让「导航里的字」在任何背景图上都读得清。 */
+  --color-glass-nav: rgba(14, 11, 28, 0.68);
+  --color-glass-nav-strong: rgba(14, 11, 28, 0.84);
+
+  /* ---------- 描边 ---------- */
+  --color-border: rgba(255, 255, 255, 0.2);
+  --color-border-soft: rgba(255, 255, 255, 0.12);
+  --color-border-strong: rgba(255, 255, 255, 0.34);
+
+  /* ---------- 遮罩（弹层、图片底色） ---------- */
+  --color-overlay: rgba(8, 6, 18, 0.72);
+
+  /* ---------- 文字 ---------- */
+  --color-text: #f1edff;
+  --color-text-muted: #aca4c8;
+
+  /* ---------- 主色：樱粉 → 天青 ---------- */
+  --color-accent: #ff9ec7;
+  --color-accent-2: #7fd7ff;
+  --color-accent-soft: rgba(255, 158, 199, 0.15);
+  --color-accent-border: rgba(255, 158, 199, 0.55);
+  --gradient-accent: linear-gradient(120deg, #ff9ec7 0%, #b39dff 52%, #7fd7ff 100%);
+
+  /* ---------- 语义色（实色用于文字，soft 用于描边与底纹） ---------- */
+  --color-ok: #8fe3b8;
+  --color-ok-soft: rgba(143, 227, 184, 0.45);
+  --color-warn: #ffd08a;
+  --color-warn-soft: rgba(255, 208, 138, 0.45);
+  --color-danger: #ff8fae;
+  --color-danger-soft: rgba(255, 143, 174, 0.45);
+
+  /* ---------- 圆角 ---------- */
+  --radius-sm: 0.5rem;
+  --radius: 0.85rem;
+  --radius-lg: 1.35rem;
+  --radius-pill: 999px;
+
+  /* ---------- 阴影与玻璃 ---------- */
+  --shadow-card: 0 12px 32px -16px rgba(6, 4, 16, 0.75);
+  --shadow-float: 0 18px 40px -18px rgba(6, 4, 16, 0.85);
+  --shadow-glow: 0 0 28px -8px rgba(255, 158, 199, 0.5);
+  --glass-blur: 18px;
+  --glass-saturate: 1.5;
+
+  /* ---------- 背景层参数（由站点设置覆盖） ---------- */
+  --bg-image: none;
+  --bg-blur: 6px;
+  --bg-dim: 58%;
+  --bg-attachment: fixed;
+
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --hero-overlay: linear-gradient(
     180deg,
-    rgba(8, 10, 14, 0.55) 0%,
-    rgba(8, 10, 14, 0.3) 45%,
-    rgba(8, 10, 14, 0.82) 100%
+    rgba(18, 16, 31, 0.35) 0%,
+    rgba(18, 16, 31, 0.2) 45%,
+    rgba(13, 11, 24, 0.9) 100%
   );
 }
 
@@ -35,6 +117,78 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/* ============================================================
+   背景层
+   固定在最底层，两片：
+   - `.app-bg__image` 铺自定义背景图（有图时显示），负责模糊；
+   - `.app-bg__veil`  只在**有背景图**时压暗，保证图上文字看得清。
+   没有自定义图时**不叠遮罩**——否则会把夜空渐变再压暗一遍，
+   结果就是「设了彩色背景却还是全黑」（这个坑实测踩过）。
+   ============================================================ */
+.app-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background:
+    radial-gradient(1200px 700px at 8% -12%, rgba(255, 158, 199, 0.55), transparent 60%),
+    radial-gradient(1000px 600px at 95% 0%, rgba(127, 215, 255, 0.45), transparent 58%),
+    radial-gradient(900px 700px at 50% 118%, rgba(179, 157, 255, 0.42), transparent 62%),
+    radial-gradient(700px 500px at 78% 68%, rgba(255, 158, 199, 0.18), transparent 60%),
+    linear-gradient(165deg, #3a2f68 0%, #2a2250 40%, #1d1739 72%, #16112c 100%);
+}
+
+/* 极淡的星点：两层错开的点阵，避免规整感 */
+.app-bg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0.55;
+  background-image:
+    radial-gradient(1.4px 1.4px at 50% 50%, rgba(255, 255, 255, 0.8) 50%, transparent 51%),
+    radial-gradient(1px 1px at 50% 50%, rgba(255, 255, 255, 0.5) 50%, transparent 51%);
+  background-size:
+    140px 140px,
+    86px 86px;
+  background-position:
+    0 0,
+    43px 51px;
+}
+
+.app-bg__image {
+  position: absolute;
+  inset: 0;
+  background-image: var(--bg-image);
+  background-size: cover;
+  background-position: center;
+  background-attachment: var(--bg-attachment);
+  background-repeat: no-repeat;
+  /* 放大一点，避免模糊后边缘出现半透明圈 */
+  filter: blur(var(--bg-blur));
+  transform: scale(1.06);
+}
+
+/* 没有自定义图时不显示图片层，露出上面的夜空渐变 */
+.app-bg--plain .app-bg__image {
+  display: none;
+}
+
+/* 没有自定义图时也**不叠遮罩**：夜空渐变本身已经是可读的底色，
+   再压一层只会把颜色压没 */
+.app-bg--plain .app-bg__veil {
+  display: none;
+}
+
+.app-bg__veil {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(13, 11, 24, var(--bg-dim)) 0%,
+    rgba(13, 11, 24, var(--bg-dim)) 100%
+  );
+}
+
 a {
   color: inherit;
   text-decoration: none;
@@ -45,9 +199,252 @@ button {
   color: inherit;
 }
 
+/* ============================================================
+   基础组件层（二次元风格）
+
+   这里定义的是**跨页面重复出现的原子外观**：按钮、输入框、卡片、面板、
+   标签、徽章、提示条、列表行、表格。
+
+   为什么要抽到全局：改造前这 9 类样式在 34 个组件里各写了一份，
+   合计 90+ 处重复，且只有视觉属性完全一致、布局属性（padding/font-size/
+   flex/width）各不相同。视觉属性留在全局，布局属性留在组件里 ——
+   组件内同名声明已被移除，因此这里就是唯一来源。
+
+   **注意**：组件是 `scoped` 的，`.button[data-v-x]` 比全局 `.button`
+   特异性高，所以组件里**不能**再留同名视觉声明，否则会盖掉这里的样式。
+   改外观只改这一节。
+   ============================================================ */
+
+/* ---------- 按钮：玻璃胶囊 ---------- */
+.button,
+.pager__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.45rem 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  cursor: pointer;
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.6)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.6)) saturate(var(--glass-saturate));
+  transition:
+    transform 0.16s ease,
+    background 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    color 0.2s ease;
+}
+
+.button:hover:not(:disabled),
+.pager__button:hover:not(:disabled) {
+  border-color: var(--color-accent-border);
+  background: var(--color-surface-strong);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-glow);
+}
+
+.button:active:not(:disabled),
+.pager__button:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.button:disabled,
+.pager__button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 主按钮：主色渐变实底 + 外发光。文字用深色——渐变三段都很亮，
+   深字对比度 6.0~10.0，白字反而只有 1.7~2.6（实测）。 */
+.button--primary {
+  border-color: transparent;
+  background: var(--gradient-accent);
+  color: #241a3d;
+  font-weight: 600;
+  box-shadow: 0 8px 22px -10px rgba(255, 158, 199, 0.75);
+}
+
+.button--primary:hover:not(:disabled) {
+  border-color: transparent;
+  color: #241a3d;
+  background: var(--gradient-accent);
+  filter: brightness(1.07);
+  box-shadow: 0 12px 28px -10px rgba(255, 158, 199, 0.9);
+}
+
+/* 危险按钮：与主按钮同形，换成警示色 */
+.button--danger {
+  border-color: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.button--danger:hover:not(:disabled) {
+  border-color: var(--color-danger);
+  box-shadow: 0 0 26px -8px rgba(255, 143, 174, 0.65);
+}
+
+/* ---------- 表单：玻璃输入框 + 聚焦光晕 ---------- */
+.input {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: 0.9375rem;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.input::placeholder {
+  color: var(--color-text-muted);
+  opacity: 0.7;
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--color-accent-border);
+  background: var(--color-surface);
+  box-shadow:
+    0 0 0 3px var(--color-accent-soft),
+    var(--shadow-glow);
+}
+
+.field__label {
+  color: var(--color-text-muted);
+}
+
+/* ---------- 卡片 / 面板：玻璃面 + 顶部高光 ---------- */
+/* 高光直接用 `background-image` 叠在面上，不用伪元素——
+   伪元素会给内部绝对定位的子元素带来层级麻烦。 */
+.card,
+.panel {
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius);
+  background-color: var(--color-surface);
+  background-image: linear-gradient(
+    180deg,
+    var(--color-sheen) 0%,
+    rgba(255, 255, 255, 0) 42%
+  );
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+/* ---------- 标签 / 徽章：胶囊小药丸 ---------- */
+.chip,
+.badge,
+.tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.chip {
+  padding: 0.28rem 0.75rem;
+  background: var(--color-surface-soft);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  transition:
+    color 0.2s ease,
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+
+.chip:hover {
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+/* 选中态统一走主色描边 + 主色底纹 */
+.chip.is-active,
+.badge--on {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+/* ---------- 提示条：错误 / 警告 ---------- */
+.alert,
+.notice {
+  border: 1px solid var(--color-danger-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 143, 174, 0.1);
+  font-size: 0.8125rem;
+  color: var(--color-danger);
+}
+
+.notice {
+  border-color: var(--color-warn-soft);
+  background: rgba(255, 208, 138, 0.1);
+  color: var(--color-warn);
+}
+
+/* ---------- 表格 ---------- */
+.table th {
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-weight: 500;
+  text-align: left;
+}
+
+.table td {
+  border-bottom: 1px solid var(--color-border-soft);
+}
+
 img {
   max-width: 100%;
   display: block;
+}
+
+/* 选中色与滚动条也换成主题色，避免默认蓝破坏整体感 */
+::selection {
+  background: rgba(255, 158, 199, 0.32);
+  color: #fff;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 158, 199, 0.35) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-pill);
+  background-clip: content-box;
+  background-color: rgba(255, 158, 199, 0.35);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 158, 199, 0.55);
+}
+
+/* 键盘焦点环统一成主色，且只在键盘导航时出现 */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 /* 尊重系统的「减少动态效果」偏好 */

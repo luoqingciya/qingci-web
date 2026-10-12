@@ -134,7 +134,7 @@ function answerState(item: ExamResult['answers'][number]): string {
 
 .item {
   padding: 0.7rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .item__head {
@@ -167,11 +167,11 @@ function answerState(item: ExamResult['answers'][number]): string {
 }
 
 .item__state.is-ok {
-  color: #9ece6a;
+  color: var(--color-ok);
 }
 
 .item__state.is-pending {
-  color: #e0af68;
+  color: var(--color-warn);
 }
 
 .item__comment {
@@ -182,9 +182,6 @@ function answerState(item: ExamResult['answers'][number]): string {
 
 .badge {
   padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
   font-size: 0.6875rem;
-  color: var(--color-text-muted);
 }
 </style>

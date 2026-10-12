@@ -115,7 +115,7 @@ onMounted(start)
 .qr {
   width: 11rem;
   padding: 0.5rem;
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   background: #fff;
 }
 
@@ -128,7 +128,7 @@ onMounted(start)
 .secret code {
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
   letter-spacing: 0.08em;
   word-break: break-all;
@@ -148,41 +148,18 @@ onMounted(start)
 .input {
   width: 100%;
   padding: 0.5rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--color-text);
   font-size: 0.9375rem;
-  letter-spacing: 0.08em;
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--color-accent);
 }
 
 .button {
   align-self: flex-start;
   padding: 0.5rem 1.1rem;
-  border: 1px solid var(--color-accent);
-  border-radius: 0.375rem;
-  background: transparent;
-  color: var(--color-accent);
   font-size: 0.875rem;
-  cursor: pointer;
-}
-
-.button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .alert {
   margin: 0;
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(247, 118, 142, 0.5);
-  border-radius: 0.375rem;
   font-size: 0.8125rem;
-  color: #f7768e;
 }
 </style>
