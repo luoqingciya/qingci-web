@@ -112,3 +112,63 @@ await db.refresh(post)
   在 GBK 环境下含中文注释会直接抛 `UnicodeDecodeError`。注释统一用英文。
 - **`requirements.txt` 中的 `cryptography` 不可移除**：MySQL 8.x 默认 `caching_sha2_password`，
   `asyncmy` 缺少该包会在认证阶段抛 `RuntimeError`。
+- **autogenerate 生成的 `downgrade()` 在 MySQL 上不可用**：它会先 `op.drop_index()` 再
+  `op.drop_table()`，而外键依赖该索引，MySQL 直接报
+  `1553 Cannot drop index ...: needed in a foreign key constraint`。
+  降级一律只写 `op.drop_table()`（索引随表删除），顺序按外键依赖倒序。生成迁移后必须
+  实测一次 `alembic downgrade base && alembic upgrade head`。
+
+## 十一、认证模块（P1）实现要点
+
+### Passkey：使用 fastapi-passkeys 的 Layer B
+
+- **不使用 `Passkeys` 门面**。它自带的 `router` 返回自己的响应模型
+  （`{publicKey, state}` 裸结构），与规划书 3.1 的统一响应格式冲突。
+  改为直接构造 `RegistrationService` / `AuthenticationService`，路由自己写。
+- **挑战存储必须用 `StatelessChallengeStore`**，不能用默认的 `InMemoryChallengeStore`：
+  生产 `manager.sh` 以 `--workers 2` 启动，进程内存储会导致 worker A 签发的挑战在
+  worker B 上 `ChallengeNotFound`，表现为登录随机失败。
+  签名密钥由 `derive_subkey(SECRET_KEY, "passkey-challenge")` 派生，无需新增环境变量。
+- 无状态挑战在 TTL 内理论上可重放，但两层防线会拦下：重放断言时 `sign_count` 未推进
+  触发克隆检测；重放注册时凭据唯一性检查触发 `CredentialAlreadyExists`。两者均有测试覆盖。
+- `CredentialRepository` 由 `SqlCredentialRepository` 实现，落在项目自己的
+  `passkey_credentials` 表上。协议里的 `user_id` 是任意字符串，而本表是 BIGINT 外键，
+  因此适配器对无法转换的 id 一律按「空操作」处理（跨用户越权不得生效）。
+- **已知权衡**：`sign_count_policy` 取库默认的 `STRICT_REJECT`。计数器为 `0/0` 时视为
+  认证器未实现计数器并放行；若遇到同步型 Passkey（多设备共享凭据）导致计数器回退而被
+  误判克隆，可改用 `FLAG_DISABLE` 或放宽 `app/modules/auth/passkey_store.py` 中的策略。
+  被拦下时仍可用恢复码登录。
+
+### 第二因子中间态
+
+Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_token`
+（HMAC 签名、5 分钟有效、无状态），由 `/totp/verify` 或 `/recovery/verify` 换取会话。
+这样无需为「登录中间态」新增数据表。
+
+### 密钥落库形态
+
+| 数据 | 落库形态 | 说明 |
+|---|---|---|
+| 会话 token | SHA-256 哈希（64 字符） | 明文仅存在于客户端 Cookie |
+| TOTP secret | Fernet 密文 | 密钥为 `FERNET_KEY`，变更会导致无法解密 |
+| 恢复码 | bcrypt 哈希 | 明文仅在生成时返回一次 |
+
+### 依赖偏差（相对规划书）
+
+规划书第二章写的是 `fastapi-passkeys + two-fast-auth`，实现改为
+**`fastapi-passkeys` + `pyotp`**：`two-fast-auth` 是面向 `fastapi-users` 的中间件，
+与本项目自建的单账号 + 会话模型不匹配，且自 2025-02 起未再更新。TOTP 部分逻辑简单，
+直接用 `pyotp` 可完全掌控「Fernet 加密存储 / 恢复码兜底 / 可解绑」这些规划书要求的行为。
+偏差已同步记录在 `docs/plan.md` 附录。
+
+## 十二、测试约定
+
+- 测试使用独立数据库 `qingci_web_test`；`tests/conftest.py` 在导入应用**之前**覆盖
+  `DATABASE_URL`，因此测的是真实装配，无需覆盖依赖注入。该覆盖是无条件的，
+  保证测试永远不会写到开发库。
+- 测试内一律使用 `NullPool` 的自建引擎：避免连接在 pytest-asyncio 的测试事件循环与
+  `TestClient` 内部事件循环之间被复用。
+- Passkey 用 `fastapi_passkeys.testing.SoftwareAuthenticator` 生成真实 ES256 断言，
+  因此用例覆盖的是完整密码学校验链路，而非 mock。
+- 表结构用 `create_all` 创建；迁移链路由 `alembic upgrade/downgrade` 单独验证。
+

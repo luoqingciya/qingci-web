@@ -28,19 +28,27 @@ pk_<表名>                               主键
 
 ## 三、表清单与落地进度
 
-P0 阶段仅有基础设施，**尚无任何业务表**；下表为各阶段的落地计划。
+### 认证（P1）✅ 已落地
 
-### 认证（P1）
+迁移：`alembic/versions/30fb9f540a47_create_auth_tables.py`
 
 | 表 | 说明 |
 |---|---|
-| `users` | 单账号：`username`、`display_name` |
-| `passkey_credentials` | `credential_id`(VARBINARY UNIQUE)、`public_key`(BLOB)、`sign_count`、`transports`、设备别名 `name` |
-| `totp_secrets` | `secret_encrypted`（Fernet 加密）、`confirmed` |
+| `users` | 单账号：`username` UNIQUE、`display_name` |
+| `passkey_credentials` | `credential_id` **VARBINARY(255) UNIQUE**、`public_key` BLOB、`sign_count`、`transports`、设备别名 `name`；另含 `aaguid`、`backup_eligible`、`backup_state`、`is_discoverable`、`attestation_fmt`、`last_used_at` |
+| `totp_secrets` | `secret_encrypted`（Fernet 加密，VARBINARY(255)）、`confirmed` |
 | `recovery_codes` | `code_hash`（bcrypt）、`used`、`used_at` |
-| `sessions` | `token_hash`（SHA-256）、`expires_at` |
+| `sessions` | `token_hash`（SHA-256）UNIQUE、`expires_at` |
 
-### 站点配置（P2）
+**两处必须遵守的细节**
+
+1. `credential_id` 用 `VARBINARY(255)` 而非 `BLOB`：MySQL 对 BLOB/TEXT 列建索引要求前缀长度，
+   直接加 UNIQUE 约束会失败。`public_key` 不建索引，用 `BLOB` 即可。
+2. `passkey_credentials` 的表结构是规划书 5.1 的**超集**：额外保存 WebAuthn 校验产生的
+   `aaguid` / `backup_*` / `is_discoverable` / `attestation_fmt` / `last_used_at`，
+   否则注册校验结果无法回写、克隆检测与设备同步状态也判断不了。
+
+### 站点配置（P2，待落地）
 
 | 表 | 说明 |
 |---|---|
@@ -101,4 +109,7 @@ cd backend
 
 - `alembic.ini` 中 `sqlalchemy.url` 留空，实际地址由 `env.py` 从 `.env` 读取
 - 迁移环境为**异步**（`async_engine_from_config`），与应用的 asyncmy 驱动一致
+- **必须实测 `alembic downgrade base`**：autogenerate 生成的 `downgrade()` 会先删索引再删表，
+  而 MySQL 的外键依赖该索引，会报 `1553 Cannot drop index`。降级只写 `op.drop_table()`，
+  顺序按外键依赖倒序
 - 首次部署初始化顺序见 `docs/plan.md` 14.6

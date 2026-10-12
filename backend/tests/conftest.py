@@ -1,30 +1,125 @@
 """pytest 公共夹具。
 
-在导入应用前补齐必填环境变量，保证没有 ``.env`` 的环境（如 CI）也能运行测试。
-``os.environ`` 的优先级高于 ``.env``，本地存在 ``.env`` 时仍以文件为准。
+测试使用**独立数据库** ``qingci_web_test``：在导入应用之前把 ``DATABASE_URL``
+指向该库，因此应用自身的引擎就落在测试库上，无需覆盖依赖注入——测的是真实装配。
+
+安全约束：本文件**无条件覆盖** ``DATABASE_URL``，确保测试永远不会写到开发库。
+如需指向别的库，设置环境变量 ``TEST_DATABASE_URL``。
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
+from pathlib import Path
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+TEST_DB_NAME = "qingci_web_test"
+FALLBACK_URL = f"mysql+asyncmy://test:test@127.0.0.1:3306/{TEST_DB_NAME}"
+
+# 必填环境变量兜底，保证没有 .env 的环境（CI）也能导入应用
 os.environ.setdefault("APP_ENV", "development")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-0123456789abcdef")
-os.environ.setdefault("DATABASE_URL", "mysql+asyncmy://test:test@127.0.0.1:3306/qingci_web_test")
 os.environ.setdefault("RP_ID", "localhost")
 os.environ.setdefault("RP_ORIGIN", "http://localhost:5173")
 os.environ.setdefault("FERNET_KEY", "OwWohHO7AW8hfA0TK6RM8Z_SmJuXkTTjaT14RLqUzB4=")
 os.environ.setdefault("MEILI_MASTER_KEY", "test-meili-master-key")
 os.environ.setdefault("SITE_DOMAIN", "localhost:5173")
 
-import pytest
-from fastapi.testclient import TestClient
 
-from app.main import create_app
+def _resolve_test_url() -> str:
+    """复用 .env 里的连接串，只把库名换成测试库，避免凭据两处维护。"""
+    if os.environ.get("TEST_DATABASE_URL"):
+        return os.environ["TEST_DATABASE_URL"]
+
+    from dotenv import dotenv_values
+    from sqlalchemy.engine import make_url
+
+    env_file = BACKEND_DIR / ".env"
+    raw = dotenv_values(env_file) if env_file.exists() else {}
+    base = os.environ.get("DATABASE_URL") or raw.get("DATABASE_URL")
+    if not base:
+        return FALLBACK_URL
+    # render_as_string 会重新做百分号转义，密码中的 @ 不会破坏 DSN
+    return make_url(base).set(database=TEST_DB_NAME).render_as_string(hide_password=False)
+
+
+os.environ["DATABASE_URL"] = _resolve_test_url()
+
+import pytest  # noqa: E402
+import pytest_asyncio  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+from sqlalchemy.ext.asyncio import (  # noqa: E402
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool  # noqa: E402
+
+from app.core.database import Base  # noqa: E402
+from app.main import create_app  # noqa: E402
+
+TEST_URL = os.environ["DATABASE_URL"]
+
+
+def new_test_engine():
+    """测试专用的独立引擎。
+
+    一律 ``NullPool``：避免连接在 pytest-asyncio 的测试事件循环与 TestClient
+    内部的事件循环之间被复用。
+    """
+    return create_async_engine(TEST_URL, poolclass=NullPool)
+
+
+def _create_schema_sync() -> None:
+    async def _job() -> None:
+        engine = new_test_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+        await engine.dispose()
+
+    asyncio.run(_job())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _schema() -> None:
+    """会话开始时重建测试库表结构。
+
+    用 ``create_all`` 而非 alembic：迁移链路由 ``alembic upgrade/downgrade``
+    单独验证，这里只关心模型与业务行为。
+    """
+    _create_schema_sync()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _clean_tables() -> None:
+    """每个测试前清空全部表，保证用例相互独立。"""
+    engine = new_test_engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+        for table in reversed(Base.metadata.sorted_tables):
+            await conn.execute(text(f"TRUNCATE TABLE `{table.name}`"))
+        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+    await engine.dispose()
 
 
 @pytest.fixture(scope="session")
 def client() -> TestClient:
-    """真实应用的测试客户端（触发 lifespan）。"""
+    """真实应用的测试客户端（触发 lifespan）。
+
+    会话级复用：TestClient 只有一个事件循环，应用引擎的连接池不会跨循环漂移。
+    """
     with TestClient(create_app()) as test_client:
         yield test_client
+
+
+@pytest_asyncio.fixture
+async def db() -> AsyncSession:
+    """独立异步会话，供直接调用 service / repository 的测试使用。"""
+    engine = new_test_engine()
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        yield session
+    await engine.dispose()

@@ -1303,3 +1303,19 @@ esac
 - Webhook 通知（考试提交、待办到期）
 - 访问统计接入 Umami 或自建
 - 暗色模式
+
+---
+
+## 附录 A：实现偏差记录
+
+本附录记录实现阶段对本文档的偏离。按本文档开头的约定，变更需先记录再落地。
+
+| 编号 | 位置 | 规划书原文 | 实际实现 | 原因 |
+|---|---|---|---|---|
+| D1 | 二、技术选型 / 认证 | `fastapi-passkeys + two-fast-auth` | `fastapi-passkeys` + `pyotp` | `two-fast-auth` 是面向 `fastapi-users` 的中间件，与本项目自建的单账号 + 会话模型不匹配；且自 2025-02 起未再更新。TOTP 逻辑简单，直接用 `pyotp` 可完全掌控 Fernet 加密存储、恢复码兜底、可解绑等本文档要求的行为 |
+| D2 | 5.1 `passkey_credentials` | 仅列 8 个字段 | 额外增加 `aaguid`、`backup_eligible`、`backup_state`、`is_discoverable`、`attestation_fmt`、`last_used_at` | WebAuthn 注册校验会产生这些数据，不落库则丢失；克隆检测与设备同步状态判断也依赖它们 |
+| D3 | 6.x 认证端点 | 未列出解绑 TOTP | 新增 `POST /api/auth/totp/disable` | 没有解绑入口则 TOTP 一旦绑定无法重绑，且恢复码无法作废 |
+| D4 | 3.1 统一响应 | 失败体为 `{code, message, detail}` | 失败体固定含 `data: null`，`detail` 仅在非空时输出 | `data` 恒存在便于前端统一处理；本文档同节亦写明「`data` 失败时为 `null`」 |
+| D5 | 11.13 前端页面 | 后台路径为 `/admin/exam` 等 | 未变；P1 仅新增认证端点，前端页面属 P2 起 | 本阶段不涉及前端 |
+
+以上偏差均已同步到 `README.md`、`docs/dev-guide.md` 与 `docs/database.md`。

@@ -103,7 +103,7 @@ cd backend
 ```bash
 cd backend
 
-# 测试
+# 测试（需先建测试库，见下）
 .venv/Scripts/python.exe -m pytest
 
 # 代码检查与格式化
@@ -120,6 +120,46 @@ cd backend
 # 查看当前版本
 .venv/Scripts/python.exe -m alembic current
 ```
+
+### 测试数据库
+
+测试会**无条件**把 `DATABASE_URL` 指向 `qingci_web_test`，确保不会写到开发库。
+首次运行前先建库：
+
+```bash
+mysql -h 127.0.0.1 -u root -p -e "CREATE DATABASE IF NOT EXISTS qingci_web_test \
+  DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+```
+
+表结构由测试自动创建（`create_all`）；迁移链路由 `alembic upgrade/downgrade` 单独验证。
+如需指向别的测试库，设置环境变量 `TEST_DATABASE_URL`。
+
+## 认证（P1）
+
+首次部署后访问 `/admin/setup`（本地 `localhost:5173/admin/setup`），流程为：
+
+1. `POST /api/auth/setup` 创建单账号（仅当 `users` 为空）→ 立即签发会话
+2. `POST /api/auth/passkey/register/begin` + `finish` 注册第一枚 Passkey
+3. `POST /api/auth/totp/setup` + `confirm` 绑定 TOTP，返回 8 组恢复码（仅显示一次）
+
+之后登录为：Passkey 断言 → 若已绑定 TOTP 则要求第二因子（TOTP 或恢复码）→ 签发会话。
+
+| 方法 | 路径 | 鉴权 |
+|---|---|---|
+| GET | `/api/auth/setup/status` | 公开 |
+| POST | `/api/auth/setup` | 公开（仅 `users` 为空时可用） |
+| POST | `/api/auth/passkey/register/begin` / `finish` | 需登录 |
+| GET | `/api/auth/passkey/credentials` | 需登录 |
+| PATCH / DELETE | `/api/auth/passkey/credentials/{id}` | 需登录 |
+| POST | `/api/auth/passkey/login/begin` / `finish` | 公开 |
+| POST | `/api/auth/totp/setup` / `confirm` / `disable` | 需登录 |
+| POST | `/api/auth/totp/verify` | 公开（需 `pending_token`） |
+| POST | `/api/auth/recovery/verify` | 公开（需 `pending_token`） |
+| POST | `/api/auth/recovery/regenerate` | 需登录 |
+| GET | `/api/auth/me` | 需登录 |
+| POST | `/api/auth/logout` | 公开（幂等） |
+
+认证实现要点与已知权衡见 `docs/dev-guide.md`。
 
 ## 部署（1Panel）
 
@@ -138,7 +178,7 @@ cd backend
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 骨架：分层、MySQL 连接、迁移、统一响应、分页、配置 | ✅ 已完成 |
-| P1 | 认证：Passkey、TOTP、恢复码、会话 | 待开始 |
+| P1 | 认证：Passkey、TOTP、恢复码、会话 | ✅ 已完成 |
 | P2 | 首页与站点设置 | 待开始 |
 | P3 | 博客 | 待开始 |
 | P4 | 分享 | 待开始 |

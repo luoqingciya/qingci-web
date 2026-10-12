@@ -1,0 +1,218 @@
+"""Passkey 注册与登录（真实 WebAuthn 签名校验，非 mock）。
+
+使用 ``fastapi_passkeys.testing.SoftwareAuthenticator`` 生成真实的 ES256
+attestation / assertion，因此这些用例覆盖的是完整密码学校验链路。
+"""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+from fastapi_passkeys.testing import SoftwareAuthenticator
+
+from tests.auth_helpers import (
+    ORIGIN,
+    login_with_passkey,
+    register_passkey,
+    setup_account,
+)
+
+
+def test_register_passkey_appears_in_credentials(client: TestClient) -> None:
+    setup_account(client)
+
+    register_passkey(client, device_name="我的笔记本")
+
+    body = client.get("/api/auth/passkey/credentials").json()
+    assert body["code"] == 0
+    assert len(body["data"]) == 1
+    assert body["data"][0]["name"] == "我的笔记本"
+    assert body["data"][0]["created_at"].endswith("Z")
+    # 注册后 last_used_at 为空
+    assert body["data"][0]["last_used_at"] is None
+
+
+def test_register_finish_with_unknown_state_is_rejected(client: TestClient) -> None:
+    setup_account(client)
+    begin = client.post("/api/auth/passkey/register/begin").json()
+    authenticator = SoftwareAuthenticator()
+    credential = authenticator.create(begin["data"]["publicKey"], origin=ORIGIN)
+
+    response = client.post(
+        "/api/auth/passkey/register/finish",
+        json={"credential": credential, "state": "tampered-handle", "device_name": ""},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == 20001
+
+
+def test_register_rejects_wrong_origin(client: TestClient) -> None:
+    setup_account(client)
+    begin = client.post("/api/auth/passkey/register/begin").json()
+    authenticator = SoftwareAuthenticator()
+    credential = authenticator.create(begin["data"]["publicKey"], origin="https://evil.example.com")
+
+    response = client.post(
+        "/api/auth/passkey/register/finish",
+        json={
+            "credential": credential,
+            "state": begin["data"]["state"],
+            "device_name": "",
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == 20001
+
+
+def test_register_begin_requires_authentication(client: TestClient) -> None:
+    response = client.post("/api/auth/passkey/register/begin")
+
+    assert response.status_code == 401
+    assert response.json()["code"] == 20000
+
+
+def test_login_without_totp_issues_session(client: TestClient) -> None:
+    setup_account(client)
+    authenticator = register_passkey(client)
+    client.post("/api/auth/logout")
+
+    body = login_with_passkey(client, authenticator)
+
+    assert body["code"] == 0
+    assert body["data"]["status"] == "authenticated"
+    assert body["data"]["username"] == "qingci"
+    assert client.get("/api/auth/me").json()["code"] == 0
+
+
+def test_login_records_last_used_at(client: TestClient) -> None:
+    setup_account(client)
+    authenticator = register_passkey(client)
+    client.post("/api/auth/logout")
+
+    login_with_passkey(client, authenticator)
+
+    credentials = client.get("/api/auth/passkey/credentials").json()["data"]
+    assert credentials[0]["last_used_at"] is not None
+    assert credentials[0]["last_used_at"].endswith("Z")
+
+
+def test_login_rejects_wrong_origin(client: TestClient) -> None:
+    setup_account(client)
+    authenticator = register_passkey(client)
+    client.post("/api/auth/logout")
+
+    begin = client.post("/api/auth/passkey/login/begin").json()
+    credential = authenticator.get(begin["data"]["publicKey"], origin="https://evil.example.com")
+
+    response = client.post(
+        "/api/auth/passkey/login/finish",
+        json={"credential": credential, "state": begin["data"]["state"]},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == 20001
+
+
+def test_replayed_assertion_is_rejected_by_sign_count(client: TestClient) -> None:
+    """重放同一次断言：计数器未推进，应被克隆检测拦下。"""
+    setup_account(client)
+    authenticator = register_passkey(client)
+    client.post("/api/auth/logout")
+
+    begin = client.post("/api/auth/passkey/login/begin").json()
+    options = begin["data"]["publicKey"]
+    state = begin["data"]["state"]
+    credential = authenticator.get(options, origin=ORIGIN)
+
+    first = client.post(
+        "/api/auth/passkey/login/finish", json={"credential": credential, "state": state}
+    ).json()
+    assert first["code"] == 0
+
+    second = client.post(
+        "/api/auth/passkey/login/finish", json={"credential": credential, "state": state}
+    )
+
+    assert second.status_code == 401
+    assert second.json()["code"] == 20001
+
+
+def test_clone_detected_when_counter_does_not_advance(client: TestClient) -> None:
+    """认证器回退计数器：应判定为疑似克隆并拒绝。"""
+    setup_account(client)
+    authenticator = register_passkey(client)
+    client.post("/api/auth/logout")
+
+    # 先正常登录一次，把库内计数器推到 1
+    assert login_with_passkey(client, authenticator)["code"] == 0
+    client.post("/api/auth/logout")
+
+    body = login_with_passkey(client, authenticator, sign_count=0)
+
+    assert body["code"] == 20001
+    assert "计数器" in body["message"]
+
+
+def test_replayed_registration_is_rejected_as_duplicate(client: TestClient) -> None:
+    """无状态挑战句柄可重放，但重复凭据检查会拦下第二次注册。"""
+    setup_account(client)
+    begin = client.post("/api/auth/passkey/register/begin").json()
+    options = begin["data"]["publicKey"]
+    state = begin["data"]["state"]
+    authenticator = SoftwareAuthenticator()
+    credential = authenticator.create(options, origin=ORIGIN)
+
+    payload = {"credential": credential, "state": state, "device_name": "重复"}
+    assert client.post("/api/auth/passkey/register/finish", json=payload).json()["code"] == 0
+
+    second = client.post("/api/auth/passkey/register/finish", json=payload)
+
+    assert second.status_code == 401
+    assert second.json()["code"] == 20001
+
+
+def test_cannot_delete_the_only_passkey(client: TestClient) -> None:
+    setup_account(client)
+    register_passkey(client)
+    credential_id = client.get("/api/auth/passkey/credentials").json()["data"][0]["credential_id"]
+
+    response = client.delete(f"/api/auth/passkey/credentials/{credential_id}")
+
+    assert response.status_code == 400
+    assert "至少需要保留一枚" in response.json()["message"]
+
+
+def test_can_delete_passkey_when_another_remains(client: TestClient) -> None:
+    setup_account(client)
+    register_passkey(client, device_name="设备一")
+    register_passkey(client, device_name="设备二")
+    credentials = client.get("/api/auth/passkey/credentials").json()["data"]
+    assert len(credentials) == 2
+
+    target = credentials[0]["credential_id"]
+    assert client.delete(f"/api/auth/passkey/credentials/{target}").json()["code"] == 0
+
+    remaining = client.get("/api/auth/passkey/credentials").json()["data"]
+    assert len(remaining) == 1
+    assert remaining[0]["name"] == "设备二"
+
+
+def test_rename_passkey(client: TestClient) -> None:
+    setup_account(client)
+    register_passkey(client, device_name="旧名字")
+    credential_id = client.get("/api/auth/passkey/credentials").json()["data"][0]["credential_id"]
+
+    response = client.patch(
+        f"/api/auth/passkey/credentials/{credential_id}", json={"name": "新名字"}
+    )
+
+    assert response.json()["code"] == 0
+    assert client.get("/api/auth/passkey/credentials").json()["data"][0]["name"] == "新名字"
+
+
+def test_login_begin_before_setup_is_rejected(client: TestClient) -> None:
+    response = client.post("/api/auth/passkey/login/begin")
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 20004

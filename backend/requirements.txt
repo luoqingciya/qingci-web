@@ -18,8 +18,13 @@ python-multipart>=0.0.12
 loguru>=0.7.2
 cachetools>=5.5
 
+# ---------- 认证（P1） ----------
+# fastapi-passkeys 会带入 webauthn(py_webauthn)、cbor2、pyOpenSSL、pyasn1
+fastapi-passkeys>=0.1.2
+pyotp>=2.10
+bcrypt>=5.0
+
 # ---------- 后续阶段按需追加 ----------
-# P1 认证：fastapi-passkeys、two-fast-auth、cryptography、bcrypt
 # P3 博客：markdown-it-py、Pillow
 # P6/P7 考试：openpyxl、reportlab、user-agents
 # P8 搜索：meilisearch-python-sdk

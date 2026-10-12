@@ -18,8 +18,8 @@ from alembic import context
 from app.core.config import settings
 from app.core.database import Base
 
-# 注册模型元数据（P1 起逐模块 import）：
-#   from app.modules.auth import models
+# 注册模型元数据：新增模型后必须在此 import，否则 autogenerate 看不到表
+from app.modules.auth import models  # noqa: F401
 
 config = context.config
 # configparser 默认启用 BasicInterpolation，会把 % 当作插值语法。
