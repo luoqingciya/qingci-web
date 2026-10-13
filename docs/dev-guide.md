@@ -126,8 +126,8 @@ await db.refresh(post)
   （`{publicKey, state}` 裸结构），与规划书 3.1 的统一响应格式冲突。
   改为直接构造 `RegistrationService` / `AuthenticationService`，路由自己写。
 - **挑战存储必须用 `StatelessChallengeStore`**，不能用默认的 `InMemoryChallengeStore`：
-  生产 `manager.sh` 以 `--workers 2` 启动，进程内存储会导致 worker A 签发的挑战在
-  worker B 上 `ChallengeNotFound`，表现为登录随机失败。
+  服务以 `--workers 2` 启动（本地是 `manager.sh`，生产是容器启动命令），进程内存储会导致
+  worker A 签发的挑战在 worker B 上 `ChallengeNotFound`，表现为登录随机失败。
   签名密钥由 `derive_subkey(SECRET_KEY, "passkey-challenge")` 派生，无需新增环境变量。
 - 无状态挑战在 TTL 内理论上可重放，但两层防线会拦下：重放断言时 `sign_count` 未推进
   触发克隆检测；重放注册时凭据唯一性检查触发 `CredentialAlreadyExists`。两者均有测试覆盖。
@@ -1075,8 +1075,21 @@ AI_ENABLED=true AI_API_KEY=test AI_BASE_URL=http://127.0.0.1:8899/v1 AI_MODEL=st
 | 脚本 | 在哪跑 | 职责 | 关键设计 |
 |---|---|---|---|
 | `release.sh` | **开发机** | 门禁 → 构建前端 → 打包成 `.tar.gz` + 校验和 | 包里不含 `.env` / `logs` / `uploads` / `.git` / `node_modules` |
-| `deploy.sh` | **服务器** | 加锁 → 备份 → 装依赖 → 迁移 → 建运行目录 → 重启 → 健康检查 | 任一环节失败**立即中止**；迁移前自动备份并校验完整性 |
-| `backend/manager.sh` | 服务器 | 启停：`start` / `stop` / `restart` / `status` / `logs` / `health` | 启动后**轮询健康检查**，不只报告「进程起来了」 |
+| `deploy.sh` | **服务器宿主** | 加锁 → 预检 → 备份数据库 → 建运行目录 → 提示重启容器 | 任一环节失败**立即中止**；迁移前自动备份并校验完整性 |
+| `backend/manager.sh` | **仅本地开发** | 启停：`start` / `stop` / `restart` / `status` / `logs` / `health` | 启动后**轮询健康检查**，不只报告「进程起来了」 |
+
+**生产环境的后端起停者是 Docker，不是 `manager.sh`**。后端跑在 1Panel
+「运行环境 → Python」创建的容器里，项目目录挂载宿主 `backend/`，
+启动命令把「装依赖 → 迁移 → uvicorn」三步串起来：
+
+```bash
+pip install --no-cache-dir -r requirements.txt \
+  && alembic upgrade head \
+  && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+```
+
+因此 `deploy.sh` **不装依赖、不跑迁移、不启停服务**——它只做宿主机侧的准备，
+把代码更新搞定后再 `docker restart qingci-web` 让启动命令重跑一遍。
 
 ### 为什么发布物是一个压缩包，而不是「服务器上 git pull」
 
@@ -1113,8 +1126,21 @@ Windows 的 Git Bash 上没有 `rsync`，而这个脚本要在开发机上跑。
    用 `mkdir` 而不是 `flock`：后者在 Git Bash 上不可用，而这个脚本要能在本地验证。
 2. **`logs/` 与 `uploads/` 必须显式 `mkdir -p`**。包排除了它们，缺了目录
    uvicorn 起不来、上传会 500。
-3. **`--check-only` 模式**：只读检查目录、前端产物、`.env`、虚拟环境、当前迁移版本。
+3. **`--check-only` 模式**：只读检查目录、前端产物、`.env`、容器状态、数据库目标。
    生产上排障第一步就是它，比 `./deploy.sh` 猜要安全。
+
+### 容器方案带来的三个新坑（写脚本时踩过）
+
+1. **`.env` 的 `DATABASE_URL` 主机位不能写 `127.0.0.1`**。容器里那指向容器自身，
+   连不到宿主 MySQL，必须用 `host.docker.internal`（或 bridge 网关 `172.17.0.1`）。
+   `deploy.sh` 会主动识别这个值并给出告警——这是容器化后最隐蔽的失败模式，
+   因为报错要等到第一次真正查库才出现。
+2. **宿主机上通常没有 Python，也读不了 `.env`**。脚本原本用 Python 解析 DSN
+   来打印数据库目标，容器方案下这一步经常失败。这不是错误，脚本会降级为提示
+   「请在容器里查」，而不是把它当成配置问题。
+3. **找宿主机 Python 时要真的执行一次**。Microsoft Store 的 `python3` 是占位符：
+   有可执行位（`-x` 通过），一跑就报错退出。所以 `find_host_py` 里加了
+   `_py_works()`，真的跑 `"$py" -c "pass"` 才算数。
 
 ### 部署脚本最怕「前半段成功、后半段失败」
 
@@ -1128,8 +1154,10 @@ Windows 的 Git Bash 上没有 `rsync`，而这个脚本要在开发机上跑。
 数据库连接参数从 `.env` 读（用 Python 解析 DSN），不把口令写死在脚本里。
 注意 Windows 上 Python 输出 CRLF，`readarray` 只按 `\n` 切会残留 `\r`，
 让 `mysqldump` 报「Unknown suffix '\r' used for variable 'port'」——脚本里加了 `tr -d '\r'`。
+### manager.sh 的三处改进（现在只服务于本地开发）
 
-### manager.sh 的三处改进
+容器方案下生产的启停、开机自启、日志分别归 1Panel、容器自启策略、`docker logs`，
+`manager.sh` 保留为**本地开发**的启停工具。它的这三处设计仍然有价值：
 
 1. **目录按脚本位置推导**（`QINGCI_APP_DIR` 可覆盖）。硬编码 `/www/wwwroot/...`
    让脚本换个部署位置就失效，也无法在本地验证。
@@ -1139,13 +1167,18 @@ Windows 的 Git Bash 上没有 `rsync`，而这个脚本要在开发机上跑。
    与 `logs/app.log`（应用日志，带轮转）。写同一个文件会同时出现
    「两个写入者交错」与「loguru 轮转改名后 shell 仍握着旧 inode、日志看似消失」。
 
+> 生产的日志查看方式是 `docker logs -f --tail 100 qingci-web`（stdout，含未捕获
+> 崩溃栈）+ `backend/logs/app.log`（挂载目录里，loguru 写、自动轮转）。
+> `logs/manager.log` 在生产**不再产生**——那是 shell 重定向的产物。
+
 > 写 shell 时注意重定向顺序：`tail ... 2>/dev/null >&2` 里的 `>&2` 复制的是
 > **已被改成 `/dev/null` 的 fd2**，输出会被静默丢弃。这个 bug 恰好出现在
 > 「启动失败时打印日志」这条路径上——最需要它的时候它不工作。
 
 ### 多 worker 下 Passkey 挑战必须跨进程
 
-`manager.sh` 用 `--workers 2` 启动，而 Passkey 的挑战在 `begin` 时生成、`finish` 时校验。
+`manager.sh` 用 `--workers 2` 启动（生产容器启动命令里同样是 `--workers 2`），
+而 Passkey 的挑战在 `begin` 时生成、`finish` 时校验。
 若挑战存在**进程内存**里，两次请求落到不同 worker 就会随机失败。
 `StatelessChallengeStore`（HMAC 签名，无服务端状态）正是为此存在，
 但此前所有测试都跑在单进程的 TestClient 上，**这个假设从未被真实多进程验证过**。
@@ -1443,7 +1476,8 @@ cd backend && .venv/Scripts/python.exe ../_smoke/reset_auth.py --yes  # 真删
 `lock_seconds_for()` 是纯函数（有单测覆盖边界与封顶）。
 
 **计数存在 `users.failed_login_count` 而不是进程内存**：
-`manager.sh` 以 `--workers 2` 启动，进程内计数等于把爆破次数翻倍。
+服务以 `--workers 2` 启动（本地 `manager.sh`、生产容器启动命令相同），
+进程内计数等于把爆破次数翻倍。
 
 两个容易忽略的行为：
 

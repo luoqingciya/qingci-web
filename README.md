@@ -36,12 +36,12 @@ qingci-web/
 │   ├── requirements.txt
 │   ├── requirements-dev.txt
 │   ├── pyproject.toml           # pytest / ruff / black / mypy 配置
-│   └── manager.sh               # 生产启停脚本（含健康检查）
+│   └── manager.sh               # 本地开发启停脚本（生产由 1Panel 容器接管）
 ├── frontend/                    # Vue 3 + TS + Vite
 ├── deploy/openresty/            # OpenResty 站点配置模板
 │   ├── qingci-locations.conf    # 各站点 include 的 location 片段
 │   └── qingci-web.conf.example  # 完整 server 块示例
-├── deploy.sh                    # 发版脚本（备份 → 迁移 → 构建 → 重启）
+├── deploy.sh                    # 服务器预检与备份脚本（不装依赖、不启停服务）
 └── docs/
     ├── plan.md                  # 规划书
     ├── dev-guide.md             # 开发约定
@@ -809,10 +809,13 @@ scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
 cd /www/wwwroot
 tar -xzf /tmp/qingci-web-latest.tar.gz
 mv qingci-web-* qingci-web
-cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
-./deploy.sh --first-run          # 首次：生成 .env、建虚拟环境、提示填必填项
-./deploy.sh                      # 之后每次：备份 → 装依赖 → 迁移 → 重启
+cd qingci-web && chmod +x deploy.sh release.sh
+./deploy.sh --first-run          # 首次：生成 .env 模板，提示填必填项
+# 在 1Panel 建 Python 运行环境容器（见下）
+docker restart qingci-web        # 容器启动命令自动：装依赖 → 迁移 → 起服务
 ```
+
+之后每次发版：解包覆盖 → `./deploy.sh`（预检 + 备份）→ `docker restart qingci-web`。
 
 `release.sh` 的产物：
 
@@ -825,14 +828,51 @@ cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
 包里**不含** `.venv` / `node_modules` / `.env` / `logs` / `uploads` / `.git`；
 **含** 已构建的 `frontend/dist`。`BUILD-INFO.txt` 会说明这次包的内容。
 
-`deploy.sh` 的开关：`--first-run` / `--skip-deps` / `--skip-migrate` /
-`--no-restart` / `--no-backup` / `--check-only`。
+`deploy.sh` 的开关：`--first-run` / `--no-backup` / `--check-only`。
+
+它**不装依赖、不跑迁移、不启停服务**——那三件事都在容器的启动命令里（见下）。
 
 ### 服务器上要准备什么
 
-1. 1Panel 里装 MySQL 8.0+、Python 运行环境 3.11+、OpenResty
+1. 1Panel 里装 MySQL 8.0+、OpenResty
 2. 建库 `qingci_web`（utf8mb4 / utf8mb4_unicode_ci）
 3. 可选：Meilisearch（不装则 `MEILI_ENABLED=false`，其余功能不受影响）
+
+**不需要**在宿主机上装 Python 或建虚拟环境。
+
+### 后端跑在 1Panel 的 Python 运行环境容器里
+
+1Panel「运行环境 → Python」不是装一个系统解释器，而是**创建一个容器**。
+在创建表单里这样填：
+
+| 字段 | 填什么 |
+|---|---|
+| 名称 | `qingci-web` |
+| 项目目录 | `/www/wwwroot/qingci-web/backend` |
+| 应用 / 版本 | Python / 3.12（或 3.11+） |
+| 容器名称 | `qingci-web` |
+| 启动命令 | 见下方三步串联 |
+| 端口 | `127.0.0.1:8000` → 容器 `8000` |
+| 环境变量 / 挂载 | 留空（配置统一走 `.env`；项目目录已是宿主目录挂载） |
+
+启动命令把三件事串起来，容器每次重建都会自动重跑：
+
+```bash
+pip install --no-cache-dir -r requirements.txt \
+  && alembic upgrade head \
+  && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+```
+
+三个要点：
+
+1. 用 `&&` 串联——装依赖失败就不该继续跑迁移和服务。
+2. uvicorn **必须 `--host 0.0.0.0`**：容器内绑 `127.0.0.1` 的话，宿主机的端口
+   转发进不来。
+3. `--workers 2`：Passkey 挑战走的是签名无状态存储，多 worker 也不会丢（见
+   `StatelessChallengeStore`）。
+
+> 端口**只绑 `127.0.0.1:8000`**，不要映射成 `0.0.0.0:8000`。后者会绕过 OpenResty 的
+> `/uploads/proctor/` 拒绝规则，考生屏幕截图变成公网可直接下载。
 
 ### 反向代理
 
@@ -848,14 +888,18 @@ cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
 部署完成后访问 `https://admin.<域名>` → 自动跳到 `/setup`，
 创建账号（密码 + Passkey + TOTP，**恢复码只显示一次**）。
 
+启停、开机自启、日志都交给 1Panel / Docker：
+
 ```bash
-cd /www/wwwroot/qingci-web/backend
-./manager.sh start|stop|restart|status|health
-./manager.sh logs 100      # 看应用日志尾部
+docker restart qingci-web     # 代码更新后重跑启动命令（装依赖 → 迁移 → uvicorn）
+docker stop qingci-web
+docker logs -f --tail 100 qingci-web    # 包含未捕获的崩溃栈
 ```
 
-两个日志文件：`logs/app.log`（应用日志，loguru 写，自动轮转保留 30 天）、
-`logs/manager.log`（进程 stdout/stderr，含未捕获的崩溃栈）。
+一个日志文件在挂载目录里：`logs/app.log`（应用日志，loguru 写，自动轮转保留 30 天）。
+容器的 stdout（uvicorn 输出）归 `docker logs`；生产环境不再有 `logs/manager.log`
+——那是 `manager.sh` 的 shell 重定向产物，容器方案下由 Docker 接管。
+`manager.sh` 保留给本地开发使用。
 
 ### 三处最容易出错的地方
 
@@ -887,4 +931,4 @@ cd /www/wwwroot/qingci-web/backend
 | P7 | 监控与分析 | ✅ 已完成（P7a 监控闭环 / P7b 统计与分析 / P7c 导出与彻底删除） |
 | P8 | 搜索 | ✅ 已完成（Meilisearch 集成、聚合搜索、索引同步与全量重建） |
 | P9 | AI | ✅ 已完成（待办解析、笔记摘要/改写、博客写作助手） |
-| P10 | 部署 | ✅ 已完成（manager.sh / deploy.sh、OpenResty 模板、备份恢复演练、上线清单） |
+| P10 | 部署 | ✅ 已完成（release.sh 打包 / deploy.sh 预检、1Panel Python 容器、OpenResty 模板、备份恢复演练、上线清单） |

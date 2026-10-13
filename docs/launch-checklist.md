@@ -13,10 +13,14 @@ scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
 
 # 服务器
 cd /www/wwwroot && tar -xzf /tmp/qingci-web-latest.tar.gz && mv qingci-web-* qingci-web
-cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
+cd qingci-web && chmod +x deploy.sh release.sh
 ./deploy.sh --first-run                   # 首次：生成 .env 并提示填写
-./deploy.sh                               # 正式部署（备份 → 依赖 → 迁移 → 重启）
+./deploy.sh                               # 正式部署（预检 → 备份 → 提示重启容器）
 ```
+
+> 后端跑在 **1Panel 的 Python 运行环境容器**里（项目目录挂载宿主
+> `/www/wwwroot/qingci-web/backend`）。`deploy.sh` 只做宿主机侧的预检与备份，
+> 装依赖 / 迁移 / 启动全在容器启动命令里，由 `docker restart qingci-web` 触发。
 
 ---
 
@@ -34,7 +38,7 @@ cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
 | `APP_ENV` | `production` | `curl -s /api/health \| grep production` |
 | `SECRET_KEY` | **必须重新生成**，≥48 字符随机串 | `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `FERNET_KEY` | 重新生成，且**单独离线保管**（换掉它等于作废已绑定的 TOTP） | `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `DATABASE_URL` | 指向生产库；密码里的 `@` 等字符要百分号转义 | `alembic current` 能连上 |
+| `DATABASE_URL` | 指向生产库；**主机位填 `host.docker.internal`**（不能写 `127.0.0.1`，那在容器里指向容器自身）；密码里的 `@` 等字符要百分号转义 | 容器里 `alembic current` 能连上 |
 | `RP_ID` | `admin.<你的域名>` | 登录一次 Passkey，成功即正确 |
 | `RP_ORIGIN` | `https://admin.<你的域名>` | 同上；不一致时 `navigator.credentials` 抛 SecurityError |
 | `SITE_DOMAIN` / `SITE_URL` | 主域名 | 打开 `robots.txt` 看 `Sitemap:` 是否指向正确域名 |
@@ -46,17 +50,17 @@ cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
 
 > `.env` **不入版本库、不进发布包**，单独离线保管。
 
-**填完 `.env` 先自检**（这几条全是不报配置错、只在运行时炸的类型）：
+**填完 `.env` 先自检**（这几条全是不报配置错、只在运行时炸的类型）。
+这一段跑在**容器里**，宿主机没有 Python 也没关系：
 
 ```bash
-cd /www/wwwroot/qingci-web/backend
-.venv/bin/python -c "
+docker exec qingci-web python -c "
 from app.core.config import settings
-print('APP_ENV   =', settings.APP_ENV)
-print('RP_ID     =', settings.RP_ID)
-print('RP_ORIGIN =', settings.RP_ORIGIN)
+print('APP_ENV     =', settings.APP_ENV)
+print('RP_ID       =', settings.RP_ID)
+print('RP_ORIGIN   =', settings.RP_ORIGIN)
 print('SITE_DOMAIN =', settings.SITE_DOMAIN)
-print('DB_HOST   =', __import__('sqlalchemy').engine.make_url(settings.DATABASE_URL).host)
+print('DB_HOST     =', __import__('sqlalchemy').engine.make_url(settings.DATABASE_URL).host)
 "
 ```
 
@@ -68,9 +72,8 @@ print('DB_HOST   =', __import__('sqlalchemy').engine.make_url(settings.DATABASE_
 ## 二、数据与迁移
 
 ```bash
-cd /www/wwwroot/qingci-web/backend
-.venv/bin/python -m alembic current     # 应等于代码里的 head
-.venv/bin/python -m alembic check       # 应输出 No new upgrade operations detected
+docker exec qingci-web alembic current   # 应等于代码里的 head
+docker exec qingci-web alembic check     # 应输出 No new upgrade operations detected
 ```
 
 - [ ] `logs/` 与 `uploads/` 目录存在（发布包刻意排除，由 `deploy.sh` 创建）
@@ -102,14 +105,18 @@ curl -o /dev/null -w '%{http_code}\n' https://admin.<域名>/uploads/proctor/1/1
 
 ## 四、服务与进程
 
+后端由 1Panel 的 Python 运行环境容器托管，**没有宿主机的 systemd 或 `manager.sh`**：
+
 ```bash
-cd /www/wwwroot/qingci-web/backend
-./manager.sh start      # 启动后会自己做健康检查
-./manager.sh status     # 应输出「运行中」+「健康检查通过」
+docker restart qingci-web      # 重启：重跑「装依赖 → 迁移 → uvicorn」三步
+docker logs --tail 50 qingci-web   # 看启动过程有没有报错
+docker ps --filter name=qingci-web --format '{{.Status}}\t{{.Ports}}'
 ```
 
-- [ ] `manager.sh start` 的健康检查通过
-- [ ] 1Panel「计划任务」里已加开机执行 `bash .../manager.sh start`
+- [ ] 容器状态是 `Up`，端口映射形如 `127.0.0.1:8000->8000/tcp`
+      （**不能是 `0.0.0.0:8000->8000/tcp`**，那会绕过抓拍拒绝规则）
+- [ ] `docker logs` 里能看到 `Application startup complete`
+- [ ] 1Panel 里容器的「开机自启」已开启（或建一条容器启动的计划任务）
 - [ ] `GET /api/health` 返回 `code: 0`
 - [ ] `GET /api/health/db` 返回 `database: up`
 - [ ] `.deploy.lock` **不存在**（存在说明有部署异常退出了，删掉再部署）
@@ -156,11 +163,15 @@ cd /www/wwwroot/qingci-web/backend
 出问题时按以下顺序处理，**不要先改代码**。因为发布物是整包目录，回滚的第一步是
 **换目录**而不是 `git checkout`：
 
-1. 停服务：`./manager.sh stop`
+1. 停容器：`docker stop qingci-web`
 2. 换回上一版目录：`mv qingci-web qingci-web-broken && mv qingci-web-prev qingci-web`
-3. `./deploy.sh --skip-deps --skip-migrate`（依赖与结构都没变时）
-4. 若本次有迁移：`alembic downgrade -1`，或恢复 `.backups/` 里迁移前那份备份
+3. 起容器：`docker start qingci-web`（启动命令会自动重装依赖 / 迁移 / 起 uvicorn）
+4. 若本次有迁移：`docker exec qingci-web alembic downgrade -1`，
+   或恢复 `.backups/` 里迁移前那份备份
 5. 确认健康检查通过、后台能登录、前台能打开
 6. 搜索索引全量重建一次
+
+> 目录换掉后容器里的项目目录是同一个宿主路径，因此**不需要重建容器**，
+> `docker restart` 即可让新代码生效。
 
 详细步骤见 `docs/backup-restore.md` 与 `docs/deploy-guide.md` 第八节。

@@ -52,8 +52,8 @@ tar -czf /www/backup/uploads/uploads_$(date +%Y%m%d).tar.gz \
 ### 4.1 恢复数据库
 
 ```bash
-# 1. 停后端，避免写入
-cd /www/wwwroot/qingci-web/backend && ./manager.sh stop
+# 1. 停容器，避免写入
+docker stop qingci-web
 
 # 2. 恢复
 mysql -h 127.0.0.1 -u root -p -e "DROP DATABASE IF EXISTS qingci_web;
@@ -61,21 +61,21 @@ mysql -h 127.0.0.1 -u root -p -e "DROP DATABASE IF EXISTS qingci_web;
 mysql -h 127.0.0.1 -u root -p qingci_web < /www/backup/mysql/qingci_web_YYYYMMDD_HHMMSS.sql
 
 # 3. 校验迁移版本与应用期望一致
-.venv/bin/python -m alembic current
+docker exec qingci-web alembic current
 
 # 4. 启动
-./manager.sh start
+docker start qingci-web
 ```
 
-若备份来自更早的版本，先执行 `alembic upgrade head` 补齐结构变更。
+若备份来自更早的版本，先把容器起起来，再执行
+`docker exec qingci-web alembic upgrade head` 补齐结构变更。
 
 ### 4.2 恢复上传文件
 
 ```bash
-cd /www/wwwroot/qingci-web/backend
-./manager.sh stop
+docker stop qingci-web
 tar -xzf /www/backup/uploads/uploads_YYYYMMDD.tar.gz -C /www/wwwroot/qingci-web/backend
-./manager.sh start
+docker start qingci-web
 ```
 
 ### 4.3 重建搜索索引
@@ -126,11 +126,14 @@ curl -X POST -H "Cookie: qingci_session=<管理员会话>"   https://admin.examp
 
 ```bash
 cd /www/wwwroot
-./qingci-web/backend/manager.sh stop
+docker stop qingci-web
 mv qingci-web qingci-web-broken
 mv qingci-web-prev qingci-web          # 上一版目录原样留着
-cd qingci-web && ./deploy.sh --skip-deps --skip-migrate
+docker start qingci-web                # 容器启动命令会自动装依赖 / 迁移 / 起服务
 ```
 
-只有本次涉及数据库结构变更时，才需要额外做 `alembic downgrade -1` 或恢复备份。
-详见 `docs/deploy-guide.md` 第八节。
+容器挂载的项目目录是宿主路径 `/www/wwwroot/qingci-web/backend`，换目录后
+同一个容器就能跑新代码，**不需要重建容器**。
+
+只有本次涉及数据库结构变更时，才需要额外做 `docker exec qingci-web alembic
+downgrade -1` 或恢复备份。详见 `docs/deploy-guide.md` 第八节。

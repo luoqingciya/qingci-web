@@ -367,13 +367,16 @@ qingci-web/
 │   ├── logs/
 │   ├── .env
 │   ├── requirements.txt
-│   └── manager.sh
+│   └── manager.sh        ← 仅本地开发，生产由 1Panel 容器接管
 ├── frontend/
 │   ├── src/
 │   ├── vite.config.ts
 │   └── package.json
 └── docs/
 ```
+
+服务器上 `backend/` 的目录内容会挂载给 1Panel 的 Python 容器作为项目目录，
+因此容器重建不会丢 `uploads/`、`logs/` 与 `.env`。
 
 ## 五、数据库设计
 
@@ -1141,10 +1144,12 @@ export default defineConfig({
 
 服务器上需要：
 
-1. 1Panel 已装 MySQL 8.0，新建库 `qingci_web`（utf8mb4 / utf8mb4_unicode_ci）
-2. 安装 Python 3.11+（仅需 `python3 -m venv` 可用，用于在服务器上建虚拟环境）
+1. 1Panel 已装 MySQL 8.0+，新建库 `qingci_web`（utf8mb4 / utf8mb4_unicode_ci）
+2. 1Panel 已装 OpenResty，网站功能可用
 3. Meilisearch 二进制下载到 `/opt/meilisearch`，用 1Panel 进程守护管理（可选）
-4. 1Panel 已装 OpenResty，网站功能可用
+
+**不需要在宿主机上装 Python，也不需要建虚拟环境**：后端跑在 1Panel
+「运行环境 → Python」创建的**容器**里（见 14.5）。
 
 **服务器上不需要 Git，也不需要 Node**：代码以自包含压缩包的形式上传，
 前端产物在开发机构建好一并带上去。
@@ -1153,21 +1158,23 @@ export default defineConfig({
 
 ```
 /www/wwwroot/qingci-web/
-├── backend/
+├── backend/              ← 挂载给 1Panel Python 容器作为项目目录
 │   ├── app/
 │   ├── alembic/
-│   ├── .venv/            ← 部署脚本创建
 │   ├── .env              ← 部署脚本生成，手工填写（不进发布包）
 │   ├── logs/             ← 运行产物
 │   ├── uploads/          ← 用户上传（不进发布包，升级时需迁移）
 │   ├── requirements.txt
-│   └── manager.sh
+│   ├── alembic.ini
+│   └── manager.sh        ← 仅本地开发使用，生产由 Docker 接管
 ├── frontend/
 │   └── dist/             ← 开发机构建好，随包带上来
 ├── deploy/openresty/
 ├── deploy.sh
 └── release.sh
 ```
+
+**没有 `.venv/`** —— 依赖装在容器镜像层里，由容器启动命令安装。
 
 保留上一版目录（如 `/www/wwwroot/qingci-web-prev`）用于秒级回滚。
 
@@ -1183,24 +1190,55 @@ export default defineConfig({
 
 ### 14.4 服务器端部署 `deploy.sh`
 
-服务器解包后执行。流程：并发锁 → 预检 → 迁移前备份数据库 → 安装后端依赖 →
-Alembic 迁移 → 创建 `logs/` 与 `uploads/` → 重启后端 → 健康检查。
+服务器解包后执行。因为后端跑在容器里，脚本**只做宿主机侧的准备工作**：
 
-开关：`--first-run`（首次：生成 `.env`、建虚拟环境）、`--skip-deps`、
-`--skip-migrate`、`--no-restart`、`--no-backup`、`--check-only`（只读检查）。
+并发锁 → 预检（工具链、`.env`、目录可写）→ 备份数据库（`.backups/`）→
+创建 `logs/` 与 `uploads/` → 打印重启容器的命令。
 
-### 14.5 一键启停脚本 `manager.sh`
+**装依赖 / 跑迁移 / 起 uvicorn 都不由它做**，而在容器的启动命令里，
+由 `docker restart` 触发重跑。
+
+开关：`--first-run`（首次：生成 `.env` 模板）、`--no-backup`、
+`--check-only`（只读检查，不改任何东西）。
+
+### 14.5 后端运行环境（1Panel Python 容器）
+
+1Panel 的「运行环境 → Python」不是安装系统解释器，而是**创建一个容器**。
+在创建表单里这样填：
+
+| 字段 | 值 |
+|---|---|
+| 名称 | `qingci-web` |
+| 项目目录 | `/www/wwwroot/qingci-web/backend` |
+| 应用 / 版本 | Python / 3.12（3.11+ 均可） |
+| 容器名称 | `qingci-web` |
+| 端口 | `127.0.0.1:8000` → 容器 `8000` |
+| 环境变量 | 留空（配置统一走 `backend/.env`） |
+| 挂载 | 不需要额外配（项目目录已挂载宿主目录） |
+
+启动命令（三步串联，容器每次重建都会自动重跑）：
 
 ```bash
-#!/bin/bash
-APP_DIR="${QINGCI_APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
+pip install --no-cache-dir -r requirements.txt \
+  && alembic upgrade head \
+  && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 ```
 
-实际实现比初稿完善，要点：目录按脚本位置推导（可用 `QINGCI_APP_DIR` 覆盖）、
-启动后**轮询健康检查**（`kernel 存活 ≠ 在服务`）、`logs/manager.log` 与
-`logs/app.log` 分离。详见 `docs/dev-guide.md` 第二十七节。
+三个关键点：
 
-在 1Panel 计划任务中添加开机执行 `bash manager.sh start`。
+- `&&` 串联：装依赖失败就不该继续跑迁移和服务
+- `--host 0.0.0.0`：容器内绑 `127.0.0.1` 的话宿主机的端口转发进不来
+- `--workers 2`：挑战走 `StatelessChallengeStore`（签名无状态），跨 worker 不丢
+
+**端口只绑 `127.0.0.1:8000`，不要映射成 `0.0.0.0:8000`**：后者会绕过 OpenResty 的
+`/uploads/proctor/` 拒绝规则，考生屏幕截图变成公网可直接下载。
+
+**容器内 `127.0.0.1` 是容器自己，不是宿主机**：`.env` 里 `DATABASE_URL` 的主机位
+必须填 `host.docker.internal`（Docker Desktop / 1Panel 均支持），否则连不上宿主 MySQL。
+
+`manager.sh` 保留给本地开发：生产的启停、开机自启、日志分别归 1Panel、
+容器自启策略、`docker logs`。`logs/app.log` 仍由 loguru 写在挂载目录里，
+`logs/manager.log` 在生产不再出现（那是 shell 重定向产物）。
 
 ### 14.6 反向代理（1Panel 面板配置）
 
@@ -1227,10 +1265,11 @@ HTTPS、gzip、HTTP/2 由 1Panel 托管。
 ### 14.7 首次部署初始化
 
 1. 解包发布包到 `/www/wwwroot/qingci-web`
-2. `./deploy.sh --first-run` 生成 `backend/.env` 并创建虚拟环境，按提示填写必填项
-3. 再跑 `./deploy.sh`：建库表、装依赖、启动服务
-4. 访问 `/admin/setup` 创建账号
-5. 写入默认 `site_config`
+2. 在 1Panel 创建 Python 运行环境容器（14.5 的字段与启动命令）
+3. `./deploy.sh --first-run` 生成 `backend/.env` 模板，按提示填写必填项
+4. `docker restart qingci-web`：容器自动装依赖、建库表、起服务
+5. 访问 `/admin/setup` 创建账号
+6. 写入默认 `site_config`
 
 完整教程见 `docs/deploy-guide.md`，上线自检见 `docs/launch-checklist.md`。
 
@@ -1367,8 +1406,9 @@ HTTPS、gzip、HTTP/2 由 1Panel 托管。
 | D39 | 十二章 「每日凌晨全量重建兜底」 | 定时全量重建 | 提供 `POST /api/search/rebuild`（同步执行并返回各索引文档数），**由 1Panel 定时任务在凌晨调用**；项目不引入调度组件 | 与「无后台调度器」的既有约定一致（见 D18）。端点同步执行是为了让调用方知道这次到底成功没有——改成后台任务就只能看到「已提交」 |
 | D40 | 10.1 / 10.3 AI 助手 | 「待办自然语言解析」「笔记摘要/改写」，未说明交互细节 | ①**AI 未启用时整个入口不渲染**（判断放在组件内部，不靠调用方加 `v-if`）；②解析结果**只预填表单、不直接落库**；③摘要/改写**先展示结果再由用户决定应用**，且应用落点按场景区分（笔记→插入正文开头，文章→填入摘要字段） | ①「点了才发现不能用」是最差的交互，而调用方总会忘记加守卫；②AI 对时间与优先级的理解并不可靠，让用户扫一眼再点「添加」比事后去列表里改便宜得多；③AI 输出不可控，直接覆盖用户正文不可接受 |
 | D41 | 3.1 统一响应 | 「`detail` 可选，生产环境可关闭」 | 新增 `EXPOSE_ERROR_DETAIL` 开关，**留空则跟随环境**（开发开、生产关）；同时新增 `API_DOCS_ENABLED`，生产默认关闭 `/docs` 与 `/openapi.json` | 原文只说「可关闭」没给默认值。字段名与校验原因能帮攻击者推断内部结构，完整 schema 更是一份免费的内部说明，因此生产默认关；服务端日志始终记全，排障不受影响。两项都可用环境变量显式打开 |
-| D42 | 14.5 部署流程 | 提到 `deploy.sh` 但未展开 | 实现为：预检 → **迁移前自动备份**（并校验 `Dump completed`）→ 拉代码 → 装依赖 → 迁移 → 构建前端 → 重启（含健康检查）；任一环节失败即中止 | 部署脚本最怕「前半段成功、后半段失败」还接着重启服务。自动备份是因为迁移是唯一可能造成不可逆数据变更的步骤，而 `mysqldump` 失败时会留下半截文件，所以额外校验完成标记 |
-| D43 | 14.3 `manager.sh` | 示例脚本硬编码 `/www/wwwroot/...`，无健康检查 | 目录按脚本位置推导（可环境变量覆盖）、自动探测 venv、**启动后轮询健康检查**、新增 `logs`/`health` 子命令；stdout 与 loguru 的日志分文件 | 硬编码路径让脚本换部署位置就失效、也无法本地验证。只报告「进程起来了」不够——配置错误、端口被占都会让进程活着但不服务。stdout 与 loguru 写同一文件会交错，且 loguru 轮转改名后 shell 仍握着旧 inode，日志看似消失 |
+| D42 | 14.4 部署流程 | 提到 `deploy.sh` 但未展开 | 实现为：加锁 → 预检 → **迁移前自动备份**（并校验 `Dump completed`）→ 建 `logs/` 与 `uploads/` → 提示重启容器；任一环节失败即中止。**不装依赖、不跑迁移、不启停服务**——那三件事在容器启动命令里 | 部署脚本最怕「前半段成功、后半段失败」。自动备份是因为迁移是唯一可能造成不可逆数据变更的步骤，而 `mysqldump` 失败时会留下半截文件，所以额外校验完成标记。后端跑在容器里之后，宿主机脚本再多做依赖与迁移只会与容器启动命令重复（且宿主上根本没有 Python） |
+| D43 | 14.3 `manager.sh` | 示例脚本硬编码 `/www/wwwroot/...`，无健康检查 | 目录按脚本位置推导（可环境变量覆盖）、**启动后轮询健康检查**、新增 `logs`/`health` 子命令；stdout 与 loguru 的日志分文件。生产改用 1Panel Python 容器后，该脚本转为本地开发工具 | 硬编码路径让脚本换部署位置就失效、也无法本地验证。只报告「进程起来了」不够——配置错误、端口被占都会让进程活着但不服务。stdout 与 loguru 写同一文件会交错，且 loguru 轮转改名后 shell 仍握着旧 inode，日志看似消失。生产改容器是因为用户的实际环境就是 1Panel，而 1Panel 的「Python 运行环境」本身就是一个容器 |
+| D51 | 14.1 / 14.4 后端运行方式 | 规划书写「服务器安装 Python 3.11+，仅需 `python3 -m venv` 可用」 | 改为 **1Panel Python 运行环境容器**：项目目录挂载宿主 `backend/`，启动命令串「`pip install -r requirements.txt` → `alembic upgrade head` → `uvicorn --host 0.0.0.0 --port 8000 --workers 2`」，代码更新靠 `docker restart` | 用户贴出 1Panel 运行环境界面确认实际是**创建容器**而非装系统解释器。连带三处调整：①`DATABASE_URL` 主机位必须写 `host.docker.internal`（容器内 `127.0.0.1` 是容器自身）；②端口只绑 `127.0.0.1:8000`，映射 `0.0.0.0:8000` 会绕过 OpenResty 的抓拍拒绝规则；③`manager.sh` 的启停/自启/日志职责分别归 1Panel、容器自启策略、`docker logs` |
 
 | D44 | 视觉基调 | 规划书只要求界面「简洁」，未规定风格 | 定为**夜空深色（非纯黑）+ 樱粉/天青渐变**的二次元风格；颜色、圆角、阴影、玻璃模糊全部收敛为 `:root` CSS 变量 | 「简洁」不足以指导实现——先前的纯黑底让页面看起来像没做完。变量化让换肤只改一处，也让后台注入主色成为可能 |
 | D45 | 外观可配置 | 规划书 4.x 的 `site_config` 只有站点名/标语/备案等，未提外观 | `site_config` 新增 `theme` JSON 列（背景图、模糊、遮罩、是否固定、主色 ×2）；新增 `site_background` 上传场景（12MB、最长边 2560、质量 82、**不生成缩略图**） | 拆成一堆独立列会变成「总是成组修改的字段散落各处」，JSON 更贴合「一组外观参数」的语义；背景图单列一个场景是因为它比文章配图大得多，且缩略图对它毫无意义 |
