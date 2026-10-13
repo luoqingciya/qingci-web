@@ -1,26 +1,13 @@
 # qingci-web 站点配置示例（1Panel + OpenResty）
 #
-# 本文件是**参考模板**，不是 1Panel 会直接加载的文件。
-# 实际做法：在 1Panel「网站」里为每个域名建站（类型选「反向代理」），
-# 然后把 deploy/openresty/qingci-locations.conf 的内容合并进站点配置。
+# ⚠️ **本文件只是「完整意图」的参考，不需要照抄进 1Panel。**
+#    1Panel 会自动生成 listen / ssl / server_name / root / include 这些框架行。
+#    实际要做的是：建「反向代理」站点（目标 http://127.0.0.1:8000），
+#    再把 qingci-locations.conf 的 location 片段补进站点配置。
+#    **逐步操作见 docs/deploy-guide.md 第 13 步**，本文件用于对照理解。
 #
 # 五个子域名服务**同一份**前端产物：前端按 window.location.hostname 决定挂哪组路由
 # （见 frontend/src/router/index.ts），因此不需要为每个子域名单独构建。
-
-# 上游定义放在 http 块内；1Panel 的站点配置本身就 include 在 http 块里，可直接写。
-#
-# 本模板按 **OpenResty 使用 host 网络** 编写（1Panel 默认如此），因此这里的
-# 127.0.0.1 就是**宿主机**的回环地址，指向后端容器映射出来的宿主端口。
-# 前提：后端容器的「端口」栏**必须**加一条 `127.0.0.1:8000 → 8000`（见
-# docs/deploy-guide.md 3.4）。没映射的话宿主机 8000 上没有任何东西在听 → 502。
-#
-# 若 OpenResty 不是 host 网络而是 bridge，则 127.0.0.1 会指向它自己，
-# 那时要么改用容器名（qingci-web:8000，要求两容器同网络且不用端口映射），
-# 要么保持本模板不变但确保端口映射存在——host 网络下本模板即为正确写法。
-upstream qingci_backend {
-    server 127.0.0.1:8000;
-    keepalive 16;
-}
 
 # ---------------- 根域名：跳转到 www ----------------
 server {
@@ -37,8 +24,13 @@ server {
 
 # ---------------- 各子域名：反代后端 + 直服前端 ----------------
 #
-# 下面用 admin 举例。www / blog / share / exam 的配置**完全一致**，
-# 只需替换 server_name 与证书路径。
+# 下面是 1Panel 生成骨架的示意（以 admin 为例；www / blog / share / exam 同理，
+# 只需替换 server_name 与证书路径）。
+#
+# 注意：1Panel 的 OpenResty 是 **host 网络**，故 proxy_pass 的 127.0.0.1 就是宿主机。
+# 前提是后端容器做了端口映射 `127.0.0.1:8000 → 8000`（见 docs/deploy-guide.md 第 10 步）。
+# 若 OpenResty 不是 host 网络而是 bridge，则 127.0.0.1 指向它自己，需改用容器名
+# （qingci-web:8000，要求两容器同网络）。
 server {
     listen 80;
     listen 443 ssl http2;
@@ -46,6 +38,15 @@ server {
 
     ssl_certificate     /www/sites/admin.example.com/ssl/fullchain.pem;
     ssl_certificate_key /www/sites/admin.example.com/ssl/privkey.pem;
+
+    # 1Panel 自带的占位 root（我们的前端在 /opt/qingci-web/frontend/dist，
+    # 由 qingci-locations.conf 里的 location 各自指定 root，不依赖这一行）
+    root /www/sites/admin.example.com/index;
+
+    # 1Panel 自带的安全拦截，保留
+    location ~ ^/(\.user.ini|\.htaccess|\.git|\.env|\.svn|\.project|LICENSE|README.md) {
+        return 404;
+    }
 
     # 安全响应头
     add_header X-Content-Type-Options nosniff always;
@@ -58,6 +59,9 @@ server {
     gzip_types text/plain text/css application/javascript application/json
                image/svg+xml application/xml;
 
+    # ★ 把 qingci-locations.conf 的内容放在这里（或复制到 proxy/*.conf 随下面的 include 加载）。
+    #   片段内已含 /api/、/uploads/proctor/、/uploads/、/assets/、/index.html、/ 六段 location，
+    #   **不含 upstream**（upstream 不能写在 server 块里）。
     include /opt/qingci-web/deploy/openresty/qingci-locations.conf;
 }
 
@@ -67,3 +71,7 @@ server {
 #     add_header X-Robots-Tag "noindex, nofollow" always;
 #
 # （robots.txt 由后端按子域名返回，无需在此处理。）
+#
+# ⚠️ 别忘了：OpenResty 是容器，必须把宿主 /opt/qingci-web 挂进容器
+#    （`-v /opt/qingci-web:/opt/qingci-web:ro`），否则 location 里的
+#    root / alias 全部 404。见 docs/deploy-guide.md 第 13.1。

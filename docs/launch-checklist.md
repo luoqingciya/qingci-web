@@ -84,11 +84,15 @@ docker exec qingci-web alembic check     # 应输出 No new upgrade operations d
 
 ## 三、反向代理（1Panel + OpenResty）
 
+- [ ] **宿主 `/opt/qingci-web` 已挂进 OpenResty 容器**（`-v /opt/qingci-web:/opt/qingci-web:ro`）
+      —— 忘了挂，前端产物全 404（后端不提供前端页面）
 - [ ] 五个子域名站点已建：`www` / `blog` / `share` / `admin` / `exam`，均反代 `127.0.0.1:8000`
       （1Panel 的 OpenResty 是 **host 网络**，这里的 `127.0.0.1` 就是宿主机回环，
       前提是后端容器已做端口映射——见下一条）
 - [ ] 根域名 301 跳到 `www`
 - [ ] 各站点证书已申请且自动续期开启
+- [ ] `deploy/openresty/qingci-locations.conf` 已放进各站点
+      （复制到 `/www/sites/<域名>/proxy/qingci.conf`，或粘贴进站点的 `server` 块）
 - [ ] 前端产物由站点静态目录直服，SPA 回退到 `index.html`
 - [ ] **`/api` 转发时带上 `X-Real-IP` 与 `X-Forwarded-For`**
       （否则监考记录的 IP 全是代理地址，见规划书 11.6）

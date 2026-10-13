@@ -447,27 +447,93 @@ curl -s http://127.0.0.1:8000/api/health/db       # 期望 "database":"up"
 
 # 第六部分：反向代理
 
-## 第 13 步：建站点并合并配置
+## 第 13 步：建站点并加 location 片段
 
-在 1Panel「网站」里为每个域名建站，类型选「反向代理」，目标 `http://127.0.0.1:8000`：
+### 13.1 先把挂载加上（**只做一次，最容易漏**）
 
-| 域名 | 类型 | 说明 |
-| --- | --- | --- |
-| `example.com` | 重定向 | 301 → `https://www.example.com` |
-| `www.example.com` | 反向代理 | 首页 |
-| `blog.example.com` | 反向代理 | 文章 |
-| `share.example.com` | 反向代理 | 动态 |
-| `admin.example.com` | 反向代理 | 后台（**也是 WebAuthn 的 RP 域名**） |
-| `exam.example.com` | 反向代理 | 考生答题 |
+后端**不提供前端页面**（`app/main.py` 只挂了 `/uploads`），所以前端产物必须由
+**OpenResty 直接读磁盘**。而 OpenResty 在 1Panel 里是**容器**，默认看不到宿主机的
+`/opt` —— 必须把项目目录挂进去：
+
+1Panel「容器」→ 找到 `1Panel-openresty-xxxx` → 编辑 → 在**挂载**里加一条：
+
+```
+宿主路径: /opt/qingci-web
+容器路径: /opt/qingci-web
+只读:     是（勾上）
+```
+
+保存并重启 OpenResty 容器。
+
+**确认做对了**：进 OpenResty 容器终端，能看到前端产物：
+
+```bash
+docker exec -it 1Panel-openresty-xxxx ls /opt/qingci-web/frontend/dist/index.html
+```
+
+> 没挂的话，站点打开会**全部 404 / 空白**（`root` 指到一个不存在的路径）。
+
+### 13.2 建站
+
+在 1Panel「网站」里为每个域名建站：
+
+| 域名 | 建站类型 | 反代目标 | 说明 |
+| --- | --- | --- | --- |
+| `example.com` | 重定向 | 301 → `https://www.example.com` | 根域名跳 www |
+| `www.example.com` | 反向代理 | `http://127.0.0.1:8000` | 首页 |
+| `blog.example.com` | 反向代理 | `http://127.0.0.1:8000` | 文章 |
+| `share.example.com` | 反向代理 | `http://127.0.0.1:8000` | 动态 |
+| `admin.example.com` | 反向代理 | `http://127.0.0.1:8000` | 后台（**也是 WebAuthn 的 RP 域名**） |
+| `exam.example.com` | 反向代理 | `http://127.0.0.1:8000` | 考生答题 |
+
+「反向代理」类型就在界面上把**代理地址**填 `http://127.0.0.1:8000` 即可
+（host 网络下这就是宿主机；前提是第 10 步做了端口映射）。
 
 六个域名服务的是**同一份前端产物**：前端按 `window.location.hostname` 决定挂哪组路由
 （见 `frontend/src/router/index.ts`），**不需要为每个子域名单独构建**。
 
-然后：把 `/opt/qingci-web/deploy/openresty/qingci-locations.conf` 的内容
-**合并进每个站点的 server 块**。完整参考见同目录的 `qingci-web.conf.example`。
+### 13.3 补 location 片段
 
-> ⚠️ **顺序很重要**：`/uploads/proctor/` 的拒绝规则必须排在 `/uploads` 静态目录**之前**，
-> 否则不生效（见下面第 ① 条）。
+1Panel 生成的反代站点长这样（简化）：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name exam.luoqingciya.cn;
+    root /www/sites/exam.luoqingciya.cn/index;      # ← 这是 1Panel 的占位目录，不是我们的 dist
+    location ~ ^/(\.user.ini|\.htaccess|\.git|\.env|...) { return 404; }
+    include /www/sites/exam.luoqingciya.cn/proxy/*.conf;   # ← 界面填的反代规则写在这里
+}
+```
+
+界面上填的「代理地址」只覆盖 `/`，但本项目还需要 `/api/` 转真实 IP、`/uploads/proctor/`
+拒绝规则、`/assets/` 长缓存、`/index.html` 不缓存等。**这些要手动补**。
+
+两种放法，任选其一：
+
+**放法 A（推荐）**：把片段放进 1Panel 的代理片段目录，随 `include .../proxy/*.conf;` 自动加载：
+
+```bash
+# 在服务器上执行；<域名> 换成实际站点
+cp /opt/qingci-web/deploy/openresty/qingci-locations.conf \
+   /www/sites/<域名>/proxy/qingci.conf
+```
+
+**放法 B**：1Panel「网站 → 该站点 → 配置文件」，把
+`/opt/qingci-web/deploy/openresty/qingci-locations.conf` 的内容**整体粘贴**进
+`server { ... }` 块内部（和 `include .../proxy/*.conf;` 同一层级）。
+
+> ⚠️ **片段里只有 `location`，没有 `upstream` / `server` / `http`** —— 因为
+> `upstream` 不能写在 `server` 块里。片段内直接写 `proxy_pass http://127.0.0.1:8000;`。
+>
+> ⚠️ **顺序很重要**：`location ^~ /uploads/proctor/` 必须排在 `/uploads/` 与
+> `location /` **之前**，否则不生效（见第 14 步 ①）。片段已按正确顺序排好。
+>
+> ⚠️ 1Panel 自带的 `location ~ ^/(...|\.env|...)` 会拦掉 `.env`，这是好事，保留它。
+
+每个域名都要做一遍。
+
+### 13.4 申请证书
 
 各站点申请 Let's Encrypt 证书（1Panel 一键申请 + 自动续期）。
 
