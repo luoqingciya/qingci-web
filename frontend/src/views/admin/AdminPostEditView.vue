@@ -653,12 +653,6 @@ watch(form, () => {
   gap: 0.6rem;
 }
 
-.field__input {
-  width: 100%;
-  padding: 0.5rem 0.7rem;
-  font-size: 0.875rem;
-}
-
 /* SelectField 是自带边框与内边距的原子控件：**不能**套 `.field__input`——那会
    在 `.select` 外层再加一圈 padding（点击这圈空白不会触发下拉），
    若外层类还带 border 则会直接形成同心双框。这里只保证它在行内撑满。 */
@@ -667,23 +661,10 @@ watch(form, () => {
   min-width: 0;
 }
 
-.field__input:focus,
-.field__textarea:focus {
-  outline: none;
-  border-color: var(--color-accent);
-}
-
+/* 输入框与文本域的视觉由全局基础组件层提供（`.field__input` / `.field__textarea`）。
+   这里只覆盖一项：正文是 **Markdown 源码**编辑，等宽字体更易对齐。 */
 .field__textarea {
-  width: 100%;
-  padding: 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.875rem;
-  line-height: 1.7;
-  resize: vertical;
 }
 
 .tags {

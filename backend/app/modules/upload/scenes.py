@@ -93,6 +93,14 @@ SCENES: dict[str, SceneSpec] = {
         quality=82,
         thumbnail=False,
     ),
+    "site_icon": SceneSpec(
+        # 站点图标（favicon）：浏览器标签页用。保持原格式——转成 WebP 后部分浏览器
+        # 不认 favicon；png/svg/ico 都交给 Pillow 实际打开校验（RAW 分支）。
+        kind=UploadKind.RAW,
+        extensions=frozenset({"png", "svg", "ico"}),
+        max_bytes=200 * _KB,
+        path_template="site/icon",
+    ),
     "proctor_snapshot": SceneSpec(
         # 考生端 canvas 抓拍：640×360 起步、质量 0.5、目标 ≤30KB（规划书 5.6）
         # 200KB 是「上传体积」上限（规划书 3.4 scene 表），30KB 是压缩目标，

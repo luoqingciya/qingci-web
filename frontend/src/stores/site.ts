@@ -22,6 +22,26 @@ export const useSiteStore = defineStore('site', () => {
     applyThemeVars(buildThemeVars(next.theme))
   }
 
+  /**
+   * 把站点图标写进 `<head>` 的 `link[rel="icon"]`。
+   *
+   * 用 JS 而不是 `index.html` 里的静态标签：图标由后台配置、随站点数据一起到达，
+   * 静态标签只能写死一个文件路径。留空时移除该标签，回落到浏览器默认图标。
+   */
+  function applyFavicon(url: string | null | undefined): void {
+    let link = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]')
+    if (!url) {
+      link?.remove()
+      return
+    }
+    if (!link) {
+      link = document.createElement('link')
+      link.rel = 'icon'
+      document.head.appendChild(link)
+    }
+    link.href = url
+  }
+
   /** 加载站点配置；已有数据时直接复用，force 为 true 则强制刷新。 */
   async function load(force = false): Promise<SiteConfig | null> {
     if (config.value && !force) return config.value
@@ -33,6 +53,7 @@ export const useSiteStore = defineStore('site', () => {
       config.value = data
       if (data.site_name) document.title = data.site_name
       applyTheme(data)
+      applyFavicon(data.favicon)
       return data
     } catch (err) {
       error.value = err instanceof Error ? err.message : '站点配置加载失败'
@@ -47,6 +68,7 @@ export const useSiteStore = defineStore('site', () => {
     config.value = next
     if (next.site_name) document.title = next.site_name
     applyTheme(next)
+    applyFavicon(next.favicon)
   }
 
   return { config, loading, error, load, setConfig }

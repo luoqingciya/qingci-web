@@ -32,6 +32,7 @@ const notice = ref<string | null>(null)
 const form = reactive({
   site_name: '',
   tagline: '',
+  favicon: '',
   footer_text: '',
   about_content: '',
 })
@@ -50,6 +51,7 @@ const police = reactive({ enabled: false, number: '', link: '', icon: '' })
 
 const iconUploading = ref(false)
 const iconError = ref(false)
+const faviconUploading = ref(false)
 
 /** 记录被改动过的字段，保存时只提交这些 */
 const dirty = ref(new Set<string>())
@@ -134,6 +136,30 @@ async function onPoliceIconUpload(files: File[]): Promise<void> {
   }
 }
 
+async function onFaviconUpload(files: File[]): Promise<void> {
+  const file = files[0]
+  if (!file) return
+  faviconUploading.value = true
+  error.value = null
+  try {
+    // `site_icon` 属 RAW：png / svg / ico 原样保存，不转 WebP
+    // ——部分浏览器不认 WebP 格式的 favicon
+    const result = await uploadFile(file, 'site_icon')
+    form.favicon = result.url
+    mark('favicon')
+    notice.value = '图标已上传，记得保存'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '图标上传失败'
+  } finally {
+    faviconUploading.value = false
+  }
+}
+
+function clearFavicon(): void {
+  form.favicon = ''
+  mark('favicon')
+}
+
 async function save(): Promise<void> {
   const fields = dirty.value
   if (!fields.size) {
@@ -144,6 +170,7 @@ async function save(): Promise<void> {
   const payload: Record<string, unknown> = {}
   if (fields.has('site_name')) payload.site_name = form.site_name.trim()
   if (fields.has('tagline')) payload.tagline = form.tagline.trim() || null
+  if (fields.has('favicon')) payload.favicon = form.favicon.trim() || null
   if (fields.has('footer_text')) payload.footer_text = form.footer_text.trim() || null
   if (fields.has('about_content')) payload.about_content = form.about_content
   if (fields.has('icp')) {
@@ -187,6 +214,7 @@ async function save(): Promise<void> {
 function fill(config: SiteConfig): void {
   form.site_name = config.site_name
   form.tagline = config.tagline ?? ''
+  form.favicon = config.favicon ?? ''
   form.footer_text = config.footer_text ?? ''
   Object.assign(theme, config.theme)
   icp.enabled = config.icp_enabled
@@ -397,6 +425,40 @@ onUnmounted(() => {
             @input="mark('tagline')"
           />
         </label>
+
+        <div class="field">
+          <span class="field__label">站点图标</span>
+          <div class="icon-row">
+            <span class="icon-preview" :class="{ 'icon-preview--empty': !form.favicon }">
+              <img v-if="form.favicon" :src="form.favicon" alt="站点图标预览" />
+              <span v-else>无</span>
+            </span>
+            <input
+              v-model="form.favicon"
+              class="field__input"
+              type="text"
+              placeholder="留空用浏览器默认图标"
+              @input="mark('favicon')"
+            />
+            <FileUploader
+              accept="image/png,image/svg+xml,image/x-icon,.ico"
+              :disabled="faviconUploading"
+              :label="faviconUploading ? '上传中…' : '上传图标'"
+              compact
+              class="icon-row__uploader"
+              @select="onFaviconUpload"
+            />
+            <button v-if="form.favicon" class="button" type="button" @click="clearFavicon">
+              清除
+            </button>
+          </div>
+          <p class="field__hint field__hint--block">
+            <strong>怎么填：</strong>浏览器标签页上显示的小图标。点「上传图标」选 PNG / SVG /
+            ICO（建议<strong>正方形、32×32 或 64×64</strong>，透明底最佳），上传后自动填入
+            <code>/uploads/…</code>；也可直接粘贴完整网址。留空则用浏览器默认图标。
+          </p>
+        </div>
+
         <label class="field">
           <span class="field__label">页脚文案</span>
           <input
@@ -628,13 +690,9 @@ onUnmounted(() => {
   accent-color: var(--color-accent);
 }
 
-/* 视觉（边框/底色/圆角/聚焦光晕）由全局基础组件层提供，
-   组件内只声明本页特有的布局与字号微调。 */
-.field__input,
-.field__textarea {
-  width: 100%;
-  font-size: 0.875rem;
-}
+/* 输入框与文本域的视觉**全部**由全局基础组件层提供（`.input` / `.field__input` /
+   `.field__textarea`）。组件内不再声明任何同名视觉：scoped 特异性高于全局，
+   在这里重写 font-size 之类会悄悄盖掉基础层，让同一控件在不同页面长相不一致。 */
 
 .field__input--mono {
   font-family: var(--font-mono);

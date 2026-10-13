@@ -32,6 +32,7 @@ _config_cache: SimpleCache[dict[str, Any]] = SimpleCache(ttl=CONFIG_CACHE_TTL)
 PUBLIC_FIELDS: tuple[str, ...] = (
     "site_name",
     "tagline",
+    "favicon",
     "hero_images",
     "footer_text",
     "social_links",
@@ -60,6 +61,7 @@ def _defaults() -> dict[str, Any]:
     return {
         "site_name": "清辞",
         "tagline": "记录与输出",
+        "favicon": None,
         "hero_images": [],
         "about_content": DEFAULT_ABOUT,
         "footer_text": "© 清辞",

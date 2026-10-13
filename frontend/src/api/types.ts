@@ -25,6 +25,8 @@ export interface SiteTheme {
 export interface SiteConfig {
   site_name: string
   tagline: string | null
+  /** 站点图标（favicon）：站内路径或完整 URL；留空用内置默认 */
+  favicon: string | null
   hero_images: string[]
   footer_text: string | null
   social_links: SocialLink[]

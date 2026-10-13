@@ -200,6 +200,7 @@ def _guess_mime(extension: str) -> str:
         "gif": "image/gif",
         "webp": WEBP_MIME,
         "svg": "image/svg+xml",
+        "ico": "image/x-icon",
     }.get(extension, "application/octet-stream")
 
 

@@ -23,6 +23,8 @@ class SiteConfig(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     site_name: Mapped[str] = mapped_column(String(64), nullable=False)
     tagline: Mapped[str | None] = mapped_column(String(255))
+    #: 站点图标（favicon）：站内路径（/uploads/...）或完整 URL；留空用内置默认
+    favicon: Mapped[str | None] = mapped_column(String(255))
     hero_images: Mapped[list[Any] | None] = mapped_column(JSON)
     about_content: Mapped[str | None] = mapped_column(Text)
     footer_text: Mapped[str | None] = mapped_column(String(255))

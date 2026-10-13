@@ -91,6 +91,8 @@
   /* 内容区最大宽度。原为 52rem（832px），在宽屏上两侧留白过多、显得「小气」，
      2026-10-13 放宽到 68rem（1088px）。导航条与内容区共用同一值，保证左右对齐。 */
   --content-max: 68rem;
+  /* 阅读型页面（关于页）的正文宽度：比列表页窄，接近最佳阅读行宽 */
+  --content-read: 46rem;
   /* 正文基准字号：浏览器默认 16px 偏小，提到 17px（106.25% = 17/16）。
      用百分比而非 px，保留用户浏览器的字号放大设置（无障碍）。 */
   --font-size-base: 106.25%;
@@ -307,9 +309,12 @@ button {
 
 /* ---------- 表单：玻璃输入框 + 聚焦光晕 ---------- */
 /* `.field__input` 是历史命名，与 `.input` 是同一套东西（分布在 4 个组件里各写一份）。
-   两个类名一起定义，避免「同一个东西两种长相」。 */
+   两个类名一起定义，避免「同一个东西两种长相」。
+   `.field__textarea` 必须**同组**：它此前没被纳入基础组件层，各组件只声明了
+   width/font-size，于是多行文本域用了浏览器默认的白底，在深色主题下刺眼。 */
 .input,
-.field__input {
+.field__input,
+.field__textarea {
   width: 100%;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--color-border);
@@ -324,14 +329,23 @@ button {
     box-shadow 0.2s ease;
 }
 
+/* 多行文本域：与单行输入同一套视觉，只是行高放宽 + 允许纵向拉伸 */
+.field__textarea {
+  padding: 0.6rem 0.75rem;
+  line-height: 1.7;
+  resize: vertical;
+}
+
 .input::placeholder,
-.field__input::placeholder {
+.field__input::placeholder,
+.field__textarea::placeholder {
   color: var(--color-text-muted);
   opacity: 0.7;
 }
 
 .input:focus,
-.field__input:focus {
+.field__input:focus,
+.field__textarea:focus {
   outline: none;
   border-color: var(--color-accent-border);
   background: var(--color-surface);
@@ -497,6 +511,107 @@ button {
 
 .table td {
   border-bottom: 1px solid var(--color-border-soft);
+}
+
+/* ---------- Markdown 正文（v-html 注入的内容） ---------- */
+/* 作用于 `v-html` 生成的内容，所以必须是**全局**（非 scoped）样式。
+   放在这里而不是某个视图内：博客详情页与关于页都要用，而视图是**懒加载**的——
+   样式留在视图里会导致「直接打开关于页时正文没有任何排版」。
+   安全性由 `composables/useMarkdown.ts` 的双层消毒保证（html:false + DOMPurify）。 */
+.markdown {
+  font-size: 1rem;
+  line-height: 1.85;
+  color: var(--color-text);
+  word-break: break-word;
+}
+
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  margin: 2rem 0 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.markdown h2 {
+  font-size: 1.25rem;
+}
+
+.markdown h3 {
+  font-size: 1.0625rem;
+}
+
+.markdown p {
+  margin: 0 0 1.1rem;
+}
+
+.markdown a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.markdown ul,
+.markdown ol {
+  margin: 0 0 1.1rem;
+  padding-left: 1.5rem;
+}
+
+.markdown li {
+  margin-bottom: 0.35rem;
+}
+
+.markdown blockquote {
+  margin: 0 0 1.1rem;
+  padding: 0.25rem 1rem;
+  border-left: 3px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+
+.markdown img {
+  border-radius: var(--radius);
+  margin: 0.5rem 0;
+}
+
+.markdown code {
+  padding: 0.15rem 0.35rem;
+  border-radius: 0.25rem;
+  background: var(--color-border-soft);
+  font-size: 0.875em;
+}
+
+.markdown pre {
+  margin: 0 0 1.1rem;
+  padding: 1rem;
+  border-radius: var(--radius);
+  overflow-x: auto;
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.markdown table {
+  width: 100%;
+  margin-bottom: 1.1rem;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.markdown th,
+.markdown td {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  text-align: left;
+}
+
+.markdown hr {
+  margin: 2rem 0;
+  border: none;
+  border-top: 1px solid var(--color-border);
 }
 
 img {

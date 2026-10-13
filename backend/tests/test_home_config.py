@@ -117,6 +117,34 @@ def test_hero_images_accept_site_paths_and_urls(client: TestClient) -> None:
     assert body["data"]["hero_images"] == images
 
 
+def test_favicon_accepts_site_paths_and_urls(client: TestClient) -> None:
+    setup_account(client)
+
+    body = client.put("/api/home/config", json={"favicon": "/uploads/site/icon/a.png"}).json()
+
+    assert body["code"] == 0
+    assert body["data"]["favicon"] == "/uploads/site/icon/a.png"
+
+
+def test_favicon_rejects_illegal_value(client: TestClient) -> None:
+    setup_account(client)
+
+    response = client.put("/api/home/config", json={"favicon": "not-a-url"})
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 10001
+
+
+def test_favicon_can_be_cleared(client: TestClient) -> None:
+    setup_account(client)
+    client.put("/api/home/config", json={"favicon": "/uploads/site/icon/a.png"})
+
+    body = client.put("/api/home/config", json={"favicon": None}).json()
+
+    assert body["code"] == 0
+    assert body["data"]["favicon"] is None
+
+
 def test_filing_info_toggles(client: TestClient) -> None:
     setup_account(client)
 

@@ -76,6 +76,7 @@ class SiteConfigUpdate(BaseModel):
 
     site_name: str | None = Field(default=None, min_length=1, max_length=64)
     tagline: str | None = Field(default=None, max_length=255)
+    favicon: str | None = Field(default=None, max_length=255)
     hero_images: list[str] | None = Field(default=None, max_length=MAX_HERO_IMAGES)
     about_content: str | None = None
     footer_text: str | None = Field(default=None, max_length=255)
@@ -90,6 +91,15 @@ class SiteConfigUpdate(BaseModel):
     police_number: str | None = Field(default=None, max_length=64)
     police_link: str | None = Field(default=None, max_length=255)
     police_icon: str | None = Field(default=None, max_length=255)
+
+    @field_validator("favicon")
+    @classmethod
+    def _check_favicon(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        if not value.startswith("/") and not value.startswith("http"):
+            raise ValueError("站点图标必须是站内路径（/ 开头）或完整 URL")
+        return value
 
     @field_validator("hero_images")
     @classmethod
@@ -107,6 +117,7 @@ class SiteConfigPublic(BaseModel):
 
     site_name: str
     tagline: str | None = None
+    favicon: str | None = None
     hero_images: list[Any] = Field(default_factory=list)
     footer_text: str | None = None
     social_links: list[Any] = Field(default_factory=list)
