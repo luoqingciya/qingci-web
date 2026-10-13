@@ -1139,10 +1139,15 @@ export default defineConfig({
 
 ### 14.1 环境准备
 
-1. 1Panel 已装 MySQL 8.0，新建库 `qingci_web`
-2. 安装 Python 3.11+（1Panel 运行环境）
-3. Meilisearch 二进制下载到 `/opt/meilisearch`，用 1Panel 进程守护管理
+服务器上需要：
+
+1. 1Panel 已装 MySQL 8.0，新建库 `qingci_web`（utf8mb4 / utf8mb4_unicode_ci）
+2. 安装 Python 3.11+（仅需 `python3 -m venv` 可用，用于在服务器上建虚拟环境）
+3. Meilisearch 二进制下载到 `/opt/meilisearch`，用 1Panel 进程守护管理（可选）
 4. 1Panel 已装 OpenResty，网站功能可用
+
+**服务器上不需要 Git，也不需要 Node**：代码以自包含压缩包的形式上传，
+前端产物在开发机构建好一并带上去。
 
 ### 14.2 目录规划
 
@@ -1150,51 +1155,54 @@ export default defineConfig({
 /www/wwwroot/qingci-web/
 ├── backend/
 │   ├── app/
-│   ├── .venv/
-│   ├── .env
+│   ├── alembic/
+│   ├── .venv/            ← 部署脚本创建
+│   ├── .env              ← 部署脚本生成，手工填写（不进发布包）
+│   ├── logs/             ← 运行产物
+│   ├── uploads/          ← 用户上传（不进发布包，升级时需迁移）
 │   ├── requirements.txt
 │   └── manager.sh
 ├── frontend/
-│   └── dist/
-└── logs/
+│   └── dist/             ← 开发机构建好，随包带上来
+├── deploy/openresty/
+├── deploy.sh
+└── release.sh
 ```
 
-### 14.3 一键启动脚本 `manager.sh`
+保留上一版目录（如 `/www/wwwroot/qingci-web-prev`）用于秒级回滚。
+
+### 14.3 发布包构建 `release.sh`（开发机）
+
+开发机执行：跑门禁（后端 pytest + 前端 type-check/test）→ `npm run build` →
+打包成 `release/qingci-web-<版本>-<时间戳>.tar.gz`，同时输出 `.sha256`
+与固定名字的副本 `qingci-web-latest.tar.gz`。
+
+包内排除：`.env`、`logs/`、`uploads/`、`.backups/`、`.venv/`、`node_modules/`、
+`frontend/src`、`.git/`、`_smoke/`。
+包内包含 `frontend/dist`（已构建）与 `BUILD-INFO.txt`（说明本次包的内容）。
+
+### 14.4 服务器端部署 `deploy.sh`
+
+服务器解包后执行。流程：并发锁 → 预检 → 迁移前备份数据库 → 安装后端依赖 →
+Alembic 迁移 → 创建 `logs/` 与 `uploads/` → 重启后端 → 健康检查。
+
+开关：`--first-run`（首次：生成 `.env`、建虚拟环境）、`--skip-deps`、
+`--skip-migrate`、`--no-restart`、`--no-backup`、`--check-only`（只读检查）。
+
+### 14.5 一键启停脚本 `manager.sh`
 
 ```bash
 #!/bin/bash
-APP_DIR="/www/wwwroot/qingci-web/backend"
-VENV="$APP_DIR/.venv/bin/uvicorn"
-PIDFILE="$APP_DIR/app.pid"
-LOG="$APP_DIR/app.log"
-
-start() {
-    if [ -f "$PIDFILE" ] && kill -0 $(cat "$PIDFILE") 2>/dev/null; then
-        echo "已运行"; exit 1
-    fi
-    cd $APP_DIR
-    nohup $VENV app.main:app --host 127.0.0.1 --port 8000 --workers 2 \
-        >> $LOG 2>&1 &
-    echo $! > $PIDFILE
-    echo "启动成功 PID=$(cat $PIDFILE)"
-}
-
-stop() {
-    [ -f "$PIDFILE" ] && kill $(cat "$PIDFILE") && rm -f $PIDFILE
-    echo "已停止"
-}
-
-restart() { stop; sleep 1; start; }
-
-case "$1" in
-    start|stop|restart) $1 ;;
-    *) echo "用法: $0 {start|stop|restart}" ;;
-esac
+APP_DIR="${QINGCI_APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 ```
+
+实际实现比初稿完善，要点：目录按脚本位置推导（可用 `QINGCI_APP_DIR` 覆盖）、
+启动后**轮询健康检查**（`kernel 存活 ≠ 在服务`）、`logs/manager.log` 与
+`logs/app.log` 分离。详见 `docs/dev-guide.md` 第二十七节。
 
 在 1Panel 计划任务中添加开机执行 `bash manager.sh start`。
 
-### 14.4 反向代理（1Panel 面板配置）
+### 14.6 反向代理（1Panel 面板配置）
 
 在 1Panel「网站」中为每个域名创建站点，类型选「反向代理」，目标 `http://127.0.0.1:8000`。证书一键申请 Let's Encrypt 自动续期。
 
@@ -1207,18 +1215,24 @@ esac
 | `admin.example.com` | 反向代理 | `http://127.0.0.1:8000` |
 | `exam.example.com` | 反向代理 | `http://127.0.0.1:8000` |
 
-静态资源 `/uploads` 由 1Panel 站点配置静态目录直服，`/api` 转发后端。HTTPS、gzip、HTTP/2 由 1Panel 托管。
+六个子域名服务**同一份**前端产物，前端按 `window.location.hostname` 分发路由，
+因此不需要为每个子域名单独构建。
 
-### 14.5 部署流程
+静态资源 `/uploads` 由 1Panel 站点配置静态目录直服，`/api` 转发后端。
+HTTPS、gzip、HTTP/2 由 1Panel 托管。
 
-`deploy.sh`：拉代码 → 装依赖 → 迁移 → 前端构建 → 重启后端。前端构建产物由 1Panel 站点静态目录直服。
+配置模板见 `deploy/openresty/`（`qingci-locations.conf` 为站点 include 片段，
+`qingci-web.conf.example` 为完整 server 块示例）。
 
-### 14.6 首次部署初始化
+### 14.7 首次部署初始化
 
-1. 复制 `.env.example` 为 `.env`，填关键变量
-2. 建库、跑 Alembic 迁移
-3. 访问 `/admin/setup` 创建账号
-4. 写入默认 `site_config`
+1. 解包发布包到 `/www/wwwroot/qingci-web`
+2. `./deploy.sh --first-run` 生成 `backend/.env` 并创建虚拟环境，按提示填写必填项
+3. 再跑 `./deploy.sh`：建库表、装依赖、启动服务
+4. 访问 `/admin/setup` 创建账号
+5. 写入默认 `site_config`
+
+完整教程见 `docs/deploy-guide.md`，上线自检见 `docs/launch-checklist.md`。
 
 ## 十五、开发阶段规划
 

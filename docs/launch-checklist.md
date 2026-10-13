@@ -3,7 +3,29 @@
 对应 `docs/plan.md` 第十四章。按顺序走完，每项都有可执行的验证方式；
 「看着没问题」不算通过。
 
+**部署方式：把开发机构建好的发布包上传到服务器**（不是服务器上 `git pull`）。
+完整流程见 [`docs/deploy-guide.md`](deploy-guide.md)。
+
+```bash
+# 开发机
+./release.sh                              # 门禁 → 构建前端 → 打包
+scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
+
+# 服务器
+cd /www/wwwroot && tar -xzf /tmp/qingci-web-latest.tar.gz && mv qingci-web-* qingci-web
+cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
+./deploy.sh --first-run                   # 首次：生成 .env 并提示填写
+./deploy.sh                               # 正式部署（备份 → 依赖 → 迁移 → 重启）
+```
+
 ---
+
+## 〇、发布包
+
+- [ ] `release/` 里已生成 `.tar.gz` 与 `.sha256`
+- [ ] `BUILD-INFO.txt` 里「前端产物」显示**已包含**（否则前台打不开）
+- [ ] 包里**没有** `.env`：`tar -tzf release/qingci-web-latest.tar.gz | grep -E '\.env$|/uploads/'` 应无输出
+- [ ] 上传后在服务器上核对过校验和：`sha256sum -c qingci-web-latest.tar.gz.sha256`
 
 ## 一、环境变量（`backend/.env`）
 
@@ -22,7 +44,26 @@
 | `MEILI_MASTER_KEY` | 与 Meilisearch 启动参数一致，强随机 | `curl /api/search/status` 返回 `available: true` |
 | `AI_ENABLED` | 按需；关闭时前端自动隐藏入口 | 待办页不应出现「AI 解析」 |
 
-> `.env` **不入版本库、不随常规备份流转**，单独离线保管。
+> `.env` **不入版本库、不进发布包**，单独离线保管。
+
+**填完 `.env` 先自检**（这几条全是不报配置错、只在运行时炸的类型）：
+
+```bash
+cd /www/wwwroot/qingci-web/backend
+.venv/bin/python -c "
+from app.core.config import settings
+print('APP_ENV   =', settings.APP_ENV)
+print('RP_ID     =', settings.RP_ID)
+print('RP_ORIGIN =', settings.RP_ORIGIN)
+print('SITE_DOMAIN =', settings.SITE_DOMAIN)
+print('DB_HOST   =', __import__('sqlalchemy').engine.make_url(settings.DATABASE_URL).host)
+"
+```
+
+- [ ] `APP_ENV = production`
+- [ ] `DATABASE_URL` 密码里的 `@ : / ? #` 已百分号转义（未转义会在连接时才报错）
+- [ ] `SECRET_KEY` / `FERNET_KEY` 是**新生成**的，不是 `.env.dev` 里那两个
+- [ ] `RP_ID` / `RP_ORIGIN` 与 `admin.<域名>` 逐字符一致
 
 ## 二、数据与迁移
 
@@ -32,6 +73,7 @@ cd /www/wwwroot/qingci-web/backend
 .venv/bin/python -m alembic check       # 应输出 No new upgrade operations detected
 ```
 
+- [ ] `logs/` 与 `uploads/` 目录存在（发布包刻意排除，由 `deploy.sh` 创建）
 - [ ] 迁移已执行到 head
 - [ ] **已有一份可用的数据库备份**（`deploy.sh` 在迁移前会自动导出一份到 `.backups/`）
 - [ ] 1Panel 的每日 03:00 备份任务已创建且执行记录为成功
@@ -47,6 +89,8 @@ cd /www/wwwroot/qingci-web/backend
       （否则监考记录的 IP 全是代理地址，见规划书 11.6）
 - [ ] **`location ^~ /uploads/proctor/ { return 404; }` 已配置**
       —— 漏了这条，考生的屏幕截图就是公开可下载的
+- [ ] `index.html` 的 `Cache-Control` 是 `no-cache`（否则发版后用户仍拿旧入口）
+- [ ] `/uploads/` 的 `alias` 指向 `/www/wwwroot/qingci-web/backend/uploads/`（发布包不带 uploads）
 
 **验证抓拍确实被挡住**（最关键的一条）：
 
@@ -68,6 +112,7 @@ cd /www/wwwroot/qingci-web/backend
 - [ ] 1Panel「计划任务」里已加开机执行 `bash .../manager.sh start`
 - [ ] `GET /api/health` 返回 `code: 0`
 - [ ] `GET /api/health/db` 返回 `database: up`
+- [ ] `.deploy.lock` **不存在**（存在说明有部署异常退出了，删掉再部署）
 
 ## 五、搜索（可选）
 
@@ -108,14 +153,14 @@ cd /www/wwwroot/qingci-web/backend
 
 ## 八、回滚预案
 
-出问题时按以下顺序处理，**不要先改代码**：
+出问题时按以下顺序处理，**不要先改代码**。因为发布物是整包目录，回滚的第一步是
+**换目录**而不是 `git checkout`：
 
 1. 停服务：`./manager.sh stop`
-2. 回退代码：`git checkout <上一个可用版本>`
-3. 若本次有迁移，恢复迁移前的那份备份（`deploy.sh` 已导出到 `.backups/`）
-4. `alembic upgrade head`（或 `downgrade` 到对应版本）
-5. 重新构建前端（前端产物与后端版本必须配套）
-6. `./manager.sh start`，确认健康检查通过
-7. 搜索索引全量重建一次
+2. 换回上一版目录：`mv qingci-web qingci-web-broken && mv qingci-web-prev qingci-web`
+3. `./deploy.sh --skip-deps --skip-migrate`（依赖与结构都没变时）
+4. 若本次有迁移：`alembic downgrade -1`，或恢复 `.backups/` 里迁移前那份备份
+5. 确认健康检查通过、后台能登录、前台能打开
+6. 搜索索引全量重建一次
 
-详细步骤见 `docs/backup-restore.md`。
+详细步骤见 `docs/backup-restore.md` 与 `docs/deploy-guide.md` 第八节。

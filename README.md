@@ -790,48 +790,63 @@ MEILI_MASTER_KEY=devkey
 
 ## 部署（1Panel）
 
-**完整清单见 [`docs/launch-checklist.md`](docs/launch-checklist.md)**，每项都有可执行的验证方式。
+**部署方式：在开发机构建发布包 → 上传到服务器 → 服务器上解包部署。**
+服务器上**不需要 Git，也不需要 Node**：代码以自包含压缩包的形式上去，
+前端产物已经构建好。这样「发布即快照」，回滚也只是换目录。
 
-### 首次部署
+- 完整步骤：[`docs/deploy-guide.md`](docs/deploy-guide.md)
+- 上线自检：[`docs/launch-checklist.md`](docs/launch-checklist.md)
+- 备份恢复：[`docs/backup-restore.md`](docs/backup-restore.md)
 
-1. 1Panel 新建库 `qingci_web`，安装 Python 3.11+ 运行环境
-2. 上传代码到 `/www/wwwroot/qingci-web/`
-3. `cp .env.example .env` 并填写生产变量（`APP_ENV=production`、各子域名、`RP_ID`/`RP_ORIGIN` 等）。
-   `SECRET_KEY` 与 `FERNET_KEY` **必须重新生成**，且 `.env` 单独离线保管
-4. 创建虚拟环境并安装依赖：`.venv/bin/python -m pip install -r requirements.txt`
-5. 构建前端：`cd frontend && npm ci && npm run build`，产物在 `frontend/dist/`
-6. `chmod +x backend/manager.sh && cd backend && ./manager.sh start`
-   （启动后会自己做健康检查，通过才算成功）
-7. 1Panel「网站」中为各子域名创建反向代理站点，合并
-   `deploy/openresty/qingci-locations.conf` 的内容（完整示例见同目录的
-   `qingci-web.conf.example`）
-8. 访问 `/admin/setup` 创建账号（Passkey + TOTP，**恢复码只显示一次**）
-9. 可选：部署 Meilisearch（不部署则 `MEILI_ENABLED=false`，其余功能不受影响）：
-
-   ```bash
-   ./meilisearch --master-key "<强随机串>" --db-path /www/data/meilisearch --no-analytics
-   ```
-
-   只监听 `127.0.0.1:7700`，由后端进程访问，不对外暴露。
-   首次上线后执行一次全量重建，并加一条每日凌晨的定时任务兜底：
-
-   ```bash
-   curl -X POST https://admin.example.com/api/search/rebuild -H "Cookie: <管理员会话>"
-   ```
-
-### 发版
+### 一次发版
 
 ```bash
-cd /www/wwwroot/qingci-web
-./deploy.sh                     # 预检 → 备份 → 拉代码 → 装依赖 → 迁移 → 构建 → 重启
-./deploy.sh --skip-frontend     # 只改后端
-./deploy.sh --help              # 查看全部参数
+# ---- 开发机 ----
+./release.sh                     # 门禁 → 构建前端 → 打包 → 输出校验和
+scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
+
+# ---- 服务器 ----
+cd /www/wwwroot
+tar -xzf /tmp/qingci-web-latest.tar.gz
+mv qingci-web-* qingci-web
+cd qingci-web && chmod +x deploy.sh release.sh backend/manager.sh
+./deploy.sh --first-run          # 首次：生成 .env、建虚拟环境、提示填必填项
+./deploy.sh                      # 之后每次：备份 → 装依赖 → 迁移 → 重启
 ```
 
-迁移前会自动把数据库导出到 `.backups/` 并校验文件完整性（`Dump completed` 标记）；
-任一环节失败立即中止，不会带着半成品重启服务。
+`release.sh` 的产物：
 
-### 运维
+| 文件 | 说明 |
+|---|---|
+| `release/qingci-web-<版本>-<时间>.tar.gz` | 发布包 |
+| `release/...tar.gz.sha256` | 校验和，上传后核对 |
+| `release/qingci-web-latest.tar.gz` | 固定名字的副本，脚本里好引用 |
+
+包里**不含** `.venv` / `node_modules` / `.env` / `logs` / `uploads` / `.git`；
+**含** 已构建的 `frontend/dist`。`BUILD-INFO.txt` 会说明这次包的内容。
+
+`deploy.sh` 的开关：`--first-run` / `--skip-deps` / `--skip-migrate` /
+`--no-restart` / `--no-backup` / `--check-only`。
+
+### 服务器上要准备什么
+
+1. 1Panel 里装 MySQL 8.0+、Python 运行环境 3.11+、OpenResty
+2. 建库 `qingci_web`（utf8mb4 / utf8mb4_unicode_ci）
+3. 可选：Meilisearch（不装则 `MEILI_ENABLED=false`，其余功能不受影响）
+
+### 反向代理
+
+1Panel「网站」里为各子域名建站（反向代理 → `http://127.0.0.1:8000`），
+把 `deploy/openresty/qingci-locations.conf` 的内容合并进站点配置
+（完整示例见同目录的 `qingci-web.conf.example`）。
+
+六个域名（`example.com` 301 → `www`，以及 `www` / `blog` / `share` / `admin` / `exam`）
+服务**同一份**前端产物：前端按 `window.location.hostname` 决定挂哪组路由。
+
+### 初始化与运维
+
+部署完成后访问 `https://admin.<域名>` → 自动跳到 `/setup`，
+创建账号（密码 + Passkey + TOTP，**恢复码只显示一次**）。
 
 ```bash
 cd /www/wwwroot/qingci-web/backend
@@ -850,7 +865,11 @@ cd /www/wwwroot/qingci-web/backend
    location ^~ /uploads/proctor/ { return 404; }
    ```
 
-2. **`/api` 转发要带 `X-Real-IP` 与 `X-Forwarded-For`**，否则监考记录的 IP 全是代理地址。
+   注意顺序：必须排在 `/uploads` 静态目录**之前**。
+
+2. **`/api` 转发要带 `X-Real-IP` 与 `X-Forwarded-For`**，否则监考记录的 IP 全是代理地址，
+   同一 IP 多学号的异常检测直接失效。
+
 3. **`RP_ID` / `RP_ORIGIN` 必须与实际访问的域名完全一致**，否则 Passkey 登录会抛
    `SecurityError`（本地开发同理：必须用 `localhost` 而不是 `127.0.0.1`）。
 

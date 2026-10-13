@@ -1,6 +1,7 @@
 # 备份与恢复
 
 对应 `docs/plan.md` 3.7 节。备份全部由 1Panel 计划任务承担，不在应用内实现。
+部署方式见 [`docs/deploy-guide.md`](deploy-guide.md)（发布包上传，非 git 拉取）。
 
 ## 一、备份策略
 
@@ -10,8 +11,13 @@
 | 上传文件 `backend/uploads/` | 每周一次 | 4 份 | 本地备份目录 |
 | 站点配置（OpenResty 站点 / 反代配置） | 随 MySQL 备份 | 14 份 | 同上 |
 | Meilisearch 索引 | **不备份** | — | 可从 MySQL 全量重建 |
+| `backend/.env` | **单独离线保管** | — | 不随常规备份流转（含密钥） |
 
 备份失败会导致数据不可恢复，务必确认 1Panel 计划任务执行记录为成功。
+
+> `uploads/` **不在发布包里**（发布包刻意排除用户数据）。每次升级都要把
+> 旧目录的 `backend/uploads/` 迁到新目录，否则用户上传的图片会全部 404。
+> 见 `docs/deploy-guide.md` 5.4。
 
 ## 二、MySQL 备份
 
@@ -112,3 +118,19 @@ curl -X POST -H "Cookie: qingci_session=<管理员会话>"   https://admin.examp
 - `logs/`：应用日志，仅排障用，不备份
 - Meilisearch 索引：可重建，不备份
 - `.env`：含密钥，**单独离线保管**，不随常规备份流转
+
+## 七、整目录回滚（发版出问题时）
+
+本项目采用「发布包 = 一个目录」的不可变部署，因此**代码回滚是换目录**，
+比 `git checkout` 更快也更彻底：
+
+```bash
+cd /www/wwwroot
+./qingci-web/backend/manager.sh stop
+mv qingci-web qingci-web-broken
+mv qingci-web-prev qingci-web          # 上一版目录原样留着
+cd qingci-web && ./deploy.sh --skip-deps --skip-migrate
+```
+
+只有本次涉及数据库结构变更时，才需要额外做 `alembic downgrade -1` 或恢复备份。
+详见 `docs/deploy-guide.md` 第八节。
