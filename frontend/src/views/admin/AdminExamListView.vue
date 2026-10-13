@@ -280,7 +280,7 @@ watch(() => route.query, load)
     <form class="composer" @submit.prevent="submit">
       <input
         v-model="form.title"
-        class="composer__title"
+        class="input composer__title"
         type="text"
         maxlength="255"
         placeholder="考试名称，如「Python 基础练习」"
@@ -288,7 +288,7 @@ watch(() => route.query, load)
       <SelectField v-model.number="form.mode" class="composer__field" :options="MODE_OPTIONS" />
       <input
         v-model="form.token"
-        class="composer__field"
+        class="input composer__field"
         type="text"
         maxlength="32"
         placeholder="自定义 token（留空随机）"
@@ -470,30 +470,18 @@ watch(() => route.query, load)
   margin-bottom: 1.25rem;
 }
 
+/* 输入框的**视觉**来自全局基础组件层的 `.input`（与 SelectField 的 trigger 一致），
+   这里只放布局。此前自带 border/padding，与组件 trigger 的边框叠成「双框」——
+   SelectField 的根元素（`.select`）是无边框 wrapper，外框会完整套在 trigger 外面。 */
 .composer__title {
   flex: 1;
   min-width: 12rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
-  font-size: 0.875rem;
 }
 
+/* SelectField 是自带完整视觉的原子控件，调用方只约束布局，
+   不要再加 border / padding / background，否则会形成同心双框。 */
 .composer__field {
-  padding: 0.45rem 0.6rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
-  font-size: 0.8125rem;
-}
-
-.composer__title:focus,
-.composer__field:focus {
-  outline: none;
-  border-color: var(--color-accent);
+  min-width: 9rem;
 }
 
 .filters {

@@ -266,7 +266,7 @@ watch(() => route.query, load)
     <form class="composer" @submit.prevent="submit">
       <input
         v-model="form.title"
-        class="composer__title"
+        class="input composer__title"
         type="text"
         maxlength="255"
         placeholder="要做点什么？"
@@ -432,30 +432,20 @@ watch(() => route.query, load)
   margin-bottom: 1.25rem;
 }
 
+/* 输入框的**视觉**来自全局基础组件层的 `.input`（边框/底色/圆角/聚焦光晕/字号
+   与 SelectField、DateTimeField 的 trigger 完全一致），这里只放布局。
+   此前这里自带 `border` + `padding`，与组件 trigger 的边框叠成了「双框」——
+   组件根元素（`.select` / `.dt`）是无边框 wrapper，外框会完整地套在 trigger 外面。 */
 .composer__title {
   flex: 1;
   min-width: 12rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
-  font-size: 0.875rem;
 }
 
+/* SelectField / DateTimeField 是**自带完整视觉**的原子控件（trigger 自带边框、
+   内边距、聚焦光晕）。调用方只约束布局，**不要再加 border / padding / background**，
+   否则会与组件内部的 trigger 形成同心双框。 */
 .composer__field {
-  padding: 0.45rem 0.6rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
-  font-size: 0.8125rem;
-}
-
-.composer__title:focus,
-.composer__field:focus {
-  outline: none;
-  border-color: var(--color-accent);
+  min-width: 9rem;
 }
 
 .filters {

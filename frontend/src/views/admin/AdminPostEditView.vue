@@ -467,7 +467,7 @@ watch(form, () => {
           <div class="field__inline">
             <SelectField
               v-model="form.categoryId"
-              class="field__input"
+              class="field__select"
               :options="categoryOptions"
               placeholder="未分类"
             />
@@ -657,6 +657,14 @@ watch(form, () => {
   width: 100%;
   padding: 0.5rem 0.7rem;
   font-size: 0.875rem;
+}
+
+/* SelectField 是自带边框与内边距的原子控件：**不能**套 `.field__input`——那会
+   在 `.select` 外层再加一圈 padding（点击这圈空白不会触发下拉），
+   若外层类还带 border 则会直接形成同心双框。这里只保证它在行内撑满。 */
+.field__select {
+  flex: 1;
+  min-width: 0;
 }
 
 .field__input:focus,

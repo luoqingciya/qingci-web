@@ -144,7 +144,17 @@ const SHOT_PROBE = `(() => {
        已随「后台不显示前台导航」一并移除，不应再被写入。
        —— 这里同时记录公开页的 site-header 是否存在，供分析脚本按页区分。 */
     hasSiteHeader: !!document.querySelector('.site-header'),
-    shellHeaderH: getComputedStyle(document.documentElement).getPropertyValue('--shell-header-h').trim(),
+    /* 原子控件（SelectField / DateTimeField）的**根元素**是定位容器，不应带边框——
+       视觉由内部的 trigger 承担。调用方若透传带 border 的 class（如 `.composer__field`、
+       `.field__input`），会与 trigger 的边框叠成「同心双框」，看起来像两个输入框。 */
+    controlRootBorders: (() => {
+      const out = {};
+      for (const sel of ['.select', '.dt']) {
+        const el = document.querySelector(sel);
+        if (el) out[sel] = getComputedStyle(el).borderTopWidth;
+      }
+      return out;
+    })(),
     base,
     mutedSamples,
     text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 120),
