@@ -202,6 +202,64 @@ def snapshot_file_url(snapshot_id: int) -> str:
     return f"/api/exam/proctor/snapshots/{snapshot_id}/file"
 
 
+#: 清理抓拍时的批大小。一场考试几十人、每人最多 30 张，几百条一批足够，
+#: 既不会一次把整表读进内存，也不会因为批次太小而往返过多。
+_PURGE_BATCH = 500
+
+
+async def purge_expired_snapshots(db: AsyncSession, days: int) -> dict[str, int]:
+    """删除超过保留期的抓拍（磁盘文件 + 数据库记录）。
+
+    规划书 11.11 的知情同意文案向考生承诺「截屏仅用于本次考试监考，考试结束后
+    30 天内自动删除」——本函数就是那个承诺的实现，由
+    ``python -m app.cli purge-snapshots`` 定期调用（1Panel 计划任务）。
+
+    **先删磁盘再删库**：反过来一旦中间失败，文件就成了无主垃圾，数据库里再没有
+    任何线索能找到它们。删文件失败（被占用 / 权限）时保留该行、下次重试。
+    """
+    if days < 0:
+        # 负天数会把 cutoff 推到未来，一次删光所有抓拍——必须挡住
+        raise ValueError("保留天数不能为负")
+
+    cutoff = utc_now_naive() - timedelta(days=days)
+    root = settings.upload_path.resolve()
+
+    removed = 0  # 已删除的记录数
+    files = 0  # 已删除的文件数
+    freed = 0  # 释放的字节数
+    skipped = 0  # 文件删不掉、保留记录待下次重试的条数
+    cursor = 0
+
+    while True:
+        batch = await proctor_repo.list_snapshots_before(
+            db, cutoff, after_id=cursor, limit=_PURGE_BATCH
+        )
+        if not batch:
+            break
+        cursor = batch[-1].id
+
+        doomed: list[int] = []
+        for snapshot in batch:
+            path = (root / snapshot.file_path).resolve()
+            # 只动上传目录内的文件；脏数据不越界
+            if path.is_relative_to(root) and path.is_file():
+                try:
+                    freed += path.stat().st_size
+                    path.unlink()
+                    files += 1
+                except OSError:
+                    skipped += 1
+                    continue
+            doomed.append(snapshot.id)
+
+        if doomed:
+            await proctor_repo.delete_snapshots(db, doomed)
+            await db.commit()
+            removed += len(doomed)
+
+    return {"snapshots": removed, "files": files, "bytes": freed, "skipped": skipped}
+
+
 async def get_snapshot_file(db: AsyncSession, snapshot_id: int) -> Path:
     """取抓拍文件路径（调用方需已登录）。"""
     snapshot = await proctor_repo.get_snapshot(db, snapshot_id)

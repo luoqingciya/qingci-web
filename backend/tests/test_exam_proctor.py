@@ -17,12 +17,16 @@ from __future__ import annotations
 import io
 import os
 import re
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.core.utils import utc_now_naive
+from app.modules.exam import proctor_service
 from app.modules.exam.proctor_models import OFFLINE_AFTER_SECONDS, ProctorEventType
 from app.modules.exam.proctor_repository import get_snapshot
 from app.modules.upload.scenes import PROCTOR_SNAPSHOT_LIMIT, SCENES, SceneSpec, UploadKind
@@ -471,6 +475,82 @@ async def test_snapshot_is_stored_under_exam_and_submission(
     assert snapshot.ip
     # 文件确实落盘：鉴权接口内部会校验路径存在且未越界
     assert client.get(f"/api/exam/proctor/snapshots/{snapshot_id}/file").status_code == 200
+
+
+# ---------------- 保留期清理（规划书 11.11 的合规承诺） ----------------
+
+
+async def test_purge_snapshots_removes_only_expired_ones(
+    client: TestClient, db: AsyncSession
+) -> None:
+    """超过保留期的抓拍连记录带文件一起删掉，未超期的原样保留。
+
+    护栏对应知情同意文案里的「考试结束后 30 天内自动删除」。
+    """
+    setup_account(client)
+    exam = _setup_exam(client)
+    started = _started(client, exam)
+    token = started["submission_token"]
+
+    old_id = _upload_snapshot(client, exam["token"], token).json()["data"]["id"]
+    new_id = _upload_snapshot(client, exam["token"], token).json()["data"]["id"]
+
+    old = await get_snapshot(db, old_id)
+    assert old is not None
+    old_file = settings.upload_path.resolve() / old.file_path
+    assert old_file.is_file()
+
+    # 把其中一张回拨到 40 天前
+    old.captured_at = utc_now_naive() - timedelta(days=40)
+    await db.commit()
+
+    result = await proctor_service.purge_expired_snapshots(db, days=30)
+
+    assert result["snapshots"] == 1
+    assert result["files"] == 1
+    assert result["skipped"] == 0
+    assert result["bytes"] > 0
+    # 超期的：记录与文件都没了
+    assert await get_snapshot(db, old_id) is None
+    assert not old_file.exists()
+    # 未超期的：原样保留，仍可正常取图
+    assert await get_snapshot(db, new_id) is not None
+    assert client.get(f"/api/exam/proctor/snapshots/{new_id}/file").status_code == 200
+
+
+async def test_purge_snapshots_removes_record_when_file_already_gone(
+    client: TestClient, db: AsyncSession
+) -> None:
+    """文件已不在磁盘上时记录照删——否则会留下永远找不到文件的孤儿行。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+    started = _started(client, exam)
+
+    snapshot_id = _upload_snapshot(client, exam["token"], started["submission_token"]).json()[
+        "data"
+    ]["id"]
+    snapshot = await get_snapshot(db, snapshot_id)
+    assert snapshot is not None
+
+    (settings.upload_path.resolve() / snapshot.file_path).unlink()
+    snapshot.captured_at = utc_now_naive() - timedelta(days=40)
+    await db.commit()
+
+    result = await proctor_service.purge_expired_snapshots(db, days=30)
+
+    assert result["snapshots"] == 1
+    assert result["files"] == 0  # 没有文件可删
+    assert await get_snapshot(db, snapshot_id) is None
+
+
+async def test_purge_snapshots_rejects_negative_days(
+    client: TestClient, db: AsyncSession
+) -> None:
+    """负天数会把 cutoff 推到未来、一次删光所有抓拍——必须挡住。"""
+    setup_account(client)
+
+    with pytest.raises(ValueError):
+        await proctor_service.purge_expired_snapshots(db, days=-1)
 
 
 def test_snapshot_of_worst_case_noise_still_saves(client: TestClient) -> None:

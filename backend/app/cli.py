@@ -36,6 +36,8 @@ from app.modules.auth.password import (
     hash_password,
     validate_password_strength,
 )
+from app.modules.exam import proctor_service
+from app.modules.upload.scenes import format_size
 
 SessionFactory = Callable[[], AsyncSession]
 
@@ -110,6 +112,31 @@ async def cmd_unlock(db: AsyncSession, args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_purge_snapshots(db: AsyncSession, args: argparse.Namespace) -> int:
+    """删除超过保留期的考生抓拍。
+
+    对应规划书 11.11 向考生承诺的「考试结束后 30 天内自动删除」。
+    建议在 1Panel 里配成每天执行一次的计划任务。
+    """
+    days = int(args.days)
+    if days < 0:
+        print("保留天数不能为负", file=sys.stderr)
+        return 2
+
+    result = await proctor_service.purge_expired_snapshots(db, days=days)
+    print(
+        f"已清理 {days} 天前的抓拍："
+        f"{result['snapshots']} 条记录、{result['files']} 个文件、"
+        f"释放 {format_size(result['bytes'])}"
+    )
+    if result["skipped"]:
+        print(
+            f"注意：{result['skipped']} 个文件删除失败（可能被占用），记录已保留，下次运行会重试",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="app.cli", description="qingci-web 运维命令")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -128,6 +155,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="从标准输入读密码，便于脚本；默认交互式输入（避免密码进入 shell 历史）",
     )
+
+    # 不套 add()：它会给所有子命令加 --username，而清理抓拍与账号无关
+    purge = sub.add_parser(
+        "purge-snapshots",
+        help="删除超过保留期的考生抓拍（磁盘文件 + 数据库记录）",
+    )
+    purge.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="保留天数，默认 30（与知情同意文案一致）",
+    )
+    purge.set_defaults(handler=cmd_purge_snapshots)
     return parser
 
 

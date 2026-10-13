@@ -5,12 +5,16 @@ from __future__ import annotations
 from datetime import timedelta
 from io import BytesIO
 
+import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import BizError
 from app.core.utils import utc_now_naive
+from app.modules.exam import submission_service
+from app.modules.exam.models import Exam
 from app.modules.exam.submission_models import ExamSubmission
 from tests.auth_helpers import setup_account
 from tests.test_exam_admin import EXAMS, _create_exam, _question
@@ -458,6 +462,112 @@ async def test_expired_submission_is_auto_submitted(client: TestClient, db: Asyn
     submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
     assert submissions[0]["status"] == 2
     assert submissions[0]["total_score"] == 5.0
+
+
+async def test_settle_expired_submissions_batch(client: TestClient, db: AsyncSession) -> None:
+    """管理端可批量结算「已超时但仍显示进行中」的答卷。
+
+    超时自动提交是惰性的：考生关掉页面后不再交互，答卷会永远停在「进行中」。
+    这里回拨开始时间制造这种状态，再调管理端接口收尾。
+    """
+    setup_account(client)
+    exam = _setup_exam(client, duration_min=30)
+    ids = _question_ids(client, exam["id"])
+    started = _start(client, exam["token"]).json()["data"]
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={"submission_token": started["submission_token"], "question_id": ids[0],
+              "user_answer": "A"},
+    )
+
+    # 回拨开始时间：已超时，但考生不再交互（惰性判定不会触发）
+    submission = (
+        await db.execute(
+            select(ExamSubmission).where(ExamSubmission.id == started["submission_id"])
+        )
+    ).scalar_one()
+    submission.started_at = utc_now_naive() - timedelta(minutes=31)
+    await db.commit()
+
+    before = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    assert before[0]["status"] == 0  # 仍显示「进行中」
+
+    body = client.post(f"{EXAMS}/{exam['id']}/settle-expired").json()
+
+    assert body["code"] == 0
+    assert body["data"]["settled"] == 1
+    assert body["data"]["skipped"] == 0
+
+    after = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    assert after[0]["status"] == 2  # 已完成
+    assert after[0]["total_score"] == 5.0  # 那题答对了
+
+
+async def test_settle_expired_submissions_skips_active(client: TestClient) -> None:
+    """未超时的答卷不能被结算掉。"""
+    setup_account(client)
+    exam = _setup_exam(client, duration_min=30)
+    ids = _question_ids(client, exam["id"])
+    started = _start(client, exam["token"]).json()["data"]
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={"submission_token": started["submission_token"], "question_id": ids[0],
+              "user_answer": "A"},
+    )
+
+    body = client.post(f"{EXAMS}/{exam['id']}/settle-expired").json()
+
+    assert body["data"]["settled"] == 0
+    rows = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    assert rows[0]["status"] == 0  # 仍在进行中
+
+
+async def test_finalize_only_applies_once(client: TestClient, db: AsyncSession) -> None:
+    """并发结算只能生效一次。
+
+    护栏：结算用**条件 UPDATE**（`WHERE status = IN_PROGRESS`），而不是「读出
+    status 再赋值 flush」。后者是读-改-写，两个请求都会通过前置检查、各判一遍分，
+    后到的把 `submitted_at` 往后推。
+
+    真正的并发无法在单进程里稳定复现，所以这里直接调两次 `_finalize_submission`
+    模拟「第二个请求晚到」——这是唯一能验证条件 UPDATE 的方式。
+    """
+    setup_account(client)
+    exam = _setup_exam(client, duration_min=30)
+    ids = _question_ids(client, exam["id"])
+    started = _start(client, exam["token"]).json()["data"]
+    token = started["submission_token"]
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={"submission_token": token, "question_id": ids[0], "user_answer": "A"},
+    )
+
+    # 第一次：正常提交
+    submitted = client.post(
+        f"/api/exam/take/{exam['token']}/submit", json={"submission_token": token}
+    ).json()["data"]
+    assert submitted["status"] == 2
+
+    # 第二次：模拟并发到达的那个请求，必须被条件 UPDATE 挡下
+    exam_row = (await db.execute(select(Exam).where(Exam.id == exam["id"]))).scalar_one()
+    submission = (
+        await db.execute(
+            select(ExamSubmission).where(ExamSubmission.id == started["submission_id"])
+        )
+    ).scalar_one()
+    before = submission.submitted_at
+
+    with pytest.raises(BizError):
+        await submission_service._finalize_submission(db, exam_row, submission)
+    await db.rollback()
+
+    # 提交时间没有被第二次结算推迟
+    again = (
+        await db.execute(
+            select(ExamSubmission).where(ExamSubmission.id == started["submission_id"])
+        )
+    ).scalar_one()
+    assert again.submitted_at == before
 
 
 # ---------------- 人工评判 ----------------

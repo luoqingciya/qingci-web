@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -326,11 +327,29 @@ async def _finalize_submission(db: AsyncSession, exam: Exam, submission: ExamSub
         total += result.score
         needs_review = needs_review or result.needs_manual_review
 
-    submission.total_score = total
-    submission.submitted_at = utc_now_naive()
-    submission.status = int(
-        SubmissionStatus.PENDING_REVIEW if needs_review else SubmissionStatus.COMPLETED
+    # 落定状态用**条件 UPDATE**，而不是给 ORM 对象赋值后 flush。
+    #
+    # 「赋值 + flush」是读-改-写：并发提交时（考生双击提交按钮，或手动提交与
+    # 心跳触发的超时自动提交撞在一起）两个请求都读到 IN_PROGRESS、各判一遍分，
+    # 后到的那个会把 submitted_at 往后推。这里把「仍处于进行中」作为写入条件，
+    # 只有第一个能改成功；后到的 rowcount == 0，直接按「已提交」拒绝，
+    # 调用方抛错后事务回滚，本次判分结果一并丢弃。
+    claimed = await db.execute(
+        update(ExamSubmission)
+        .where(
+            ExamSubmission.id == submission.id,
+            ExamSubmission.status == int(SubmissionStatus.IN_PROGRESS),
+        )
+        .values(
+            total_score=total,
+            submitted_at=utc_now_naive(),
+            status=int(
+                SubmissionStatus.PENDING_REVIEW if needs_review else SubmissionStatus.COMPLETED
+            ),
+        )
     )
+    if claimed.rowcount == 0:
+        raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "答卷已提交")
     await db.flush()
 
 
@@ -553,3 +572,38 @@ async def score_answer(
 
 def is_exam_mode(exam: Exam) -> bool:
     return int(exam.mode) == int(ExamMode.EXAM)
+
+
+async def settle_expired_submissions(db: AsyncSession, exam_id: int) -> dict[str, int]:
+    """批量结算「已超时但仍处于进行中」的答卷。
+
+    超时自动提交是**惰性**的——只在考生下一次交互（保存作答 / 取题 / 提交）时触发。
+    考生关掉页面后就不再交互，答卷会永远停在「进行中」：后台看到一批假的进行中、
+    参考率偏低、导出状态也不准。
+
+    本函数由管理端**按需触发**（面板上一个按钮），不引入后台调度器——与「无调度器、
+    超时惰性判定」的既有取舍一致。
+    """
+    exam = await repo.get_exam(db, exam_id)
+    if exam is None or exam.deleted_at is not None:
+        raise BizError(ErrorCode.EXAM_NOT_FOUND)
+
+    now = utc_now_naive()
+    settled = 0
+    skipped = 0
+
+    for submission in await sub_repo.list_submissions(db, exam_id):
+        if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
+            continue
+        if not _is_expired(exam, submission, now):
+            continue
+        try:
+            await _finalize_submission(db, exam, submission)
+            await db.commit()
+            settled += 1
+        except BizError:
+            # 并发下已被别的请求结算（条件 UPDATE 未命中），跳过即可
+            await db.rollback()
+            skipped += 1
+
+    return {"settled": settled, "skipped": skipped}

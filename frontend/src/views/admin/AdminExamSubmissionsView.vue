@@ -8,7 +8,14 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
-import { fetchExam, fetchPendingReviews, fetchSubmissionDetail, fetchSubmissions, scoreAnswer } from '../../api/exam'
+import {
+  fetchExam,
+  fetchPendingReviews,
+  fetchSubmissionDetail,
+  fetchSubmissions,
+  scoreAnswer,
+  settleExpiredSubmissions,
+} from '../../api/exam'
 import type { Exam, SubmissionAnswer, SubmissionDetail, SubmissionRow } from '../../api/types'
 import { SUBMISSION_STATUS } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
@@ -26,6 +33,7 @@ const exam = ref<Exam | null>(null)
 const rows = ref<SubmissionRow[]>([])
 const loading = ref(true)
 const busy = ref(false)
+const settling = ref(false)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
 const filter = ref<Filter>('all')
@@ -51,6 +59,29 @@ async function load(): Promise<void> {
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+/**
+ * 批量结算已超时但仍显示「进行中」的答卷。
+ *
+ * 超时自动提交是惰性的：考生关掉页面后不再交互，答卷就永远停在「进行中」。
+ * 这里给管理端一个按需收尾的入口，不必等考生再进来。
+ */
+async function onSettleExpired(): Promise<void> {
+  settling.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const result = await settleExpiredSubmissions(examId.value)
+    await load()
+    notice.value = result.settled
+      ? `已结算 ${result.settled} 份超时答卷`
+      : '没有需要结算的超时答卷'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '结算失败'
+  } finally {
+    settling.value = false
   }
 }
 
@@ -129,9 +160,20 @@ onMounted(() => {
 
     <div class="head">
       <h1 class="title">成绩与评判{{ exam ? ` · ${exam.title}` : '' }}</h1>
-      <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}`)">
-        返回考试
-      </RouterLink>
+      <div class="head__actions">
+        <button
+          class="button"
+          type="button"
+          :disabled="settling"
+          title="把已超时但仍显示「进行中」的答卷结算掉——超时自动提交是惰性的，考生不再进来就不会触发"
+          @click="onSettleExpired"
+        >
+          {{ settling ? '结算中…' : '结算超时答卷' }}
+        </button>
+        <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}`)">
+          返回考试
+        </RouterLink>
+      </div>
     </div>
 
     <div class="filters">
@@ -250,6 +292,15 @@ onMounted(() => {
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 1.25rem;
+}
+
+/* 右侧动作区：不加这层的话，space-between 会把标题、按钮、返回链接
+   三者等距摊开，按钮跑到页面中间 */
+.head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
 }
 
 .title {

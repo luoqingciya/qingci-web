@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utils import utc_now_naive
@@ -258,3 +258,35 @@ async def replace_question_stats(
         await db.delete(stale)
     await db.flush()
     return len(rows)
+
+
+# ---------------- 保留期清理 ----------------
+
+
+async def list_snapshots_before(
+    db: AsyncSession,
+    cutoff: datetime,
+    *,
+    after_id: int = 0,
+    limit: int = 500,
+) -> list[ProctorSnapshot]:
+    """按 id 游标取「抓拍时间早于 cutoff」的记录。
+
+    用游标（``id > after_id``）而不是 offset：清理过程会边删边推进，
+    offset 分页在删除后会跳过记录；而且删不掉的文件必须留在库里等下次重试，
+    游标能保证这些记录不会让循环原地打转。
+    """
+    result = await db.execute(
+        select(ProctorSnapshot)
+        .where(ProctorSnapshot.captured_at < cutoff, ProctorSnapshot.id > after_id)
+        .order_by(ProctorSnapshot.id)
+        .limit(limit)
+    )
+    return list(result.scalars().all())
+
+
+async def delete_snapshots(db: AsyncSession, snapshot_ids: Sequence[int]) -> None:
+    """按 id 批量删除抓拍记录（磁盘文件由 service 层先删）。"""
+    if not snapshot_ids:
+        return
+    await db.execute(delete(ProctorSnapshot).where(ProctorSnapshot.id.in_(snapshot_ids)))

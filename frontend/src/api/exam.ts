@@ -140,6 +140,21 @@ export function fetchPendingReviews(examId: number): Promise<SubmissionRow[]> {
   return http.get<SubmissionRow[]>(`/exam/exams/${examId}/review`)
 }
 
+/**
+ * 批量结算「已超时但仍显示进行中」的答卷。
+ *
+ * 超时自动提交是惰性的——只在考生下次交互时触发；考生关掉页面后答卷会一直停在
+ * 「进行中」。这个接口让管理端按需收尾，不必等考生再进来。
+ */
+export function settleExpiredSubmissions(
+  examId: number,
+): Promise<{ settled: number; skipped: number }> {
+  return http.post<{ settled: number; skipped: number }>(
+    `/exam/exams/${examId}/settle-expired`,
+    {},
+  )
+}
+
 export function fetchSubmissionDetail(
   submissionId: number,
 ): Promise<SubmissionDetail> {

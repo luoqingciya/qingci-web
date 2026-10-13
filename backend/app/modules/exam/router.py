@@ -369,6 +369,20 @@ async def list_pending_reviews(
     return ok(await submission_service.list_pending_reviews(db, exam_id))
 
 
+@router.post("/exams/{exam_id}/settle-expired", summary="批量结算已超时的答卷")
+async def settle_expired_submissions(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    """把「已超时但仍显示进行中」的答卷结算掉。
+
+    超时自动提交是惰性的，考生关掉页面后答卷会一直停在「进行中」——这个接口
+    让管理端按需批量收尾，不必等考生下次进来。
+    """
+    return ok(await submission_service.settle_expired_submissions(db, exam_id))
+
+
 @router.get("/submissions/{submission_id}", summary="答卷详情（含标准答案）")
 async def get_submission_detail(
     submission_id: int,
