@@ -541,6 +541,10 @@ export const PROCTOR_EVENT = {
   SCREEN_SHARE_STOPPED: 'screen_share_stopped',
   SCREEN_SHARE_UNSUPPORTED: 'screen_share_unsupported',
   CLIENT_INFO: 'client_info',
+  // 防作弊约束类（规划书 11.10）：拦截到就上报，是否处置由监考人判断
+  FULLSCREEN_EXIT: 'fullscreen_exit',
+  PASTE_BLOCKED: 'paste_blocked',
+  DUPLICATE_TAB: 'duplicate_tab',
 } as const
 
 export type ProctorEventType = (typeof PROCTOR_EVENT)[keyof typeof PROCTOR_EVENT]

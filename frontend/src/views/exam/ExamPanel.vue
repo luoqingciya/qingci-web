@@ -24,8 +24,9 @@ import type {
   StartExamResult,
   TakeInfo,
 } from '../../api/types'
-import { SCREEN_SHARE_LABELS } from '../../api/types'
+import { EXAM_MODE, SCREEN_SHARE_LABELS } from '../../api/types'
 import { useDialog } from '../../composables/useDialog'
+import { useExamGuard } from '../../composables/useExamGuard'
 import { SNAPSHOT_LIMIT, useProctor } from '../../composables/useProctor'
 import ExamResultPanel from './ExamResultPanel.vue'
 
@@ -88,11 +89,24 @@ const {
   start: startProctor,
   stop: stopProctor,
   requestScreenShare,
+  reportViolation,
 } = useProctor({
   token: props.token,
   // 答卷凭证要等 start 接口返回才有，故用取值函数
   submissionToken: () => session.value?.submission_token ?? '',
   currentQuestionNo: () => (questions.value.length ? index.value + 1 : null),
+})
+
+/**
+ * 防作弊约束（全屏 / 粘贴拦截 / 多开检测）。
+ *
+ * 只在**考试模式**启用：刷题模式没有监考语义，禁用粘贴反而碍事。
+ * 所有信号只上报，是否处置由监考人判断。
+ */
+const { duplicateTab, fullscreen, requestFullscreen } = useExamGuard({
+  token: props.token,
+  enabled: () => props.info.mode === EXAM_MODE.EXAM && phase.value === 'answering',
+  report: reportViolation,
 })
 
 const screenShareLabel = computed(() =>
@@ -177,6 +191,9 @@ async function begin(): Promise<void> {
     startCountdown(data.deadline)
     // 监考不阻塞答题：失败只在控制台留痕，考生界面不弹错
     void startProctor()
+    // 尝试进入全屏。这里是 await 之后，已不在用户手势上下文里，浏览器多半会拒绝
+    // ——拒绝了就静默降级，界面上另有「进入全屏」按钮让考生自己点。
+    void requestFullscreen()
   } catch (err) {
     if (err instanceof ApiError && err.code === 33004) {
       // 已提交（含超时自动提交）：直接进入查看成绩
@@ -518,6 +535,20 @@ watch(index, () => {
           <span class="proctor__sep">·</span>
           <span class="proctor__warn">失焦 {{ windowBlurCount }} 次</span>
         </template>
+        <template v-if="duplicateTab">
+          <span class="proctor__sep">·</span>
+          <span class="proctor__warn">本场考试在另一个标签页也被打开了</span>
+        </template>
+        <!-- 全屏是「尽量争取」的约束：自动请求多半被浏览器策略拒掉（不在用户手势里），
+             所以这里给考生一个自己点的入口 -->
+        <button
+          v-if="!fullscreen"
+          class="link proctor__retry"
+          type="button"
+          @click="requestFullscreen"
+        >
+          进入全屏
+        </button>
         <template v-if="!clientInfoSent">
           <span class="proctor__sep">·</span>
           <span>环境信息上报中…</span>

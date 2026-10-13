@@ -162,6 +162,12 @@ class ProctorEventType:
     SCREEN_SHARE_UNSUPPORTED = "screen_share_unsupported"
     CLIENT_INFO = "client_info"
 
+    # 防作弊约束类事件（规划书 11.10）。前端拦截到就上报，是否处置由监考人判断——
+    # 这些只是「可疑信号」，不自动判违规。
+    FULLSCREEN_EXIT = "fullscreen_exit"
+    PASTE_BLOCKED = "paste_blocked"
+    DUPLICATE_TAB = "duplicate_tab"
+
     #: 计入「异常」的事件类型（心跳与抓拍不算异常）
     ANOMALY_TYPES = frozenset(
         {
@@ -170,6 +176,9 @@ class ProctorEventType:
             SCREEN_SHARE_DENIED,
             SCREEN_SHARE_STOPPED,
             SCREEN_SHARE_UNSUPPORTED,
+            FULLSCREEN_EXIT,
+            PASTE_BLOCKED,
+            DUPLICATE_TAB,
         }
     )
 

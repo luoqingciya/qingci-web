@@ -208,6 +208,32 @@ async def get_answer_by_question(
     return result.scalar_one_or_none()
 
 
+def build_answer(
+    *,
+    submission_id: int,
+    question_id: int,
+    user_answer: str | None,
+    time_spent_sec: int | None = None,
+) -> ExamAnswer:
+    """构造一条作答记录（纯函数，不查库、不入库）。
+
+    判分时会为「未作答的题」补记录：那一批题目的作答状态调用方**已经批量查过**，
+    再逐题走 ``upsert_answer`` 等于把同样的查询做第二遍。这里只造对象，
+    由调用方 `db.add()` 后统一 flush。
+    """
+    return ExamAnswer(
+        submission_id=submission_id,
+        question_id=question_id,
+        user_answer=user_answer,
+        # 首次保存就要落耗时：若这里漏掉，考生答完不再改动这道题时
+        # 耗时永远为空（报告页的「每题耗时」全变成「—」）
+        time_spent_sec=time_spent_sec,
+        score=0,
+        auto_scored=False,
+        needs_manual_review=False,
+    )
+
+
 async def upsert_answer(
     db: AsyncSession,
     *,
@@ -219,16 +245,11 @@ async def upsert_answer(
     """写入或更新某题的作答（作答阶段只存答案，判分在提交时进行）。"""
     existing = await get_answer_by_question(db, submission_id, question_id)
     if existing is None:
-        existing = ExamAnswer(
+        existing = build_answer(
             submission_id=submission_id,
             question_id=question_id,
             user_answer=user_answer,
-            # 首次保存就要落耗时：若这里漏掉，考生答完不再改动这道题时
-            # 耗时永远为空（报告页的「每题耗时」全变成「—」）
             time_spent_sec=time_spent_sec,
-            score=0,
-            auto_scored=False,
-            needs_manual_review=False,
         )
         db.add(existing)
     else:

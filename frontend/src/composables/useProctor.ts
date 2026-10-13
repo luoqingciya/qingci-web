@@ -21,6 +21,7 @@ import {
   PROCTOR_EVENT,
   type ClientInfoPayload,
   type ProctorEventPayload,
+  type ProctorEventType,
   type ScreenShareState,
 } from '../api/types'
 import { collectDeviceFingerprint } from '../utils/fingerprint'
@@ -73,6 +74,8 @@ export interface UseProctorReturn {
   stop: () => Promise<void>
   /** 屏幕共享被拒/停止后，允许考生重新授权。 */
   requestScreenShare: () => Promise<void>
+  /** 上报防作弊约束事件（退出全屏 / 粘贴被拦 / 同 token 多开），立即投递。 */
+  reportViolation: (eventType: ProctorEventType, payload?: Record<string, unknown>) => void
 }
 
 /** 采集环境信息（规划书 11.6）。UA 可注入，便于单测。 */
@@ -239,6 +242,20 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
   function recordAnomaly(eventType: ProctorEventPayload['event_type']): void {
     record(eventType)
     // 异常必须立刻送出去：切屏那一刻页面可能马上被挂起
+    void flush(true)
+  }
+
+  /**
+   * 上报一个防作弊约束事件（供 `useExamGuard` 这类外部约束模块调用）。
+   *
+   * 与内部异常同样**立即投递**：退出全屏、粘贴被拦这些时刻，页面紧接着就可能
+   * 失焦或被切走，攒到下次心跳多半已经晚了。
+   */
+  function reportViolation(
+    eventType: ProctorEventType,
+    payload?: Record<string, unknown>,
+  ): void {
+    record(eventType, payload)
     void flush(true)
   }
 
@@ -475,5 +492,6 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
     start,
     stop,
     requestScreenShare,
+    reportViolation,
   }
 }

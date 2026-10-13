@@ -310,10 +310,15 @@ async def _finalize_submission(db: AsyncSession, exam: Exam, submission: ExamSub
     for question in questions:
         answer = existing.get(question.id)
         if answer is None:
-            # 未作答的题也要落一条记录，否则统计时无法区分「未答」与「不存在」
-            answer = await sub_repo.upsert_answer(
-                db, submission_id=submission.id, question_id=question.id, user_answer=None
+            # 未作答的题也要落一条记录，否则统计时无法区分「未答」与「不存在」。
+            # 直接构造对象而不再走 upsert_answer：这些题目的作答状态上面已经批量
+            # 查过，upsert 会为每题再查一次库（100 题全未答就是 100 次往返）。
+            answer = sub_repo.build_answer(
+                submission_id=submission.id,
+                question_id=question.id,
+                user_answer=None,
             )
+            db.add(answer)
         result = judge_answer(
             question_type=int(question.type),
             reference_answer=question.answer,
