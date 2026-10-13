@@ -2,7 +2,7 @@
 
 对应 `docs/plan.md` 第十四章。
 
-**本指南是按顺序执行的教程**：从第 1 步做到第 21 步，中间不需要跳转查阅。
+**本指南是按顺序执行的教程**：从第 1 步做到第 21 步，中间不需要跳转查阅。  
 每一步都写清**要执行什么**，以及**怎么确认这一步做对了**。
 
 遇到报错时，直接翻到最后面的 [附录 A：排障](#附录-a排障)。
@@ -37,26 +37,26 @@ scp 上传 ───────────────────────
 
 理解这三条，后面每一步都能自己想明白为什么。
 
-1. **服务器上没有 Git、没有 Node、不需要 Python。**
+1. **服务器上没有 Git、没有 Node、不需要 Python。**  
    发布物是**一个自包含的压缩包**：前端已经构建好，后端依赖由容器在启动时安装。
-2. **后端跑在 1Panel 的 Python 运行环境容器里**，不在宿主机上直接跑。
+2. **后端跑在 1Panel 的 Python 运行环境容器里**，不在宿主机上直接跑。  
    Python 解释器由容器镜像提供，所以**不需要装 Python、不需要建 venv**。
-3. **容器的「项目目录」指向宿主机 `/opt/qingci-web/backend`。**
+3. **容器的「项目目录」指向宿主机 `/opt/qingci-web/backend`。**  
    所以代码、`.env`、`uploads/` 都在宿主机上；升级 = 解包覆盖 + 重启容器；回滚 = 换目录。
 
-> **为什么不用 `git pull`**：包里的内容就是服务器上运行的内容，不存在「服务器上
+> **为什么不用 `git pull`**：包里的内容就是服务器上运行的内容，不存在「服务器上  
 > 偶发多出几个本地改动」这类只有 `git status` 才发现的问题；回滚也不用等重新拉代码。
 
 ### 全程需要的信息，先准备好
 
 填 `.env` 和建站点时会用到，建议先记在一边：
 
-| 需要什么 | 从哪来 | 示例 |
-| --- | --- | --- |
-| 服务器 IP / SSH 账号 | 你的云服务商 | `root@1.2.3.4` |
-| 主域名 | 你的域名解析 | `example.com` |
-| MySQL 的库名 / 用户 / 密码 | 第 3 步创建时设定 | `qingci_web` / `qingci_web` / `...` |
-| MySQL 容器的 IP 或容器名 | 第 3 步建库时从 1Panel 容器列表看 | `172.18.0.2` |
+| 需要什么                | 从哪来                    | 示例                                  |
+| ------------------- | ---------------------- | ----------------------------------- |
+| 服务器 IP / SSH 账号     | 你的云服务商                 | `root@1.2.3.4`                      |
+| 主域名                 | 你的域名解析                 | `example.com`                       |
+| MySQL 的库名 / 用户 / 密码 | 第 3 步创建时设定             | `qingci_web` / `qingci_web` / `...` |
+| MySQL 容器的 IP 或容器名   | 第 3 步建库时从 1Panel 容器列表看 | `172.18.0.2`                        |
 
 ### 全程时间预期
 
@@ -73,12 +73,12 @@ scp 上传 ───────────────────────
 
 需要的东西：
 
-| 工具 | 用途 | 检查 |
-| --- | --- | --- |
-| Node 20+ / npm | 构建前端 | `node --version` |
-| Python 3.11+ | 跑打包前的后端测试 | `python3 --version` |
-| bash | 执行 `release.sh` / `deploy.sh` | Windows 用 Git Bash |
-| `scp` 或 1Panel 文件管理器 | 上传发布包 | — |
+| 工具                   | 用途                            | 检查                  |
+| -------------------- | ----------------------------- | ------------------- |
+| Node 20+ / npm       | 构建前端                          | `node --version`    |
+| Python 3.11+         | 跑打包前的后端测试                     | `python3 --version` |
+| bash                 | 执行 `release.sh` / `deploy.sh` | Windows 用 Git Bash  |
+| `scp` 或 1Panel 文件管理器 | 上传发布包                         | —                   |
 
 安装依赖：
 
@@ -95,7 +95,7 @@ npm ci
 
 **确认做对了**：`backend/.venv` 与 `frontend/node_modules` 都存在。
 
-> 开发机**不需要**填生产用的 `.env` —— `.env` 是服务器上的东西，不进发布包。
+> 开发机**不需要**填生产用的 `.env` —— `.env` 是服务器上的东西，不进发布包。  
 > 这里的 venv 只服务于**开发机上的打包前测试**；服务器上既不需要 Python，也不需要建虚拟环境。
 
 ---
@@ -112,18 +112,18 @@ npm ci
 
 **确认做对了**：1Panel「容器」列表里能看到 `1Panel-mysql-xxxx` 与 `1Panel-openresty-xxxx` 两行，状态是 `Running`。
 
-> **服务器上不需要 Node**（前端在开发机构建好随包带上来）。
+> **服务器上不需要 Node**（前端在开发机构建好随包带上来）。  
 > **也不需要装 Python、不需要建 venv**（后端跑在容器里，见第 10 步）。
 
 ## 第 3 步：建数据库
 
 1Panel「数据库」→「MySQL」→ 新建：
 
-| 字段 | 填什么 |
-| --- | --- |
-| 数据库名 | `qingci_web` |
-| 字符集 | `utf8mb4` |
-| 排序规则 | `utf8mb4_unicode_ci` |
+| 字段       | 填什么                         |
+| -------- | --------------------------- |
+| 数据库名     | `qingci_web`                |
+| 字符集      | `utf8mb4`                   |
+| 排序规则     | `utf8mb4_unicode_ci`        |
 | 用户名 / 密码 | 自己设，**记下来，第 8 步要写进 `.env`** |
 
 1Panel 通常会同时创建同名用户。若没有，在「用户」里单独建一个并授权给 `qingci_web`。
@@ -136,10 +136,10 @@ docker inspect 1Panel-mysql-xxxx --format '{{range .NetworkSettings.Networks}}{{
 # 输出形如 172.18.0.2 —— 也可以直接用容器名代替 IP
 ```
 
-> ⚠️ **为什么不能填 `127.0.0.1`**：后端跑在**另一个容器**里，那个容器的 `127.0.0.1`
+> ⚠️ **为什么不能填 `127.0.0.1`**：后端跑在**另一个容器**里，那个容器的 `127.0.0.1`  
 > 指的是它自己，不是 MySQL。容器之间必须用**容器 IP 或容器名**互访。
 
-**确认做对了**：1Panel 数据库列表里点「连接信息」能看到 `qingci_web` 库与对应用户，
+**确认做对了**：1Panel 数据库列表里点「连接信息」能看到 `qingci_web` 库与对应用户，  
 且上面的命令打印出一个 `172.x.x.x` 地址。
 
 > 也可以手工建库（在 MySQL 容器的终端里执行）：
@@ -178,7 +178,7 @@ mkdir -p /opt
 
 **确认做对了**：`ls /opt` 无报错，`mkdir -p /opt` 是幂等的。
 
-> **没有 `.venv/`**：依赖装在容器镜像的 site-packages 里，不落项目目录。
+> **没有 `.venv/`**：依赖装在容器镜像的 site-packages 里，不落项目目录。  
 > **`uploads/` 与 `.env` 不属于发布包**：它们是用户数据与密钥，升级时要单独迁过去。
 
 ---
@@ -212,11 +212,11 @@ release/qingci-web-latest.tar.gz                    ← 固定名字的副本
 
 **确认做对了**：`ls -lh release/qingci-web-latest.tar.gz` 能看到文件，且大小合理（几十 MB）。
 
-> **包里有什么**：`backend/app`、`backend/alembic`、`requirements.txt`、`manager.sh`、
-> `frontend/dist`（已构建）、`deploy/`、`docs/`、`deploy.sh`、`release.sh`、`BUILD-INFO.txt`。
-> **包里没有什么**：`.venv/`、`frontend/src`、`node_modules`、`.git/`，以及
-> **`.env`、`logs/`、`uploads/`、`.backups/`**。
-> `.env` 含 `SECRET_KEY`、`FERNET_KEY` 和数据库口令，泄露等于把后台交出去 ——
+> **包里有什么**：`backend/app`、`backend/alembic`、`requirements.txt`、`manager.sh`、  
+> `frontend/dist`（已构建）、`deploy/`、`docs/`、`deploy.sh`、`release.sh`、`BUILD-INFO.txt`。  
+> **包里没有什么**：`.venv/`、`frontend/src`、`node_modules`、`.git/`，以及  
+> **`.env`、`logs/`、`uploads/`、`.backups/`**。  
+> `.env` 含 `SECRET_KEY`、`FERNET_KEY` 和数据库口令，泄露等于把后台交出去 ——  
 > 发布包可以随便传，`.env` 要单独保管。
 
 ## 第 6 步：上传到服务器
@@ -256,8 +256,8 @@ ls /opt/qingci-web/frontend/dist/index.html
 
 三个文件都在就对了。`frontend/dist/index.html` 缺失会导致站点打开是空白（见附录 A.4）。
 
-> 上面是**首次部署**的写法（此时 `/opt` 下只有刚解出来的一个 `qingci-web-*`）。
-> **后续发版不要照抄「改名成 qingci-web」** —— `/opt/qingci-web` 已存在，直接改名会冲突。
+> 上面是**首次部署**的写法（此时 `/opt` 下只有刚解出来的一个 `qingci-web-*`）。  
+> **后续发版不要照抄「改名成 qingci-web」** —— `/opt/qingci-web` 已存在，直接改名会冲突。  
 > 后续流程见 **第 18 步（常规发版）**，它会把旧版留作 `qingci-web-prev`。
 
 ---
@@ -290,27 +290,27 @@ CORS_ORIGINS=https://www.<域名>,https://blog.<域名>,https://share.<域名>,h
 
 **主机位要填 MySQL 容器的 IP（第 3 步记下的那个）**，不是 `127.0.0.1`。
 
-因为后端跑在**容器**里，它自己的 `127.0.0.1` 指向它自己，连不到 MySQL。
-（对照组：第 10 步的反代目标**反而要**填 `127.0.0.1:8000`，
+因为后端跑在**容器**里，它自己的 `127.0.0.1` 指向它自己，连不到 MySQL。  
+（对照组：第 10 步的反代目标**反而要**填 `127.0.0.1:8000`，  
 因为发起连接的是 host 网络的 OpenResty。判断依据始终是「谁在发起连接、在哪个网络命名空间」。）
 
 各种写法对错：
 
-| 写法 | 结果 |
-| --- | --- |
-| **MySQL 容器 IP（如 `172.18.0.2`）** | ✅ 正确。同一 docker 网络内直连，最稳 |
-| **MySQL 容器名（如 `1Panel-mysql-xxUh`）** | ✅ 也对，且容器重建后名字不变，比记 IP 可靠 |
-| `127.0.0.1` / `localhost` | ❌ 容器里指的是**后端容器自己**，连不到 MySQL |
-| `host.docker.internal` | ❌ 面向 Docker Desktop；1Panel 的 Linux 环境没有内置解析 |
-| `172.17.0.1`（默认 bridge 网关） | ❌ 1Panel 的 MySQL 也在容器里，网关不对 |
+| 写法                                   | 结果                                          |
+| ------------------------------------ | ------------------------------------------- |
+| **MySQL 容器 IP（如 `172.18.0.2`）**      | ✅ 正确。同一 docker 网络内直连，最稳                     |
+| **MySQL 容器名（如 `1Panel-mysql-xxUh`）** | ✅ 也对，且容器重建后名字不变，比记 IP 可靠                    |
+| `127.0.0.1` / `localhost`            | ❌ 容器里指的是**后端容器自己**，连不到 MySQL                |
+| `host.docker.internal`               | ❌ 面向 Docker Desktop；1Panel 的 Linux 环境没有内置解析 |
+| `172.17.0.1`（默认 bridge 网关）           | ❌ 1Panel 的 MySQL 也在容器里，网关不对                 |
 
 ### 三个最容易踩的坑
 
-1. **密码里的 `@ : / ? #` 必须百分号转义**。`p@ss` 要写成 `p%40ss`，
+1. **密码里的 `@ : / ? #` 必须百分号转义**。`p@ss` 要写成 `p%40ss`，  
    否则 SQLAlchemy 会把 `@` 当成主机分隔符，报「invalid DSN」。
-2. **`SECRET_KEY` 与 `FERNET_KEY` 必须重新生成**，不能用 `.env.dev` 里的。
+2. **`SECRET_KEY` 与 `FERNET_KEY` 必须重新生成**，不能用 `.env.dev` 里的。  
    `FERNET_KEY` 换掉等于**作废所有已绑定的 TOTP**（密钥被重新加密后旧密文解不开）。
-3. **`RP_ID` / `RP_ORIGIN` 必须与实际访问域名逐字符一致**。写错不报配置错误，
+3. **`RP_ID` / `RP_ORIGIN` 必须与实际访问域名逐字符一致**。写错不报配置错误，  
    而是在用户登录时由浏览器抛 `SecurityError` —— 现场很难联想到配置。
 
 ### 非必填项可以留空
@@ -322,7 +322,7 @@ CORS_ORIGINS=https://www.<域名>,https://blog.<域名>,https://share.<域名>,h
 
 **必填项留空等同于没填**，会报 `missing`。
 
-**确认做对了**：`ls -l /opt/qingci-web/backend/.env` 存在，且四个必填项（`SECRET_KEY` /
+**确认做对了**：`ls -l /opt/qingci-web/backend/.env` 存在，且四个必填项（`SECRET_KEY` /  
 `DATABASE_URL` / `FERNET_KEY` / `RP_ID`）都有真实值、没有留下 `CHANGE_ME`。
 
 ## 第 9 步：自检（`.env` 填完之后）
@@ -334,7 +334,7 @@ cd /opt/qingci-web
 
 只读检查，不做任何变更：目录、前端产物、`.env` 存在性与必填项、数据库连通、当前迁移版本。
 
-**确认做对了**：没有 `FAIL` 项。数据库连通那一项失败时，回第 8 步确认主机位填的是
+**确认做对了**：没有 `FAIL` 项。数据库连通那一项失败时，回第 8 步确认主机位填的是  
 **MySQL 容器的 IP 或容器名**。
 
 ---
@@ -345,17 +345,17 @@ cd /opt/qingci-web
 
 1Panel「运行环境」→「Python」→ 右上角「创建」，按下表填：
 
-| 字段 | 填什么 |
-| --- | --- |
-| 名称 | `qingci-web`（容器列表里显示的名字，随便取） |
+| 字段       | 填什么                                  |
+| -------- | ------------------------------------ |
+| 名称       | `qingci-web`（容器列表里显示的名字，随便取）         |
 | **项目目录** | `/opt/qingci-web/backend`（宿主机上的真实路径） |
-| **启动命令** | 见下方（**一行粘完**） |
-| 应用 | `Python` |
-| 版本 | **`3.11` 或更高**（实测 3.14.7 全部依赖可装可导入） |
-| 容器名称 | `qingci-web`（Docker 容器名） |
-| **端口** | `127.0.0.1:8000` → `8000`（**必填**，见下） |
-| 环境变量 | **留空**（配置统一走 `backend/.env`） |
-| 挂载 | **不需要**（项目目录已经是宿主目录） |
+| **启动命令** | 见下方（**一行粘完**）                        |
+| 应用       | `Python`                             |
+| 版本       | **`3.11` 或更高**（实测 3.14.7 全部依赖可装可导入）  |
+| 容器名称     | `qingci-web`（Docker 容器名）             |
+| **端口**   | `127.0.0.1:8000` → `8000`（**必填**，见下） |
+| 环境变量     | **留空**（配置统一走 `backend/.env`）         |
+| 挂载       | **不需要**（项目目录已经是宿主目录）                 |
 
 **启动命令**（一整行，直接粘）：
 
@@ -363,53 +363,52 @@ cd /opt/qingci-web
 pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 ```
 
-> ⚠️ **粘完检查末尾**：1Panel 的输入框较窄，长命令容易被**截断显示**。
-> 保存前点一下输入框、按 `End` 键，确认末尾是完整的 `--workers 2`，而不是停在 `u`。
+> ⚠️ **粘完检查末尾**：1Panel 的输入框较窄，长命令容易被**截断显示**。  
+> 保存前点一下输入框、按 `End` 键，确认末尾是完整的 `--workers 2`，而不是停在 `u`。  
 > 截断的启动命令会因为半截 token 不是合法命令而立即退出 → 无限重启。
 
 这条命令的四个要点：
 
-1. **`&&` 串联**：装依赖 → 跑迁移到 head → 起服务。任一环节失败就整个不启动 ——
+1. **`&&` 串联**：装依赖 → 跑迁移到 head → 起服务。任一环节失败就整个不启动 ——  
    比「起来了但表结构是旧的」好排查得多。
-2. **`-i https://pypi.tuna.tsinghua.edu.cn/simple`** 走清华 TUNA 镜像源。
-   默认从 `pypi.org` 拉包国内常常几十 KB/s，换源后一般十几秒装完。**只影响速度，不影响正确性。**
+2. **`-i https://pypi.tuna.tsinghua.edu.cn/simple`** 走清华 TUNA 镜像源。  
+   默认从 `pypi.org` 拉包国内常常几十 KB/s，换源后一般十几秒装完。**只影响速度，不影响正确性。**  
    其他可用源（挑一个顺手的）：
-
-   | 源 | 地址 |
-   | --- | --- |
-   | 清华 TUNA | `https://pypi.tuna.tsinghua.edu.cn/simple` |
-   | 阿里云 | `https://mirrors.aliyun.com/pypi/simple/`（建议加 `--trusted-host mirrors.aliyun.com`） |
-   | 腾讯云 | `https://mirrors.cloud.tencent.com/pypi/simple/` |
-   | 中科大 | `https://pypi.mirrors.ustc.edu.cn/simple/` |
-
-3. **`--host 0.0.0.0`**，不能是 `127.0.0.1`。容器里的 `127.0.0.1` 只绑容器自己，
+   | 源       | 地址                                                                                 |
+   | ------- | ---------------------------------------------------------------------------------- |
+   | 清华 TUNA | `https://pypi.tuna.tsinghua.edu.cn/simple`                                         |
+   | 阿里云     | `https://mirrors.aliyun.com/pypi/simple/`（建议加 `--trusted-host mirrors.aliyun.com`） |
+   | 腾讯云     | `https://mirrors.cloud.tencent.com/pypi/simple/`                                   |
+   | 中科大     | `https://pypi.mirrors.ustc.edu.cn/simple/`                                         |
+3. **`--host 0.0.0.0`**，不能是 `127.0.0.1`。容器里的 `127.0.0.1` 只绑容器自己，  
    宿主机上的 OpenResty 转发不进来。
-4. **`--workers 2`**。Passkey 挑战已用 `StatelessChallengeStore`（HMAC 签名、无服务端状态），
+4. **`--workers 2`**。Passkey 挑战已用 `StatelessChallengeStore`（HMAC 签名、无服务端状态），  
    多 worker 下不会随机失败。
+
 
 ### 为什么端口映射是「必填」
 
-**1Panel 的 OpenResty 使用 host 网络**，与宿主机共用网络命名空间。
-所以站点配置里的 `proxy_pass http://127.0.0.1:8000` 请求的是**宿主机的 8000 端口**
+**1Panel 的 OpenResty 使用 host 网络**，与宿主机共用网络命名空间。  
+所以站点配置里的 `proxy_pass http://127.0.0.1:8000` 请求的是**宿主机的 8000 端口**  
 —— 只有后端容器做了端口映射，宿主机上才会有这个监听。
 
 **端口栏留空 → 宿主机 8000 上没有东西在听 → 反代全部 502。**
 
-> ⚠️ **绑定地址必须是 `127.0.0.1`，不要填 `0.0.0.0`**。后者会监听所有网卡，
-> 等于把后端 API 直接暴露到公网，绕过 OpenResty 的所有规则 —— 包括
+> ⚠️ **绑定地址必须是 `127.0.0.1`，不要填 `0.0.0.0`**。后者会监听所有网卡，  
+> 等于把后端 API 直接暴露到公网，绕过 OpenResty 的所有规则 —— 包括  
 > `/uploads/proctor/` 的抓拍拒绝规则（见第 14 步 ①）。考生的屏幕截图会变成公开可下载。
 >
-> （注意区分：第 8 步的 `DATABASE_URL` **不能**填 `127.0.0.1`，因为那是**从后端容器内部**
-> 发起连接。判断依据始终是「谁在发起连接」：
-> · 后端容器 → MySQL：不能填 `127.0.0.1`（容器内它是自己）
+> （注意区分：第 8 步的 `DATABASE_URL` **不能**填 `127.0.0.1`，因为那是**从后端容器内部**  
+> 发起连接。判断依据始终是「谁在发起连接」：  
+> · 后端容器 → MySQL：不能填 `127.0.0.1`（容器内它是自己）  
 > · OpenResty(host 网络) → 后端：**就是要**填 `127.0.0.1:8000`（宿主机回环））
 
 ### 关于容器内路径的说明
 
 日志里可能出现 `/app/app/core/config.py`、`/app/alembic/env.py` —— **这是正常的**。
 
-1Panel 的 Python 镜像把**宿主项目目录挂到容器的 `/app`** 并以 `/app` 为工作目录，
-所以 `/app/...` 等价于宿主机 `/opt/qingci-web/backend/...`。
+1Panel 的 Python 镜像把**宿主项目目录挂到容器的 `/app`** 并以 `/app` 为工作目录，  
+所以 `/app/...` 等价于宿主机 `/opt/qingci-web/backend/...`。  
 **不要为了「消除」它去改「项目目录」字段。**
 
 第 11 步的验证命令会顺带确认这一点。
@@ -421,7 +420,7 @@ docker restart qingci-web
 docker logs -f --tail 100 qingci-web      # 看启动过程，Ctrl+C 退出
 ```
 
-启动命令分三段（用 `&&` 串联）：**装依赖 → 跑迁移 → 起服务**。
+启动命令分三段（用 `&&` 串联）：**装依赖 → 跑迁移 → 起服务**。  
 第一次启动要装几十个包，走清华源一般十几秒到一分钟。
 
 看到 `Application startup complete` 就成功了。然后从**宿主机**确认端口在听：
@@ -433,12 +432,12 @@ curl -s http://127.0.0.1:8000/api/health/db       # 期望 "database":"up"
 
 **确认做对了**：两条 `curl` 都有正常 JSON 响应。
 
-> 若第一条返回 `Connection refused`，说明**端口映射没加**（回第 10 步）。
+> 若第一条返回 `Connection refused`，说明**端口映射没加**（回第 10 步）。  
 > 若第一条通、第二条 `database: down`，是数据库连不上（回第 8 步查主机位）。
 
 ## 第 12 步：设置开机自启
 
-1Panel 容器列表里给 `qingci-web` 打开「开机自启」；
+1Panel 容器列表里给 `qingci-web` 打开「开机自启」；  
 或在「计划任务」里加一条开机执行 `docker start qingci-web`。
 
 **确认做对了**：容器详情页的「开机自启」开关是打开的。
@@ -447,91 +446,97 @@ curl -s http://127.0.0.1:8000/api/health/db       # 期望 "database":"up"
 
 # 第六部分：反向代理
 
-## 第 13 步：建站点并加 location 片段
+## 第 13 步：给 OpenResty 挂载目录、建站点、放配置
 
-### 13.1 先把挂载加上（**只做一次，最容易漏**）
+这一步分四小步，**顺序不能颠倒**：先让 OpenResty 容器能看见项目目录（13.1），  
+再建站（13.2），再放 location 片段（13.3），最后申请证书（13.4）。
 
-后端**不提供前端页面**（`app/main.py` 只挂了 `/uploads`），所以前端产物必须由
-**OpenResty 直接读磁盘**。而 OpenResty 在 1Panel 里是**容器**，默认看不到宿主机的
-`/opt` —— 必须把项目目录挂进去：
+### 13.1 给 OpenResty 容器挂载项目目录
 
-1Panel「容器」→ 找到 `1Panel-openresty-xxxx` → 编辑 → 在**挂载**里加一条：
+**这是最容易漏、漏了必然全站 404 的一步。** 1Panel 的 OpenResty 跑在**容器**里，  
+容器内部看不到宿主机的 `/opt/qingci-web`。不挂载的话，后面所有  
+`root /opt/qingci-web/frontend/dist` 全部 404。
 
+> **为什么必须由 OpenResty 直接出前端？** 后端 `backend/app/main.py` 只提供  
+> `/uploads` 静态目录和 `/api/health`，**不提供前端页面**。所以前端必须由  
+> OpenResty 用 `root .../frontend/dist` 直服，不能「全部反代丢给后端」。
+
+操作：1Panel「容器」→ 找到 OpenResty 的容器（名字形如 `1Panel-openresty-xxxx`，  
+用 `docker ps` 确认）→ 点「编辑」→ 切到「挂载」标签 → 在最下面那条空行添加：
+
+| 字段           | 填什么                                        |
+| ------------ | ------------------------------------------ |
+| 类型           | **本机目录**（不是「挂载卷」，挂载卷是 Docker 托管卷，宿主机文件进不去） |
+| 服务器路径（宿主）    | `/opt/qingci-web`                          |
+| 容器目录         | `/opt/qingci-web`                          |
+| 权限           | **只读**（生产只读，避免容器误写项目文件）                    |
+| 传播模式         | 保持默认 `递归私有`                                |
+
+**填之前先确认宿主机目录真实存在**：
+
+```bash
+ls -ld /opt/qingci-web /opt/qingci-web/frontend/dist/index.html
 ```
-宿主路径: /opt/qingci-web
-容器路径: /opt/qingci-web
-只读:     是（勾上）
-```
 
-保存并重启 OpenResty 容器。
+- 两条都列出 → 直接用 `/opt/qingci-web`。
+- 报 `No such file or directory` → 项目不在这个路径。此时**宿主路径填实际路径**，  
+  但**容器路径仍填 `/opt/qingci-web`**（`qingci-locations.conf` 里的 `root`/`alias`  
+  写死的是容器内路径，改容器侧才要动配置）。
 
-**确认做对了**：进 OpenResty 容器终端，能看到前端产物：
+保存后验证挂载生效（容器名替换成实际的）：
 
 ```bash
 docker exec -it 1Panel-openresty-xxxx ls /opt/qingci-web/frontend/dist/index.html
 ```
 
-> 没挂的话，站点打开会**全部 404 / 空白**（`root` 指到一个不存在的路径）。
+列出文件才算成功，再往下做。
 
-### 13.2 建站
+### 13.2 建站点（界面填代理地址）
 
-在 1Panel「网站」里为每个域名建站：
+1Panel「网站」→ 创建网站，类型选「**反向代理**」，目标填 `http://127.0.0.1:8000`  
+（OpenResty 与后端在同一宿主机 host 网络下，`127.0.0.1:8000` 就是宿主机上的后端）。
 
-| 域名 | 建站类型 | 反代目标 | 说明 |
-| --- | --- | --- | --- |
-| `example.com` | 重定向 | 301 → `https://www.example.com` | 根域名跳 www |
-| `www.example.com` | 反向代理 | `http://127.0.0.1:8000` | 首页 |
-| `blog.example.com` | 反向代理 | `http://127.0.0.1:8000` | 文章 |
-| `share.example.com` | 反向代理 | `http://127.0.0.1:8000` | 动态 |
-| `admin.example.com` | 反向代理 | `http://127.0.0.1:8000` | 后台（**也是 WebAuthn 的 RP 域名**） |
-| `exam.example.com` | 反向代理 | `http://127.0.0.1:8000` | 考生答题 |
+| 域名                  | 类型   | 说明                              |
+| ------------------- | ---- | ------------------------------- |
+| `example.com`       | 重定向  | 301 → `https://www.example.com` |
+| `www.example.com`   | 反向代理 | 首页                              |
+| `blog.example.com`  | 反向代理 | 文章                              |
+| `share.example.com` | 反向代理 | 动态                              |
+| `admin.example.com` | 反向代理 | 后台（**也是 WebAuthn 的 RP 域名**）     |
+| `exam.example.com`  | 反向代理 | 考生答题                            |
 
-「反向代理」类型就在界面上把**代理地址**填 `http://127.0.0.1:8000` 即可
-（host 网络下这就是宿主机；前提是第 10 步做了端口映射）。
-
-六个域名服务的是**同一份前端产物**：前端按 `window.location.hostname` 决定挂哪组路由
+六个域名服务的是**同一份前端产物**：前端按 `window.location.hostname` 决定挂哪组路由  
 （见 `frontend/src/router/index.ts`），**不需要为每个子域名单独构建**。
 
-### 13.3 补 location 片段
+### 13.3 放 location 片段
 
-1Panel 生成的反代站点长这样（简化）：
+1Panel 自动生成的 `server {}` 里有一行 `include /www/sites/<域名>/proxy/*.conf;`，  
+这是面板留给反代规则的**稳定插槽**（界面上填的「代理地址」就写进这里）。  
+不要手工去改 `server {}` 主体——1Panel 重建站点时会覆盖。
 
-```nginx
-server {
-    listen 443 ssl;
-    server_name exam.luoqingciya.cn;
-    root /www/sites/exam.luoqingciya.cn/index;      # ← 这是 1Panel 的占位目录，不是我们的 dist
-    location ~ ^/(\.user.ini|\.htaccess|\.git|\.env|...) { return 404; }
-    include /www/sites/exam.luoqingciya.cn/proxy/*.conf;   # ← 界面填的反代规则写在这里
-}
-```
-
-界面上填的「代理地址」只覆盖 `/`，但本项目还需要 `/api/` 转真实 IP、`/uploads/proctor/`
-拒绝规则、`/assets/` 长缓存、`/index.html` 不缓存等。**这些要手动补**。
-
-两种放法，任选其一：
-
-**放法 A（推荐）**：把片段放进 1Panel 的代理片段目录，随 `include .../proxy/*.conf;` 自动加载：
+**推荐做法**：把片段复制到每个域名的 `proxy/` 目录，随 `include` 自动加载：
 
 ```bash
-# 在服务器上执行；<域名> 换成实际站点
 cp /opt/qingci-web/deploy/openresty/qingci-locations.conf \
-   /www/sites/<域名>/proxy/qingci.conf
+   /www/sites/exam.example.com/proxy/qingci.conf
+# 其余五个域名同理，各自复制一份
 ```
 
-**放法 B**：1Panel「网站 → 该站点 → 配置文件」，把
-`/opt/qingci-web/deploy/openresty/qingci-locations.conf` 的内容**整体粘贴**进
-`server { ... }` 块内部（和 `include .../proxy/*.conf;` 同一层级）。
+**另一种做法**：也可以把片段内容直接粘进站点「配置文件」的 `server {}` 内部。  
+片段里**只有 `location`**（不含 `upstream`/`server`/`http`），所以两种放法都合法。
 
-> ⚠️ **片段里只有 `location`，没有 `upstream` / `server` / `http`** —— 因为
-> `upstream` 不能写在 `server` 块里。片段内直接写 `proxy_pass http://127.0.0.1:8000;`。
->
-> ⚠️ **顺序很重要**：`location ^~ /uploads/proctor/` 必须排在 `/uploads/` 与
-> `location /` **之前**，否则不生效（见第 14 步 ①）。片段已按正确顺序排好。
->
-> ⚠️ 1Panel 自带的 `location ~ ^/(...|\.env|...)` 会拦掉 `.env`，这是好事，保留它。
+> ⚠️ **片段不能含 `upstream`**：`upstream` 只能写在 `http` 块，而 1Panel 只给编辑  
+> `server` 块。本项目的片段已改用 `proxy_pass http://127.0.0.1:8000;` 直写，  
+> 就是为了能在 1Panel 里放下。
 
-每个域名都要做一遍。
+> ⚠️ **顺序很重要**：`/uploads/proctor/` 的拒绝规则必须排在 `/uploads` 静态目录**之前**，  
+> 且 SPA 兜底 `location /` 必须**最后**。片段内部顺序已排好，不要调整。
+
+放好后校验并重载：
+
+```bash
+docker exec -it 1Panel-openresty-xxxx nginx -t && docker exec -it 1Panel-openresty-xxxx nginx -s reload
+```
 
 ### 13.4 申请证书
 
@@ -547,7 +552,7 @@ cp /opt/qingci-web/deploy/openresty/qingci-locations.conf \
 location ^~ /uploads/proctor/ { return 404; }
 ```
 
-漏了这条，**考生的屏幕截图就是公开可下载的**。应用层虽然有拦截路由，
+漏了这条，**考生的屏幕截图就是公开可下载的**。应用层虽然有拦截路由，  
 但生产由 OpenResty 直服 `/uploads`，会绕过应用。
 
 **验证（上线前必做）**：
@@ -565,7 +570,7 @@ proxy_set_header X-Real-IP       $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
-少了这两行，**监考记录里的 IP 全是代理地址**（`127.0.0.1`），
+少了这两行，**监考记录里的 IP 全是代理地址**（`127.0.0.1`），  
 同一 IP 多学号的异常检测就完全失效了。
 
 ### ③ `index.html` 不缓存
@@ -574,7 +579,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 ```
 
-带哈希的 `/assets/` 可以永久缓存，但 `index.html` 一旦被缓存，
+带哈希的 `/assets/` 可以永久缓存，但 `index.html` 一旦被缓存，  
 发版后用户拿到的还是旧入口，会加载到已被删掉的旧 chunk，报错却看不出原因。
 
 **确认做对了**：这三条都已在每个站点的 server 块里。
@@ -586,7 +591,7 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 ## 第 15 步：跑首次初始化引导
 
 1. 打开 `https://admin.<你的域名>` → 应自动跳到 `/setup`
-2. 创建账号：设置密码 → 绑定 Passkey → 绑定 TOTP → **保存恢复码**
+2. 创建账号：设置密码 → 绑定 Passkey → 绑定 TOTP → **保存恢复码**  
    （恢复码**只显示一次**，丢了就没了）
 3. 进后台「站点设置」填站点名、备案号、导航等
 4. 可选：若启用了 Meilisearch，跑一次全量重建：
@@ -612,13 +617,13 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 
 登录 1Panel「计划任务」，建三条：
 
-| 对象 | 频率 | 保留 | 位置 |
-| --- | --- | --- | --- |
-| MySQL `qingci_web` | 每日 03:00 | 14 份 | `/www/backup/mysql/` |
-| `backend/uploads/` | 每周一次 | 4 份 | 本地备份目录 |
-| 站点/反代配置 | 随 MySQL 备份 | 14 份 | 同上 |
+| 对象                 | 频率         | 保留   | 位置                   |
+| ------------------ | ---------- | ---- | -------------------- |
+| MySQL `qingci_web` | 每日 03:00   | 14 份 | `/www/backup/mysql/` |
+| `backend/uploads/` | 每周一次       | 4 份  | 本地备份目录               |
+| 站点/反代配置            | 随 MySQL 备份 | 14 份 | 同上                   |
 
-另外：**`.env` 单独离线保管**（含密钥，不随常规备份流转）；
+另外：**`.env` 单独离线保管**（含密钥，不随常规备份流转）；  
 **Meilisearch 索引不备份**（可从 MySQL 全量重建）。
 
 详细策略见 `docs/backup-restore.md`。
@@ -658,24 +663,24 @@ cd qingci-web && ./deploy.sh        # 备份数据库 + 预检
 docker restart qingci-web           # 重启即生效（挂载目录换了内容）
 ```
 
-> `ls -dt qingci-web-*` 按修改时间**从新到旧**列出，`head -1` 即刚解出来的那个；
-> 用 `grep -v '^qingci-web-prev$'` 把上一版排除掉，避免误取。
+> `ls -dt qingci-web-*` 按修改时间**从新到旧**列出，`head -1` 即刚解出来的那个；  
+> 用 `grep -v '^qingci-web-prev$'` 把上一版排除掉，避免误取。  
 > **不要写成 `qingci-web-2*`**：版本号来自 `git describe`，可能是 `v1.2.0` 或提交哈希，不一定是数字开头。
 
 > 建议把上面这段存成服务器上的 `upgrade.sh`，每次只改包名即可。
 
-**确认做对了**：`curl -s http://127.0.0.1:8000/api/health` 返回 JSON，
+**确认做对了**：`curl -s http://127.0.0.1:8000/api/health` 返回 JSON，  
 且 `docker logs --tail 20 qingci-web` 里有 `Application startup complete`。
 
 ### `deploy.sh` 的开关
 
-| 开关 | 用途 |
-| --- | --- |
-| `--first-run` | 首次部署：生成 `backend/.env` 模板后停下让你填写 |
-| `--check-only` | 只读检查，不做任何变更 |
-| `--no-backup` | 跳过迁移前自动备份（**不建议**） |
+| 开关             | 用途                               |
+| -------------- | -------------------------------- |
+| `--first-run`  | 首次部署：生成 `backend/.env` 模板后停下让你填写 |
+| `--check-only` | 只读检查，不做任何变更                      |
+| `--no-backup`  | 跳过迁移前自动备份（**不建议**）               |
 
-> **没有** `--skip-deps` / `--skip-migrate` / `--no-restart`：装依赖、跑迁移、启停服务
+> **没有** `--skip-deps` / `--skip-migrate` / `--no-restart`：装依赖、跑迁移、启停服务  
 > 都不在这个脚本里做，而在**容器启动命令**中，由 `docker restart` 触发。
 
 ---
@@ -693,7 +698,7 @@ mv qingci-web-prev qingci-web      # 或任何上一版目录
 docker restart qingci-web
 ```
 
-容器**不需要重建**：项目目录是宿主路径 `/opt/qingci-web/backend` 的挂载，
+容器**不需要重建**：项目目录是宿主路径 `/opt/qingci-web/backend` 的挂载，  
 换掉目录内容后同一个容器跑的就是旧代码。
 
 **确认做对了**：`curl -s http://127.0.0.1:8000/api/health` 恢复响应。
@@ -718,15 +723,15 @@ docker restart qingci-web
 
 ## 第 21 步：回滚后自检
 
-| 检查项 | 方式 |
-| --- | --- |
-| 服务存活 | `GET /api/health` 返回 `code: 0` |
-| 数据库连通 | `GET /api/health/db` 返回 `database: up` |
-| 迁移版本 | `docker exec qingci-web alembic current` 与这版代码期望一致 |
-| 后台可登录 | Passkey + TOTP 登录一次 |
-| 前台可打开 | 首页、一篇文章详情、一条动态 |
-| 图片可访问 | 抽查一条文章的封面图 URL |
-| 搜索 | 若启用，重建一次索引后能搜到文章 |
+| 检查项   | 方式                                                 |
+| ----- | -------------------------------------------------- |
+| 服务存活  | `GET /api/health` 返回 `code: 0`                     |
+| 数据库连通 | `GET /api/health/db` 返回 `database: up`             |
+| 迁移版本  | `docker exec qingci-web alembic current` 与这版代码期望一致 |
+| 后台可登录 | Passkey + TOTP 登录一次                                |
+| 前台可打开 | 首页、一篇文章详情、一条动态                                     |
+| 图片可访问 | 抽查一条文章的封面图 URL                                     |
+| 搜索    | 若启用，重建一次索引后能搜到文章                                   |
 
 详细步骤见 `docs/backup-restore.md`。
 
@@ -743,16 +748,16 @@ docker ps --filter name=qingci-web --format '{{.Status}}\t{{.Ports}}'
 
 日志分两处，**不要试图合并**：
 
-| 位置 | 内容 | 轮转 |
-| --- | --- | --- |
-| `docker logs qingci-web` | 进程 stdout/stderr（uvicorn 启动信息、未捕获的崩溃栈） | Docker 管理 |
-| `backend/logs/app.log` | 应用自身日志（loguru 写，在挂载目录里） | 自动轮转，保留 30 天 |
+| 位置                       | 内容                                     | 轮转           |
+| ------------------------ | -------------------------------------- | ------------ |
+| `docker logs qingci-web` | 进程 stdout/stderr（uvicorn 启动信息、未捕获的崩溃栈） | Docker 管理    |
+| `backend/logs/app.log`   | 应用自身日志（loguru 写，在挂载目录里）                | 自动轮转，保留 30 天 |
 
-启动是否真的成功，判据是 `/api/health` 返回了，而不是容器状态是 `Up`。
-配置错误、端口被占、迁移没跑都会让容器活着但不服务。
+启动是否真的成功，判据是 `/api/health` 返回了，而不是容器状态是 `Up`。  
+配置错误、端口被占、迁移没跑都会让容器活着但不服务。  
 容器启动失败时先用 `docker logs` 看启动命令在哪一步断的（装依赖 / 迁移 / uvicorn 三段，靠 `&&` 串联）。
 
-> `backend/manager.sh` 在生产**不再需要**（容器取代了它的启停与健康检查），
+> `backend/manager.sh` 在生产**不再需要**（容器取代了它的启停与健康检查），  
 > 保留它只是为了本地开发。
 
 ---
@@ -761,8 +766,8 @@ docker ps --filter name=qingci-web --format '{{.Status}}\t{{.Ports}}'
 
 ## A.1 容器起不来 / 无限重启（crash-loop）
 
-因为启动命令用 `&&` 串联，**任一环节失败 → 命令非 0 退出 → 容器退出 → 1Panel 按
-重启策略拉起 → 再失败**，于是反复重跑。日志里会看到同一段报错重复出现，
+因为启动命令用 `&&` 串联，**任一环节失败 → 命令非 0 退出 → 容器退出 → 1Panel 按  
+重启策略拉起 → 再失败**，于是反复重跑。日志里会看到同一段报错重复出现，  
 并且**每轮都重装一遍依赖**（浪费时间，但不产生副作用 —— `pip install` 是幂等的）。
 
 ```bash
@@ -772,36 +777,36 @@ docker logs --tail 80 qingci-web             # 看最后一段真实报错
 
 按报错内容定位：
 
-| 报错关键行 | 原因 | 回哪一步 |
-| --- | --- | --- |
-| `pip: command not found` / 半截 token | 启动命令被输入框截断 | 第 10 步，重贴命令 |
-| `Can't connect to MySQL server` | `DATABASE_URL` 主机位不对 | 第 8 步 |
-| `pydantic ... ValidationError` | `.env` 有问题 | 见 A.2 |
-| `alembic` 报迁移错误 | 迁移脚本 / 数据库版本不一致 | 第 20 步 |
-| `Address already in use` | 8000 端口被占 | 检查是否有重复容器 |
+| 报错关键行                               | 原因                   | 回哪一步        |
+| ----------------------------------- | -------------------- | ----------- |
+| `pip: command not found` / 半截 token | 启动命令被输入框截断           | 第 10 步，重贴命令 |
+| `Can't connect to MySQL server`     | `DATABASE_URL` 主机位不对 | 第 8 步       |
+| `pydantic ... ValidationError`      | `.env` 有问题           | 见 A.2       |
+| `alembic` 报迁移错误                     | 迁移脚本 / 数据库版本不一致      | 第 20 步      |
+| `Address already in use`            | 8000 端口被占            | 检查是否有重复容器   |
 
 ## A.2 报错是 `pydantic ... ValidationError for Settings`
 
-说明 `.env` 有问题（没填 / 填错 / 必填项留空）。逐个字段看报错信息：
+说明 `.env` 有问题（没填 / 填错 / 必填项留空）。逐个字段看报错信息：  
 `Field required` 就是该必填项没填。
 
-> **留空的语义**（2026-10-13 修过一个相关缺陷）：
-> 非必填项写 `KEY=`（等号后什么都不写）是**合法**的，等于不设置、回落到默认值。
-> 可空开关 `EXPOSE_ERROR_DETAIL` / `API_DOCS_ENABLED` 留空表示「跟随环境」，
+> **留空的语义**（2026-10-13 修过一个相关缺陷）：  
+> 非必填项写 `KEY=`（等号后什么都不写）是**合法**的，等于不设置、回落到默认值。  
+> 可空开关 `EXPOSE_ERROR_DETAIL` / `API_DOCS_ENABLED` 留空表示「跟随环境」，  
 > `AI_*` 与 `SITE_URL` 留空表示「不启用」。**必填项留空等同于没填**，会报 `missing`。
 >
-> 早期版本没做这个归一化，`.env` 里写 `API_DOCS_ENABLED=` 会让 pydantic 拿
-> 空字符串去解析 bool，抛 `bool_parsing` 而整个应用起不来。现已修复并有回归测试
+> 早期版本没做这个归一化，`.env` 里写 `API_DOCS_ENABLED=` 会让 pydantic 拿  
+> 空字符串去解析 bool，抛 `bool_parsing` 而整个应用起不来。现已修复并有回归测试  
 > （`tests/test_config.py`）。
 
-若报错是「`7 validation errors` / `Field required`」且 `input_value={}`，
+若报错是「`7 validation errors` / `Field required`」且 `input_value={}`，  
 说明 pydantic **一个环境变量、一个 `.env` 都没读到** —— 最常见是 **`backend/.env` 还没建**：
 
 ```bash
 ls -la /opt/qingci-web/backend/.env    # 文件在不在？
 ```
 
-不在就执行 `./deploy.sh --first-run` 生成，按第 8 步填好再重启容器。
+不在就执行 `./deploy.sh --first-run` 生成，按第 8 步填好再重启容器。  
 在的话检查容器里的工作目录与文件位置：
 
 ```bash
@@ -814,12 +819,12 @@ docker exec qingci-web ls -la .env app/core/config.py
 
 ## A.3 反代 502
 
-| 现象 | 原因 | 处理 |
-| --- | --- | --- |
-| 502 / `connect() failed (111: Connection refused)` | 后端容器**没做端口映射** | 回第 10 步加 `127.0.0.1:8000 → 8000` |
-| 502，但宿主机 curl 通 | 反代目标地址写错 | 应为 `http://127.0.0.1:8000` |
-| 504 超时 | 容器死循环 / 迁移卡住 | `docker logs qingci-web` |
-| 反代正常但抓拍图能匿名下载 | `/uploads/proctor/` 拒绝规则漏了或位置不对 | 第 14 步 ① |
+| 现象                                                 | 原因                              | 处理                               |
+| -------------------------------------------------- | ------------------------------- | -------------------------------- |
+| 502 / `connect() failed (111: Connection refused)` | 后端容器**没做端口映射**                  | 回第 10 步加 `127.0.0.1:8000 → 8000` |
+| 502，但宿主机 curl 通                                    | 反代目标地址写错                        | 应为 `http://127.0.0.1:8000`       |
+| 504 超时                                             | 容器死循环 / 迁移卡住                    | `docker logs qingci-web`         |
+| 反代正常但抓拍图能匿名下载                                      | `/uploads/proctor/` 拒绝规则漏了或位置不对 | 第 14 步 ①                         |
 
 > host 网络下，反代访问的就是宿主机端口，因此**端口映射不能省**。
 
@@ -834,7 +839,7 @@ ls /opt/qingci-web/frontend/dist/index.html    # 在不在？
 
 ## A.5 数据库连不上
 
-回第 8 步确认 `DATABASE_URL` 主机位填的是 **MySQL 容器的 IP 或容器名**，
+回第 8 步确认 `DATABASE_URL` 主机位填的是 **MySQL 容器的 IP 或容器名**，  
 不是 `127.0.0.1`、也不是 `host.docker.internal`。
 
 容器内自测：
@@ -868,7 +873,7 @@ cp /path/to/qingci-web/backend/.env.dev backend/.env
 ./deploy.sh --check-only
 ```
 
-`--check-only` 在开发机上会报告「宿主机没有可用的 Python」—— 这是**预期**的
+`--check-only` 在开发机上会报告「宿主机没有可用的 Python」—— 这是**预期**的  
 （容器方案下依赖装在容器里）。想在本地真的把服务跑起来，手动执行容器启动命令的三步：
 
 ```bash
@@ -887,15 +892,15 @@ curl -s http://127.0.0.1:8000/api/health
 
 理解这些取舍，遇到意外时能判断脚本**为什么**这么设计。
 
-**任一环节失败立即中止。** 每个关键步骤都是 `|| fail`。带着半成品继续往后跑
+**任一环节失败立即中止。** 每个关键步骤都是 `|| fail`。带着半成品继续往后跑  
 （尤其是还去重启服务）是部署脚本最危险的失误。
 
-**迁移前自动备份，并校验备份完整性。** `mysqldump` 失败时会留下半截文件，
-所以判据不是「文件存在」，而是文件里有 `Dump completed` 标记。
+**迁移前自动备份，并校验备份完整性。** `mysqldump` 失败时会留下半截文件，  
+所以判据不是「文件存在」，而是文件里有 `Dump completed` 标记。  
 迁移现在由容器启动命令执行，宿主机无法预知它何时跑，所以**无条件备份**（很便宜）。
 
-**用目录锁防并发。** 两次部署同时跑会让备份与解包撞车。`mkdir` 是原子的，
+**用目录锁防并发。** 两次部署同时跑会让备份与解包撞车。`mkdir` 是原子的，  
 比 `flock` 更可移植。锁目录 `.deploy.lock` 里记着持锁 PID，异常退出时可以直接删掉。
 
-**`logs/` 与 `uploads/` 在部署时确保存在。** 发布包刻意排除了它们，
+**`logs/` 与 `uploads/` 在部署时确保存在。** 发布包刻意排除了它们，  
 而缺了目录 uvicorn 起不来、上传会 500。
