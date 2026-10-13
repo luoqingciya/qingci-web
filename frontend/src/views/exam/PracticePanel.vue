@@ -12,6 +12,12 @@ import { computed, onMounted, ref, watch } from 'vue'
 
 import { checkAnswer, fetchTakeQuestions } from '../../api/exam'
 import { search } from '../../api/search'
+import { areaPath } from '../../utils/nav'
+import {
+  addWrongQuestion,
+  buildWrongQuestion,
+  loadWrongQuestions,
+} from '../../utils/wrongbook'
 import type {
   ExamQuestion,
   JudgeResult,
@@ -30,6 +36,11 @@ const error = ref<string | null>(null)
 
 const answers = ref<Record<number, string>>({})
 const results = ref<Record<number, JudgeResult>>({})
+/** 错题本当前条数，用于在界面上给个反馈（答错时 +1） */
+const wrongCount = ref(loadWrongQuestions().length)
+
+/** 错题本在同板块内跳转：本地 `/exam/wrongbook`，生产 `exam.域名/wrongbook` */
+const wrongBookPath = areaPath('exam', '/wrongbook')
 const selectedKeys = ref<string[]>([])
 const textAnswer = ref('')
 
@@ -151,6 +162,18 @@ function submit(): void {
   checkAnswer(props.token, question.id, value)
     .then((result) => {
       results.value = { ...results.value, [question.id]: result }
+      // 答错就收进错题本。`correct === null` 表示转人工（填空/代码/简答），
+      // 那不是「错」，收进去会误导复习。
+      if (result.correct === false) {
+        wrongCount.value = addWrongQuestion(
+          buildWrongQuestion(question, result, {
+            token: props.token,
+            examTitle: props.info.title,
+            userAnswer: value,
+            wrongAt: new Date().toISOString(),
+          }),
+        ).length
+      }
     })
     .catch((err: unknown) => {
       error.value = err instanceof Error ? err.message : '判题失败'
@@ -214,6 +237,12 @@ watch(questions, syncForm)
           已答 {{ answeredCount }} · 正确 {{ correctCount }} · 正确率 {{ accuracy }}%
         </p>
       </header>
+
+      <!-- 错题本：刷题模式没有身份，错题只能存在本机浏览器里，这里说明清楚 -->
+      <p v-if="wrongCount > 0" class="wrongbook">
+        错题本已收录 {{ wrongCount }} 道（保存在本机浏览器）
+        <RouterLink class="wrongbook__link" :to="wrongBookPath">查看错题本 →</RouterLink>
+      </p>
 
       <p v-if="!questions.length" class="state">这场刷题还没有题目。</p>
 
@@ -551,5 +580,29 @@ watch(questions, syncForm)
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
   font-size: 0.8125rem;
+}
+
+/* 错题本入口：一行轻提示，不抢答题区的注意力 */
+.wrongbook {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.9rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.wrongbook__link {
+  color: var(--color-accent);
+}
+
+.wrongbook__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 </style>

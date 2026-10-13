@@ -43,6 +43,7 @@ const AdminExamStatsView = () => import('../views/admin/AdminExamStatsView.vue')
 const AdminExamExportView = () => import('../views/admin/AdminExamExportView.vue')
 const AdminExamReportView = () => import('../views/admin/AdminExamReportView.vue')
 const ExamTakeView = () => import('../views/exam/ExamTakeView.vue')
+const WrongBookView = () => import('../views/exam/WrongBookView.vue')
 const NotFoundView = () => import('../views/error/NotFoundView.vue')
 
 const HOME_ROUTES: RouteRecordRaw[] = [
@@ -64,6 +65,9 @@ const BLOG_ROUTES: RouteRecordRaw[] = [
 /** 考试板块：考生凭 token 访问，无需登录。刷题与考试在 ExamTakeView 内按 mode 分流。 */
 const EXAM_ROUTES: RouteRecordRaw[] = [
   { path: '/', name: 'exam-root', component: NotFoundView },
+  // 必须排在 `/:token` **之前**：Vue Router 按注册顺序匹配，否则 wrongbook 会被
+  // 当成一个 token 传进 ExamTakeView
+  { path: '/wrongbook', name: 'exam-wrongbook', component: WrongBookView },
   { path: '/:token', name: 'exam-take', component: ExamTakeView },
 ]
 
