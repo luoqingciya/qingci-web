@@ -28,7 +28,7 @@
   ├─ 跑门禁（后端 pytest + 前端 type-check/test）
   ├─ 构建前端 → frontend/dist
   └─ 打包 → release/qingci-web-<版本>-<时间>.tar.gz
-                                          tar -xzf ... -C /www/wwwroot/
+                                          tar -xzf ... -C /opt/
 scp 上传 ───────────────────────────────▶
                                           备份 .env 与 uploads/
                                           解包覆盖（项目目录是挂载的）
@@ -45,7 +45,7 @@ scp 上传 ───────────────────────
 
 1. **后端跑在 1Panel 的 Python 容器里**，不是宿主机上直接跑。  
    Python 解释器与依赖都由容器提供，服务器上**不需要装 Python、不需要建 venv**。
-2. **容器的「项目目录」指向宿主机 `/www/wwwroot/qingci-web/backend`**，  
+2. **容器的「项目目录」指向宿主机 `/opt/qingci-web/backend`**，  
    所以代码、`.env`、`uploads/` 都在宿主机上，容器重建不丢，  
    升级就是「解包覆盖 + 重启容器」。
 
@@ -109,23 +109,35 @@ npm ci
 
 记下用户名与密码，下一步要写进 `.env`。
 
-> ⚠️ **主机地址填 `host.docker.internal` 还是 `127.0.0.1`？**
+> ⚠️ **`DATABASE_URL` 的主机位填什么？——填 MySQL 容器的 IP**
 >
-> 后端在**容器**里，MySQL 在**宿主机**上，两者不是同一个网络命名空间。  
-> 容器里的 `127.0.0.1` 指的是容器自己，连不到宿主机的 MySQL。三种可行写法：
+> 这台服务器上 MySQL 也是 1Panel 装的**容器**（不是宿主机进程）。后端容器要连它，
+> 必须用 **MySQL 容器在 docker 网络里的 IP**，形如 `172.18.0.2`。
 >
-> | 写法                                     | 说明                                                                 |
-> | -------------------------------------- | ------------------------------------------------------------------ |
-> | `host.docker.internal`                 | Docker Desktop 有内置解析；1Panel 的 Linux 环境需在容器里加 `extra_hosts`，不一定现成可用 |
-> | `172.17.0.1`                           | 默认 bridge 网络的宿主机网关地址，**最通用**，但换网络模式就变                              |
-> | 用 1Panel 的**容器网络/主机映射**把 MySQL 暴露成一个名字 | 最干净，但要动面板配置                                                        |
+> **去哪看这个 IP**：1Panel「容器」列表里找 MySQL 那一行（`1Panel-mysql-xxxx`），
+> 「IP 地址」列就是。本文档按实测环境写 `172.18.0.2`，你的机器上可能不同，
+> **以面板里显示的为准**。
 >
-> **最省事的做法**：建完容器后进容器终端执行  
-> `getent hosts host.docker.internal` 或 `ip route | grep default`，  
-> 拿到的地址就是宿主机；把它填进 `DATABASE_URL` 的主机位。  
+> 各种写法的对错：
+>
+> | 写法 | 结果 |
+> | --- | --- |
+> | **MySQL 容器的 IP（如 `172.18.0.2`）** | ✅ **正确**。同一 docker 网络内直连，最稳 |
+> | **MySQL 容器名（如 `1Panel-mysql-xxUh`）** | ✅ 也对，且容器重建后名字不变，比记 IP 可靠 |
+> | `127.0.0.1` / `localhost` | ❌ 容器里指的是**后端容器自己**，连不到 MySQL |
+> | `host.docker.internal` | ❌ 面向 Docker Desktop；1Panel 的 Linux 环境没有内置解析 |
+> | `172.17.0.1`（默认 bridge 网关） | ❌ 1Panel 的 MySQL 也在容器里，网关不对 |
+>
+> **怎么确认一定对**：进后端容器终端执行
+>
+> ```bash
+> getent hosts 1Panel-mysql-xxxx      # 解析容器名（推荐）
+> mysql -h 172.18.0.2 -u qingci_web -p -e 'SELECT 1'
+> ```
+>
 > 3.4 有一条实测命令可以一次确认通不通。
 
-也可以在服务器上手工建库：
+也可以在服务器上手工建库（在 MySQL 容器里执行）：
 
 ```sql
 CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -138,7 +150,7 @@ CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode
 | 字段       | 填什么                               |
 | -------- | --------------------------------- |
 | 名称       | `qingci-web`（容器列表里显示的名字，随便取）      |
-| **项目目录** | `/www/wwwroot/qingci-web/backend` |
+| **项目目录** | `/opt/qingci-web/backend` |
 | **启动命令** | 见下方                               |
 | 应用       | `Python`                          |
 | 版本       | **`3.11` 或更高**（截图里的 3.14 也可以）     |
@@ -147,18 +159,33 @@ CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode
 **启动命令**（一行，直接粘）：
 
 ```bash
-pip install --no-cache-dir -r requirements.txt && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 ```
 
-三个要点，一个都不能少：
+四个要点，前两个最容易被忽略：
 
 1. **`pip install … && alembic upgrade head && uvicorn …`** 用 `&&` 串起来。  
-   容器每次启动都会重新装依赖（你说的「依赖在启动命令里自动装」），  
+   容器每次启动都会重新装依赖「依赖在启动命令里自动装」，  
    装完顺手把迁移跑到 head，最后才起服务。任一环节失败就整个不启动——  
    比「起来了但表结构是旧的」好排查得多。
-2. **`--host 0.0.0.0`**，不能是 `127.0.0.1`。容器里的 `127.0.0.1` 只绑容器自己，  
+2. **`-i https://pypi.tuna.tsinghua.edu.cn/simple`** 走清华 TUNA 镜像源。  
+   容器里默认从 `pypi.org` 拉包，国内常常几十 KB/s，几十个依赖要等好几分钟甚至超时；  
+   换源后一般十几秒装完。**只影响装依赖的速度，不影响正确性。**  
+   其他可用源（挑一个顺手的）：
+
+   | 源 | 地址 |
+   | --- | --- |
+   | 清华 TUNA | `https://pypi.tuna.tsinghua.edu.cn/simple` |
+   | 阿里云 | `https://mirrors.aliyun.com/pypi/simple/` |
+   | 腾讯云 | `https://mirrors.cloud.tencent.com/pypi/simple/` |
+   | 中科大 | `https://pypi.mirrors.ustc.edu.cn/simple/` |
+
+   > 阿里云源建议再加 `--trusted-host mirrors.aliyun.com`（老镜像证书链偶有问题）；  
+   > 清华源不需要。某个包镜像上还没同步时，临时去掉 `-i …` 走官方源即可。
+
+3. **`--host 0.0.0.0`**，不能是 `127.0.0.1`。容器里的 `127.0.0.1` 只绑容器自己，  
    宿主机上的 OpenResty 转发不进来。原来 `manager.sh` 用 `127.0.0.1` 是宿主机直接跑的场景。
-3. **`--workers 2`** 与原来一致。Passkey 挑战已用 `StatelessChallengeStore`  
+4. **`--workers 2`** 与原来一致。Passkey 挑战已用 `StatelessChallengeStore`  
    （HMAC 签名、无服务端状态），多 worker 下不会随机失败。
 
 > **为什么不再需要 `manager.sh`？**  
@@ -187,7 +214,7 @@ pip install --no-cache-dir -r requirements.txt && alembic upgrade head && uvicor
 > （第 6.3 节）。考生的屏幕截图会变成公开可下载。
 
 **挂载**：一般**不需要**额外挂载。项目目录已经是宿主目录  
-（3.3 填的 `/www/wwwroot/qingci-web/backend`），代码、`.env`、`uploads/`、  
+（3.3 填的 `/opt/qingci-web/backend`），代码、`.env`、`uploads/`、  
 `logs/` 都天然落在宿主机上，容器重建不丢。
 
 > 这就是「项目目录挂载宿主目录」的效果：升级时在宿主机解包覆盖，  
@@ -198,7 +225,7 @@ pip install --no-cache-dir -r requirements.txt && alembic upgrade head && uvicor
 在这里重复配一遍只会制造「两处不一致、不知道哪边生效」的问题。
 
 建完容器，进容器的「终端」执行下面这条，**一次确认三件事**  
-（依赖装上了 / 数据库通 / 宿主机地址对不对）：
+（依赖装上了 / 数据库通 / 项目目录挂对了）：
 
 ```bash
 python -c "import fastapi, sqlalchemy, asyncmy, alembic; print('依赖 OK')" \
@@ -211,13 +238,14 @@ print('尝试连接', u.host, u.port, u.database)
   && curl -sS http://127.0.0.1:8000/api/health || echo '服务未起（正常，还没建 .env）'
 ```
 
-数据库连不上时，报错通常是 `Can't connect to MySQL server on '...'`，  
-按 3.2 的表格换成宿主机地址（`host.docker.internal` / `172.17.0.1`）再试。
+数据库连不上时，报错通常是 `Can't connect to MySQL server on '...'`。  
+按 3.2 确认主机位填的是 **MySQL 容器的 IP**（不是 `127.0.0.1`、  
+也不是 `host.docker.internal`）。
 
 ### 3.5 规划目录
 
 ```
-/www/wwwroot/qingci-web/          ← 当前版本（发布包解压到这里）
+/opt/qingci-web/          ← 当前版本（发布包解压到这里）
 ├── backend/                     ← **容器的「项目目录」指向这里**
 │   ├── app/
 │   ├── alembic/
@@ -240,8 +268,8 @@ print('尝试连接', u.host, u.port, u.database)
 保留上一版用于快速回滚：
 
 ```
-/www/wwwroot/qingci-web-20261013_120000/    ← 旧版本目录，原样留着
-/www/wwwroot/qingci-web                     ← 当前版本
+/opt/qingci-web-20261013_120000/    ← 旧版本目录，原样留着
+/opt/qingci-web                     ← 当前版本
 ```
 
 > **`uploads/` 是用户数据，不属于发布包**。发布包里刻意排除了它。  
@@ -309,7 +337,7 @@ ssh root@<服务器IP> "cd /tmp && sha256sum -c qingci-web-latest.tar.gz.sha256"
 
 ```bash
 # 1. 解包
-cd /www/wwwroot
+cd /opt
 tar -xzf /tmp/qingci-web-latest.tar.gz
 # 解出来是 qingci-web-<版本>-<时间戳>/，改名成固定路径
 mv qingci-web-* qingci-web
@@ -366,7 +394,7 @@ CORS_ORIGINS=https://www.<域名>,https://blog.<域名>,https://share.<域名>,h
 scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
 
 # 服务器
-cd /www/wwwroot
+cd /opt
 tar -xzf /tmp/qingci-web-latest.tar.gz
 NEW=$(ls -dt qingci-web-2* | head -1)
 cp -r qingci-web/.env          "$NEW/.env"
@@ -492,13 +520,13 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 ### 8.1 快（手动换目录）
 
 ```bash
-cd /www/wwwroot
+cd /opt
 mv qingci-web qingci-web-broken
 mv qingci-web-prev qingci-web      # 或任何上一版目录
 docker restart qingci-web          # 容器挂载的宿主路径没变，重启即可跑新代码
 ```
 
-容器**不需要重建**：项目目录是宿主路径 `/www/wwwroot/qingci-web/backend` 的挂载，
+容器**不需要重建**：项目目录是宿主路径 `/opt/qingci-web/backend` 的挂载，
 换掉目录内容后同一个容器就是新代码。
 
 ### 8.2 若本次有数据库结构变更
@@ -512,7 +540,7 @@ docker exec qingci-web alembic downgrade -1
 # 法二：恢复迁移前的备份（deploy.sh 已导出到 .backups/）
 mysql -h 127.0.0.1 -u root -p -e "DROP DATABASE IF EXISTS qingci_web;
   CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-mysql -h 127.0.0.1 -u root -p qingci_web < /www/wwwroot/qingci-web/.backups/qingci_web_YYYYMMDD_HHMMSS.sql
+mysql -h 127.0.0.1 -u root -p qingci_web < /opt/qingci-web/.backups/qingci_web_YYYYMMDD_HHMMSS.sql
 
 # 法一需要容器在跑才能 exec，可先 docker start 再执行、再重启
 docker start qingci-web

@@ -12,14 +12,14 @@
 scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
 
 # 服务器
-cd /www/wwwroot && tar -xzf /tmp/qingci-web-latest.tar.gz && mv qingci-web-* qingci-web
+cd /opt && tar -xzf /tmp/qingci-web-latest.tar.gz && mv qingci-web-* qingci-web
 cd qingci-web && chmod +x deploy.sh release.sh
 ./deploy.sh --first-run                   # 首次：生成 .env 并提示填写
 ./deploy.sh                               # 正式部署（预检 → 备份 → 提示重启容器）
 ```
 
 > 后端跑在 **1Panel 的 Python 运行环境容器**里（项目目录挂载宿主
-> `/www/wwwroot/qingci-web/backend`）。`deploy.sh` 只做宿主机侧的预检与备份，
+> `/opt/qingci-web/backend`）。`deploy.sh` 只做宿主机侧的预检与备份，
 > 装依赖 / 迁移 / 启动全在容器启动命令里，由 `docker restart qingci-web` 触发。
 
 ---
@@ -38,7 +38,7 @@ cd qingci-web && chmod +x deploy.sh release.sh
 | `APP_ENV` | `production` | `curl -s /api/health \| grep production` |
 | `SECRET_KEY` | **必须重新生成**，≥48 字符随机串 | `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `FERNET_KEY` | 重新生成，且**单独离线保管**（换掉它等于作废已绑定的 TOTP） | `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `DATABASE_URL` | 指向生产库；**主机位填 `host.docker.internal`**（不能写 `127.0.0.1`，那在容器里指向容器自身）；密码里的 `@` 等字符要百分号转义 | 容器里 `alembic current` 能连上 |
+| `DATABASE_URL` | 指向生产库；**主机位填 MySQL 容器的 IP**（形如 `172.18.0.2`，在 1Panel「容器」列表的「IP 地址」列看；用容器名更稳，重建后 IP 会变）；**不能写 `127.0.0.1`**（那在容器里指向容器自身）、**也不能写 `host.docker.internal`**（那是 Docker Desktop 的写法）；密码里的 `@` 等字符要百分号转义 | 容器里 `alembic current` 能连上 |
 | `RP_ID` | `admin.<你的域名>` | 登录一次 Passkey，成功即正确 |
 | `RP_ORIGIN` | `https://admin.<你的域名>` | 同上；不一致时 `navigator.credentials` 抛 SecurityError |
 | `SITE_DOMAIN` / `SITE_URL` | 主域名 | 打开 `robots.txt` 看 `Sitemap:` 是否指向正确域名 |
@@ -93,7 +93,7 @@ docker exec qingci-web alembic check     # 应输出 No new upgrade operations d
 - [ ] **`location ^~ /uploads/proctor/ { return 404; }` 已配置**
       —— 漏了这条，考生的屏幕截图就是公开可下载的
 - [ ] `index.html` 的 `Cache-Control` 是 `no-cache`（否则发版后用户仍拿旧入口）
-- [ ] `/uploads/` 的 `alias` 指向 `/www/wwwroot/qingci-web/backend/uploads/`（发布包不带 uploads）
+- [ ] `/uploads/` 的 `alias` 指向 `/opt/qingci-web/backend/uploads/`（发布包不带 uploads）
 
 **验证抓拍确实被挡住**（最关键的一条）：
 

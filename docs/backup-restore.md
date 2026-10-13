@@ -41,7 +41,7 @@ mysqldump -h 127.0.0.1 -u root -p \
 
 ```bash
 tar -czf /www/backup/uploads/uploads_$(date +%Y%m%d).tar.gz \
-  -C /www/wwwroot/qingci-web/backend uploads
+  -C /opt/qingci-web/backend uploads
 ```
 
 保留 4 份。注意 `uploads/` 含考试抓拍图片，按规划书 3.4 节抓拍本身保留 30 天，
@@ -74,7 +74,7 @@ docker start qingci-web
 
 ```bash
 docker stop qingci-web
-tar -xzf /www/backup/uploads/uploads_YYYYMMDD.tar.gz -C /www/wwwroot/qingci-web/backend
+tar -xzf /www/backup/uploads/uploads_YYYYMMDD.tar.gz -C /opt/qingci-web/backend
 docker start qingci-web
 ```
 
@@ -125,14 +125,14 @@ curl -X POST -H "Cookie: qingci_session=<管理员会话>"   https://admin.examp
 比 `git checkout` 更快也更彻底：
 
 ```bash
-cd /www/wwwroot
+cd /opt
 docker stop qingci-web
 mv qingci-web qingci-web-broken
 mv qingci-web-prev qingci-web          # 上一版目录原样留着
 docker start qingci-web                # 容器启动命令会自动装依赖 / 迁移 / 起服务
 ```
 
-容器挂载的项目目录是宿主路径 `/www/wwwroot/qingci-web/backend`，换目录后
+容器挂载的项目目录是宿主路径 `/opt/qingci-web/backend`，换目录后
 同一个容器就能跑新代码，**不需要重建容器**。
 
 只有本次涉及数据库结构变更时，才需要额外做 `docker exec qingci-web alembic

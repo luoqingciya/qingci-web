@@ -806,7 +806,7 @@ MEILI_MASTER_KEY=devkey
 scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
 
 # ---- 服务器 ----
-cd /www/wwwroot
+cd /opt
 tar -xzf /tmp/qingci-web-latest.tar.gz
 mv qingci-web-* qingci-web
 cd qingci-web && chmod +x deploy.sh release.sh
@@ -848,7 +848,7 @@ docker restart qingci-web        # 容器启动命令自动：装依赖 → 迁�
 | 字段 | 填什么 |
 |---|---|
 | 名称 | `qingci-web` |
-| 项目目录 | `/www/wwwroot/qingci-web/backend` |
+| 项目目录 | `/opt/qingci-web/backend` |
 | 应用 / 版本 | Python / 3.12（或 3.11+） |
 | 容器名称 | `qingci-web` |
 | 启动命令 | 见下方三步串联 |
@@ -858,21 +858,28 @@ docker restart qingci-web        # 容器启动命令自动：装依赖 → 迁�
 启动命令把三件事串起来，容器每次重建都会自动重跑：
 
 ```bash
-pip install --no-cache-dir -r requirements.txt \
+pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt \
   && alembic upgrade head \
   && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 ```
 
-三个要点：
+四个要点：
 
 1. 用 `&&` 串联——装依赖失败就不该继续跑迁移和服务。
-2. uvicorn **必须 `--host 0.0.0.0`**：容器内绑 `127.0.0.1` 的话，宿主机的端口
+2. **`-i https://pypi.tuna.tsinghua.edu.cn/simple`** 走清华镜像源。默认从
+   `pypi.org` 拉包在国内常常几分钟甚至超时，换源后一般十几秒装完。
+3. uvicorn **必须 `--host 0.0.0.0`**：容器内绑 `127.0.0.1` 的话，宿主机的端口
    转发进不来。
-3. `--workers 2`：Passkey 挑战走的是签名无状态存储，多 worker 也不会丢（见
+4. `--workers 2`：Passkey 挑战走的是签名无状态存储，多 worker 也不会丢（见
    `StatelessChallengeStore`）。
 
 > 端口**只绑 `127.0.0.1:8000`**，不要映射成 `0.0.0.0:8000`。后者会绕过 OpenResty 的
 > `/uploads/proctor/` 拒绝规则，考生屏幕截图变成公网可直接下载。
+
+> **`.env` 的 `DATABASE_URL` 主机位填 MySQL 容器的 IP**（形如 `172.18.0.2`，
+> 在 1Panel「容器」列表的「IP 地址」列看）。1Panel 的 MySQL 也是容器，
+> 所以 `127.0.0.1`（指向后端容器自身）和 `host.docker.internal`（Docker Desktop
+> 专用）都不行。
 
 ### 反向代理
 

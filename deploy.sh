@@ -18,7 +18,7 @@
 # 典型流程：
 #   开发机:  ./release.sh
 #   开发机:  scp release/qingci-web-latest.tar.gz root@<服务器>:/tmp/
-#   服务器:  cd /www/wwwroot && tar -xzf /tmp/qingci-web-latest.tar.gz
+#   服务器:  cd /opt && tar -xzf /tmp/qingci-web-latest.tar.gz
 #   服务器:  mv qingci-web-<版本>-<时间> qingci-web && cd qingci-web
 #   服务器:  chmod +x deploy.sh release.sh
 #   服务器:  ./deploy.sh --first-run      # 首次：生成 .env 并停下等你填写
@@ -170,8 +170,8 @@ fi
 
     两个最关键的：
       · DATABASE_URL 的**主机位不能写 127.0.0.1** —— 后端在容器里，
-        127.0.0.1 指容器自己。填 host.docker.internal 或宿主机在
-        bridge 网络的地址（常见 172.17.0.1）。
+        127.0.0.1 指容器自己。要填 **MySQL 容器的 IP**（形如 172.18.0.2，
+        在 1Panel「容器」列表的「IP 地址」列看；用容器名也可以）。
       · 密码里的 @ : / ? # 必须百分号转义（@ 写成 %40）。
 
     完整说明见 docs/deploy-guide.md 第三节与 5.3。
@@ -220,8 +220,15 @@ PY
             case "$DB_HOST" in
                 127.0.0.1|localhost)
                     echo "数据库连通: **主机位填的是 $DB_HOST** —— 后端在容器里，" >&2
-                    echo "    这个地址指向容器自身，连不到宿主机 MySQL。改成 host.docker.internal" >&2
-                    echo "    或宿主机在 bridge 网络的地址（常见 172.17.0.1）。见 docs/deploy-guide.md 3.2" >&2
+                    echo "    这个地址指向容器自身，连不到 MySQL。改成 **MySQL 容器的 IP**" >&2
+                    echo "    （1Panel「容器」列表的「IP 地址」列，形如 172.18.0.2；用容器名也行）。" >&2
+                    echo "    见 docs/deploy-guide.md 3.2" >&2
+                    ;;
+                host.docker.internal)
+                    echo "数据库连通: **主机位填的是 host.docker.internal** —— 那是 Docker Desktop 的写法，" >&2
+                    echo "    1Panel 的 Linux 环境没有内置解析。改成 **MySQL 容器的 IP**" >&2
+                    echo "    （1Panel「容器」列表的「IP 地址」列，形如 172.18.0.2；用容器名也行）。" >&2
+                    echo "    见 docs/deploy-guide.md 3.2" >&2
                     ;;
                 *)
                     echo "数据库连通: 主机位是 $DB_HOST（不是 127.0.0.1，符合容器方案）；"

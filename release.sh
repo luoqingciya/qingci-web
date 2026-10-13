@@ -232,9 +232,9 @@ echo "  scp $TARBALL root@<服务器IP>:/tmp/"
 echo "  # 或在 1Panel 的「文件」里直接上传"
 echo
 echo "服务器上解包并部署（详细步骤见 docs/launch-checklist.md 与 docs/deploy-guide.md）:"
-echo "  tar -xzf /tmp/${PKG_NAME}.tar.gz -C /www/wwwroot/"
-echo "  mv /www/wwwroot/${PKG_NAME} /www/wwwroot/qingci-web"
-echo "  cd /www/wwwroot/qingci-web && ./deploy.sh --first-run    # 首次"
+echo "  tar -xzf /tmp/${PKG_NAME}.tar.gz -C /opt/"
+echo "  mv /opt/${PKG_NAME} /opt/qingci-web"
+echo "  cd /opt/qingci-web && ./deploy.sh --first-run    # 首次"
 echo "  ./deploy.sh && docker restart qingci-web                 # 之后每次"
 echo
 echo "注：后端跑在 1Panel 的 Python 运行环境容器里，装依赖 / 迁移 / 起服务"

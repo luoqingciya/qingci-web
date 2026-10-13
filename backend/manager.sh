@@ -1,11 +1,12 @@
 #!/bin/bash
-# qingci-web 后端启停脚本（部署于 1Panel 运行环境）
+# qingci-web 后端启停脚本（**仅本地开发使用**）
+#
+# 生产环境后端跑在 1Panel 的 Python 运行环境容器里，启停/开机自启/日志
+# 分别归 1Panel、容器自启策略、docker logs，**不用本脚本**。见 docs/deploy-guide.md。
 #
 # 用法: ./manager.sh {start|stop|restart|status|logs|health}
 #
-# 首次部署: chmod +x manager.sh
-# 在 1Panel「计划任务」中添加开机执行:
-#   bash /www/wwwroot/qingci-web/backend/manager.sh start
+# 首次使用: chmod +x manager.sh
 #
 # 目录默认按**脚本所在位置**推导，可用环境变量覆盖（便于换部署路径与本地验证）:
 #   QINGCI_APP_DIR  后端目录，默认脚本所在目录

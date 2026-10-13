@@ -49,7 +49,7 @@ server {
     gzip_types text/plain text/css application/javascript application/json
                image/svg+xml application/xml;
 
-    include /www/wwwroot/qingci-web/deploy/openresty/qingci-locations.conf;
+    include /opt/qingci-web/deploy/openresty/qingci-locations.conf;
 }
 
 # 考试站点建议额外收紧：考生只应看到答题界面，不需要被搜索引擎收录。
