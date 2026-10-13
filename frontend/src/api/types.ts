@@ -84,8 +84,18 @@ export interface PostBrief {
   updated_at: string | null
 }
 
+/** 相邻文章的跳转信息（上一篇 / 下一篇）。 */
+export interface PostNeighbor {
+  slug: string
+  title: string
+}
+
 export interface PostDetail extends PostBrief {
   content: string
+  /** 列表里上面那篇（更新）；已是最新时为 null */
+  prev: PostNeighbor | null
+  /** 列表里下面那篇（更旧）；已是最旧时为 null */
+  next: PostNeighbor | null
 }
 
 export interface ArchiveYear {

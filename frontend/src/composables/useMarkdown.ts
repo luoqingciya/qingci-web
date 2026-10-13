@@ -48,6 +48,88 @@ export function renderMarkdown(source: string | null | undefined): string {
   return DOMPurify.sanitize(md.render(source ?? ''))
 }
 
+/** 目录里的一条：正文中的 h2 / h3。 */
+export interface MarkdownHeading {
+  /** 标题级别（2 = h2，3 = h3） */
+  level: number
+  /** 标题纯文本 */
+  text: string
+  /** 锚点 id，与渲染出的 `<h2 id="...">` 一致 */
+  id: string
+}
+
+/**
+ * markdown-it 的 env：插件之间靠它传递渲染期的数据。
+ * 需要索引签名才能匹配 markdown-it 的 `Env` 类型。
+ */
+type RenderEnv = {
+  headings?: MarkdownHeading[]
+  [key: string]: unknown
+}
+
+/**
+ * 渲染 Markdown，**同时**返回目录。
+ *
+ * 为什么不用「渲染完再从 HTML 里正则抠标题」：那样渲染与提取是两套逻辑，
+ * 一旦 id 生成规则改了一处就会静默对不上（目录点了不跳）。这里在 markdown-it
+ * 的渲染过程里直接收集 token 并写 id，两者天然一致。
+ */
+export function renderMarkdownWithHeadings(source: string | null | undefined): {
+  html: string
+  headings: MarkdownHeading[]
+} {
+  const env: RenderEnv = {}
+  const html = DOMPurify.sanitize(md.render(source ?? '', env))
+  return { html, headings: env.headings ?? [] }
+}
+
+/**
+ * 只收集目录，不产出 HTML。
+ *
+ * 与 `renderMarkdownWithHeadings` 走同一个 ruler，结果必然一致；单独导出是为了
+ * 让单测能在 node 环境（无 DOM）下验证标题提取与 id 规则——`DOMPurify` 需要 DOM，
+ * 那部分由浏览器端覆盖。
+ */
+export function collectHeadings(source: string | null | undefined): MarkdownHeading[] {
+  const env: RenderEnv = {}
+  md.render(source ?? '', env)
+  return env.headings ?? []
+}
+
+// 给正文里的 h2 / h3 加锚点 id，并在 env 里登记目录。
+// 只处理 h2/h3：h1 是文章标题（由页面渲染，不在正文里），h4 及以下进目录太碎。
+md.core.ruler.push('heading_anchors', (state) => {
+  const env = state.env as RenderEnv
+  const tokens = state.tokens
+  const headings: MarkdownHeading[] = []
+  let index = 0
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (token.type !== 'heading_open') continue
+    const level = Number(token.tag.slice(1))
+    if (level !== 2 && level !== 3) continue
+
+    const inline = tokens[i + 1]
+    // inline token 的 `content` 是**原始 Markdown**（还带着 ** 与反引号），
+    // 目录里要的是纯文本，所以从 children 里取文字与行内代码
+    const text = (inline?.children ?? [])
+      .filter((child) => child.type === 'text' || child.type === 'code_inline')
+      .map((child) => child.content)
+      .join('')
+      .trim()
+    if (!text) continue
+
+    // 用序号而不是标题文本做 id：中文标题转不出稳定的 ASCII slug，
+    // 而「同名标题去重」又要额外记账——序号最简单且绝不会撞。
+    const id = `heading-${index++}`
+    token.attrSet('id', id)
+    headings.push({ level, text, id })
+  }
+
+  env.headings = headings
+})
+
 /** 供预览用的纯文本摘要（去掉标记），用于 meta description。 */
 export function markdownToPlainText(source: string | null | undefined): string {
   const html = md.render(source ?? '')

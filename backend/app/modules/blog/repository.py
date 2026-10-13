@@ -90,7 +90,9 @@ async def list_published_in_year(db: AsyncSession, year: int) -> list[Post]:
             Post.status == int(PostStatus.PUBLISHED),
             func.year(Post.published_at) == year,
         )
-        .order_by(Post.published_at.desc())
+        # id 次级键：MySQL DATETIME 默认不留微秒，同一秒内发布的文章主键相同，
+        # 只按 published_at 排序结果随机（见 MEMORY.md 的「DATETIME 精度陷阱」）
+        .order_by(Post.published_at.desc(), Post.id.desc())
     )
     return list((await db.execute(stmt)).scalars().all())
 
@@ -100,11 +102,44 @@ async def list_published_entries(db: AsyncSession, *, limit: int | None = None) 
     stmt = (
         select(Post)
         .where(Post.status == int(PostStatus.PUBLISHED), Post.published_at.is_not(None))
-        .order_by(Post.published_at.desc())
+        # 同上：同一秒发布的多篇必须有稳定的先后
+        .order_by(Post.published_at.desc(), Post.id.desc())
     )
     if limit is not None:
         stmt = stmt.limit(limit)
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def get_neighbor_posts(db: AsyncSession, post: Post) -> tuple[Post | None, Post | None]:
+    """取当前文章的相邻两篇（更早的一篇、更晚的一篇）。
+
+    返回 ``(older, newer)``。排序口径与列表页一致（``published_at DESC, id DESC``），
+    所以「上一篇」在列表里就在它上面一格。
+
+    ``published_at`` 相等时靠 id 断先后——MySQL DATETIME 不留微秒，同一秒发布的
+    两篇必须有确定的相对顺序，否则相邻文章会随机漂移。
+    """
+    if post.published_at is None:
+        return None, None
+
+    published = (Post.status == int(PostStatus.PUBLISHED), Post.published_at.is_not(None))
+    older = (
+        Post.published_at < post.published_at
+    ) | ((Post.published_at == post.published_at) & (Post.id < post.id))
+    newer = (
+        Post.published_at > post.published_at
+    ) | ((Post.published_at == post.published_at) & (Post.id > post.id))
+
+    async def pick(condition: Any, *order: Any) -> Post | None:
+        result = await db.execute(
+            select(Post).where(*published, Post.id != post.id, condition).order_by(*order).limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    return (
+        await pick(older, Post.published_at.desc(), Post.id.desc()),
+        await pick(newer, Post.published_at.asc(), Post.id.asc()),
+    )
 
 
 # ---------------- categories ----------------

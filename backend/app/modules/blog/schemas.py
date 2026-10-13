@@ -126,8 +126,19 @@ class PostBrief(BaseModel):
     updated_at: str | None = None
 
 
+class PostNeighbor(BaseModel):
+    """相邻文章的跳转信息（上一篇 / 下一篇）。"""
+
+    slug: str
+    title: str
+
+
 class PostDetail(PostBrief):
     content: str = ""
+    #: 列表里**上面**那篇（更新的一篇）；已是最新时为 None
+    prev: PostNeighbor | None = None
+    #: 列表里**下面**那篇（更旧的一篇）；已是最旧时为 None
+    next: PostNeighbor | None = None
 
 
 class ArchiveYear(BaseModel):

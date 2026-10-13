@@ -294,3 +294,60 @@ def test_admin_list_includes_drafts(client: TestClient) -> None:
 
     assert body["total"] == 1
     assert body["items"][0]["status"] == 0
+
+
+# ---------------- 相邻文章 ----------------
+
+
+def test_neighbor_posts_link_both_directions(client: TestClient) -> None:
+    """中间那篇两个方向都有相邻：prev 是列表里上面那篇（更新），next 是下面那篇。"""
+    setup_account(client)
+    _publish(client, _create(client, title="第一篇")["id"])
+    second = _publish(client, _create(client, title="第二篇")["id"])
+    _publish(client, _create(client, title="第三篇")["id"])
+
+    detail = client.get(f"/api/blog/posts/{second['slug']}").json()["data"]
+
+    assert detail["prev"]["title"] == "第三篇"
+    assert detail["next"]["title"] == "第一篇"
+    # 跳转信息够用即可，不必带整篇
+    assert set(detail["prev"]) == {"slug", "title"}
+
+
+def test_neighbor_posts_are_none_at_the_edges(client: TestClient) -> None:
+    """只有一篇时两个方向都没有相邻。"""
+    setup_account(client)
+    only = _publish(client, _create(client, title="唯一一篇")["id"])
+
+    detail = client.get(f"/api/blog/posts/{only['slug']}").json()["data"]
+
+    assert detail["prev"] is None
+    assert detail["next"] is None
+
+
+def test_drafts_are_not_neighbors(client: TestClient) -> None:
+    """草稿不能出现在相邻文章里——读者点进去只会看到 404。"""
+    setup_account(client)
+    published = _publish(client, _create(client, title="已发布")["id"])
+    _create(client, title="草稿", slug="a-draft")  # 不发布
+
+    detail = client.get(f"/api/blog/posts/{published['slug']}").json()["data"]
+
+    assert detail["prev"] is None
+    assert detail["next"] is None
+
+
+def test_neighbor_posts_break_ties_by_id(client: TestClient) -> None:
+    """同一秒发布的多篇必须有确定的先后（MySQL DATETIME 不留微秒）。"""
+    setup_account(client)
+    for index in range(4):
+        _publish(client, _create(client, title=f"第 {index} 篇")["id"])
+
+    slugs = [
+        item["slug"] for item in client.get("/api/blog/posts").json()["data"]["items"]
+    ]
+    # 取列表第二篇，它的 prev/next 必须与列表顺序严格对应
+    detail = client.get(f"/api/blog/posts/{slugs[1]}").json()["data"]
+
+    assert detail["prev"]["slug"] == slugs[0]
+    assert detail["next"]["slug"] == slugs[2]

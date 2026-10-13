@@ -74,6 +74,13 @@ async def _detail_payload(db: AsyncSession, post: Post) -> dict[str, Any]:
     return payload
 
 
+def _neighbor_brief(post: Post | None) -> dict[str, Any] | None:
+    """相邻文章的跳转信息：只要 slug 与标题。"""
+    if post is None:
+        return None
+    return {"slug": post.slug, "title": post.title}
+
+
 # ---------------- slug 与摘要 ----------------
 
 
@@ -376,7 +383,15 @@ async def get_post_detail(
     if int(post.status) != int(PostStatus.PUBLISHED) and not include_drafts:
         # 草稿对未登录访客等同于不存在，不泄漏其存在性
         raise BizError(ErrorCode.POST_NOT_FOUND)
-    return await _detail_payload(db, post)
+
+    payload = await _detail_payload(db, post)
+    # 相邻文章只在公开详情里带：后台编辑页用不上，白多两次查询。
+    # `prev` 是**列表里上面那篇**（更新），`next` 是下面那篇（更旧）——
+    # 与列表按 published_at DESC 的顺序一致，读者来回翻不会迷失方向。
+    older, newer = await repo.get_neighbor_posts(db, post)
+    payload["prev"] = _neighbor_brief(newer)
+    payload["next"] = _neighbor_brief(older)
+    return payload
 
 
 async def get_post_for_admin(db: AsyncSession, post_id: int) -> dict[str, Any]:

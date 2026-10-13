@@ -31,6 +31,7 @@ import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
+import { pickImageFiles } from '../../utils/clipboard'
 import { areaPath } from '../../utils/nav'
 
 const AUTOSAVE_INTERVAL_MS = 30_000
@@ -266,11 +267,16 @@ async function onCoverChange(files: File[]): Promise<void> {
 }
 
 async function insertImage(files: File[]): Promise<void> {
-  const file = files[0]
-  if (!file) return
+  if (!files.length) return
   try {
-    const result = await uploadFile(file, 'blog_image')
-    const snippet = `\n![${file.name}](${result.url})\n`
+    // 一次可以插多张（粘贴截图时常见），逐张上传后在**同一个位置**按顺序插入，
+    // 保持用户选择的先后
+    const snippets: string[] = []
+    for (const file of files) {
+      const result = await uploadFile(file, 'blog_image')
+      snippets.push(`![${file.name}](${result.url})`)
+    }
+    const snippet = `\n${snippets.join('\n')}\n`
     const textarea = contentInput.value
     const cursor = textarea?.selectionStart ?? form.content.length
     form.content =
@@ -279,6 +285,19 @@ async function insertImage(files: File[]): Promise<void> {
   } catch (err) {
     handleApiError(err, '图片上传失败')
   }
+}
+
+/**
+ * 编辑器里直接粘贴图片（规划书 8.3：「支持图片粘贴上传」）。
+ *
+ * 截图后 Ctrl+V 是最常见的插图方式，要求先存盘再点「选择文件」会打断写作流。
+ * 只处理**含图片**的粘贴：纯文本粘贴放行，否则会把正常贴文字也吃掉。
+ */
+async function onPaste(event: ClipboardEvent): Promise<void> {
+  const images = pickImageFiles(event.clipboardData?.files)
+  if (!images.length) return
+  event.preventDefault()
+  await insertImage(images)
 }
 
 // ---------------- 分类 / 标签 ----------------
@@ -526,6 +545,8 @@ watch(form, () => {
           class="field__textarea"
           rows="22"
           spellcheck="false"
+          placeholder="支持直接粘贴截图上传"
+          @paste="onPaste"
           @select="syncSelection"
           @keyup="syncSelection"
           @mouseup="syncSelection"
