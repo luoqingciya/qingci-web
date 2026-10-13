@@ -24,7 +24,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useSiteStore } from '../stores/site'
 import { areaPath, areaUrl, homeUrl } from '../utils/nav'
 
-type Area = 'blog' | 'share' | 'admin'
+type Area = 'home' | 'blog' | 'share' | 'admin'
 
 const props = withDefaults(
   defineProps<{
@@ -45,14 +45,17 @@ interface NavItem {
   href: string
 }
 
-/** 同板块走 RouterLink，跨板块走绝对地址。 */
-function target(
-  area: Exclude<Area, never> | 'home',
-  path = '/',
-): { external: boolean; href: string } {
-  if (area === 'home') return { external: true, href: homeUrl(path) }
+/**
+ * 同区域走 RouterLink（SPA 内跳转），跨区域走绝对地址——生产各区域在不同子域名，
+ * 相对路径会 404。
+ *
+ * ⚠️ **必须先判「是否同区域」**。早期版本先判 `area === 'home'`，于是当调用方把
+ * 首页的 area 误传成 `'blog'` 时，「文章/归档」被判为同区域而渲染成 RouterLink：
+ * 「文章」在首页高亮（`to="/"` 命中）、「归档」跳到 `www.域名/archive`（无此路由 → 404）。
+ */
+function target(area: Area, path = '/'): { external: boolean; href: string } {
   if (props.area === area) return { external: false, href: areaPath(area, path) }
-  return { external: true, href: areaUrl(area, path) }
+  return { external: true, href: area === 'home' ? homeUrl(path) : areaUrl(area, path) }
 }
 
 /**
@@ -83,53 +86,30 @@ function onScroll(): void {
 }
 
 /**
- * 把导航**实测高度**写到 `:root` 的 `--shell-header-h`。
+ * 这里**刻意不做**高度上报。
  *
- * 用途：后台页面同时存在两个 sticky 元素（本导航 + AdminNav），二级导航必须落在
- * 导航**下方**，因此需要知道导航的真实高度（窄屏换行会变高，硬编码迟早出错）。
+ * 曾经把导航实测高度写进 `:root` 的 `--shell-header-h`，供后台的 AdminNav 计算
+ * sticky 偏移（两个 sticky 元素不能共用同一个 `top`）。现在后台**不再显示前台导航**
+ * （见 `ContentPage.vue`），AdminNav 就是页面顶部的 sticky 元素，直接取 `top: 0.85rem`
+ * 即可，那个变量失去了唯一消费者。
  *
- * 为什么在这里测、而不是由父组件取本组件的 ref 测：
- * Vue 3 里**组件上的模板 ref 拿到的是组件实例，不是 DOM 元素**。父组件若写
- * `new ResizeObserver().observe(headerRef.value)` 会抛
- * `parameter 1 is not of type 'Element'`；而 `headerRef.value.offsetHeight`
- * 是 `undefined`，会把变量写成 "undefinedpx"（这个坑实际踩过）。
- * 导航自己知道自己多高，顺便上报，既准确又无需跨组件取 DOM。
- *
- * 写在 `:root` 上而非某个外壳元素上：AdminNav 是该外壳的后代，照样继承得到，
- * 且不依赖外层结构。
+ * 顺带记一条 Vue 3 的语义（当时踩过）：**组件上的模板 ref 拿到的是组件实例，不是
+ * DOM 元素**——`el.value.offsetHeight` 是 `undefined`，
+ * `new ResizeObserver().observe(el.value)` 抛 `parameter 1 is not of type 'Element'`。
+ * 需要子组件 DOM 时让子组件自己测量或 `defineExpose` 根元素，不要跨组件取 DOM。
  */
-const rootEl = ref<HTMLElement | null>(null)
-let heightObserver: ResizeObserver | null = null
-
-function reportHeight(): void {
-  if (!rootEl.value) return
-  document.documentElement.style.setProperty(
-    '--shell-header-h',
-    `${rootEl.value.offsetHeight}px`,
-  )
-}
-
 onMounted(() => {
   onScroll()
   window.addEventListener('scroll', onScroll, { passive: true })
-
-  reportHeight()
-  if (rootEl.value && typeof ResizeObserver !== 'undefined') {
-    heightObserver = new ResizeObserver(reportHeight)
-    heightObserver.observe(rootEl.value)
-  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('scroll', onScroll)
-  heightObserver?.disconnect()
-  heightObserver = null
 })
 </script>
 
 <template>
   <header
-    ref="rootEl"
     class="site-header"
     :class="{ 'is-scrolled': scrolled, 'site-header--floating': floating }"
   >

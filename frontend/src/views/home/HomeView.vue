@@ -66,8 +66,9 @@ onUnmounted(stopRotation)
       <div v-if="!heroImages.length" class="hero__bg hero__bg--fallback is-active" />
       <div class="hero__overlay" />
 
-      <!-- 全站统一导航：浮在 hero 大图上方 -->
-      <SiteHeader area="blog" floating class="hero__header" />
+      <!-- 全站统一导航：浮在 hero 大图上方。area 必须是 home（首页属 home 区域），
+           传错会让「文章/归档」被当成同区域而用相对路径 → 高亮错位、归档 404 -->
+      <SiteHeader area="home" floating class="hero__header" />
 
       <div class="hero__content">
         <h1 class="hero__title">{{ siteName }}</h1>

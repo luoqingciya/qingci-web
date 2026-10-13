@@ -5,9 +5,9 @@
  * 做成**悬浮玻璃胶囊条**，与前台悬浮导航同一套语言：
  * 半透明底 + 背景模糊 + 圆角，当前项用主色底纹标出。
  *
- * 它自己也是 `sticky` 的，但**必须落在前台头部下方**——后台页面同时存在
- * 两个 sticky 元素（外壳头部 + 本导航），用同一个 `top` 会重叠。
- * 偏移量取外壳头部实测高度（由 ContentPage 写入 `--shell-header-h`）。
+ * 后台**不再显示前台导航**（见 `ContentPage.vue`），因此本导航就是页面顶部的
+ * sticky 元素，`top` 直接取 `0.85rem`（与前台导航原先的位置一致，视觉统一），
+ * 不需要再叠加任何头部高度。
  */
 import { areaPath } from '../utils/nav'
 
@@ -39,9 +39,8 @@ const links = [
 <style scoped>
 .admin-nav {
   position: sticky;
-  /* 外壳头部 sticky 在 0.85rem，底部落在 0.85rem + 头部高度；再留 0.6rem 间隙。
-     `--shell-header-h` 由 ContentPage 实测写入，取不到时退回 3rem。 */
-  top: calc(0.85rem + var(--shell-header-h, 3rem) + 0.6rem);
+  /* 后台没有前台导航，本导航即页面顶部的 sticky 元素，无需叠加别的高度 */
+  top: 0.85rem;
   z-index: 20;
   display: flex;
   flex-wrap: wrap;

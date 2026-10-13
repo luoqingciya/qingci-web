@@ -33,8 +33,8 @@ onMounted(async () => {
 
 <template>
   <div class="about">
-    <!-- 全站统一导航，与首页同一套菜单 -->
-    <SiteHeader area="blog" />
+    <!-- 全站统一导航，与首页同一套菜单。area=home：关于页属 home 区域 -->
+    <SiteHeader area="home" />
 
     <main class="about__main">
       <h1 class="about__title">关于</h1>

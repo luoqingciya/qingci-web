@@ -23,10 +23,18 @@ export function resolveArea(hostname: string): Area {
   return label === HOME_HOST ? 'home' : (label as Area)
 }
 
-/** 同板块内跳转用的路由路径。 */
+/**
+ * 同板块内跳转用的路由路径。
+ *
+ * ⚠️ **`home` 区域在本地也**不带前缀：`router/index.ts` 的 `devRoutes()` 把
+ * `HOME_ROUTES` 直接挂在根上（首页是 `/`、关于是 `/about`），只有 blog/share/
+ * admin/exam 才加 `/xxx` 前缀。早期版本对 home 也加前缀，会得到 `/home` —— 那是
+ * 不存在的路由。
+ */
 export function areaPath(area: Area, path = '/'): string {
   const suffix = path === '/' ? '' : path
-  return import.meta.env.DEV ? `/${area}${suffix}` : suffix || '/'
+  if (!import.meta.env.DEV) return suffix || '/'
+  return area === 'home' ? suffix || '/' : `/${area}${suffix}`
 }
 
 /** 跨板块跳转用的绝对地址（本地退化为路径前缀）。 */
