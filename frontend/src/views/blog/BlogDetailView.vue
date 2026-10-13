@@ -141,6 +141,18 @@ watch(slug, load)
         </RouterLink>
       </nav>
 
+      <!-- 相关文章：按共同标签推荐，没有共同标签时整块不出现 -->
+      <section v-if="post.related.length" class="related">
+        <h2 class="related__title">相关文章</h2>
+        <ul class="related__list">
+          <li v-for="item in post.related" :key="item.slug">
+            <RouterLink class="related__link" :to="areaPath('blog', `/${item.slug}`)">
+              {{ item.title }}
+            </RouterLink>
+          </li>
+        </ul>
+      </section>
+
       <RouterLink class="post__back" :to="areaPath('blog')">
         ← 返回文章列表
       </RouterLink>
@@ -259,5 +271,44 @@ watch(slug, load)
   font-size: 0.9375rem;
   line-height: 1.5;
   color: var(--color-text);
+}
+
+/* 相关文章 */
+.related {
+  margin-top: 2rem;
+}
+
+.related__title {
+  margin: 0 0 0.75rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.related__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.related__link {
+  display: block;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+
+.related__link:hover {
+  border-color: var(--color-accent-border);
+  background: var(--color-surface);
 }
 </style>

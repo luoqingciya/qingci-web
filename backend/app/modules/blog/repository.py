@@ -240,6 +240,41 @@ async def get_tag_ids_for_post(db: AsyncSession, post_id: int) -> list[int]:
     return [int(row[0]) for row in result.all()]
 
 
+async def list_related_posts(
+    db: AsyncSession,
+    post: Post,
+    tag_ids: Sequence[int],
+    *,
+    limit: int = 3,
+) -> list[Post]:
+    """按「共同标签数」推荐相关文章。
+
+    只推荐**公开可见**的文章（预约发布中的不能提前露出来）。共同标签数相同时
+    按发布时间倒序，与列表页观感一致。
+
+    标签完全不重合就不推荐——宁可少给几条，也不要拿「同一分类的任意文章」凑数。
+    """
+    if not tag_ids:
+        return []
+
+    shared = func.count(post_tags.c.tag_id).label("shared")
+    stmt = (
+        select(Post, shared)
+        .join(post_tags, post_tags.c.post_id == Post.id)
+        .where(
+            *published_conditions(),
+            Post.id != post.id,
+            post_tags.c.tag_id.in_(list(tag_ids)),
+        )
+        # GROUP BY 主键时 MySQL 允许选择同表其它列（函数依赖），不必把列全列出来
+        .group_by(Post.id)
+        .order_by(shared.desc(), Post.published_at.desc(), Post.id.desc())
+        .limit(limit)
+    )
+    rows = await db.execute(stmt)
+    return [row[0] for row in rows.all()]
+
+
 async def load_taxonomy(
     db: AsyncSession, posts: Sequence[Post]
 ) -> tuple[dict[int, Category], dict[int, list[Tag]]]:

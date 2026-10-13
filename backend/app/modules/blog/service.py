@@ -444,6 +444,15 @@ async def get_post_detail(
     older, newer = await repo.get_neighbor_posts(db, post)
     payload["prev"] = _neighbor_brief(newer)
     payload["next"] = _neighbor_brief(older)
+
+    # 相关文章：按共同标签数推荐。这里再取一次标签（`_detail_payload` 内部已经取过）
+    # 是一次多余的小查询，但换掉它要把 `_detail_payload` 的返回值拆开，
+    # 而那个函数同时服务后台详情——不值得为一条索引查询动接口形状。
+    _, tags_by_post = await repo.load_taxonomy(db, [post])
+    related = await repo.list_related_posts(
+        db, post, [tag.id for tag in tags_by_post.get(post.id, [])]
+    )
+    payload["related"] = [_neighbor_brief(item) for item in related]
     return payload
 
 

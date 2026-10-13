@@ -415,3 +415,69 @@ def test_scheduled_post_can_be_cancelled_by_republishing(client: TestClient) -> 
     _schedule(client, post["id"], offset_hours=-1)
 
     assert client.get("/api/blog/posts").json()["data"]["total"] == 1
+
+
+# ---------------- 相关文章 ----------------
+
+
+def _tag_ids(client: TestClient, names: list[str]) -> list[int]:
+    """按名字拿到标签 id，**不存在才创建**。
+
+    必须先查再建：后端对重名标签会生成新 slug（`python-2`）而不是拒绝，
+    每次盲目 POST 都会造出一批「名字相同、id 不同」的标签，相关文章就匹配不上了。
+    """
+    existing = {item["name"]: item["id"] for item in client.get("/api/blog/tags").json()["data"]}
+    result: list[int] = []
+    for name in names:
+        if name in existing:
+            result.append(existing[name])
+            continue
+        created = client.post("/api/blog/admin/tags", json={"name": name}).json()["data"]
+        existing[name] = created["id"]
+        result.append(created["id"])
+    return result
+
+
+def _tagged(client: TestClient, title: str, tags: list[str], *, publish: bool = True) -> dict:
+    """建一篇带标签的文章。"""
+    post = _create(client, title=title, tag_ids=_tag_ids(client, tags))
+    if publish:
+        _publish(client, post["id"])
+    return post
+
+
+def test_related_posts_ranked_by_shared_tags(client: TestClient) -> None:
+    """共同标签多的排在前面；共同数相同时按发布时间倒序。"""
+    setup_account(client)
+    _tagged(client, "甲", ["python", "fastapi", "mysql"])
+    _tagged(client, "乙", ["python", "fastapi"])  # 共同 2 个，且比甲晚发布
+    _tagged(client, "丙", ["python"])  # 共同 1 个
+    target = _tagged(client, "目标", ["python", "fastapi"])
+
+    detail = client.get(f"/api/blog/posts/{target['slug']}").json()["data"]
+
+    # 甲乙共同数都是 2，乙更晚 → 乙在前
+    assert [item["title"] for item in detail["related"]] == ["乙", "甲", "丙"]
+
+
+def test_related_posts_exclude_self_and_unrelated(client: TestClient) -> None:
+    """自己不算相关；完全没有共同标签的文章也不推荐（不凑数）。"""
+    setup_account(client)
+    target = _tagged(client, "目标", ["python"])
+    _tagged(client, "无关", ["摄影"])
+
+    detail = client.get(f"/api/blog/posts/{target['slug']}").json()["data"]
+
+    assert detail["related"] == []
+
+
+def test_related_posts_exclude_scheduled(client: TestClient) -> None:
+    """预约发布中的文章不能出现在相关推荐里。"""
+    setup_account(client)
+    target = _tagged(client, "目标", ["python"])
+    future = _tagged(client, "预约中", ["python"], publish=False)
+    _schedule(client, future["id"], offset_hours=2)
+
+    detail = client.get(f"/api/blog/posts/{target['slug']}").json()["data"]
+
+    assert detail["related"] == []

@@ -96,6 +96,8 @@ export interface PostDetail extends PostBrief {
   prev: PostNeighbor | null
   /** 列表里下面那篇（更旧）；已是最旧时为 null */
   next: PostNeighbor | null
+  /** 相关文章（按共同标签推荐），最多 3 条 */
+  related: PostNeighbor[]
 }
 
 export interface ArchiveYear {

@@ -143,6 +143,8 @@ class PostDetail(PostBrief):
     prev: PostNeighbor | None = None
     #: 列表里**下面**那篇（更旧的一篇）；已是最旧时为 None
     next: PostNeighbor | None = None
+    #: 相关文章（按共同标签数推荐），最多 3 条；没有共同标签时为空
+    related: list[PostNeighbor] = Field(default_factory=list)
 
 
 class ArchiveYear(BaseModel):
