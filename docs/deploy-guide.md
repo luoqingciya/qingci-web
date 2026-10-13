@@ -150,11 +150,12 @@ CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode
 | 字段       | 填什么                               |
 | -------- | --------------------------------- |
 | 名称       | `qingci-web`（容器列表里显示的名字，随便取）      |
-| **项目目录** | `/opt/qingci-web/backend` |
-| **启动命令** | 见下方                               |
+| **项目目录** | `/opt/qingci-web/backend`（**别填错**，见下方要点 5） |
+| **启动命令** | 见下方（**一行粘完，别被输入框截断**）            |
 | 应用       | `Python`                          |
-| 版本       | **`3.11` 或更高**（截图里的 3.14 也可以）     |
-| 容器名称     | `qingci-web`（Docker 容器名）          |
+| 版本       | **`3.11` 或更高**（实测 3.14.7 全部依赖可装可导入，截图里的 3.14 没问题）     |
+| 容器名称     | `qingci-web`（Docker 容器名，反代要用到它）    |
+| 端口       | **留空**（推荐）。要走宿主回环再加 `127.0.0.1:8000 → 8000` |
 
 **启动命令**（一行，直接粘）：
 
@@ -162,7 +163,12 @@ CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode
 pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 ```
 
-四个要点，前两个最容易被忽略：
+> ⚠️ **粘完检查末尾**：1Panel 的输入框较窄，长命令容易被**截断显示**。  
+> 保存前确认末尾是完整的 `--workers 2`，而不是停在 `u` 或 `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers`。  
+> 截断的启动命令会因为半截 token 不是合法命令而立即退出 → crash-loop。  
+> 建议点一下输入框、按 `End` 键确认光标在末尾。
+
+五个要点，前两个最容易被忽略：
 
 1. **`pip install … && alembic upgrade head && uvicorn …`** 用 `&&` 串起来。  
    容器每次启动都会重新装依赖「依赖在启动命令里自动装」，  
@@ -187,6 +193,12 @@ pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requir
    宿主机上的 OpenResty 转发不进来。原来 `manager.sh` 用 `127.0.0.1` 是宿主机直接跑的场景。
 4. **`--workers 2`** 与原来一致。Passkey 挑战已用 `StatelessChallengeStore`  
    （HMAC 签名、无服务端状态），多 worker 下不会随机失败。
+5. **「项目目录」必须是 `/opt/qingci-web/backend`**。  
+   填错的典型症状：`docker logs` 里路径显示为 `/app/app/core/config.py`、  
+   `/app/alembic/env.py`——那是**镜像自带的 `/app`**，说明容器用的是镜像层里的代码，  
+   而不是你挂载的宿主目录。`.env` 也会去 `/app/.env` 找，于是必填项全部报缺失。  
+   改这个字段需要保存并**重建容器**，之后再 `docker logs` 应看到  
+   `/opt/qingci-web/backend/...`。（排障细节见 3.4「容器起不来？」③）
 
 > **为什么不再需要 `manager.sh`？**  
 > 宿主机直接跑时，得有个脚本管 PID、轮询健康检查、分离两个日志文件。  
@@ -200,10 +212,10 @@ pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requir
 
 容器创建界面下部的「端口」「环境变量」「挂载」「主机映射」四栏：
 
-**端口**：添加一条 `8000` → 宿主 `8000`。  
-但**更推荐不映射端口**，让容器只在内网可达，由 OpenResty 通过 Docker 网络访问；  
-若要映射，**务必确认 OpenResty 的 `proxy_pass` 指向的地址能到容器**——  
-最简单可靠的做法是映射 `127.0.0.1:8000`（只监听本机，不对外暴露）：
+**端口**：**推荐留空**。让容器只在内网可达，由 OpenResty 通过 Docker 网络
+用**容器名**访问（见 6.1 做法 A）。后端完全不暴露在宿主机网络上，攻击面最小。
+
+若确实要走宿主机回环（6.1 做法 B），就加一条映射，**绑定地址必须填 `127.0.0.1`**：
 
 ```
 容器端口 8000  →  主机端口 8000（绑定地址填 127.0.0.1）
@@ -212,6 +224,10 @@ pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requir
 > ⚠️ **不要映射成 `0.0.0.0:8000`**。那等于把后端 API 直接暴露到公网，  
 > 绕过 OpenResty 的所有规则——包括 `/uploads/proctor/` 的抓拍拒绝规则  
 > （第 6.3 节）。考生的屏幕截图会变成公开可下载。
+>
+> ⚠️ 端口**留空**时，OpenResty 的反代目标就**不能**填 `http://127.0.0.1:8000`  
+> （容器里没有这个东西，必然 502）。填**容器名** `http://qingci-web:8000`。  
+> 详见 6.1 的对照表。
 
 **挂载**：一般**不需要**额外挂载。项目目录已经是宿主目录  
 （3.3 填的 `/opt/qingci-web/backend`），代码、`.env`、`uploads/`、  
@@ -495,7 +511,7 @@ cd qingci-web && ./deploy.sh
 
 ### 6.1 建站点
 
-在 1Panel「网站」里为每个域名建站，类型选「反向代理」，目标 `http://127.0.0.1:8000`：
+在 1Panel「网站」里为每个域名建站：
 
 | 域名                  | 类型   | 说明                              |
 | ------------------- | ---- | ------------------------------- |
@@ -508,6 +524,49 @@ cd qingci-web && ./deploy.sh
 
 六个域名服务的是**同一份前端产物**：前端按 `window.location.hostname` 决定挂哪组路由  
 （见 `frontend/src/router/index.ts`），因此不需要为每个子域名单独构建。
+
+#### ⚠️ 反代目标**不能**填 `http://127.0.0.1:8000`
+
+**1Panel 的反向代理是 OpenResty 做的，而 OpenResty 也是容器**。  
+容器里的 `127.0.0.1` 指向**容器自己**，不是宿主机，更不是后端容器 ——  
+填了它，请求会打到 OpenResty 自己身上，报 `502 Bad Gateway`。  
+这与 `.env` 里 `DATABASE_URL` 不能填 `127.0.0.1` 是**同一个原因**（见 3.2）。
+
+两种正确做法，**任选一种**：
+
+**做法 A（推荐）：反代目标填后端容器名**
+
+```
+http://qingci-web:8000
+```
+
+两个容器同在一个 Docker 网络里，容器名就是可解析的主机名。  
+**后端「端口」栏可以留空**（不必映射到宿主机），更安全 ——  
+后端完全不暴露在宿主机网络上。
+
+> 这样做的前提是两个容器在**同一个 Docker 网络**。1Panel 创建的应用容器默认都在
+> `1panel-network` 里，一般无需额外操作。验证方法（在 OpenResty 容器终端里跑）：
+>
+> ```bash
+> getent hosts qingci-web          # 能解析出 IP 即可
+> curl -s http://qingci-web:8000/api/health
+> ```
+
+**做法 B：给后端容器映射宿主端口，反代填 `127.0.0.1:8000`**
+
+在容器「端口」栏加一条 `127.0.0.1:8000 → 8000`（**绑定地址必须是 `127.0.0.1`**），  
+反代目标填 `http://127.0.0.1:8000`。此时走的是宿主机回环，与容器网络无关。
+
+| 做法 | 后端「端口」栏 | 反代目标 | 说明 |
+| --- | --- | --- | --- |
+| **A（推荐）** | 留空 | `http://qingci-web:8000` | 后端不暴露到宿主，攻击面最小 |
+| B | 加 `127.0.0.1:8000 → 8000` | `http://127.0.0.1:8000` | 走宿主回环，直观但多一跳 |
+| ❌ | 留空 | `http://127.0.0.1:8000` | **必然 502**：OpenResty 容器里没有这个东西 |
+| ❌ | 留空 | `http://localhost:8000` | 同上 |
+
+> ⚠️ 做法 B 里端口**不能**绑成 `0.0.0.0:8000`。那等于把后端直接暴露到公网，  
+> 绕过 OpenResty 的全部规则——包括 `/uploads/proctor/` 的抓拍拒绝规则（6.3 ①）。  
+> 考生的屏幕截图会变成公开可下载。
 
 ### 6.2 合并 location 片段
 

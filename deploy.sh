@@ -192,7 +192,10 @@ print_container_hint() {
 
 确认服务真的起来了：
   docker logs --tail 50 $CNAME
-  curl -s http://127.0.0.1:8000/api/health      # 需映射了端口
+  # 端口留空时用容器内回环（不受端口映射影响，总是可用）：
+  docker exec $CNAME curl -s http://127.0.0.1:8000/api/health
+  # 若映射了 127.0.0.1:8000，宿主机上也可以直接：
+  # curl -s http://127.0.0.1:8000/api/health
 EOF
 }
 

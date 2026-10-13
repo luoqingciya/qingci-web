@@ -312,7 +312,8 @@ uploads/
 └────────────────┬────────────────────────────┘
                  │ HTTPS / JSON
 ┌────────────────▼────────────────────────────┐
-│  1Panel OpenResty  子域名 → 127.0.0.1:8000    │
+│  1Panel OpenResty  子域名 → qingci-web:8000   │
+│  （容器内，故用容器名而非 127.0.0.1，见 D51）   │
 └────────────────┬────────────────────────────┘
                  │
 ┌────────────────▼────────────────────────────┐
@@ -1212,14 +1213,14 @@ export default defineConfig({
 | 项目目录 | `/opt/qingci-web/backend` |
 | 应用 / 版本 | Python / 3.12（3.11+ 均可） |
 | 容器名称 | `qingci-web` |
-| 端口 | `127.0.0.1:8000` → 容器 `8000` |
+| 端口 | 留空（反代走容器名），或 `127.0.0.1:8000` → `8000`（反代走宿主回环） |
 | 环境变量 | 留空（配置统一走 `backend/.env`） |
 | 挂载 | 不需要额外配（项目目录已挂载宿主目录） |
 
-启动命令（三步串联，容器每次重建都会自动重跑）：
+启动命令（三步串联，容器每次重建都会自动重跑；`-i` 为国内镜像源，见 D51）：
 
 ```bash
-pip install --no-cache-dir -r requirements.txt \
+pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt \
   && alembic upgrade head \
   && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
 ```
@@ -1247,16 +1248,23 @@ Linux 环境没有内置解析，填了同样连不上。
 
 ### 14.6 反向代理（1Panel 面板配置）
 
-在 1Panel「网站」中为每个域名创建站点，类型选「反向代理」，目标 `http://127.0.0.1:8000`。证书一键申请 Let's Encrypt 自动续期。
+在 1Panel「网站」中为每个域名创建站点，类型选「反向代理」。证书一键申请 Let's Encrypt 自动续期。
+
+> ⚠️ **反代目标不要填 `http://127.0.0.1:8000`**（原始规划的错误假设，见 D51）。
+> 1Panel 的反向代理由 OpenResty 执行，而 **OpenResty 也是容器**，容器里的 `127.0.0.1`
+> 指向它自己，填了必然 502。正确做法二选一：
+> ① 填**容器名** `http://qingci-web:8000`，后端容器端口栏留空（推荐，后端不暴露到宿主）；
+> ② 给后端容器映射 `127.0.0.1:8000 → 8000`，再填回环地址。
+> 操作细节见 `docs/deploy-guide.md` 6.1。
 
 | 站点域名 | 类型 | 目标 |
 |---|---|---|
 | `example.com` | 重定向 | `https://www.example.com` |
-| `www.example.com` | 反向代理 | `http://127.0.0.1:8000` |
-| `blog.example.com` | 反向代理 | `http://127.0.0.1:8000` |
-| `share.example.com` | 反向代理 | `http://127.0.0.1:8000` |
-| `admin.example.com` | 反向代理 | `http://127.0.0.1:8000` |
-| `exam.example.com` | 反向代理 | `http://127.0.0.1:8000` |
+| `www.example.com` | 反向代理 | `http://qingci-web:8000`（或映射端口后填 `http://127.0.0.1:8000`） |
+| `blog.example.com` | 反向代理 | 同上 |
+| `share.example.com` | 反向代理 | 同上 |
+| `admin.example.com` | 反向代理 | 同上 |
+| `exam.example.com` | 反向代理 | 同上 |
 
 六个子域名服务**同一份**前端产物，前端按 `window.location.hostname` 分发路由，
 因此不需要为每个子域名单独构建。
@@ -1413,7 +1421,7 @@ HTTPS、gzip、HTTP/2 由 1Panel 托管。
 | D41 | 3.1 统一响应 | 「`detail` 可选，生产环境可关闭」 | 新增 `EXPOSE_ERROR_DETAIL` 开关，**留空则跟随环境**（开发开、生产关）；同时新增 `API_DOCS_ENABLED`，生产默认关闭 `/docs` 与 `/openapi.json` | 原文只说「可关闭」没给默认值。字段名与校验原因能帮攻击者推断内部结构，完整 schema 更是一份免费的内部说明，因此生产默认关；服务端日志始终记全，排障不受影响。两项都可用环境变量显式打开 |
 | D42 | 14.4 部署流程 | 提到 `deploy.sh` 但未展开 | 实现为：加锁 → 预检 → **迁移前自动备份**（并校验 `Dump completed`）→ 建 `logs/` 与 `uploads/` → 提示重启容器；任一环节失败即中止。**不装依赖、不跑迁移、不启停服务**——那三件事在容器启动命令里 | 部署脚本最怕「前半段成功、后半段失败」。自动备份是因为迁移是唯一可能造成不可逆数据变更的步骤，而 `mysqldump` 失败时会留下半截文件，所以额外校验完成标记。后端跑在容器里之后，宿主机脚本再多做依赖与迁移只会与容器启动命令重复（且宿主上根本没有 Python） |
 | D43 | 14.3 `manager.sh` | 示例脚本硬编码 `/opt/...`，无健康检查 | 目录按脚本位置推导（可环境变量覆盖）、**启动后轮询健康检查**、新增 `logs`/`health` 子命令；stdout 与 loguru 的日志分文件。生产改用 1Panel Python 容器后，该脚本转为本地开发工具 | 硬编码路径让脚本换部署位置就失效、也无法本地验证。只报告「进程起来了」不够——配置错误、端口被占都会让进程活着但不服务。stdout 与 loguru 写同一文件会交错，且 loguru 轮转改名后 shell 仍握着旧 inode，日志看似消失。生产改容器是因为用户的实际环境就是 1Panel，而 1Panel 的「Python 运行环境」本身就是一个容器 |
-| D51 | 14.1 / 14.4 后端运行方式 | 规划书写「服务器安装 Python 3.11+，仅需 `python3 -m venv` 可用」 | 改为 **1Panel Python 运行环境容器**：项目目录挂载宿主 `/opt/qingci-web/backend`，启动命令串「`pip install -i <清华源> -r requirements.txt` → `alembic upgrade head` → `uvicorn --host 0.0.0.0 --port 8000 --workers 2`」，代码更新靠 `docker restart` | 用户贴出 1Panel 运行环境界面确认实际是**创建容器**而非装系统解释器。连带四处调整：①`DATABASE_URL` 主机位填 **MySQL 容器的 IP**（1Panel 的 MySQL 也是容器，`172.18.x` 网段；`127.0.0.1` 是后端容器自身，`host.docker.internal` 只对 Docker Desktop 有效）；②端口只绑 `127.0.0.1:8000`，映射 `0.0.0.0:8000` 会绕过 OpenResty 的抓拍拒绝规则；③`manager.sh` 的启停/自启/日志职责分别归 1Panel、容器自启策略、`docker logs`；④pip 加国内镜像源，否则容器内从 pypi.org 拉包要等数分钟甚至超时 |
+| D51 | 14.1 / 14.4 / 14.6 后端运行方式 | 规划书写「服务器安装 Python 3.11+，仅需 `python3 -m venv` 可用」；14.6 反代目标写 `http://127.0.0.1:8000` | 改为 **1Panel Python 运行环境容器**：项目目录挂载宿主 `/opt/qingci-web/backend`，启动命令串「`pip install -i <清华源> -r requirements.txt` → `alembic upgrade head` → `uvicorn --host 0.0.0.0 --port 8000 --workers 2`」，代码更新靠 `docker restart`；反代目标改**容器名** `http://qingci-web:8000`（后端端口栏留空），或映射 `127.0.0.1:8000` 后填回环地址 | 用户贴出 1Panel 运行环境界面确认实际是**创建容器**而非装系统解释器。连带五处调整：①`DATABASE_URL` 主机位填 **MySQL 容器的 IP**（1Panel 的 MySQL 也是容器，`172.18.x` 网段；`127.0.0.1` 是后端容器自身，`host.docker.internal` 只对 Docker Desktop 有效）；②端口只绑 `127.0.0.1:8000`（或干脆留空），映射 `0.0.0.0:8000` 会绕过 OpenResty 的抓拍拒绝规则；③`manager.sh` 的启停/自启/日志职责分别归 1Panel、容器自启策略、`docker logs`；④pip 加国内镜像源，否则容器内从 pypi.org 拉包要等数分钟甚至超时；⑤**反代目标不能填 `127.0.0.1:8000`**——1Panel 的反代由 OpenResty 执行，而 OpenResty 也是容器，容器里的 `127.0.0.1` 指向它自己，填了必然 502。这是与①同源的错误，原始规划两处都踩了 |
 
 | D44 | 视觉基调 | 规划书只要求界面「简洁」，未规定风格 | 定为**夜空深色（非纯黑）+ 樱粉/天青渐变**的二次元风格；颜色、圆角、阴影、玻璃模糊全部收敛为 `:root` CSS 变量 | 「简洁」不足以指导实现——先前的纯黑底让页面看起来像没做完。变量化让换肤只改一处，也让后台注入主色成为可能 |
 | D45 | 外观可配置 | 规划书 4.x 的 `site_config` 只有站点名/标语/备案等，未提外观 | `site_config` 新增 `theme` JSON 列（背景图、模糊、遮罩、是否固定、主色 ×2）；新增 `site_background` 上传场景（12MB、最长边 2560、质量 82、**不生成缩略图**） | 拆成一堆独立列会变成「总是成组修改的字段散落各处」，JSON 更贴合「一组外观参数」的语义；背景图单列一个场景是因为它比文章配图大得多，且缩略图对它毫无意义 |

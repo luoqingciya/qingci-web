@@ -84,7 +84,11 @@ docker exec qingci-web alembic check     # 应输出 No new upgrade operations d
 
 ## 三、反向代理（1Panel + OpenResty）
 
-- [ ] 五个子域名站点已建：`www` / `blog` / `share` / `admin` / `exam`，均反代 `127.0.0.1:8000`
+- [ ] 五个子域名站点已建：`www` / `blog` / `share` / `admin` / `exam`
+- [ ] **反代目标没填 `127.0.0.1:8000`**
+      —— OpenResty 也是容器，容器里的 `127.0.0.1` 指向它自己，填了必然 502。
+      要么填**容器名** `http://qingci-web:8000`（后端端口栏留空，推荐），
+      要么给后端容器映射 `127.0.0.1:8000` 再填回环地址。二选一，见 deploy-guide 6.1
 - [ ] 根域名 301 跳到 `www`
 - [ ] 各站点证书已申请且自动续期开启
 - [ ] 前端产物由站点静态目录直服，SPA 回退到 `index.html`
@@ -113,7 +117,8 @@ docker logs --tail 50 qingci-web   # 看启动过程有没有报错
 docker ps --filter name=qingci-web --format '{{.Status}}\t{{.Ports}}'
 ```
 
-- [ ] 容器状态是 `Up`，端口映射形如 `127.0.0.1:8000->8000/tcp`
+- [ ] 容器状态是 `Up`；端口那栏可以是空的（反代走容器名），
+      若映射了则必须形如 `127.0.0.1:8000->8000/tcp`
       （**不能是 `0.0.0.0:8000->8000/tcp`**，那会绕过抓拍拒绝规则）
 - [ ] `docker logs` 里能看到 `Application startup complete`
 - [ ] 1Panel 里容器的「开机自启」已开启（或建一条容器启动的计划任务）
