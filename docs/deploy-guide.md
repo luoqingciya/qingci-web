@@ -375,6 +375,7 @@ cd /opt/qingci-web
 | 环境变量     | **留空**（配置统一走 `backend/.env`）         |
 | 挂载       | **不需要**（项目目录已经是宿主目录）                 |
 
+
 **启动命令**（一整行，直接粘）：
 
 ```bash
@@ -402,7 +403,6 @@ pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requir
    宿主机上的 OpenResty 转发不进来。
 4. **`--workers 2`**。Passkey 挑战已用 `StatelessChallengeStore`（HMAC 签名、无服务端状态），  
    多 worker 下不会随机失败。
-
 
 ### 为什么端口映射是「必填」
 
@@ -482,13 +482,13 @@ curl -s http://127.0.0.1:8000/api/health/db       # 期望 "database":"up"
 操作：1Panel「容器」→ 找到 OpenResty 的容器（名字形如 `1Panel-openresty-xxxx`，  
 用 `docker ps` 确认）→ 点「编辑」→ 切到「挂载」标签 → 在最下面那条空行添加：
 
-| 字段           | 填什么                                        |
-| ------------ | ------------------------------------------ |
-| 类型           | **本机目录**（不是「挂载卷」，挂载卷是 Docker 托管卷，宿主机文件进不去） |
-| 服务器路径（宿主）    | `/opt/qingci-web`                          |
-| 容器目录         | `/opt/qingci-web`                          |
-| 权限           | **只读**（生产只读，避免容器误写项目文件）                    |
-| 传播模式         | 保持默认 `递归私有`                                |
+| 字段        | 填什么                                        |
+| --------- | ------------------------------------------ |
+| 类型        | **本机目录**（不是「挂载卷」，挂载卷是 Docker 托管卷，宿主机文件进不去） |
+| 服务器路径（宿主） | `/opt/qingci-web`                          |
+| 容器目录      | `/opt/qingci-web`                          |
+| 权限        | **只读**（生产只读，避免容器误写项目文件）                    |
+| 传播模式      | 保持默认 `递归私有`                                |
 
 **填之前先确认宿主机目录真实存在**：
 
@@ -682,10 +682,10 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 **先判断这次改了什么，再选路径。** 纯前端改动不值得走完整的 `release.sh`——  
 它的门禁要跑后端 pytest + 前端 type-check/test，实测十几分钟。
 
-| 本次改了什么                        | 走哪条  | 耗时     |
-| ----------------------------- | ---- | ------ |
-| 只有 `frontend/` 下的代码            | 18.1 | 约 1 分钟 |
-| `backend/`、`requirements.txt`、或新增了迁移 | 18.2 | 十几分钟  |
+| 本次改了什么                               | 走哪条  | 耗时     |
+| ------------------------------------ | ---- | ------ |
+| 只有 `frontend/` 下的代码                  | 18.1 | 约 1 分钟 |
+| `backend/`、`requirements.txt`、或新增了迁移 | 18.2 | 十几分钟   |
 
 > **判断依据**：只要动了后端代码、依赖、或 alembic 迁移，就必须走 18.2——  
 > 容器启动命令会跑 `pip install` → `alembic upgrade head` → `uvicorn`，这些都要重启才生效。
@@ -730,6 +730,7 @@ docker exec -it 1Panel-openresty-xxxx ls /opt/qingci-web/frontend/dist/index.htm
 > 两次 `mv` 之间 `dist` 会短暂不存在（毫秒级），实际影响可忽略。
 
 ### 18.2 改了后端或迁移
+
 
 **开发机**：
 
