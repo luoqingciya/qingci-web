@@ -1,0 +1,17 @@
+chore(release): 加 release.cmd（Windows 包装脚本）+ 文档补充 Windows 运行方式
+
+release.sh 是 POSIX bash 脚本，cmd / PowerShell 无法直接解析。release.cmd 负责：
+定位 Git Bash（Program Files / Program Files (x86) / LOCALAPPDATA / PATH 四处探测）、
+把 Windows 路径转成正斜杠形式（bash 认盘符路径，反斜杠会被当转义）、
+再用 bash -lc 委托执行，参数原样透传（-l 保证 PATH 里有 node / npm）。
+
+文件刻意保持纯 ASCII：cmd.exe 用系统 ANSI 代码页（zh-CN 是 GBK）解析批处理，
+UTF-8 中文会乱码。.gitattributes 已有 *.cmd text eol=crlf，检出时即 CRLF。
+
+实测（Windows + Git Bash）：
+- ./release.sh --skip-checks --no-frontend -> 700K 包，221 文件，sha256 OK
+- cmd /c release.cmd --help 与完整打包 -> 均通过
+- 包内关键文件齐（含新迁移 0b966bfb0cea、deploy-guide.md、frontend/dist/index.html）
+- 排除规则生效（无 .env / node_modules / .venv / uploads / _smoke 泄漏）
+
+docs(deploy): 第 5 步补「Windows 上怎么跑」两种方式与依赖说明。

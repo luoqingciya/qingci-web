@@ -200,6 +200,24 @@ cd /path/to/qingci-web
 ./release.sh --out /tmp          # 换个输出目录
 ```
 
+> **Windows 上怎么跑**：`release.sh` 是 POSIX bash 脚本，**不能在 cmd / PowerShell 里
+> 直接执行**，需要 Git Bash。两种方式任选：
+>
+> ```cmd
+> REM 方式一：包装脚本（推荐，可双击，也可在 cmd / PowerShell 里调用）
+> release.cmd
+> release.cmd --no-frontend
+>
+> REM 方式二：显式调 Git Bash
+> "C:\Program Files\Git\bin\bash.exe" -lc "cd /d/Project/qingci-web && ./release.sh"
+> ```
+>
+> `release.cmd` 只是个包装：自动定位 `bash.exe`、把 Windows 路径转成 bash 能认的
+> 正斜杠形式，再委托给 `release.sh`，参数原样透传。
+> 脚本依赖的 `tar` / `sha256sum` / `du` / `find` 由 Git Bash 自带；`node` / `npm` 需在
+> PATH 中；Python 用的是 `backend/.venv/Scripts/python.exe` **绝对路径**——不依赖 PATH，
+> 正好避开 Microsoft Store 的 `python` 占位符。
+
 产物在 `release/`：
 
 ```
