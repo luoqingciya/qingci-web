@@ -659,7 +659,59 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 
 # 第八部分：之后的每次发版
 
-## 第 18 步：常规发版（3–5 分钟）
+## 第 18 步：常规发版
+
+**先判断这次改了什么，再选路径。** 纯前端改动不值得走完整的 `release.sh`——  
+它的门禁要跑后端 pytest + 前端 type-check/test，实测十几分钟。
+
+| 本次改了什么                        | 走哪条  | 耗时     |
+| ----------------------------- | ---- | ------ |
+| 只有 `frontend/` 下的代码            | 18.1 | 约 1 分钟 |
+| `backend/`、`requirements.txt`、或新增了迁移 | 18.2 | 十几分钟  |
+
+> **判断依据**：只要动了后端代码、依赖、或 alembic 迁移，就必须走 18.2——  
+> 容器启动命令会跑 `pip install` → `alembic upgrade head` → `uvicorn`，这些都要重启才生效。
+
+### 18.1 只改前端（约 1 分钟）
+
+前端产物由 OpenResty **直服**（`root /opt/qingci-web/frontend/dist`），而 OpenResty  
+容器把宿主 `/opt/qingci-web` 挂载为 bind mount——**换掉宿主上的 `dist` 即刻生效**。
+
+因此这一路径：**不重启容器、不备份数据库、不 reload nginx**。
+
+**开发机**：
+
+```bash
+cd /path/to/qingci-web/frontend
+npm run build                                  # 产出 frontend/dist
+cd dist && tar -czf /tmp/qingci-dist.tar.gz .  # 打包 dist 内容（不含 dist 目录本身）
+scp /tmp/qingci-dist.tar.gz root@<服务器>:/tmp/
+```
+
+**服务器**：
+
+```bash
+cd /opt/qingci-web/frontend
+mkdir -p dist.new && tar -xzf /tmp/qingci-dist.tar.gz -C dist.new
+mv dist "dist.bak.$(date +%Y%m%d_%H%M%S)"      # 旧版留作回滚
+mv dist.new dist
+```
+
+**验证**：
+
+```bash
+ls -l /opt/qingci-web/frontend/dist/index.html
+docker exec -it 1Panel-openresty-xxxx ls /opt/qingci-web/frontend/dist/index.html
+```
+
+浏览器 **Ctrl+Shift+R** 强刷一次即可（`index.html` 已配 `no-cache`，`/assets/` 是带哈希  
+文件名，不会命中旧缓存）。
+
+**回滚**：把 `dist.bak.<时间戳>` 改回 `dist`，秒级完成。
+
+> 两次 `mv` 之间 `dist` 会短暂不存在（毫秒级），实际影响可忽略。
+
+### 18.2 改了后端或迁移
 
 **开发机**：
 

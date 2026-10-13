@@ -82,18 +82,54 @@ function onScroll(): void {
   scrolled.value = window.scrollY > 8
 }
 
+/**
+ * 把导航**实测高度**写到 `:root` 的 `--shell-header-h`。
+ *
+ * 用途：后台页面同时存在两个 sticky 元素（本导航 + AdminNav），二级导航必须落在
+ * 导航**下方**，因此需要知道导航的真实高度（窄屏换行会变高，硬编码迟早出错）。
+ *
+ * 为什么在这里测、而不是由父组件取本组件的 ref 测：
+ * Vue 3 里**组件上的模板 ref 拿到的是组件实例，不是 DOM 元素**。父组件若写
+ * `new ResizeObserver().observe(headerRef.value)` 会抛
+ * `parameter 1 is not of type 'Element'`；而 `headerRef.value.offsetHeight`
+ * 是 `undefined`，会把变量写成 "undefinedpx"（这个坑实际踩过）。
+ * 导航自己知道自己多高，顺便上报，既准确又无需跨组件取 DOM。
+ *
+ * 写在 `:root` 上而非某个外壳元素上：AdminNav 是该外壳的后代，照样继承得到，
+ * 且不依赖外层结构。
+ */
+const rootEl = ref<HTMLElement | null>(null)
+let heightObserver: ResizeObserver | null = null
+
+function reportHeight(): void {
+  if (!rootEl.value) return
+  document.documentElement.style.setProperty(
+    '--shell-header-h',
+    `${rootEl.value.offsetHeight}px`,
+  )
+}
+
 onMounted(() => {
   onScroll()
   window.addEventListener('scroll', onScroll, { passive: true })
+
+  reportHeight()
+  if (rootEl.value && typeof ResizeObserver !== 'undefined') {
+    heightObserver = new ResizeObserver(reportHeight)
+    heightObserver.observe(rootEl.value)
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('scroll', onScroll)
+  heightObserver?.disconnect()
+  heightObserver = null
 })
 </script>
 
 <template>
   <header
+    ref="rootEl"
     class="site-header"
     :class="{ 'is-scrolled': scrolled, 'site-header--floating': floating }"
   >

@@ -139,6 +139,22 @@ const SHOT_PROBE = `(() => {
     body: pick(document.body, ['color', 'background-color', 'font-family']),
     link: pick(document.querySelector('.admin-nav__link'), ['color']),
     rootAccent: getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim(),
+    /* 导航实测高度必须落在 :root 的 --shell-header-h 上，且必须是有效像素值。
+       踩过的坑：组件上的模板 ref 拿到的是**组件实例**而非 DOM 元素，
+       `new ResizeObserver().observe(实例)` 抛 "parameter 1 is not of type 'Element'"，
+       且 `实例.offsetHeight` 为 undefined → 变量被写成 "undefinedpx"，
+       使后台二级导航的 calc() 整体失效（页面照常渲染，只在控制台报错，很难发现）。 */
+    shellHeaderH: getComputedStyle(document.documentElement).getPropertyValue('--shell-header-h').trim(),
+    /* 直接验算 AdminNav 那条 calc 能否解析成真实像素（变量失效时会退化为 auto）：
+         top: calc(0.85rem + var(--shell-header-h, 3rem) + 0.6rem) */
+    adminNavOffset: (() => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;top:calc(0.85rem + var(--shell-header-h, 3rem) + 0.6rem)';
+      document.body.appendChild(probe);
+      const value = getComputedStyle(probe).top;
+      probe.remove();
+      return value;
+    })(),
     base,
     mutedSamples,
     text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 120),
