@@ -150,12 +150,12 @@ CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode
 | 字段       | 填什么                               |
 | -------- | --------------------------------- |
 | 名称       | `qingci-web`（容器列表里显示的名字，随便取）      |
-| **项目目录** | `/opt/qingci-web/backend`（**别填错**，见下方要点 5） |
+| **项目目录** | `/opt/qingci-web/backend`（宿主上的真实路径） |
 | **启动命令** | 见下方（**一行粘完，别被输入框截断**）            |
 | 应用       | `Python`                          |
 | 版本       | **`3.11` 或更高**（实测 3.14.7 全部依赖可装可导入，截图里的 3.14 没问题）     |
-| 容器名称     | `qingci-web`（Docker 容器名，反代要用到它）    |
-| 端口       | **留空**（推荐）。要走宿主回环再加 `127.0.0.1:8000 → 8000` |
+| 容器名称     | `qingci-web`（Docker 容器名）          |
+| 端口       | `127.0.0.1:8000 → 8000`（**必填**，见 3.4） |
 
 **启动命令**（一行，直接粘）：
 
@@ -164,11 +164,17 @@ pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requir
 ```
 
 > ⚠️ **粘完检查末尾**：1Panel 的输入框较窄，长命令容易被**截断显示**。  
-> 保存前确认末尾是完整的 `--workers 2`，而不是停在 `u` 或 `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers`。  
+> 保存前确认末尾是完整的 `--workers 2`，而不是停在 `u`。  
 > 截断的启动命令会因为半截 token 不是合法命令而立即退出 → crash-loop。  
 > 建议点一下输入框、按 `End` 键确认光标在末尾。
 
-五个要点，前两个最容易被忽略：
+> 📌 **容器内看到的路径是 `/app`，这是正常的**。1Panel 的 Python 镜像把
+> **项目目录挂到容器的 `/app`** 并以 `/app` 为工作目录，所以 `docker logs` 里的
+> 回溯会显示 `/app/app/core/config.py`、`/app/alembic/env.py`。
+> 它等价于宿主的 `/opt/qingci-web/backend/...`，**不是配置错误**。
+> 反过来，若日志里的路径**不是** `/app/...`，才需要怀疑项目目录没填对。
+
+四个要点，前两个最容易被忽略：
 
 1. **`pip install … && alembic upgrade head && uvicorn …`** 用 `&&` 串起来。  
    容器每次启动都会重新装依赖「依赖在启动命令里自动装」，  
@@ -193,12 +199,6 @@ pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requir
    宿主机上的 OpenResty 转发不进来。原来 `manager.sh` 用 `127.0.0.1` 是宿主机直接跑的场景。
 4. **`--workers 2`** 与原来一致。Passkey 挑战已用 `StatelessChallengeStore`  
    （HMAC 签名、无服务端状态），多 worker 下不会随机失败。
-5. **「项目目录」必须是 `/opt/qingci-web/backend`**。  
-   填错的典型症状：`docker logs` 里路径显示为 `/app/app/core/config.py`、  
-   `/app/alembic/env.py`——那是**镜像自带的 `/app`**，说明容器用的是镜像层里的代码，  
-   而不是你挂载的宿主目录。`.env` 也会去 `/app/.env` 找，于是必填项全部报缺失。  
-   改这个字段需要保存并**重建容器**，之后再 `docker logs` 应看到  
-   `/opt/qingci-web/backend/...`。（排障细节见 3.4「容器起不来？」③）
 
 > **为什么不再需要 `manager.sh`？**  
 > 宿主机直接跑时，得有个脚本管 PID、轮询健康检查、分离两个日志文件。  
@@ -212,22 +212,24 @@ pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requir
 
 容器创建界面下部的「端口」「环境变量」「挂载」「主机映射」四栏：
 
-**端口**：**推荐留空**。让容器只在内网可达，由 OpenResty 通过 Docker 网络
-用**容器名**访问（见 6.1 做法 A）。后端完全不暴露在宿主机网络上，攻击面最小。
-
-若确实要走宿主机回环（6.1 做法 B），就加一条映射，**绑定地址必须填 `127.0.0.1`**：
+**端口**：**必须**添加一条映射（这一栏不能空）：
 
 ```
 容器端口 8000  →  主机端口 8000（绑定地址填 127.0.0.1）
 ```
 
-> ⚠️ **不要映射成 `0.0.0.0:8000`**。那等于把后端 API 直接暴露到公网，  
-> 绕过 OpenResty 的所有规则——包括 `/uploads/proctor/` 的抓拍拒绝规则  
-> （第 6.3 节）。考生的屏幕截图会变成公开可下载。
+> ⚠️ **为什么是「必须」**：1Panel 的 OpenResty **使用 host 网络**，它和宿主机共用
+> 同一个网络命名空间。因此站点配置里的 `proxy_pass http://127.0.0.1:8000`
+> 请求的是**宿主机的 8000 端口** —— 只有后端容器做了端口映射，宿主机上才会
+> 有这个监听。**端口栏留空 → 宿主机 8000 上没有东西在听 → 反代全部 502。**
 >
-> ⚠️ 端口**留空**时，OpenResty 的反代目标就**不能**填 `http://127.0.0.1:8000`  
-> （容器里没有这个东西，必然 502）。填**容器名** `http://qingci-web:8000`。  
-> 详见 6.1 的对照表。
+> （对照：`.env` 里的 `DATABASE_URL` 反而是**不能**填 `127.0.0.1` 的，
+> 因为那是**从后端容器内部**发起连接，容器里的 127.0.0.1 是它自己。
+> 两者的区别在于「谁在发起连接、处于哪个网络命名空间」，见 3.2。）
+
+> ⚠️ **绑定地址必须填 `127.0.0.1`，不要填 `0.0.0.0`**。后者会监听所有网卡，
+> 等于把后端 API 直接暴露到公网，绕过 OpenResty 的所有规则——包括
+> `/uploads/proctor/` 的抓拍拒绝规则（第 6.3 节）。考生的屏幕截图会变成公开可下载。
 
 **挂载**：一般**不需要**额外挂载。项目目录已经是宿主目录  
 （3.3 填的 `/opt/qingci-web/backend`），代码、`.env`、`uploads/`、  
@@ -288,28 +290,28 @@ docker logs --tail 80 qingci-web             # 看最后一段真实报错
 > 空字符串去解析 bool，抛 `bool_parsing` 而整个应用起不来。现已修复并有回归测试
 > （`tests/test_config.py`）。
 
-**③ 日志里的路径是 `/app/...` 而不是 `/opt/qingci-web/backend/...`。**
+**③ 报错是「`7 validation errors` / `Field required`」，且 `input_value={}`。**
 
-说明容器**没挂到宿主项目目录**，用的是镜像自带的 `/app`：
-
-```
-/app/app/core/config.py      ← 镜像层里的代码
-/app/alembic/env.py
-```
-
-（`.env` 也会去 `/app/.env` 找，而你的 `.env` 在
-`/opt/qingci-web/backend/.env`，自然找不到 → 报必填项缺失。）
-
-回到容器**编辑**界面，确认「**项目目录**」填的是 `/opt/qingci-web/backend`。
-改完保存会重建容器，之后再 `docker logs` 应该看到的是
-`/opt/qingci-web/backend/...` 路径。
-
-在容器终端里可以直接确认：
+`input_value={}` 说明 pydantic **一个环境变量、一个 `.env` 都没读到**。  
+最常见的原因是 **`backend/.env` 还没建**（首次部署时正常现象）：
 
 ```bash
-pwd && ls -la .env app/core/config.py
-# 期望：/opt/qingci-web/backend 且两个文件都在
+ls -la /opt/qingci-web/backend/.env    # 文件在不在？
 ```
+
+不在就执行 `./deploy.sh --first-run` 生成模板，按 5.3 填好再重启容器。  
+在的话检查容器里的工作目录与文件位置：
+
+```bash
+docker exec qingci-web pwd
+docker exec qingci-web ls -la .env app/core/config.py
+# 期望 pwd 是 /app（1Panel 把宿主项目目录挂到这里），且两个文件都在
+```
+
+> 📌 **容器内路径显示为 `/app/...` 是正常的**，不是配置错误。  
+> 1Panel 的 Python 镜像把项目目录挂到容器的 `/app` 并以之为工作目录，  
+> 所以 `docker logs` 的回溯里是 `/app/alembic/env.py`、`/app/app/core/config.py`。  
+> 它对应宿主的 `/opt/qingci-web/backend/...`。**不要去改「项目目录」字段来"修"它。**
 
 ### 3.5 规划目录
 
@@ -511,7 +513,7 @@ cd qingci-web && ./deploy.sh
 
 ### 6.1 建站点
 
-在 1Panel「网站」里为每个域名建站：
+在 1Panel「网站」里为每个域名建站，类型选「反向代理」，目标 `http://127.0.0.1:8000`：
 
 | 域名                  | 类型   | 说明                              |
 | ------------------- | ---- | ------------------------------- |
@@ -525,48 +527,29 @@ cd qingci-web && ./deploy.sh
 六个域名服务的是**同一份前端产物**：前端按 `window.location.hostname` 决定挂哪组路由  
 （见 `frontend/src/router/index.ts`），因此不需要为每个子域名单独构建。
 
-#### ⚠️ 反代目标**不能**填 `http://127.0.0.1:8000`
+#### `127.0.0.1:8000` 能用的前提
 
-**1Panel 的反向代理是 OpenResty 做的，而 OpenResty 也是容器**。  
-容器里的 `127.0.0.1` 指向**容器自己**，不是宿主机，更不是后端容器 ——  
-填了它，请求会打到 OpenResty 自己身上，报 `502 Bad Gateway`。  
-这与 `.env` 里 `DATABASE_URL` 不能填 `127.0.0.1` 是**同一个原因**（见 3.2）。
+**1Panel 的 OpenResty 使用 host 网络**（与宿主机共用网络命名空间），  
+所以这里写的 `127.0.0.1` 就是**宿主机**的回环地址，请求打到的是  
+**后端容器映射出来的宿主端口**。
 
-两种正确做法，**任选一种**：
+因此这条链路的**唯一前提**是：后端容器「端口」栏有那条  
+`127.0.0.1:8000 → 8000` 映射（见 3.4）。
 
-**做法 A（推荐）：反代目标填后端容器名**
+**排障对照**：
 
+| 现象 | 原因 |
+| --- | --- |
+| 反代 502 / `connect() failed (111: Connection refused)` | 后端容器**没做端口映射** → 宿主机 8000 无人监听 |
+| 反代 502 且 `curl 127.0.0.1:8000` 在宿主机上也不通 | 容器没起（`docker ps -a` 看状态、`docker logs` 看报错） |
+| 反代正常但抓拍图能匿名下载 | `/uploads/proctor/` 拒绝规则漏了或位置不对（见 6.3 ①） |
+
+验证宿主机端口确实在听（**在宿主机上**跑，不是容器里）：
+
+```bash
+curl -sS http://127.0.0.1:8000/api/health
+# 期望返回 JSON。Connection refused 就是没做端口映射。
 ```
-http://qingci-web:8000
-```
-
-两个容器同在一个 Docker 网络里，容器名就是可解析的主机名。  
-**后端「端口」栏可以留空**（不必映射到宿主机），更安全 ——  
-后端完全不暴露在宿主机网络上。
-
-> 这样做的前提是两个容器在**同一个 Docker 网络**。1Panel 创建的应用容器默认都在
-> `1panel-network` 里，一般无需额外操作。验证方法（在 OpenResty 容器终端里跑）：
->
-> ```bash
-> getent hosts qingci-web          # 能解析出 IP 即可
-> curl -s http://qingci-web:8000/api/health
-> ```
-
-**做法 B：给后端容器映射宿主端口，反代填 `127.0.0.1:8000`**
-
-在容器「端口」栏加一条 `127.0.0.1:8000 → 8000`（**绑定地址必须是 `127.0.0.1`**），  
-反代目标填 `http://127.0.0.1:8000`。此时走的是宿主机回环，与容器网络无关。
-
-| 做法 | 后端「端口」栏 | 反代目标 | 说明 |
-| --- | --- | --- | --- |
-| **A（推荐）** | 留空 | `http://qingci-web:8000` | 后端不暴露到宿主，攻击面最小 |
-| B | 加 `127.0.0.1:8000 → 8000` | `http://127.0.0.1:8000` | 走宿主回环，直观但多一跳 |
-| ❌ | 留空 | `http://127.0.0.1:8000` | **必然 502**：OpenResty 容器里没有这个东西 |
-| ❌ | 留空 | `http://localhost:8000` | 同上 |
-
-> ⚠️ 做法 B 里端口**不能**绑成 `0.0.0.0:8000`。那等于把后端直接暴露到公网，  
-> 绕过 OpenResty 的全部规则——包括 `/uploads/proctor/` 的抓拍拒绝规则（6.3 ①）。  
-> 考生的屏幕截图会变成公开可下载。
 
 ### 6.2 合并 location 片段
 
