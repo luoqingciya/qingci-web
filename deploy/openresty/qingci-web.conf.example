@@ -16,8 +16,8 @@ server {
     server_name example.com;
 
     # 证书由 1Panel 一键申请 Let's Encrypt 并自动续期
-    ssl_certificate     /www/sites/example.com/ssl/fullchain.pem;
-    ssl_certificate_key /www/sites/example.com/ssl/privkey.pem;
+    ssl_certificate     /opt/1panel/www/sites/example.com/ssl/fullchain.pem;
+    ssl_certificate_key /opt/1panel/www/sites/example.com/ssl/privkey.pem;
 
     return 301 https://www.example.com$request_uri;
 }
@@ -36,12 +36,12 @@ server {
     listen 443 ssl http2;
     server_name admin.example.com;
 
-    ssl_certificate     /www/sites/admin.example.com/ssl/fullchain.pem;
-    ssl_certificate_key /www/sites/admin.example.com/ssl/privkey.pem;
+    ssl_certificate     /opt/1panel/www/sites/admin.example.com/ssl/fullchain.pem;
+    ssl_certificate_key /opt/1panel/www/sites/admin.example.com/ssl/privkey.pem;
 
     # 1Panel 自带的占位 root（我们的前端在 /opt/qingci-web/frontend/dist，
     # 由 qingci-locations.conf 里的 location 各自指定 root，不依赖这一行）
-    root /www/sites/admin.example.com/index;
+    root /opt/1panel/www/sites/admin.example.com/index;
 
     # 1Panel 自带的安全拦截，保留
     location ~ ^/(\.user.ini|\.htaccess|\.git|\.env|\.svn|\.project|LICENSE|README.md) {
@@ -59,10 +59,13 @@ server {
     gzip_types text/plain text/css application/javascript application/json
                image/svg+xml application/xml;
 
-    # ★ 把 qingci-locations.conf 的内容放在这里（或复制到 proxy/*.conf 随下面的 include 加载）。
-    #   片段内已含 /api/、/uploads/proctor/、/uploads/、/assets/、/index.html、/ 六段 location，
-    #   **不含 upstream**（upstream 不能写在 server 块里）。
-    include /opt/qingci-web/deploy/openresty/qingci-locations.conf;
+    # ★ 1Panel 建站后会自动生成 `include /opt/1panel/www/sites/<域名>/proxy/*.conf;`
+    #   和一份默认 `proxy/root.conf`（内容是 `location ~ / { proxy_pass ... }`）。
+    #   项目片段必须**整体替换**那份 root.conf，不能新增 qingci.conf —— 因为
+    #   正则 `location ~ /` 优先于 `/api/`、`/assets/` 等前缀 location，会全部抢走。
+    #   具体命令见 docs/deploy-guide.md 第 13.3。
+    #   片段内已含 /api/、/uploads/proctor/、/uploads/、/assets/、/index.html、/ 六段
+    #   location，**不含 upstream**（upstream 不能写在 server 块里）。
 }
 
 # 考试站点建议额外收紧：考生只应看到答题界面，不需要被搜索引擎收录。

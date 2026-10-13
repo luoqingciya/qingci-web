@@ -91,8 +91,9 @@ docker exec qingci-web alembic check     # 应输出 No new upgrade operations d
       前提是后端容器已做端口映射——见下一条）
 - [ ] 根域名 301 跳到 `www`
 - [ ] 各站点证书已申请且自动续期开启
-- [ ] `deploy/openresty/qingci-locations.conf` 已放进各站点
-      （复制到 `/www/sites/<域名>/proxy/qingci.conf`，或粘贴进站点的 `server` 块）
+- [ ] **已用 `deploy/openresty/qingci-locations.conf` 整体替换**
+      `/opt/1panel/www/sites/<域名>/proxy/root.conf`（**不是**新增 qingci.conf——
+      1Panel 默认那份含 `location ~ /` 正则，会抢在 `/api/`、`/assets/` 之前）
 - [ ] 前端产物由站点静态目录直服，SPA 回退到 `index.html`
 - [ ] **`/api` 转发时带上 `X-Real-IP` 与 `X-Forwarded-For`**
       （否则监考记录的 IP 全是代理地址，见规划书 11.6）

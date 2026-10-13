@@ -508,26 +508,47 @@ docker exec -it 1Panel-openresty-xxxx ls /opt/qingci-web/frontend/dist/index.htm
 六个域名服务的是**同一份前端产物**：前端按 `window.location.hostname` 决定挂哪组路由  
 （见 `frontend/src/router/index.ts`），**不需要为每个子域名单独构建**。
 
-### 13.3 放 location 片段
+### 13.3 用项目片段替换 1Panel 生成的 `root.conf`
 
-1Panel 自动生成的 `server {}` 里有一行 `include /www/sites/<域名>/proxy/*.conf;`，  
-这是面板留给反代规则的**稳定插槽**（界面上填的「代理地址」就写进这里）。  
-不要手工去改 `server {}` 主体——1Panel 重建站点时会覆盖。
+**先看清楚 1Panel 给了什么。** 建站后，1Panel 会在  
+`/opt/1panel/www/sites/<域名>/proxy/root.conf` 自动生成一份默认反代规则，内容大致是：
 
-**推荐做法**：把片段复制到每个域名的 `proxy/` 目录，随 `include` 自动加载：
-
-```bash
-cp /opt/qingci-web/deploy/openresty/qingci-locations.conf \
-   /www/sites/exam.example.com/proxy/qingci.conf
-# 其余五个域名同理，各自复制一份
+```nginx
+location ~ / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    ... (ssl / HSTS 等)
+}
 ```
 
-**另一种做法**：也可以把片段内容直接粘进站点「配置文件」的 `server {}` 内部。  
-片段里**只有 `location`**（不含 `upstream`/`server`/`http`），所以两种放法都合法。
+站点主配置里那行 `include /opt/1panel/www/sites/<域名>/proxy/*.conf;` 加载的就是它。
+
+> ⚠️ **这段默认配置对你不适用**：它把**所有请求**都反代给后端 8000，而后端不提供  
+> 前端页面（见 13.1 的说明），照用的话站点打开是空白/404。
+
+> ⚠️ **必须「替换」而不是「新增」**：`location ~ /` 带正则修饰符 `~`，在 nginx 里  
+> **优先于** `/api/`、`/assets/` 这类无修饰符的前缀 location。只要 `root.conf` 还在，  
+> 项目片段里所有前缀规则**就全都不会生效**。所以不能额外放一个 `qingci.conf` 了事。
+
+**操作**（`SITE` 换成实际域名，其余五个域名同样处理；根域名的 301 跳转站点不用换）：
+
+```bash
+SITE=/opt/1panel/www/sites/admin.luoqingciya.cn
+
+# 1) 备份 1Panel 默认规则（保留 X-Real-IP 等，回滚时要用）
+cp $SITE/proxy/root.conf $SITE/proxy/root.conf.bak
+
+# 2) 用项目片段整体替换
+cp /opt/qingci-web/deploy/openresty/qingci-locations.conf $SITE/proxy/root.conf
+```
+
+> 💡 片段里已经**自带** `X-Real-IP` / `X-Forwarded-For`（在 `/api/` 那个 location 里），  
+> 所以替换掉默认 `root.conf` 不会丢这两行——第 14 步②那条依然满足。
 
 > ⚠️ **片段不能含 `upstream`**：`upstream` 只能写在 `http` 块，而 1Panel 只给编辑  
-> `server` 块。本项目的片段已改用 `proxy_pass http://127.0.0.1:8000;` 直写，  
-> 就是为了能在 1Panel 里放下。
+> `server` 块。本项目的片段已改用 `proxy_pass http://127.0.0.1:8000;` 直写。
 
 > ⚠️ **顺序很重要**：`/uploads/proctor/` 的拒绝规则必须排在 `/uploads` 静态目录**之前**，  
 > 且 SPA 兜底 `location /` 必须**最后**。片段内部顺序已排好，不要调整。
@@ -535,8 +556,12 @@ cp /opt/qingci-web/deploy/openresty/qingci-locations.conf \
 放好后校验并重载：
 
 ```bash
-docker exec -it 1Panel-openresty-xxxx nginx -t && docker exec -it 1Panel-openresty-xxxx nginx -s reload
+docker exec -it 1Panel-openresty-xxxx nginx -t && \
+docker exec -it 1Panel-openresty-xxxx nginx -s reload
 ```
+
+**另一种做法**（不推荐）：也可以把片段内容直接粘进站点「配置文件」的 `server {}` 内部，  
+但同时要把里面那条 `include .../proxy/*.conf;` 删掉或清空 `root.conf`，否则正则 `~ /` 依旧抢先。
 
 ### 13.4 申请证书
 
