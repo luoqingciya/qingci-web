@@ -28,6 +28,7 @@ import { EXAM_MODE, SCREEN_SHARE_LABELS } from '../../api/types'
 import { useDialog } from '../../composables/useDialog'
 import { useExamGuard } from '../../composables/useExamGuard'
 import { SNAPSHOT_LIMIT, useProctor } from '../../composables/useProctor'
+import ExamProctorBar from './ExamProctorBar.vue'
 import ExamResultPanel from './ExamResultPanel.vue'
 
 const props = defineProps<{ info: TakeInfo; token: string }>()
@@ -520,48 +521,20 @@ watch(index, () => {
         </p>
       </header>
 
-      <p class="proctor" :class="`proctor--${screenShare ?? 'pending'}`">
-        <span class="proctor__dot" aria-hidden="true"></span>
-        <span>监考进行中</span>
-        <span class="proctor__sep">·</span>
-        <span>屏幕共享：{{ screenShareLabel }}</span>
-        <span class="proctor__sep">·</span>
-        <span>抓拍 {{ snapshotsUsed }} / {{ snapshotLimit }}</span>
-        <template v-if="tabHiddenCount > 0">
-          <span class="proctor__sep">·</span>
-          <span class="proctor__warn">切屏 {{ tabHiddenCount }} 次</span>
-        </template>
-        <template v-if="windowBlurCount > 0">
-          <span class="proctor__sep">·</span>
-          <span class="proctor__warn">失焦 {{ windowBlurCount }} 次</span>
-        </template>
-        <template v-if="duplicateTab">
-          <span class="proctor__sep">·</span>
-          <span class="proctor__warn">本场考试在另一个标签页也被打开了</span>
-        </template>
-        <!-- 全屏是「尽量争取」的约束：自动请求多半被浏览器策略拒掉（不在用户手势里），
-             所以这里给考生一个自己点的入口 -->
-        <button
-          v-if="!fullscreen"
-          class="link proctor__retry"
-          type="button"
-          @click="requestFullscreen"
-        >
-          进入全屏
-        </button>
-        <template v-if="!clientInfoSent">
-          <span class="proctor__sep">·</span>
-          <span>环境信息上报中…</span>
-        </template>
-        <button
-          v-if="canRetryScreenShare"
-          class="link proctor__retry"
-          type="button"
-          @click="requestScreenShare"
-        >
-          重新授权屏幕共享
-        </button>
-      </p>
+      <ExamProctorBar
+        :screen-share="screenShare"
+        :screen-share-label="screenShareLabel"
+        :snapshots-used="snapshotsUsed"
+        :snapshot-limit="snapshotLimit"
+        :tab-hidden-count="tabHiddenCount"
+        :window-blur-count="windowBlurCount"
+        :client-info-sent="clientInfoSent"
+        :duplicate-tab="duplicateTab"
+        :fullscreen="fullscreen"
+        :can-retry-screen-share="canRetryScreenShare"
+        @retry-screen-share="requestScreenShare"
+        @request-fullscreen="requestFullscreen"
+      />
 
       <p v-if="screenShare === 'denied' || screenShare === 'unsupported'" class="hint">
         未授权屏幕共享，监考将仅依赖切屏数据，不影响你继续答题。
@@ -793,51 +766,6 @@ watch(index, () => {
 
 .timer--urgent {
   color: var(--color-danger);
-}
-
-.proctor {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-  margin: 0 0 0.9rem;
-  padding: 0.4rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
-}
-
-.proctor__dot {
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: var(--color-text-muted);
-}
-
-.proctor--granted .proctor__dot {
-  background: var(--color-ok);
-}
-
-.proctor--denied .proctor__dot,
-.proctor--stopped .proctor__dot {
-  background: var(--color-danger);
-}
-
-.proctor--unsupported .proctor__dot {
-  background: var(--color-warn);
-}
-
-.proctor__sep {
-  opacity: 0.5;
-}
-
-.proctor__warn {
-  color: var(--color-warn);
-}
-
-.proctor__retry {
-  margin-left: auto;
 }
 
 .hint {
