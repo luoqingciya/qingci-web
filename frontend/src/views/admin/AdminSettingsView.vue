@@ -19,7 +19,7 @@ import ContentPage from '../../components/ContentPage.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
-import { applyThemeVars, buildThemeVars, isValidHexColor } from '../../utils/theme'
+import { applyThemeVars, buildThemePatch, buildThemeVars } from '../../utils/theme'
 
 const site = useSiteStore()
 
@@ -158,20 +158,15 @@ async function save(): Promise<void> {
     payload.police_icon = police.icon.trim() || null
   }
   if (fields.has('theme')) {
-    for (const [key, value] of Object.entries(theme)) {
-      // Object.entries 会把值放宽成 string | number | boolean，
-      // 只有颜色两项是字符串，且需要校验格式
-      if (
-        (key === 'accent' || key === 'accent_secondary') &&
-        typeof value === 'string' &&
-        value &&
-        !isValidHexColor(value)
-      ) {
-        error.value = '主色必须是 #RRGGBB 形式'
-        return
-      }
-      payload[key] = value
+    // theme 必须**嵌套**提交（payload.theme = {...}）。组装与校验抽在
+    // buildThemePatch 里（纯函数，有单测）：平铺到顶层会被后端当未知字段忽略，
+    // 导致请求体变空、报 10001「没有需要更新的字段」。
+    const result = buildThemePatch(theme)
+    if (result.error) {
+      error.value = result.error
+      return
     }
+    payload.theme = result.patch
   }
 
   saving.value = true

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 /**
  * 首页（规划书 7.1 / 7.2）：全屏大图轮播 + 站点名/签名 + 导航 + 页脚。
+ *
+ * 导航用全站统一的 `SiteHeader`（首页 / 文章 / 动态 / 归档 / 关于），
+ * 与内页保持一致；它浮在 hero 大图上方，不占内容流。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import SiteFooter from '../../components/SiteFooter.vue'
+import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
-import { areaUrl } from '../../utils/nav'
 
 // 规划书 7.2：轮播间隔 5–8 秒，取 6 秒
 const ROTATE_INTERVAL_MS = 6000
@@ -17,8 +20,6 @@ const activeIndex = ref(0)
 const heroImages = computed(() => site.config?.hero_images ?? [])
 const siteName = computed(() => site.config?.site_name ?? '清辞')
 const tagline = computed(() => site.config?.tagline ?? '')
-const blogUrl = areaUrl('blog')
-const shareUrl = areaUrl('share')
 
 let rotateTimer: number | undefined
 
@@ -65,15 +66,12 @@ onUnmounted(stopRotation)
       <div v-if="!heroImages.length" class="hero__bg hero__bg--fallback is-active" />
       <div class="hero__overlay" />
 
+      <!-- 全站统一导航：浮在 hero 大图上方 -->
+      <SiteHeader area="blog" floating class="hero__header" />
+
       <div class="hero__content">
         <h1 class="hero__title">{{ siteName }}</h1>
         <p v-if="tagline" class="hero__tagline">{{ tagline }}</p>
-
-        <nav class="hero__nav" aria-label="主导航">
-          <a class="hero__button" :href="blogUrl">博客</a>
-          <a class="hero__button" :href="shareUrl">分享</a>
-          <RouterLink class="hero__button" to="/about">关于</RouterLink>
-        </nav>
 
         <div v-if="heroImages.length > 1" class="hero__dots">
           <button
@@ -156,7 +154,8 @@ onUnmounted(stopRotation)
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4rem 1.25rem 2rem;
+  /* 顶部多留一点，避免标题撞上悬浮导航（导航是 absolute，不占流） */
+  padding: 6rem 1.5rem 2rem;
   text-align: center;
 }
 
@@ -187,36 +186,9 @@ onUnmounted(stopRotation)
   letter-spacing: 0.08em;
 }
 
-.hero__nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.875rem;
-  justify-content: center;
-  margin-top: 2.5rem;
-}
-
-.hero__button {
-  min-width: 6.5rem;
-  padding: 0.625rem 1.5rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  font-size: 0.9375rem;
-  color: var(--color-text);
-  background: var(--color-surface);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  transition:
-    background 0.25s ease,
-    border-color 0.25s ease,
-    box-shadow 0.25s ease,
-    transform 0.25s ease;
-}
-
-.hero__button:hover {
-  border-color: var(--color-accent);
-  background: var(--color-surface-strong);
-  box-shadow: var(--shadow-glow);
-  transform: translateY(-2px);
+/* 首页导航：SiteHeader 以 floating 模式绝对定位在 hero 顶部 */
+.hero__header {
+  z-index: 2;
 }
 
 .hero__dots {

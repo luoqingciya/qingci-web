@@ -10,6 +10,7 @@ import { onMounted, ref } from 'vue'
 
 import { fetchAbout } from '../../api/home'
 import SiteFooter from '../../components/SiteFooter.vue'
+import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
 
 const site = useSiteStore()
@@ -32,6 +33,9 @@ onMounted(async () => {
 
 <template>
   <div class="about">
+    <!-- 全站统一导航，与首页同一套菜单 -->
+    <SiteHeader area="blog" />
+
     <main class="about__main">
       <h1 class="about__title">关于</h1>
 
@@ -56,14 +60,14 @@ onMounted(async () => {
 
 .about__main {
   width: 100%;
-  max-width: 44rem;
+  max-width: var(--content-max);
   margin: 0 auto;
-  padding: 5rem 1.25rem 2rem;
+  padding: 0 1.5rem 2rem;
 }
 
 .about__title {
   margin: 0 0 1.5rem;
-  font-size: 1.75rem;
+  font-size: 1.875rem;
   font-weight: 600;
 }
 
@@ -71,7 +75,7 @@ onMounted(async () => {
   margin: 0;
   font-family: var(--font-sans);
   font-size: 1rem;
-  line-height: 1.85;
+  line-height: 1.9;
   color: var(--color-text);
   white-space: pre-wrap;
   word-break: break-word;

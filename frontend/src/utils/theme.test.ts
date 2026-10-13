@@ -5,6 +5,7 @@ import {
   DEFAULT_ACCENT,
   DEFAULT_ACCENT_SECONDARY,
   GRADIENT_MID,
+  buildThemePatch,
   buildThemeVars,
   hexToRgba,
   isValidHexColor,
@@ -121,5 +122,46 @@ describe('buildThemeVars', () => {
     // 这两个值同时写在 global.css 与这里，改一处必须改另一处
     expect(DEFAULT_ACCENT).toBe('#ff9ec7')
     expect(DEFAULT_ACCENT_SECONDARY).toBe('#7fd7ff')
+  })
+})
+
+describe('buildThemePatch', () => {
+  // 这条契约曾被违反过：save() 把 theme 的键平铺到请求体顶层，
+  // 后端 SiteConfigUpdate 里这些键都属于 theme 子模型，顶层不认识 →
+  // pydantic 忽略未知字段 → 请求体变空 → 报「没有需要更新的字段」，
+  // 用户看到的现象就是「上传背景图后点保存没反应」。
+  it('返回嵌套 patch，键名与后端 theme 子模型一致', () => {
+    const { patch, error } = buildThemePatch(theme({ background_image: '/uploads/site/a.webp' }))
+
+    expect(error).toBeNull()
+    expect(patch).toEqual({
+      background_image: '/uploads/site/a.webp',
+      background_blur: 6,
+      background_dim: 58,
+      background_fixed: true,
+      accent: null,
+      accent_secondary: null,
+    })
+  })
+
+  it('合法主色原样保留', () => {
+    const { patch, error } = buildThemePatch(theme({ accent: '#ffb178' }))
+
+    expect(error).toBeNull()
+    expect(patch?.accent).toBe('#ffb178')
+  })
+
+  it('非法主色返回错误且不给 patch', () => {
+    const { patch, error } = buildThemePatch(theme({ accent: 'ffb178' }))
+
+    expect(patch).toBeNull()
+    expect(error).toBe('主色必须是 #RRGGBB 形式')
+  })
+
+  it('空字符串主色视为「留空用默认」，不报错', () => {
+    const { patch, error } = buildThemePatch(theme({ accent: '' }))
+
+    expect(error).toBeNull()
+    expect(patch?.accent).toBe('')
   })
 })

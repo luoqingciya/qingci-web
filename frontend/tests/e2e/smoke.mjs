@@ -86,7 +86,7 @@ const SHOT_PROBE = `(() => {
     return Object.fromEntries(props.map((p) => [p, cs.getPropertyValue(p)]));
   };
   const bg = document.querySelector('.app-bg');
-  const header = document.querySelector('.shell__header');
+  const header = document.querySelector('.site-header');
   const nav = document.querySelector('.admin-nav');
   const BASE_SELECTORS = [
     '.button:not(.button--primary)',
@@ -115,7 +115,7 @@ const SHOT_PROBE = `(() => {
     base[sel] = { count: els.length, first: els.length ? pick(els[0], BASE_PROPS) : null };
   }
   /* 次要文字的真实可读性：整页中位数会被大块浅色区域带偏，改为记位置局部测。 */
-  const MUTED_SELECTORS = ['.hint', '.field__label', '.item__meta', '.shell__link', '.admin-nav__link', '.sub'];
+  const MUTED_SELECTORS = ['.hint', '.field__label', '.item__meta', '.site-header__link', '.admin-nav__link', '.sub'];
   const mutedSamples = [];
   for (const sel of MUTED_SELECTORS) {
     for (const el of document.querySelectorAll(sel)) {

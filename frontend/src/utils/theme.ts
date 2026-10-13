@@ -41,6 +41,37 @@ export function isValidHexColor(value: string): boolean {
 }
 
 /**
+ * 把「外观」表单组装成提交给后端的 `theme` 增量对象。
+ *
+ * **必须是嵌套对象**（`payload.theme = {...}`），不能把这些键平铺到请求体顶层：
+ * 后端的 `SiteConfigUpdate` 里 `background_image` / `background_blur` … 都属于
+ * `theme` 子模型，顶层没有同名字段；pydantic 默认忽略未知字段，平铺的结果是
+ * 请求体被解析成空对象，后端抛 `10001 没有需要更新的字段`
+ * ——表现就是「上传了背景图、点保存没反应」。
+ *
+ * 颜色两项若格式非法返回 `{ error }`，调用方据此提示、不再发请求。
+ */
+export function buildThemePatch(
+  theme: SiteTheme,
+): { patch: Record<string, unknown>; error: null } | { patch: null; error: string } {
+  const patch: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(theme)) {
+    // Object.entries 会把值放宽成 string | number | boolean，
+    // 只有颜色两项是字符串，且需要校验格式
+    if (
+      (key === 'accent' || key === 'accent_secondary') &&
+      typeof value === 'string' &&
+      value &&
+      !isValidHexColor(value)
+    ) {
+      return { patch: null, error: '主色必须是 #RRGGBB 形式' }
+    }
+    patch[key] = value
+  }
+  return { patch, error: null }
+}
+
+/**
  * 由站点设置推导出要写入 `documentElement` 的 CSS 变量。
  *
  * 只返回**非默认**的项：默认值已经在 global.css 里了，
