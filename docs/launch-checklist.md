@@ -185,4 +185,4 @@ docker ps --filter name=qingci-web --format '{{.Status}}\t{{.Ports}}'
 > 目录换掉后容器里的项目目录是同一个宿主路径，因此**不需要重建容器**，
 > `docker restart` 即可让新代码生效。
 
-详细步骤见 `docs/backup-restore.md` 与 `docs/deploy-guide.md` 第八节。
+详细步骤见 `docs/backup-restore.md` 与 `docs/deploy-guide.md` 第 18–21 步。

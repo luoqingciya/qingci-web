@@ -17,7 +17,7 @@
 
 > `uploads/` **不在发布包里**（发布包刻意排除用户数据）。每次升级都要把
 > 旧目录的 `backend/uploads/` 迁到新目录，否则用户上传的图片会全部 404。
-> 见 `docs/deploy-guide.md` 5.4。
+> 见 `docs/deploy-guide.md` 第 18 步。
 
 ## 二、MySQL 备份
 
@@ -136,4 +136,4 @@ docker start qingci-web                # 容器启动命令会自动装依赖 / 
 同一个容器就能跑新代码，**不需要重建容器**。
 
 只有本次涉及数据库结构变更时，才需要额外做 `docker exec qingci-web alembic
-downgrade -1` 或恢复备份。详见 `docs/deploy-guide.md` 第八节。
+downgrade -1` 或恢复备份。详见 `docs/deploy-guide.md` 第 19–21 步。
