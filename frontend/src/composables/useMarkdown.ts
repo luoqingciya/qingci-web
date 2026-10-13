@@ -43,6 +43,53 @@ const md = new MarkdownIt({
   },
 })
 
+/** 正文图片的响应式处理：缩略图长边（与后端 `THUMBNAIL_MAX_EDGE` 一致）。 */
+const THUMBNAIL_MAX_EDGE = 400
+
+/**
+ * 给正文里的站内图片补 `srcset` 与懒加载。
+ *
+ * 上传时后端已经为 `blog_image` 场景生成了 `xxx_thumb.webp`（长边 400），但
+ * Markdown 正文里只有一个 URL，手机上会照原图（可能 2000+ px）下载。
+ *
+ * `w` 描述符是**提示**而非精确值：浏览器按 `sizes` 算出所需宽度，再选最接近的
+ * 候选。所以即使把原图写成 1600w 而它实际是 1200w，小屏仍会选缩略图、大屏仍会
+ * 选原图——选择结果不受影响，不必为拿真实尺寸再去请求一次。
+ */
+/**
+ * 由主图 URL 推导 `srcset`；不是站内的 WebP（外链、gif 等）返回 null。
+ *
+ * 抽成纯函数是为了能测：真正的 DOM 改写要走 DOMPurify 钩子，在 node 环境跑不了。
+ */
+export function buildImageSrcset(src: string): string | null {
+  if (!src.startsWith('/uploads/') || !src.endsWith('.webp')) return null
+  const thumb = src.replace(/\.webp$/, '_thumb.webp')
+  return `${thumb} ${THUMBNAIL_MAX_EDGE}w, ${src} 1600w`
+}
+
+function decorateImage(node: Element): void {
+  const src = node.getAttribute('src')
+  const srcset = src ? buildImageSrcset(src) : null
+  if (srcset) {
+    node.setAttribute('srcset', srcset)
+    node.setAttribute('sizes', '(max-width: 46rem) 100vw, 46rem')
+  }
+  // 长文里的图大多在首屏之外；懒加载顺带避免一次性解码几十张图
+  node.setAttribute('loading', 'lazy')
+  node.setAttribute('decoding', 'async')
+}
+
+// 用 DOMPurify 的钩子而不是「渲染完再正则改 HTML」：钩子拿到的是已解析的节点，
+// 不必自己处理引号、属性顺序、自闭合这些细节。
+//
+// 加 `typeof` 判断：DOMPurify 在没有 DOM 的环境（node 下的单测）里导出的对象
+// 不含 `addHook`，直接调用会让整个模块 import 失败。
+if (typeof DOMPurify.addHook === 'function') {
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'IMG') decorateImage(node)
+  })
+}
+
 /** 渲染 Markdown 为可安全注入的 HTML。 */
 export function renderMarkdown(source: string | null | undefined): string {
   return DOMPurify.sanitize(md.render(source ?? ''))

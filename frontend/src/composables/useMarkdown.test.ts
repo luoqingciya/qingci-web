@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { collectHeadings } from './useMarkdown'
+import { buildImageSrcset, collectHeadings } from './useMarkdown'
 
 describe('collectHeadings', () => {
   it('提取 h2 / h3，并保留层级', () => {
@@ -49,5 +49,22 @@ describe('collectHeadings', () => {
     const headings = collectHeadings('```\n## 这是代码里的井号\n```\n\n## 真标题')
 
     expect(headings.map((item) => item.text)).toEqual(['真标题'])
+  })
+})
+
+describe('buildImageSrcset', () => {
+  it('站内 WebP 图同时给出缩略图与原图两个候选', () => {
+    expect(buildImageSrcset('/uploads/blog/2026/10/abc.webp')).toBe(
+      '/uploads/blog/2026/10/abc_thumb.webp 400w, /uploads/blog/2026/10/abc.webp 1600w',
+    )
+  })
+
+  it('外链图片不处理（拿不到对应的缩略图）', () => {
+    expect(buildImageSrcset('https://cdn.example.com/a.webp')).toBeNull()
+  })
+
+  it('非 WebP 不处理（上传时没生成缩略图）', () => {
+    expect(buildImageSrcset('/uploads/blog/2026/10/a.png')).toBeNull()
+    expect(buildImageSrcset('/uploads/blog/2026/10/a.gif')).toBeNull()
   })
 })

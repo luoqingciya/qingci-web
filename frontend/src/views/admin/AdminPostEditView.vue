@@ -30,6 +30,7 @@ import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
+import { useLocalDraft } from '../../composables/useLocalDraft'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { pickImageFiles } from '../../utils/clipboard'
@@ -75,7 +76,6 @@ const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
 const unauthenticated = ref(false)
 const lastSavedAt = ref<string | null>(null)
-const localDraft = ref<{ savedAt: string } | null>(null)
 
 const contentInput = ref<HTMLTextAreaElement | null>(null)
 
@@ -363,57 +363,35 @@ async function addTag(): Promise<void> {
 
 // ---------------- 本地草稿与自动保存 ----------------
 
+// 读写、清理、比时间这些都在 composable 里（含隐私模式 / 配额满 / 数据损坏的降级），
+// 视图只负责「什么时候调」。
+const localDraftStore = useLocalDraft<typeof form>(() => storageKey.value)
+
+/** 模板里要显示保存时间，包一层保持原形状 */
+const localDraft = computed(() => {
+  const savedAt = localDraftStore.pending.value
+  return savedAt ? { savedAt } : null
+})
+
 function persistLocal(): void {
   if (!dirty.value) return
-  try {
-    localStorage.setItem(
-      storageKey.value,
-      JSON.stringify({ form: { ...form }, savedAt: new Date().toISOString() }),
-    )
-  } catch {
-    // 隐私模式下 localStorage 不可用，忽略即可
-  }
+  localDraftStore.save({ ...form })
 }
 
 function clearLocalDraft(): void {
-  try {
-    localStorage.removeItem(storageKey.value)
-  } catch {
-    // 忽略
-  }
-  localDraft.value = null
+  localDraftStore.clear()
 }
 
 function checkLocalDraft(serverUpdatedAt: string | null): void {
-  try {
-    const raw = localStorage.getItem(storageKey.value)
-    if (!raw) return
-    const parsed = JSON.parse(raw) as { savedAt?: string }
-    if (!parsed.savedAt) return
-    // 仅当本地草稿比服务端更新时才提示恢复
-    if (serverUpdatedAt && new Date(parsed.savedAt) <= new Date(serverUpdatedAt)) {
-      clearLocalDraft()
-      return
-    }
-    localDraft.value = { savedAt: parsed.savedAt }
-  } catch {
-    // 损坏的本地数据直接忽略
-  }
+  localDraftStore.check(serverUpdatedAt)
 }
 
 function restoreLocal(): void {
-  try {
-    const raw = localStorage.getItem(storageKey.value)
-    if (!raw) return
-    const parsed = JSON.parse(raw) as { form?: typeof form }
-    if (parsed.form) Object.assign(form, parsed.form)
-    dirty.value = true
-    notice.value = '已恢复本地草稿，记得保存'
-  } catch {
-    // 忽略
-  } finally {
-    localDraft.value = null
-  }
+  const restored = localDraftStore.take()
+  if (!restored) return
+  Object.assign(form, restored)
+  dirty.value = true
+  notice.value = '已恢复本地草稿，记得保存'
 }
 
 function beforeUnload(event: BeforeUnloadEvent): void {
