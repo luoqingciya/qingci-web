@@ -5,8 +5,8 @@
  * 列表可切换「全部 / 待评判」；展开某份答卷后，对标记为待评判的题目逐题打分与写评语，
  * 全部评完后答卷自动置为「已完成」并重算总分。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   fetchExam,
@@ -25,7 +25,12 @@ import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
+const router = useRouter()
 const examId = computed(() => Number(route.params.id))
+
+/** 每页条数。与后端 `DEFAULT_PAGE_SIZE` 无关，这里显式指定，翻页靠 URL query。 */
+const PAGE_SIZE = 20
+const page = computed(() => Number(route.query.page ?? 1) || 1)
 
 type Filter = 'all' | 'pending'
 
@@ -41,20 +46,34 @@ const filter = ref<Filter>('all')
 const detail = ref<SubmissionDetail | null>(null)
 const editing = reactive<Record<number, { score: string; comment: string }>>({})
 
-const pendingCount = computed(() => rows.value.filter((row) => row.status === SUBMISSION_STATUS.PENDING_REVIEW).length)
+const total = ref(0)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+
+/**
+ * 待评判数量。
+ *
+ * 分页之后当页的 `rows` 代表不了全部，所以「待评判」筛选下直接用后端给的
+ * `total`；「全部答卷」筛选下这个数字只覆盖当页，标签里会注明。
+ */
+const pendingCount = computed(() =>
+  filter.value === 'pending'
+    ? total.value
+    : rows.value.filter((row) => row.status === SUBMISSION_STATUS.PENDING_REVIEW).length,
+)
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [examDetail, list] = await Promise.all([
+    const [examDetail, data] = await Promise.all([
       fetchExam(examId.value),
       filter.value === 'pending'
-        ? fetchPendingReviews(examId.value)
-        : fetchSubmissions(examId.value),
+        ? fetchPendingReviews(examId.value, { page: page.value, page_size: PAGE_SIZE })
+        : fetchSubmissions(examId.value, { page: page.value, page_size: PAGE_SIZE }),
     ])
     exam.value = examDetail
-    rows.value = list
+    rows.value = data.items
+    total.value = data.total
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
@@ -145,6 +164,11 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
 async function setFilter(next: Filter): Promise<void> {
   filter.value = next
   detail.value = null
+  // 换筛选条件要回到第 1 页：否则在第 3 页切到「待评判」（可能只有 1 页）会看到空白
+  if (page.value !== 1) {
+    await router.push({ query: { ...route.query, page: undefined } })
+    return
+  }
   await load()
 }
 
@@ -152,6 +176,9 @@ onMounted(() => {
   setPageMeta({ title: '成绩与评判' })
   void load()
 })
+
+// 翻页只改 URL query，由这里触发重新加载（与考试列表同一套做法）
+watch(() => route.query, load)
 </script>
 
 <template>
@@ -281,6 +308,26 @@ onMounted(() => {
         </div>
       </li>
     </ul>
+
+    <nav v-if="totalPages > 1" class="pager">
+      <button
+        class="pager__button"
+        type="button"
+        :disabled="page <= 1"
+        @click="router.push({ query: { ...route.query, page: page - 1 } })"
+      >
+        上一页
+      </button>
+      <span class="pager__info">{{ page }} / {{ totalPages }} · 共 {{ total }} 份</span>
+      <button
+        class="pager__button"
+        type="button"
+        :disabled="page >= totalPages"
+        @click="router.push({ query: { ...route.query, page: page + 1 } })"
+      >
+        下一页
+      </button>
+    </nav>
   </ContentPage>
 </template>
 
@@ -478,5 +525,24 @@ onMounted(() => {
   font-size: 0.8125rem;
   color: var(--color-accent);
   cursor: pointer;
+}
+
+/* 分页：与考试列表同一套外观（`.pager__button` 的视觉由全局基础组件层提供） */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+
+.pager__button {
+  padding: 0.3rem 0.85rem;
+  font-size: 0.8125rem;
+}
+
+.pager__info {
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
 }
 </style>

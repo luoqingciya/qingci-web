@@ -74,6 +74,72 @@ def _question_ids(client: TestClient, exam_id: int) -> list[int]:
     return [item["id"] for item in client.get(f"{EXAMS}/{exam_id}/questions").json()["data"]]
 
 
+def test_participants_list_is_paginated(client: TestClient) -> None:
+    """名单列表分页：返回 items / total / page / page_size。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+
+    body = client.get(f"{EXAMS}/{exam['id']}/participants?page=1&page_size=1").json()["data"]
+
+    assert body["total"] == 2
+    assert body["page"] == 1
+    assert body["page_size"] == 1
+    assert len(body["items"]) == 1
+    # 按学号升序，第一页是最小学号
+    assert body["items"][0]["student_no"] == "20260001"
+
+
+def test_submissions_list_is_paginated(client: TestClient) -> None:
+    """答卷列表分页：两页不重叠，total 是全场份数而非当页份数。"""
+    setup_account(client)
+    exam = _setup_exam(client, duration_min=30)
+
+    for name, student_no in (("张三", "20260001"), ("李四", "20260002")):
+        token = _start(client, exam["token"], name=name, student_no=student_no).json()["data"][
+            "submission_token"
+        ]
+        client.post(f"/api/exam/take/{exam['token']}/submit", json={"submission_token": token})
+
+    page1 = client.get(f"{EXAMS}/{exam['id']}/submissions?page=1&page_size=1").json()["data"]
+    page2 = client.get(f"{EXAMS}/{exam['id']}/submissions?page=2&page_size=1").json()["data"]
+
+    assert page1["total"] == 2
+    assert len(page1["items"]) == 1
+    assert len(page2["items"]) == 1
+    assert page1["items"][0]["submission_id"] != page2["items"][0]["submission_id"]
+
+
+def test_page_size_is_capped_at_max(client: TestClient) -> None:
+    """page_size 超上限按 100 截断（与全局分页约定一致，不报错）。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+
+    body = client.get(f"{EXAMS}/{exam['id']}/participants?page_size=9999").json()["data"]
+
+    assert body["page_size"] == 100
+
+
+def test_pending_review_list_is_paginated(client: TestClient) -> None:
+    """待评判队列与全部答卷共用组装逻辑，只是多一个过滤条件。"""
+    setup_account(client)
+    exam = _setup_exam(client, duration_min=30, with_essay=True)
+    ids = _question_ids(client, exam["id"])
+    started = _start(client, exam["token"]).json()["data"]
+    token = started["submission_token"]
+    # 简答题一律转人工 → 提交后进入待评判
+    essay_id = ids[-1]
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={"submission_token": token, "question_id": essay_id, "user_answer": "作答内容"},
+    )
+    client.post(f"/api/exam/take/{exam['token']}/submit", json={"submission_token": token})
+
+    body = client.get(f"{EXAMS}/{exam['id']}/review?page=1&page_size=10").json()["data"]
+
+    assert body["total"] == 1
+    assert body["items"][0]["status"] == 1  # 待评判
+
+
 # ---------------- 名单 ----------------
 
 
@@ -103,7 +169,7 @@ def test_import_participants_from_xlsx(client: TestClient) -> None:
     ).json()
 
     assert body["data"]["imported"] == 1
-    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]
+    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]["items"]
     assert participants[0]["student_no"] == "20260003"
 
 
@@ -162,7 +228,7 @@ def test_gbk_csv_is_supported(client: TestClient) -> None:
     ).json()
 
     assert body["data"]["imported"] == 1
-    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]
+    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]["items"]
     assert participants[0]["name"] == "张三"
 
 
@@ -170,13 +236,13 @@ def test_delete_participant(client: TestClient) -> None:
     setup_account(client)
     exam = _create_exam(client, mode=2)
     _import_participants(client, exam["id"])
-    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]
+    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]["items"]
 
     assert (
         client.delete(f"{EXAMS}/{exam['id']}/participants/{participants[0]['id']}").json()["code"]
         == 0
     )
-    assert len(client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]) == 1
+    assert len(client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]["items"]) == 1
 
 
 def test_participant_with_submission_cannot_be_deleted(client: TestClient) -> None:
@@ -184,7 +250,7 @@ def test_participant_with_submission_cannot_be_deleted(client: TestClient) -> No
     exam = _setup_exam(client)
     # 不清理 Cookie：本用例要在保持后台会话的前提下验证删除保护
     _start(client, exam["token"])
-    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]
+    participants = client.get(f"{EXAMS}/{exam['id']}/participants").json()["data"]["items"]
 
     response = client.delete(f"{EXAMS}/{exam['id']}/participants/{participants[0]['id']}")
 
@@ -361,7 +427,7 @@ def test_time_spent_is_recorded_on_first_save(client: TestClient) -> None:
     )
     client.post(f"/api/exam/take/{exam['token']}/submit", json={"submission_token": token})
 
-    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
     detail = client.get(f"/api/exam/submissions/{submissions[0]['submission_id']}").json()["data"]
     answered = next(item for item in detail["answers"] if item["question_id"] == ids[0])
 
@@ -375,7 +441,7 @@ def test_unanswered_questions_are_recorded(client: TestClient) -> None:
 
     _answer_and_submit(client, exam, answers={ids[0]: "A"})
 
-    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
     detail = client.get(f"/api/exam/submissions/{submissions[0]['submission_id']}").json()["data"]
     assert len(detail["answers"]) == 2
     unanswered = [item for item in detail["answers"] if not item["user_answer"]]
@@ -459,7 +525,7 @@ async def test_expired_submission_is_auto_submitted(client: TestClient, db: Asyn
     assert "自动提交" in response.json()["message"]
 
     # 已提交的那题应已被判分
-    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
     assert submissions[0]["status"] == 2
     assert submissions[0]["total_score"] == 5.0
 
@@ -489,7 +555,7 @@ async def test_settle_expired_submissions_batch(client: TestClient, db: AsyncSes
     submission.started_at = utc_now_naive() - timedelta(minutes=31)
     await db.commit()
 
-    before = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    before = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
     assert before[0]["status"] == 0  # 仍显示「进行中」
 
     body = client.post(f"{EXAMS}/{exam['id']}/settle-expired").json()
@@ -498,7 +564,7 @@ async def test_settle_expired_submissions_batch(client: TestClient, db: AsyncSes
     assert body["data"]["settled"] == 1
     assert body["data"]["skipped"] == 0
 
-    after = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    after = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
     assert after[0]["status"] == 2  # 已完成
     assert after[0]["total_score"] == 5.0  # 那题答对了
 
@@ -518,7 +584,7 @@ async def test_settle_expired_submissions_skips_active(client: TestClient) -> No
     body = client.post(f"{EXAMS}/{exam['id']}/settle-expired").json()
 
     assert body["data"]["settled"] == 0
-    rows = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    rows = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
     assert rows[0]["status"] == 0  # 仍在进行中
 
 
@@ -579,7 +645,7 @@ def test_pending_review_list_and_scoring(client: TestClient) -> None:
     ids = _question_ids(client, exam["id"])
     _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对", ids[2]: "我的作答"})
 
-    review = client.get(f"{EXAMS}/{exam['id']}/review").json()["data"]
+    review = client.get(f"{EXAMS}/{exam['id']}/review").json()["data"]["items"]
     assert len(review) == 1
     assert review[0]["pending_review_count"] == 1
 
@@ -595,7 +661,7 @@ def test_pending_review_list_and_scoring(client: TestClient) -> None:
     # 8（客观）+ 8（人工）= 16，且评完自动置「已完成」
     assert body["data"]["total_score"] == 16.0
     assert body["data"]["status"] == 2
-    assert client.get(f"{EXAMS}/{exam['id']}/review").json()["data"] == []
+    assert client.get(f"{EXAMS}/{exam['id']}/review").json()["data"]["items"] == []
 
 
 def test_score_cannot_exceed_question_score(client: TestClient) -> None:
@@ -603,7 +669,7 @@ def test_score_cannot_exceed_question_score(client: TestClient) -> None:
     exam = _setup_exam(client, with_essay=True)
     ids = _question_ids(client, exam["id"])
     _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对", ids[2]: "我的作答"})
-    review = client.get(f"{EXAMS}/{exam['id']}/review").json()["data"]
+    review = client.get(f"{EXAMS}/{exam['id']}/review").json()["data"]["items"]
     detail = client.get(f"/api/exam/submissions/{review[0]['submission_id']}").json()["data"]
     essay = next(item for item in detail["answers"] if item["needs_manual_review"])
 
@@ -644,7 +710,7 @@ def test_result_returns_score_without_reference_answers(client: TestClient) -> N
     exam = _setup_exam(client, with_essay=True)
     ids = _question_ids(client, exam["id"])
     _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对", ids[2]: "我的作答"})
-    review = client.get(f"{EXAMS}/{exam['id']}/review").json()["data"]
+    review = client.get(f"{EXAMS}/{exam['id']}/review").json()["data"]["items"]
     detail = client.get(f"/api/exam/submissions/{review[0]['submission_id']}").json()["data"]
     essay = next(item for item in detail["answers"] if item["needs_manual_review"])
     client.post(
@@ -729,7 +795,7 @@ def test_submissions_list_includes_participant_info(client: TestClient) -> None:
     ids = _question_ids(client, exam["id"])
     _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对"})
 
-    rows = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    rows = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
 
     assert len(rows) == 1
     assert rows[0]["name"] == "张三"

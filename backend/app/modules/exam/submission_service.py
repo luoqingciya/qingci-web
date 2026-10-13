@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import BizError, ErrorCode
+from app.core.pagination import PageParams
 from app.core.security import derive_subkey, sign_payload, verify_payload
 from app.core.utils import to_iso8601, utc_now_naive
 from app.modules.exam import repository as repo
@@ -134,14 +135,24 @@ async def import_participants_from_file(
     return {"imported": len(to_add), "skipped": skipped, "total": total}
 
 
-async def list_participants(db: AsyncSession, exam_id: int) -> list[dict[str, Any]]:
+async def list_participants(
+    db: AsyncSession, exam_id: int, params: PageParams
+) -> tuple[list[dict[str, Any]], int]:
+    """考生名单（分页）。"""
     exam = await repo.get_exam(db, exam_id)
     if exam is None or exam.deleted_at is not None:
         raise BizError(ErrorCode.EXAM_NOT_FOUND)
 
-    participants = await sub_repo.list_participants(db, exam_id)
+    participants, total = await sub_repo.paginate_participants(db, exam_id, params)
+    if not participants:
+        return [], total
+
+    # 只查当页这几个人有没有答卷，不再拉全场名单与答卷
     submissions = {
-        item.participant_id: item for item in await sub_repo.list_submissions(db, exam_id)
+        item.participant_id: item
+        for item in await sub_repo.list_submissions_by_participant_ids(
+            db, [item.id for item in participants]
+        )
     }
     rows: list[dict[str, Any]] = []
     for participant in participants:
@@ -153,7 +164,7 @@ async def list_participants(db: AsyncSession, exam_id: int) -> list[dict[str, An
                 "submission_status": int(submission.status) if submission else None,
             }
         )
-    return rows
+    return rows, total
 
 
 async def delete_participant(db: AsyncSession, exam_id: int, participant_id: int) -> None:
@@ -442,20 +453,45 @@ async def get_result(db: AsyncSession, token: str, student_no: str) -> dict[str,
 # ---------------- 后台：成绩与评判 ----------------
 
 
-async def list_submissions(db: AsyncSession, exam_id: int) -> list[dict[str, Any]]:
+async def list_submissions(
+    db: AsyncSession,
+    exam_id: int,
+    params: PageParams,
+    *,
+    pending_only: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    """成绩列表（分页）。
+
+    `pending_only=True` 时只列待评判的答卷——「待评判」队列与「全部答卷」共用
+    同一套组装逻辑，差别只在过滤条件，没必要写两份。
+    """
     exam = await repo.get_exam(db, exam_id)
     if exam is None or exam.deleted_at is not None:
         raise BizError(ErrorCode.EXAM_NOT_FOUND)
 
-    submissions = await sub_repo.list_submissions(db, exam_id)
-    participants = {item.id: item for item in await sub_repo.list_participants(db, exam_id)}
+    submissions, total = await sub_repo.paginate_submissions(
+        db, exam_id, params, pending_only=pending_only
+    )
+    if not submissions:
+        return [], total
+
+    # 只取**当页**需要的名单：原来拉全场名单只为查当页这几行
+    participants = {
+        item.id: item
+        for item in await sub_repo.list_participants_by_ids(
+            db, [item.participant_id for item in submissions]
+        )
+    }
     questions = await repo.list_questions(db, exam_id)
     max_score = float(sum(((item.score or Decimal("0")) for item in questions), Decimal("0")))
+    # 批量统计待评判数量：原来每行一次查询，一页 20 行就是 20 次
+    pending_counts = await sub_repo.count_pending_reviews_by_submission(
+        db, [item.id for item in submissions]
+    )
 
     rows: list[dict[str, Any]] = []
     for submission in submissions:
         participant = participants.get(submission.participant_id)
-        pending = await sub_repo.count_pending_reviews_for_submission(db, submission.id)
         rows.append(
             {
                 **_submission_result_payload(submission),
@@ -463,10 +499,10 @@ async def list_submissions(db: AsyncSession, exam_id: int) -> list[dict[str, Any
                 "name": participant.name if participant else "",
                 "student_no": participant.student_no if participant else "",
                 "max_score": max_score,
-                "pending_review_count": pending,
+                "pending_review_count": pending_counts.get(submission.id, 0),
             }
         )
-    return rows
+    return rows, total
 
 
 async def get_submission_detail(db: AsyncSession, submission_id: int) -> dict[str, Any]:
@@ -530,12 +566,6 @@ async def get_submission_detail(db: AsyncSession, submission_id: int) -> dict[st
         }
     )
     return payload
-
-
-async def list_pending_reviews(db: AsyncSession, exam_id: int) -> list[dict[str, Any]]:
-    """待评判答卷列表（规划书 11.4 的「待评判」队列）。"""
-    rows = await list_submissions(db, exam_id)
-    return [row for row in rows if int(row["status"]) == int(SubmissionStatus.PENDING_REVIEW)]
 
 
 async def score_answer(

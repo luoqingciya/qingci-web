@@ -331,10 +331,12 @@ async def import_participants_file(
 @router.get("/exams/{exam_id}/participants", summary="考生名单")
 async def list_participants(
     exam_id: int,
+    params: PageDep,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await submission_service.list_participants(db, exam_id))
+    items, total = await submission_service.list_participants(db, exam_id, params)
+    return page_response(items, total, params)
 
 
 @router.delete("/exams/{exam_id}/participants/{participant_id}", summary="移除考生")
@@ -354,19 +356,26 @@ async def delete_participant(
 @router.get("/exams/{exam_id}/submissions", summary="成绩列表")
 async def list_submissions(
     exam_id: int,
+    params: PageDep,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await submission_service.list_submissions(db, exam_id))
+    items, total = await submission_service.list_submissions(db, exam_id, params)
+    return page_response(items, total, params)
 
 
 @router.get("/exams/{exam_id}/review", summary="待评判答卷列表")
 async def list_pending_reviews(
     exam_id: int,
+    params: PageDep,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await submission_service.list_pending_reviews(db, exam_id))
+    # 与「全部答卷」共用同一套组装逻辑，只是多一个过滤条件
+    items, total = await submission_service.list_submissions(
+        db, exam_id, params, pending_only=True
+    )
+    return page_response(items, total, params)
 
 
 @router.post("/exams/{exam_id}/settle-expired", summary="批量结算已超时的答卷")

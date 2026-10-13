@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import affected_rows
+from app.core.pagination import PageParams, paginate
 from app.core.utils import utc_now_naive
 from app.modules.exam.models import Exam, ExamQuestion
 from app.modules.exam.submission_models import (
@@ -39,12 +40,31 @@ async def get_participant_by_student_no(
 
 
 async def list_participants(db: AsyncSession, exam_id: int) -> list[ExamParticipant]:
+    """取该场考试的全部名单。
+
+    ⚠️ 同上：**内部全量版本**（名单校验、统计分母、导出都用它）。
+    列表接口请用 `paginate_participants`。
+    """
     result = await db.execute(
         select(ExamParticipant)
         .where(ExamParticipant.exam_id == exam_id)
         .order_by(ExamParticipant.student_no)
     )
     return list(result.scalars().all())
+
+
+async def paginate_participants(
+    db: AsyncSession,
+    exam_id: int,
+    params: PageParams,
+) -> tuple[list[ExamParticipant], int]:
+    """列表接口用的分页版本，按学号升序（与全量版本一致）。"""
+    stmt = (
+        select(ExamParticipant)
+        .where(ExamParticipant.exam_id == exam_id)
+        .order_by(ExamParticipant.student_no)
+    )
+    return await paginate(db, stmt, params)
 
 
 async def list_student_nos(db: AsyncSession, exam_id: int) -> set[str]:
@@ -95,10 +115,34 @@ async def get_submission_by_participant(
 
 
 async def list_submissions(db: AsyncSession, exam_id: int) -> list[ExamSubmission]:
+    """取该场考试的全部答卷。
+
+    ⚠️ **这是给内部计算用的全量版本**（统计、导出、批量结算、监控都要遍历全场）。
+    列表接口请用 `paginate_submissions` —— 别把这里改成带 limit 的，那会让统计
+    静默漏掉后面几页的数据。
+    """
     result = await db.execute(
         select(ExamSubmission).where(ExamSubmission.exam_id == exam_id).order_by(ExamSubmission.id)
     )
     return list(result.scalars().all())
+
+
+async def paginate_submissions(
+    db: AsyncSession,
+    exam_id: int,
+    params: PageParams,
+    *,
+    pending_only: bool = False,
+) -> tuple[list[ExamSubmission], int]:
+    """列表接口用的分页版本。
+
+    固定按 id 升序（与全量版本一致），不接 `sort_by`：答卷列表的列都能在页内
+    排序意义不大，而多一处排序白名单就多一处要跟索引对齐的地方。
+    """
+    stmt = select(ExamSubmission).where(ExamSubmission.exam_id == exam_id)
+    if pending_only:
+        stmt = stmt.where(ExamSubmission.status == int(SubmissionStatus.PENDING_REVIEW))
+    return await paginate(db, stmt.order_by(ExamSubmission.id), params)
 
 
 async def list_submissions_by_ids(
@@ -272,6 +316,51 @@ async def count_pending_reviews_for_submission(db: AsyncSession, submission_id: 
         )
     )
     return int(result.scalar_one())
+
+
+async def count_pending_reviews_by_submission(
+    db: AsyncSession, submission_ids: Sequence[int]
+) -> dict[int, int]:
+    """一次算出多份答卷各自还剩多少题待评判。
+
+    答卷列表原来对每一行调一次 `count_pending_reviews_for_submission`，
+    一页 20 行就是 20 次查询；分组聚合后只发一条。
+    """
+    if not submission_ids:
+        return {}
+    result = await db.execute(
+        select(ExamAnswer.submission_id, func.count())
+        .where(
+            ExamAnswer.submission_id.in_(list(submission_ids)),
+            ExamAnswer.needs_manual_review.is_(True),
+        )
+        .group_by(ExamAnswer.submission_id)
+    )
+    return {int(row[0]): int(row[1]) for row in result.all()}
+
+
+async def list_participants_by_ids(
+    db: AsyncSession, participant_ids: Sequence[int]
+) -> list[ExamParticipant]:
+    """按 id 取名单（列表接口只关心当页那几行，不必拉全场）。"""
+    if not participant_ids:
+        return []
+    result = await db.execute(
+        select(ExamParticipant).where(ExamParticipant.id.in_(list(participant_ids)))
+    )
+    return list(result.scalars().all())
+
+
+async def list_submissions_by_participant_ids(
+    db: AsyncSession, participant_ids: Sequence[int]
+) -> list[ExamSubmission]:
+    """按考生 id 取答卷（名单页判断「有没有答卷」只关心当页那几个人）。"""
+    if not participant_ids:
+        return []
+    result = await db.execute(
+        select(ExamSubmission).where(ExamSubmission.participant_id.in_(list(participant_ids)))
+    )
+    return list(result.scalars().all())
 
 
 async def count_answers(db: AsyncSession, submission_id: int) -> int:

@@ -944,7 +944,7 @@ async function main() {
       `(async () => {
         const res = await fetch('/api/exam/exams/${examId}/submissions');
         const body = await res.json();
-        return body.data[0].submission_id;
+        return body.data.items[0].submission_id;
       })()`,
     )
     await send(

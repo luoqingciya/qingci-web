@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 考生名单（规划书 11.3）：导入 CSV / Excel、查看与移除。 */
-import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   PARTICIPANT_TEMPLATE_XLSX,
@@ -20,9 +20,16 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
+const router = useRouter()
 
 const dialog = useDialog()
 const examId = computed(() => Number(route.params.id))
+
+/** 每页条数；翻页靠 URL query，与考试列表同一套做法 */
+const PAGE_SIZE = 20
+const page = computed(() => Number(route.query.page ?? 1) || 1)
+const total = ref(0)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
 const exam = ref<Exam | null>(null)
 const participants = ref<Participant[]>([])
@@ -36,12 +43,13 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [detail, list] = await Promise.all([
+    const [detail, data] = await Promise.all([
       fetchExam(examId.value),
-      fetchParticipants(examId.value),
+      fetchParticipants(examId.value, { page: page.value, page_size: PAGE_SIZE }),
     ])
     exam.value = detail
-    participants.value = list
+    participants.value = data.items
+    total.value = data.total
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
@@ -105,6 +113,9 @@ onMounted(() => {
   setPageMeta({ title: '考生名单' })
   void load()
 })
+
+// 翻页只改 URL query，由这里触发重新加载（与考试列表同一套做法）
+watch(() => route.query, load)
 </script>
 
 <template>
@@ -179,9 +190,29 @@ onMounted(() => {
       </tbody>
     </table>
 
-    <p v-if="!loading && participants.length" class="total">
-      共 {{ participants.length }} 人
+    <p v-if="!loading && total" class="total">
+      共 {{ total }} 人
     </p>
+
+    <nav v-if="totalPages > 1" class="pager">
+      <button
+        class="pager__button"
+        type="button"
+        :disabled="page <= 1"
+        @click="router.push({ query: { ...route.query, page: page - 1 } })"
+      >
+        上一页
+      </button>
+      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
+      <button
+        class="pager__button"
+        type="button"
+        :disabled="page >= totalPages"
+        @click="router.push({ query: { ...route.query, page: page + 1 } })"
+      >
+        下一页
+      </button>
+    </nav>
   </ContentPage>
 </template>
 
@@ -283,6 +314,25 @@ onMounted(() => {
 
 .total {
   margin-top: 1rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+/* 分页：与考试列表同一套外观（`.pager__button` 的视觉由全局基础组件层提供） */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.pager__button {
+  padding: 0.3rem 0.85rem;
+  font-size: 0.8125rem;
+}
+
+.pager__info {
   font-size: 0.8125rem;
   color: var(--color-text-muted);
 }

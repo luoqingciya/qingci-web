@@ -109,8 +109,13 @@ export function deleteExamQuestion(
 
 // ---------------- 名单（后台） ----------------
 
-export function fetchParticipants(examId: number): Promise<Participant[]> {
-  return http.get<Participant[]>(`/exam/exams/${examId}/participants`)
+export function fetchParticipants(
+  examId: number,
+  query: ListQuery = {},
+): Promise<Paged<Participant>> {
+  return http.get<Paged<Participant>>(`/exam/exams/${examId}/participants`, {
+    params: toParams(query),
+  })
 }
 
 export function importParticipantsFile(
@@ -132,12 +137,22 @@ export function deleteParticipant(examId: number, participantId: number): Promis
 
 // ---------------- 成绩与评判（后台） ----------------
 
-export function fetchSubmissions(examId: number): Promise<SubmissionRow[]> {
-  return http.get<SubmissionRow[]>(`/exam/exams/${examId}/submissions`)
+export function fetchSubmissions(
+  examId: number,
+  query: ListQuery = {},
+): Promise<Paged<SubmissionRow>> {
+  return http.get<Paged<SubmissionRow>>(`/exam/exams/${examId}/submissions`, {
+    params: toParams(query),
+  })
 }
 
-export function fetchPendingReviews(examId: number): Promise<SubmissionRow[]> {
-  return http.get<SubmissionRow[]>(`/exam/exams/${examId}/review`)
+export function fetchPendingReviews(
+  examId: number,
+  query: ListQuery = {},
+): Promise<Paged<SubmissionRow>> {
+  return http.get<Paged<SubmissionRow>>(`/exam/exams/${examId}/review`, {
+    params: toParams(query),
+  })
 }
 
 /**

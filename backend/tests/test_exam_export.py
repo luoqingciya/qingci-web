@@ -458,7 +458,7 @@ def test_pdf_report_includes_proctor_and_question_detail(client: TestClient) -> 
 
 def test_pdf_draws_radar_when_three_knowledge_tags(client: TestClient) -> None:
     exam = _knowledge_exam(client, ["Python", "工具", "基础"])
-    submission_id = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"][0][
+    submission_id = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"][0][
         "submission_id"
     ]
 
@@ -475,7 +475,7 @@ def test_pdf_draws_radar_when_three_knowledge_tags(client: TestClient) -> None:
 def test_pdf_falls_back_to_list_when_too_few_tags(client: TestClient) -> None:
     """少于 3 个维度时雷达图会退化成一条线，改用列表。"""
     exam = _knowledge_exam(client, ["Python"])
-    submission_id = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"][0][
+    submission_id = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"][0][
         "submission_id"
     ]
 
@@ -499,7 +499,7 @@ def test_pdf_handles_answers_containing_markup(client: TestClient) -> None:
     client.patch(f"{EXAMS}/{exam['id']}", json={"status": 1})
     ids = _question_ids(client, exam["id"])
     _answer_and_submit(client, exam, answers={ids[0]: "<script>alert(1)</script> & <div>"})
-    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
 
     content, _ = _get_file(
         client, f"{EXAMS}/{exam['id']}/report/{submissions[0]['submission_id']}/pdf"
@@ -706,7 +706,7 @@ def test_purge_keeps_other_exams_intact(client: TestClient) -> None:
     client.post(f"{EXAMS}/{doomed['id']}/purge", json={"title": doomed["title"]})
 
     assert client.get(f"{EXAMS}/{keep['id']}").json()["code"] == 0
-    assert len(client.get(f"{EXAMS}/{keep['id']}/submissions").json()["data"]) == 1
+    assert len(client.get(f"{EXAMS}/{keep['id']}/submissions").json()["data"]["items"]) == 1
 
 
 def test_purge_does_not_touch_proctor_files_of_other_exams(client: TestClient) -> None:
@@ -751,7 +751,7 @@ def test_restore_after_soft_delete_still_works(client: TestClient) -> None:
 
     assert body["code"] == 0
     assert body["data"]["deleted_at"] is None
-    assert len(client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]) == 1
+    assert len(client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]) == 1
 
 
 @pytest.mark.parametrize("suffix", ["xlsx", "csv", "json"])

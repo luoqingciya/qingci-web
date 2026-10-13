@@ -575,7 +575,7 @@ def test_stats_reflect_manual_rescoring(client: TestClient) -> None:
     assert before["avg_score"] == 8.0
     assert before["pending_review_count"] == 1
 
-    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]
+    submissions = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
     detail = client.get(f"/api/exam/submissions/{submissions[0]['submission_id']}").json()["data"]
     essay = next(item for item in detail["answers"] if item["needs_manual_review"])
     client.post(f"/api/exam/answers/{essay['id']}/score", json={"score": 9})
@@ -677,7 +677,7 @@ def test_report_numeric_fields_are_numbers(client: TestClient) -> None:
 
 
 def _submission_id(client: TestClient, exam_id: int, index: int = 0) -> int:
-    return client.get(f"{EXAMS}/{exam_id}/submissions").json()["data"][index]["submission_id"]
+    return client.get(f"{EXAMS}/{exam_id}/submissions").json()["data"]["items"][index]["submission_id"]
 
 
 def test_student_report_requires_login(client: TestClient) -> None:
