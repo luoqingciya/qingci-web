@@ -12,13 +12,18 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/ 目录：用于把 .env 中的相对路径解析为绝对路径
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+
+
+def _is_blank(value: object) -> bool:
+    """判断一个值是否是「留空」（空字符串或纯空白）。"""
+    return isinstance(value, str) and not value.strip()
 
 
 class Settings(BaseSettings):
@@ -89,6 +94,33 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = DEFAULT_CORS_ORIGINS
 
     # ---------- 校验 ----------
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_blank_env(cls, data: object) -> object:
+        """丢弃 ``.env`` 里「留空」的键，让字段回落到各自的默认值。
+
+        ``.env`` 里写 ``API_DOCS_ENABLED=``（等号后什么都不写）是最自然的「留空」
+        写法，但 ``python-dotenv`` 会把它读成空字符串 ``""`` 而不是 ``None``。
+        不处理会踩两个坑：
+
+        1. **布尔字段直接报错**：``API_DOCS_ENABLED=`` 时 pydantic 会尝试把 ``""``
+           解析成 bool，抛 ``bool_parsing``，整个应用起不来（曾导致容器启动失败）。
+        2. **可选字符串字段语义错了**：``AI_API_KEY`` 变成 ``""`` 而非 ``None``，
+           所有 ``is None`` 判断失准。
+
+        这里直接**把空值键删掉**（而不是折成 ``None``）：删掉后该字段按「未提供」
+        处理，落到自己的默认值上。对默认值就是 ``None`` 的可空字段（如
+        ``API_DOCS_ENABLED`` / ``AI_API_KEY``），效果与给 ``None`` 完全一致；
+        对有实际默认值的字段（如 ``APP_ENV="development"``），则能正确回落而不会
+        被 ``None`` 覆盖掉默认值。
+
+        必填字段（``SECRET_KEY`` 等，`Field(...)`）留空后会被当成「缺失」，
+        pydantic 报 ``missing``，提示比 ``bool_parsing`` 之类的类型错误准确得多。
+        """
+        if isinstance(data, dict):
+            return {key: value for key, value in data.items() if not _is_blank(value)}
+        return data
+
     @field_validator("DATABASE_URL")
     @classmethod
     def _normalize_database_url(cls, value: str) -> str:

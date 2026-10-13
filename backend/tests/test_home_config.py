@@ -18,7 +18,7 @@ def test_public_config_without_data_falls_back_to_defaults(client: TestClient) -
 
     assert body["code"] == 0
     data = body["data"]
-    assert data["site_name"] == "qingci-web"
+    assert data["site_name"] == "清辞"
     assert data["hero_images"] == []
     assert data["social_links"] == []
     assert data["icp_enabled"] is False

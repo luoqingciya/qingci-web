@@ -242,6 +242,59 @@ print('尝试连接', u.host, u.port, u.database)
 按 3.2 确认主机位填的是 **MySQL 容器的 IP**（不是 `127.0.0.1`、  
 也不是 `host.docker.internal`）。
 
+#### 容器起不来？先看这三件事
+
+**① 容器在「无限重启」（crash-loop）。**
+
+因为启动命令用 `&&` 串联，**任一环节失败 → 命令非 0 退出 → 容器退出 → 1Panel 按
+重启策略拉起 → 再失败**，于是反复重跑。日志里会看到同一段报错重复出现，
+并且**每轮都重装一遍依赖**（浪费时间，但不产生副作用——`pip install` 是幂等的）。
+
+判断方法：
+
+```bash
+docker ps -a --filter name=qingci-web        # STATUS 列若是 Restarting / 频繁变 Up，就是它
+docker logs --tail 80 qingci-web             # 看最后一段真实报错
+```
+
+**② 报错里出现 `pydantic ... ValidationError for Settings`。**
+
+说明 `.env` 有问题（没填 / 填错 / 必填项留空）。逐个字段看报错信息即可，
+`Field required` 就是该必填项没填。
+
+> **留空的语义**（2026-10-13 修过一个相关缺陷）：
+> 非必填项写 `KEY=`（等号后什么都不写）是**合法**的，等于不设置、回落到默认值。
+> 可空开关 `EXPOSE_ERROR_DETAIL` / `API_DOCS_ENABLED` 留空表示「跟随环境」，
+> `AI_*` 与 `SITE_URL` 留空表示「不启用」。
+> **必填项留空等同于没填**，会报 `missing`。
+>
+> 早期版本没做这个归一化，`.env` 里写 `API_DOCS_ENABLED=` 会让 pydantic 拿
+> 空字符串去解析 bool，抛 `bool_parsing` 而整个应用起不来。现已修复并有回归测试
+> （`tests/test_config.py`）。
+
+**③ 日志里的路径是 `/app/...` 而不是 `/opt/qingci-web/backend/...`。**
+
+说明容器**没挂到宿主项目目录**，用的是镜像自带的 `/app`：
+
+```
+/app/app/core/config.py      ← 镜像层里的代码
+/app/alembic/env.py
+```
+
+（`.env` 也会去 `/app/.env` 找，而你的 `.env` 在
+`/opt/qingci-web/backend/.env`，自然找不到 → 报必填项缺失。）
+
+回到容器**编辑**界面，确认「**项目目录**」填的是 `/opt/qingci-web/backend`。
+改完保存会重建容器，之后再 `docker logs` 应该看到的是
+`/opt/qingci-web/backend/...` 路径。
+
+在容器终端里可以直接确认：
+
+```bash
+pwd && ls -la .env app/core/config.py
+# 期望：/opt/qingci-web/backend 且两个文件都在
+```
+
 ### 3.5 规划目录
 
 ```
@@ -383,6 +436,10 @@ CORS_ORIGINS=https://www.<域名>,https://blog.<域名>,https://share.<域名>,h
    `FERNET_KEY` 换掉等于**作废所有已绑定的 TOTP**（密钥被重新加密后旧密文解不开）。
 3. **`RP_ID` / `RP_ORIGIN` 必须与实际访问域名逐字符一致**。写错不报配置错误，  
    而是在用户登录时由浏览器抛 `SecurityError` —— 现场很难联想到配置。
+4. **非必填项可以留空**（写 `KEY=`，等号后什么都不写）。留空 = 不设置，回落到  
+   代码默认值：`EXPOSE_ERROR_DETAIL` / `API_DOCS_ENABLED` 留空表示「跟随环境」，  
+   `AI_*` 与 `SITE_URL` 留空表示「不启用」。**但必填项留空等同于没填**，  
+   启动时报 `missing`（见 `.env.example` 顶部与 3.4 的排障小节）。
 
 完整变量清单见 `backend/.env.example` 的注释与 `docs/launch-checklist.md` 第一节。
 
