@@ -203,6 +203,16 @@ function withPrefix(prefix: string, routes: RouteRecordRaw[]): RouteRecordRaw[] 
 
 function devRoutes(): RouteRecordRaw[] {
   return [
+    // 交互组件演练页：**仅开发环境**，供 _smoke/probe_interactions.mjs 实测用。
+    //
+    // **必须排在 HOME_ROUTES 之前**：HOME_ROUTES 末尾有一条
+    // `/:pathMatch(.*)*` 通配，Vue Router 按注册顺序匹配，
+    // 通配先注册就会把这条路径吃掉，页面变成 404。
+    {
+      path: '/_probe',
+      name: 'dev-probe',
+      component: () => import('../views/_dev/InteractionProbeView.vue'),
+    },
     ...HOME_ROUTES,
     ...withPrefix('/blog', BLOG_ROUTES),
     ...withPrefix('/share', SHARE_ROUTES),

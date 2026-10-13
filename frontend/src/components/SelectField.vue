@@ -1,0 +1,318 @@
+<script setup lang="ts">
+/**
+ * 自定义下拉选择器（替代原生 `<select>`）。
+ *
+ * **为什么不用原生**：原生 `<option>` 列表由操作系统绘制，深色主题下是刺眼的
+ * 系统白底，且无法加图标/副标题/分组样式。这里自己画面板，风格与全站一致。
+ *
+ * 无障碍：用 `role="listbox"` + `role="option"` + `aria-selected`，
+ * 键盘支持 ↑↓ 移动、Enter 选中、Esc 关闭、Home/End 跳首尾。
+ */
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+
+export interface SelectOption {
+  value: string | number | null
+  label: string
+  /** 次要说明，显示在标签右侧 */
+  hint?: string
+  disabled?: boolean
+}
+
+const props = withDefaults(
+  defineProps<{
+    modelValue: string | number | null
+    options: SelectOption[]
+    placeholder?: string
+    /** 无选中项时的占位是否也作为可选项 */
+    disabled?: boolean
+    id?: string
+  }>(),
+  { placeholder: '请选择', disabled: false },
+)
+
+const emit = defineEmits<{ 'update:modelValue': [value: string | number | null] }>()
+
+const open = ref(false)
+const activeIndex = ref(-1)
+const rootRef = ref<HTMLElement | null>(null)
+const listRef = ref<HTMLElement | null>(null)
+
+const selected = computed(() => props.options.find((o) => o.value === props.modelValue))
+
+function toggle(): void {
+  if (props.disabled) return
+  open.value = !open.value
+  if (open.value) {
+    activeIndex.value = props.options.findIndex((o) => o.value === props.modelValue)
+    void nextTick(scrollActiveIntoView)
+  }
+}
+
+function close(): void {
+  open.value = false
+}
+
+function choose(option: SelectOption): void {
+  if (option.disabled) return
+  emit('update:modelValue', option.value)
+  close()
+}
+
+function move(delta: number): void {
+  const list = props.options
+  if (!list.length) return
+  let index = activeIndex.value
+  for (let step = 0; step < list.length; step++) {
+    index = (index + delta + list.length) % list.length
+    if (!list[index].disabled) break
+  }
+  activeIndex.value = index
+  void nextTick(scrollActiveIntoView)
+}
+
+function scrollActiveIntoView(): void {
+  const list = listRef.value
+  if (!list) return
+  const el = list.children[activeIndex.value] as HTMLElement | undefined
+  el?.scrollIntoView({ block: 'nearest' })
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (props.disabled) return
+  if (!open.value) {
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      toggle()
+    }
+    return
+  }
+  switch (event.key) {
+    case 'ArrowDown':
+      event.preventDefault()
+      move(1)
+      break
+    case 'ArrowUp':
+      event.preventDefault()
+      move(-1)
+      break
+    case 'Home':
+      event.preventDefault()
+      activeIndex.value = 0
+      void nextTick(scrollActiveIntoView)
+      break
+    case 'End':
+      event.preventDefault()
+      activeIndex.value = props.options.length - 1
+      void nextTick(scrollActiveIntoView)
+      break
+    case 'Enter':
+    case ' ':
+      event.preventDefault()
+      if (activeIndex.value >= 0) choose(props.options[activeIndex.value])
+      break
+    case 'Escape':
+      event.preventDefault()
+      close()
+      break
+    default:
+      break
+  }
+}
+
+/** 点击外部关闭。 */
+function onDocumentClick(event: MouseEvent): void {
+  if (!open.value) return
+  if (rootRef.value && !rootRef.value.contains(event.target as Node)) close()
+}
+
+watch(open, (value) => {
+  if (value) document.addEventListener('click', onDocumentClick)
+  else document.removeEventListener('click', onDocumentClick)
+})
+
+onUnmounted(() => document.removeEventListener('click', onDocumentClick))
+</script>
+
+<template>
+  <div ref="rootRef" class="select" :class="{ 'select--open': open, 'select--disabled': disabled }">
+    <button
+      :id="id"
+      class="select__trigger"
+      type="button"
+      role="combobox"
+      aria-haspopup="listbox"
+      :aria-expanded="open"
+      :disabled="disabled"
+      @click="toggle"
+      @keydown="onKeydown"
+    >
+      <span v-if="selected" class="select__value">{{ selected.label }}</span>
+      <span v-else class="select__placeholder">{{ placeholder }}</span>
+      <span class="select__caret" aria-hidden="true"></span>
+    </button>
+
+    <transition name="select-pop">
+      <ul
+        v-if="open"
+        ref="listRef"
+        class="select__list"
+        role="listbox"
+        :aria-activedescendant="activeIndex >= 0 ? `${id}-opt-${activeIndex}` : undefined"
+      >
+        <li
+          v-for="(option, index) in options"
+          :id="`${id}-opt-${index}`"
+          :key="index"
+          class="select__option"
+          role="option"
+          :aria-selected="option.value === modelValue"
+          :class="{
+            'is-active': index === activeIndex,
+            'is-selected': option.value === modelValue,
+            'is-disabled': option.disabled,
+          }"
+          @click="choose(option)"
+          @mouseenter="activeIndex = index"
+        >
+          <span class="select__option-label">{{ option.label }}</span>
+          <span v-if="option.hint" class="select__option-hint">{{ option.hint }}</span>
+          <span v-if="option.value === modelValue" class="select__check" aria-hidden="true">✓</span>
+        </li>
+      </ul>
+    </transition>
+  </div>
+</template>
+
+<style scoped>
+.select {
+  position: relative;
+}
+
+.select__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: 0.9375rem;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.select__trigger:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+}
+
+.select--open .select__trigger,
+.select__trigger:focus-visible {
+  outline: none;
+  border-color: var(--color-accent-border);
+  background: var(--color-surface);
+  box-shadow:
+    0 0 0 3px var(--color-accent-soft),
+    var(--shadow-glow);
+}
+
+.select--disabled .select__trigger {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.select__placeholder {
+  color: var(--color-text-muted);
+  opacity: 0.75;
+}
+
+.select__caret {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  opacity: 0.6;
+  transition: transform 0.2s ease;
+  flex-shrink: 0;
+}
+
+.select--open .select__caret {
+  transform: translateY(2px) rotate(-135deg);
+}
+
+.select__list {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  right: 0;
+  max-height: 15rem;
+  margin: 0;
+  padding: 0.3rem;
+  list-style: none;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-glass-nav-strong, var(--color-bg));
+  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(var(--glass-saturate, 1.4));
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+.select__option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.45rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.select__option.is-active {
+  background: var(--color-accent-soft);
+}
+
+.select__option.is-selected .select__option-label {
+  color: var(--color-accent);
+}
+
+.select__option.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.select__option-label {
+  flex: 1;
+}
+
+.select__option-hint {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.select__check {
+  color: var(--color-accent);
+  font-size: 0.8125rem;
+}
+
+.select-pop-enter-active,
+.select-pop-leave-active {
+  transition:
+    opacity 0.14s ease,
+    transform 0.14s ease;
+}
+
+.select-pop-enter-from,
+.select-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+</style>
