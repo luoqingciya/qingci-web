@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
@@ -351,3 +352,66 @@ def test_neighbor_posts_break_ties_by_id(client: TestClient) -> None:
 
     assert detail["prev"]["slug"] == slugs[0]
     assert detail["next"]["slug"] == slugs[2]
+
+
+# ---------------- 定时发布 ----------------
+
+
+def _schedule(client: TestClient, post_id: int, offset_hours: int) -> dict:
+    """把文章发布到「现在 ± offset_hours」。"""
+    when = (datetime.now(UTC) + timedelta(hours=offset_hours)).isoformat()
+    return client.post(
+        f"/api/blog/admin/posts/{post_id}/publish",
+        json={"status": 1, "published_at": when},
+    ).json()["data"]
+
+
+def test_future_publish_is_hidden_from_public(client: TestClient) -> None:
+    """发布时间在未来的文章：后台看得到，公开看不到。"""
+    setup_account(client)
+    post = _create(client, title="预约发布")
+    _schedule(client, post["id"], offset_hours=1)
+
+    assert client.get("/api/blog/posts").json()["data"]["total"] == 0
+    assert client.get("/api/blog/admin/posts").json()["data"]["total"] == 1
+    # 直接访问详情也应当 404（不泄漏存在性）
+    assert client.get(f"/api/blog/posts/{post['slug']}").status_code == 404
+
+
+def test_past_publish_is_visible_immediately(client: TestClient) -> None:
+    """发布时间设成过去：立刻可见（补发旧文）。"""
+    setup_account(client)
+    post = _create(client, title="补发旧文")
+    _schedule(client, post["id"], offset_hours=-2)
+
+    body = client.get("/api/blog/posts").json()["data"]
+
+    assert body["total"] == 1
+    assert client.get(f"/api/blog/posts/{post['slug']}").status_code == 200
+
+
+def test_scheduled_post_is_excluded_from_archive_and_feed(client: TestClient) -> None:
+    """归档与 RSS 也不能提前泄漏预约发布的文章。"""
+    setup_account(client)
+    _publish(client, _create(client, title="已发布")["id"])
+    future = _create(client, title="预约中")
+    _schedule(client, future["id"], offset_hours=1)
+
+    archive = client.get("/api/blog/archive").json()["data"]
+    assert sum(item["total"] for item in archive) == 1
+
+    feed = client.get("/feed.xml").text
+    assert "已发布" in feed
+    assert "预约中" not in feed
+
+
+def test_scheduled_post_can_be_cancelled_by_republishing(client: TestClient) -> None:
+    """把发布时间改回过去即可「取消预约」，不需要额外接口。"""
+    setup_account(client)
+    post = _create(client, title="先约后改")
+    _schedule(client, post["id"], offset_hours=2)
+    assert client.get("/api/blog/posts").json()["data"]["total"] == 0
+
+    _schedule(client, post["id"], offset_hours=-1)
+
+    assert client.get("/api/blog/posts").json()["data"]["total"] == 1

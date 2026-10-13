@@ -33,6 +33,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.errors import BizError, ErrorCode
 from app.modules.blog import repository as blog_repo
+from app.modules.blog import service as blog_service
 from app.modules.blog.models import PostStatus
 from app.modules.exam import repository as exam_repo
 from app.modules.search import indexes
@@ -103,7 +104,9 @@ async def delete_by_filter(index: str, filter: str) -> bool:
 
 async def _post_document(db: AsyncSession, post_id: int) -> dict[str, Any] | None:
     post = await blog_repo.get_post(db, post_id)
-    if post is None or int(post.status) != int(PostStatus.PUBLISHED):
+    # 用 blog 的公开可见性判断：草稿、以及**还没到发布时间的定时文章**都不该进索引
+    # （否则会在搜索里提前暴露）
+    if post is None or not blog_service.is_publicly_visible(post):
         return None
     categories, tags = await blog_repo.load_taxonomy(db, [post])
     category = categories.get(post.category_id) if post.category_id is not None else None

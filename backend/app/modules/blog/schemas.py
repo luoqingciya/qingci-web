@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -110,6 +111,9 @@ class PostStatusUpdate(BaseModel):
         default=False,
         description="首次发布时是否自动在分享域发一条动态（规划书 9.7）",
     )
+    #: 可选：指定发布时间（ISO 8601）。设成**未来**即「定时发布」——到点自动对外
+    #: 可见，不需要调度器（公开查询带 `published_at <= 现在` 条件）。
+    published_at: datetime | None = None
 
 
 class PostBrief(BaseModel):

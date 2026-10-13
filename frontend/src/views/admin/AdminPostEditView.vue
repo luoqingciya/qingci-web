@@ -26,6 +26,7 @@ import { POST_STATUS, type Category, type PostWritePayload, type Tag } from '../
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
+import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -122,6 +123,15 @@ function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
 }
 /** 发布时是否同时在分享域发一条动态（规划书 9.7） */
 const autoShare = ref(false)
+
+/**
+ * 预约发布时间（留空 = 立即发布）。
+ *
+ * 值格式 `YYYY-MM-DDTHH:mm`（**本地时间**，与 DateTimeField 的约定一致）；
+ * 提交前转成带时区的 ISO，后端统一按 UTC 存。设成未来即「定时发布」——
+ * 到点自动对外可见，不需要任何调度器。
+ */
+const scheduleAt = ref('')
 
 let autosaveTimer: number | undefined
 
@@ -238,13 +248,26 @@ async function togglePublish(): Promise<void> {
   saving.value = true
   try {
     const next = isPublished.value ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
+    // 只有「发布」时才谈预约；`new Date(...)` 按本地时区解析 DateTimeField 的值，
+    // toISOString 再转成 UTC，与后端口径一致
+    const publishedAt =
+      next === POST_STATUS.PUBLISHED && scheduleAt.value
+        ? new Date(scheduleAt.value).toISOString()
+        : null
     const updated = await setPostStatus(
       Number(postId.value),
       next,
       next === POST_STATUS.PUBLISHED && autoShare.value,
+      publishedAt,
     )
     status.value = updated.status
-    notice.value = next === POST_STATUS.PUBLISHED ? '已发布' : '已转为草稿'
+    notice.value =
+      next === POST_STATUS.PUBLISHED
+        ? publishedAt && new Date(publishedAt).getTime() > Date.now()
+          ? '已预约发布，到点自动对外可见'
+          : '已发布'
+        : '已转为草稿'
+    if (next === POST_STATUS.PUBLISHED) scheduleAt.value = ''
   } catch (err) {
     handleApiError(err, '操作失败')
   } finally {
@@ -448,6 +471,13 @@ watch(form, () => {
           <input v-model="autoShare" type="checkbox" />
           <span>同步发动态</span>
         </label>
+        <!-- 留空即立即发布；填未来时间就是预约，到点自动对外可见 -->
+        <DateTimeField
+          v-if="!isPublished"
+          v-model="scheduleAt"
+          class="head__schedule"
+          placeholder="立即发布"
+        />
         <button class="button" type="button" :disabled="saving" @click="save(false)">
           {{ saving ? '保存中…' : '保存' }}
         </button>
@@ -602,6 +632,11 @@ watch(form, () => {
   gap: 0.3rem;
   font-size: 0.75rem;
   color: var(--color-text-muted);
+}
+
+/* 预约时间：只约束宽度，视觉由 DateTimeField 自己承担 */
+.head__schedule {
+  width: 12rem;
 }
 
 .button {

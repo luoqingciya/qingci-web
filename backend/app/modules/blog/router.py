@@ -38,7 +38,7 @@ router = APIRouter(prefix="/blog", tags=["blog"])
 # ---------------- 公开读取 ----------------
 
 
-@router.get("/posts", summary="文章列表（仅已发布）")
+@router.get("/posts", summary="文章列表（仅已发布且已到发布时间）")
 async def list_posts(
     params: PageDep,
     db: DbSession,
@@ -51,6 +51,8 @@ async def list_posts(
         category_slug=category,
         tag_slug=tag,
         statuses=[PostStatus.PUBLISHED],
+        # 定时发布的文章到点才出现，这一条是「到点自动可见」的实现
+        visible_only=True,
     )
     return page_response(items, total, params)
 
@@ -145,7 +147,7 @@ async def admin_create_post_from_share(
     return ok(data)
 
 
-@router.post("/admin/posts/{post_id}/publish", summary="发布 / 转草稿")
+@router.post("/admin/posts/{post_id}/publish", summary="发布 / 转草稿（可指定发布时间）")
 async def admin_set_status(
     post_id: int,
     body: PostStatusUpdate,
@@ -153,7 +155,14 @@ async def admin_set_status(
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    data = await service.set_post_status(db, post_id, body.status, auto_share=body.auto_share)
+    data = await service.set_post_status(
+        db,
+        post_id,
+        body.status,
+        auto_share=body.auto_share,
+        # 传了未来时间就是定时发布：到点自动对外可见
+        published_at=body.published_at,
+    )
     # 发布 → 写入索引；转回草稿 → 从索引移除（sync_post 按状态自动分流）
     search_service.schedule_post_sync(background, post_id)
     return ok(data)

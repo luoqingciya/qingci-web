@@ -9,6 +9,7 @@ from sqlalchemy import Select, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 
+from app.core.utils import utc_now_naive
 from app.modules.blog.models import Category, Post, PostStatus, Tag, post_tags
 
 # 排序白名单（规划书 3.2：sort_by 需白名单校验）
@@ -42,17 +43,44 @@ async def slug_exists(db: AsyncSession, slug: str, *, exclude_id: int | None = N
     return int((await db.execute(stmt)).scalar_one()) > 0
 
 
+def published_conditions() -> tuple[Any, ...]:
+    """「公开可见」的过滤条件。
+
+    三个条件缺一不可：
+
+    1. ``status`` 是已发布；
+    2. ``published_at`` 非空（转回草稿不清空它，但从未发布过的仍为空）；
+    3. ``published_at <= 现在`` —— **定时发布**靠这一条实现：把发布时间设到未来，
+       到点自动对外可见，不需要任何调度器。
+
+    抽成函数是因为有六七处查询要用（列表、归档、sitemap、RSS、详情、相邻文章），
+    分散写容易出现「某处忘了加时间条件」这种只在预约发布时才暴露的漏洞。
+    """
+    return (
+        Post.status == int(PostStatus.PUBLISHED),
+        Post.published_at.is_not(None),
+        Post.published_at <= utc_now_naive(),
+    )
+
+
 def build_post_query(
     *,
     statuses: Sequence[PostStatus] | None = None,
     category_id: int | None = None,
     tag_id: int | None = None,
     keyword: str | None = None,
+    visible_only: bool = False,
 ) -> Select[Any]:
-    """构造文章查询（过滤条件全部为可选）。"""
+    """构造文章查询（过滤条件全部为可选）。
+
+    ``visible_only=True`` 时只返回**此刻对外可见**的文章（含定时发布的判定），
+    公开端点必须传；后台管理端点不传，草稿与预约中的都要能看到。
+    """
     stmt = select(Post)
     if statuses is not None:
         stmt = stmt.where(Post.status.in_([int(s) for s in statuses]))
+    if visible_only:
+        stmt = stmt.where(*published_conditions())
     if category_id is not None:
         stmt = stmt.where(Post.category_id == category_id)
     if tag_id is not None:
@@ -75,7 +103,7 @@ async def count_published_by_year(db: AsyncSession) -> list[tuple[int, int]]:
     year = func.year(Post.published_at)
     stmt = (
         select(year.label("year"), func.count().label("total"))
-        .where(Post.status == int(PostStatus.PUBLISHED), Post.published_at.is_not(None))
+        .where(*published_conditions())
         .group_by(year)
         .order_by(year.desc())
     )
@@ -87,7 +115,7 @@ async def list_published_in_year(db: AsyncSession, year: int) -> list[Post]:
     stmt = (
         select(Post)
         .where(
-            Post.status == int(PostStatus.PUBLISHED),
+            *published_conditions(),
             func.year(Post.published_at) == year,
         )
         # id 次级键：MySQL DATETIME 默认不留微秒，同一秒内发布的文章主键相同，
@@ -101,7 +129,7 @@ async def list_published_entries(db: AsyncSession, *, limit: int | None = None) 
     """按发布时间倒序取已发布文章，供 sitemap 与 RSS 使用。"""
     stmt = (
         select(Post)
-        .where(Post.status == int(PostStatus.PUBLISHED), Post.published_at.is_not(None))
+        .where(*published_conditions())
         # 同上：同一秒发布的多篇必须有稳定的先后
         .order_by(Post.published_at.desc(), Post.id.desc())
     )
@@ -122,7 +150,7 @@ async def get_neighbor_posts(db: AsyncSession, post: Post) -> tuple[Post | None,
     if post.published_at is None:
         return None, None
 
-    published = (Post.status == int(PostStatus.PUBLISHED), Post.published_at.is_not(None))
+    published = published_conditions()
     older = (
         Post.published_at < post.published_at
     ) | ((Post.published_at == post.published_at) & (Post.id < post.id))

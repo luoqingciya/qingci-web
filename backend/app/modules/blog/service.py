@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -79,6 +80,36 @@ def _neighbor_brief(post: Post | None) -> dict[str, Any] | None:
     if post is None:
         return None
     return {"slug": post.slug, "title": post.title}
+
+
+def _to_naive_utc(value: datetime) -> datetime:
+    """把时间统一成「naive UTC 且截断到秒」——库里存的就是这个口径。
+
+    两件事：
+
+    1. 前端用 `toISOString()` 提交（带 `Z`），pydantic 解析出来是 aware datetime；
+       直接塞进 MySQL 的 DATETIME 会丢掉时区信息，导致整体偏移几小时。
+    2. **必须截断微秒**：`posts.published_at` 是 `DATETIME(0)`，MySQL 对超出的
+       精度是**四舍五入**而非截断——`15:54:19.668` 写进去变成 `15:54:20`，于是
+       「刚发布的文章」在 `published_at <= 现在` 这个条件上会被判成「还没到时间」
+       而查不到（公开列表空、归档少一篇，只在发布的同一秒内出现，极难复现）。
+    """
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.replace(microsecond=0)
+
+
+def is_publicly_visible(post: Post) -> bool:
+    """文章此刻是否对外可见。
+
+    两个条件：已发布、且已到发布时间。**定时发布**就靠第二条——把发布时间设到
+    未来，到点自动放行，不需要任何调度器（与「无后台调度器」的整体取舍一致）。
+
+    注意「转回草稿不清空 ``published_at``」，所以不能只看时间，状态必须一起判。
+    """
+    if int(post.status) != int(PostStatus.PUBLISHED):
+        return False
+    return post.published_at is not None and post.published_at <= utc_now_naive()
 
 
 # ---------------- slug 与摘要 ----------------
@@ -251,7 +282,12 @@ async def update_post(db: AsyncSession, post_id: int, payload: PostUpdate) -> di
 
 
 async def set_post_status(
-    db: AsyncSession, post_id: int, status: int, *, auto_share: bool = False
+    db: AsyncSession,
+    post_id: int,
+    status: int,
+    *,
+    auto_share: bool = False,
+    published_at: datetime | None = None,
 ) -> dict[str, Any]:
     post = await repo.get_post(db, post_id)
     if post is None:
@@ -262,11 +298,20 @@ async def set_post_status(
     # 「从未发布过」。自动分享只在真正首次发布时触发，避免转草稿后再发布时刷屏。
     first_publish = post.published_at is None
     post.status = int(target)
-    if target is PostStatus.PUBLISHED and first_publish:
-        post.published_at = utc_now_naive()
+    if target is PostStatus.PUBLISHED:
+        if published_at is not None:
+            # 后台显式指定发布时间：设成未来就是**定时发布**，到点自动对外可见
+            # （公开查询带 `published_at <= 现在`，不需要调度器）
+            post.published_at = _to_naive_utc(published_at)
+        elif first_publish:
+            # 同样截断到秒：不截断的话 MySQL 会四舍五入到下一秒，
+            # 刚发布的文章会短暂地「还没到发布时间」
+            post.published_at = _to_naive_utc(utc_now_naive())
     post.updated_at = utc_now_naive()
 
-    # 规划书 9.7：新博客发布时可选自动发一条分享
+    # 规划书 9.7：新博客发布时可选自动发一条分享。
+    # 定时发布也会在此刻就发出去——没有调度器就没法等到「到点」再发；
+    # 链接提前存在、但文章到点前是 404，可接受。
     if auto_share and target is PostStatus.PUBLISHED and first_publish:
         await share_service.create_auto_share(db, title=post.title, url=post_url(post.slug))
 
@@ -334,8 +379,14 @@ async def list_posts(
     tag_slug: str | None = None,
     statuses: Sequence[PostStatus] | None = None,
     default_sort: str = "published_at",
+    visible_only: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
-    """文章列表。``statuses=None`` 表示不过滤状态（后台用）。"""
+    """文章列表。
+
+    ``statuses=None`` 表示不过滤状态（后台用）。
+    ``visible_only=True`` 额外要求「已到发布时间」——公开端点必须传，
+    否则定时发布的文章会提前出现在列表里。
+    """
     category_id = None
     if category_slug:
         category = await repo.get_category_by_slug(db, category_slug)
@@ -355,6 +406,7 @@ async def list_posts(
         category_id=category_id,
         tag_id=tag_id,
         keyword=params.keyword,
+        visible_only=visible_only,
     )
 
     field, order = params.resolve_sort(repo.POST_SORT_FIELDS, default_sort)
@@ -380,8 +432,9 @@ async def get_post_detail(
     post = await repo.get_post_by_slug(db, slug)
     if post is None:
         raise BizError(ErrorCode.POST_NOT_FOUND)
-    if int(post.status) != int(PostStatus.PUBLISHED) and not include_drafts:
-        # 草稿对未登录访客等同于不存在，不泄漏其存在性
+    if not include_drafts and not is_publicly_visible(post):
+        # 草稿、以及**还没到发布时间的定时文章**，对访客都等同于不存在，
+        # 统一返回 404（不泄漏存在性）
         raise BizError(ErrorCode.POST_NOT_FOUND)
 
     payload = await _detail_payload(db, post)

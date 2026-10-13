@@ -71,10 +71,13 @@ export function setPostStatus(
   id: number,
   status: number,
   autoShare = false,
+  publishedAt?: string | null,
 ): Promise<PostDetail> {
   return http.post<PostDetail>(`/blog/admin/posts/${id}/publish`, {
     status,
     auto_share: autoShare,
+    // 传未来时间即「定时发布」：到点自动对外可见，不需要调度器
+    published_at: publishedAt ?? null,
   })
 }
 
