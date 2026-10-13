@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import affected_rows
 from app.core.utils import utc_now_naive
-from app.modules.exam.models import ExamQuestion
+from app.modules.exam.models import Exam, ExamQuestion
 from app.modules.exam.submission_models import (
     ExamAnswer,
     ExamParticipant,
@@ -130,11 +130,19 @@ async def add_submission(db: AsyncSession, submission: ExamSubmission) -> ExamSu
 
 
 async def count_pending_review_submissions(db: AsyncSession) -> int:
-    """全局待评判答卷数（供后台仪表盘红点）。"""
+    """全局待评判答卷数（供后台仪表盘红点）。
+
+    **必须排除已软删（回收站）考试的答卷**：回收站里的考试不在使用中，
+    把它算进红点会让计数永远清不掉——考完不评、直接删的卷子会一直挂着。
+    """
     result = await db.execute(
         select(func.count())
         .select_from(ExamSubmission)
-        .where(ExamSubmission.status == int(SubmissionStatus.PENDING_REVIEW))
+        .join(Exam, Exam.id == ExamSubmission.exam_id)
+        .where(
+            ExamSubmission.status == int(SubmissionStatus.PENDING_REVIEW),
+            Exam.deleted_at.is_(None),
+        )
     )
     return int(result.scalar_one())
 

@@ -2,8 +2,11 @@
 /**
  * 后台仪表盘（规划书 10.4）：登录后的落地页。
  *
- * 聚合最近文章（含草稿）、最近动态、待办统计与快捷入口。
- * 「待评判考试」在 P6 考试模块落地前显示占位说明。
+ * 聚合最近文章（含草稿）、最近动态、待办统计、待评判答卷与快捷入口。
+ *
+ * **统计口径**：所有数字都是**本次请求实时计算**的，不是缓存快照，
+ * 因此 `generated_at` 的含义就是「统计截至时间」，页面上如实这么写。
+ * 待评判 > 0 时给出醒目入口并提示统计为暂定值（主观题未计分）。
  */
 import { computed, onMounted, ref } from 'vue'
 
@@ -125,16 +128,32 @@ onMounted(() => {
         </ul>
       </section>
 
-      <!-- 待评判考试（P6） -->
+      <!-- 待评判考试：有积压时给醒目入口，无积压时保持平静 -->
       <section class="block">
-        <h2 class="block__title">待评判考试</h2>
-        <p class="muted">
-          待评判提交数：{{ data.pending_reviews }}。
-          考试模块将在 P6 阶段交付，届时此处会接入红点提示。
+        <h2 class="block__title">
+          待评判考试
+          <RouterLink class="block__more" :to="areaPath('admin', '/exams')">考试管理</RouterLink>
+        </h2>
+        <RouterLink
+          v-if="data.pending_reviews > 0"
+          class="review review--pending"
+          :to="areaPath('admin', '/exams')"
+        >
+          <span class="review__dot" aria-hidden="true"></span>
+          <span class="review__count">{{ data.pending_reviews }}</span>
+          <span class="review__text">
+            份答卷等待人工评判，主观题尚未计分，统计结果为<strong>暂定值</strong>。
+          </span>
+          <span class="review__go">去评判 →</span>
+        </RouterLink>
+        <p v-else class="muted">
+          <span class="review__ok">✓</span> 没有待评判的答卷。
         </p>
       </section>
 
-      <p class="generated">数据生成于 {{ formatDateTime(data.generated_at) }}</p>
+      <p class="generated">
+        统计截至 {{ formatDateTime(data.generated_at) }}（本次打开时实时重新计算）
+      </p>
     </template>
   </ContentPage>
 </template>
@@ -293,5 +312,61 @@ onMounted(() => {
   margin: 0;
   font-size: 0.75rem;
   color: var(--color-text-muted);
+}
+
+/* 待评判卡片：沿用面板玻璃底，左侧一条警示色 */
+.review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.85rem 1rem;
+  font-size: 0.875rem;
+  transition: border-color 0.2s ease;
+}
+
+.review--pending {
+  border-color: var(--color-warn-soft);
+}
+
+.review--pending:hover {
+  border-color: var(--color-warn);
+}
+
+.review__dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--color-danger);
+  box-shadow: 0 0 8px 1px var(--color-danger-soft);
+  flex-shrink: 0;
+}
+
+.review__count {
+  font-size: 1.25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-warn);
+}
+
+.review__text {
+  flex: 1;
+  min-width: 12rem;
+  color: var(--color-text-muted);
+  line-height: 1.6;
+}
+
+.review__text strong {
+  color: var(--color-text);
+}
+
+.review__go {
+  color: var(--color-accent);
+  white-space: nowrap;
+}
+
+.review__ok {
+  margin-right: 0.3rem;
+  color: var(--color-ok);
 }
 </style>

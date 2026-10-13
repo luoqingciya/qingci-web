@@ -588,6 +588,28 @@ def test_dashboard_counts_pending_reviews(client: TestClient) -> None:
     assert dashboard["pending_reviews"] == 1
 
 
+def test_dashboard_ignores_pending_reviews_of_deleted_exams(client: TestClient) -> None:
+    """回收站里的考试不该计入红点。
+
+    否则「考完不评、直接把考试删掉」的卷子会让计数永远清不掉。
+    软删有待评判答卷的考试需要 `?confirm=true`（33007），所以先确认一次。
+    """
+    setup_account(client)
+    exam = _setup_exam(client, with_essay=True)
+    ids = _question_ids(client, exam["id"])
+    _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对", ids[2]: "我的作答"})
+
+    # 考试要先结束（status=2）才能删（进行中一律 33006）
+    ended = client.patch(f"{EXAMS}/{exam['id']}", json={"status": 2})
+    assert ended.status_code == 200, ended.text
+
+    soft = client.delete(f"{EXAMS}/{exam['id']}", params={"confirm": "true"})
+    assert soft.status_code == 200, soft.text
+
+    dashboard = client.get("/api/ws/dashboard").json()["data"]
+    assert dashboard["pending_reviews"] == 0
+
+
 # ---------------- 后台成绩列表 ----------------
 
 

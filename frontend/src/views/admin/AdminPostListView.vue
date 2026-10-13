@@ -8,12 +8,15 @@ import { ApiError } from '../../api/client'
 import { POST_STATUS, type PostBrief } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
 const router = useRouter()
+
+const dialog = useDialog()
 
 const posts = ref<PostBrief[]>([])
 const total = ref(0)
@@ -74,7 +77,15 @@ async function toggleStatus(post: PostBrief): Promise<void> {
 }
 
 async function remove(post: PostBrief): Promise<void> {
-  if (!window.confirm(`确定删除《${post.title}》？该操作不可撤销。`)) return
+  if (
+      !(await dialog.confirm({
+        title: `确定删除《${post.title}》？`,
+        message: '该操作不可撤销。',
+        tone: 'danger',
+        confirmText: '删除',
+      }))
+    )
+      return
   busyId.value = post.id
   try {
     await deletePost(post.id)

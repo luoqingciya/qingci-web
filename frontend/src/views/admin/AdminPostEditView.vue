@@ -26,6 +26,9 @@ import { POST_STATUS, type Category, type PostWritePayload, type Tag } from '../
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
+import FileUploader from '../../components/FileUploader.vue'
+import SelectField from '../../components/SelectField.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -36,6 +39,8 @@ const HANDOFF_KEY = 'qingci:handoff:post'
 
 const route = useRoute()
 const router = useRouter()
+
+const dialog = useDialog()
 
 const postId = computed(() => String(route.params.id ?? 'new'))
 const isNew = computed(() => postId.value === 'new')
@@ -54,6 +59,13 @@ const form = reactive({
 const status = ref<number>(POST_STATUS.DRAFT)
 const categories = ref<Category[]>([])
 const tags = ref<Tag[]>([])
+
+/** 分类下拉选项：首项是「未分类」（值为 null）。 */
+const categoryOptions = computed(() => [
+  { value: null, label: '未分类' },
+  ...categories.value.map((item) => ({ value: item.id, label: item.name })),
+])
+
 const loading = ref(true)
 const saving = ref(false)
 const dirty = ref(false)
@@ -64,7 +76,7 @@ const lastSavedAt = ref<string | null>(null)
 const localDraft = ref<{ savedAt: string } | null>(null)
 
 const contentInput = ref<HTMLTextAreaElement | null>(null)
-const coverInput = ref<HTMLInputElement | null>(null)
+
 const selectedText = ref('')
 
 /**
@@ -241,10 +253,8 @@ async function togglePublish(): Promise<void> {
 
 // ---------------- 上传 ----------------
 
-async function onCoverChange(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
+async function onCoverChange(files: File[]): Promise<void> {
+  const file = files[0]
   if (!file) return
   try {
     const result = await uploadFile(file, 'blog_cover')
@@ -255,10 +265,8 @@ async function onCoverChange(event: Event): Promise<void> {
   }
 }
 
-async function insertImage(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
+async function insertImage(files: File[]): Promise<void> {
+  const file = files[0]
   if (!file) return
   try {
     const result = await uploadFile(file, 'blog_image')
@@ -276,7 +284,12 @@ async function insertImage(event: Event): Promise<void> {
 // ---------------- 分类 / 标签 ----------------
 
 async function addCategory(): Promise<void> {
-  const name = window.prompt('新分类名称')
+  const name = await dialog.promptOne({
+    title: '新建分类',
+    label: '分类名称',
+    placeholder: '例如：前端笔记',
+    confirmText: '创建',
+  })
   if (!name?.trim()) return
   try {
     const created = await createCategory({ name: name.trim() })
@@ -289,7 +302,12 @@ async function addCategory(): Promise<void> {
 }
 
 async function addTag(): Promise<void> {
-  const name = window.prompt('新标签名称')
+  const name = await dialog.promptOne({
+    title: '新建标签',
+    label: '标签名称',
+    placeholder: '例如：Vue',
+    confirmText: '创建',
+  })
   if (!name?.trim()) return
   try {
     const created = await createTag({ name: name.trim() })
@@ -376,10 +394,15 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', beforeUnload)
 })
 
-onBeforeRouteLeave(() => {
+onBeforeRouteLeave(async () => {
   if (!dirty.value) return true
   persistLocal()
-  return window.confirm('有未保存的修改，确定离开？本地已暂存一份草稿。')
+  return dialog.confirm({
+    title: '有未保存的修改',
+    message: '确定离开？本地已暂存一份草稿，下次进入可以恢复。',
+    confirmText: '离开',
+    cancelText: '继续编辑',
+  })
 })
 
 // 任何表单改动都标记为脏并写一份本地备份
@@ -442,12 +465,12 @@ watch(form, () => {
         <label class="field">
           <span class="field__label">分类</span>
           <div class="field__inline">
-            <select v-model="form.categoryId" class="field__input">
-              <option :value="null">未分类</option>
-              <option v-for="item in categories" :key="item.id" :value="item.id">
-                {{ item.name }}
-              </option>
-            </select>
+            <SelectField
+              v-model="form.categoryId"
+              class="field__input"
+              :options="categoryOptions"
+              placeholder="未分类"
+            />
             <button class="link" type="button" @click="addCategory">新建</button>
           </div>
         </label>
@@ -473,34 +496,29 @@ watch(form, () => {
         <span class="field__label">封面</span>
         <div class="cover">
           <img v-if="form.cover" class="cover__preview" :src="form.cover" alt="封面预览" />
-          <button class="link" type="button" @click="coverInput?.click()">
-            {{ form.cover ? '更换封面' : '上传封面' }}
-          </button>
           <button v-if="form.cover" class="link link--danger" type="button" @click="form.cover = ''">
             移除
           </button>
         </div>
-        <input
-          ref="coverInput"
-          class="hidden"
-          type="file"
+        <FileUploader
           accept="image/jpeg,image/png,image/webp"
-          @change="onCoverChange"
+          label="选择封面图，或拖拽到此处"
+          hint="JPG / PNG / WebP"
+          compact
+          @select="onCoverChange"
         />
       </div>
 
       <div class="field">
         <div class="field__labelrow">
           <span class="field__label">正文（Markdown）</span>
-          <label class="link">
-            插入图片
-            <input
-              class="hidden"
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              @change="insertImage"
-            />
-          </label>
+          <FileUploader
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            label="插入图片"
+            compact
+            class="field__uploader"
+            @select="insertImage"
+          />
         </div>
         <textarea
           ref="contentInput"
@@ -704,7 +722,4 @@ watch(form, () => {
   color: var(--color-danger);
 }
 
-.hidden {
-  display: none;
-}
 </style>

@@ -25,10 +25,13 @@ import type {
   TakeInfo,
 } from '../../api/types'
 import { SCREEN_SHARE_LABELS } from '../../api/types'
+import { useDialog } from '../../composables/useDialog'
 import { SNAPSHOT_LIMIT, useProctor } from '../../composables/useProctor'
 import ExamResultPanel from './ExamResultPanel.vue'
 
 const props = defineProps<{ info: TakeInfo; token: string }>()
+
+const dialog = useDialog()
 
 type Phase = 'entry' | 'answering' | 'submitted'
 
@@ -342,7 +345,10 @@ async function doSubmit(auto = false): Promise<void> {
   if (!auto) {
     const unanswered = questions.value.length - answeredCount.value
     const hint = unanswered > 0 ? `还有 ${unanswered} 题未作答，` : ''
-    if (!window.confirm(`${hint}确定提交答卷？提交后不能修改。`)) return
+    if (
+      !(await dialog.confirm({ title: '提交答卷？', message: `${hint}提交后不能修改。`, confirmText: '提交' }))
+    )
+      return
   }
 
   busy.value = true

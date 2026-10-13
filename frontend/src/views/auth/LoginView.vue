@@ -132,7 +132,7 @@ function backToCredential(): void {
   auth.setPendingToken(null)
 }
 
-onMounted(() => setPageMeta({ title: '登录 · qingci-web' }))
+onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
 </script>
 
 <template>

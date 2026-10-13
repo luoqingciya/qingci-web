@@ -15,7 +15,7 @@ const site = useSiteStore()
 const activeIndex = ref(0)
 
 const heroImages = computed(() => site.config?.hero_images ?? [])
-const siteName = computed(() => site.config?.site_name ?? 'qingci-web')
+const siteName = computed(() => site.config?.site_name ?? '清辞')
 const tagline = computed(() => site.config?.tagline ?? '')
 const blogUrl = areaUrl('blog')
 const shareUrl = areaUrl('share')

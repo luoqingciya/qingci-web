@@ -16,6 +16,7 @@ import { uploadFile } from '../../api/upload'
 import type { SiteConfig, SiteTheme } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import FileUploader from '../../components/FileUploader.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
 import { applyThemeVars, buildThemeVars, isValidHexColor } from '../../utils/theme'
@@ -46,6 +47,9 @@ const theme = reactive<SiteTheme>({
 
 const icp = reactive({ enabled: false, number: '', link: '' })
 const police = reactive({ enabled: false, number: '', link: '', icon: '' })
+
+const iconUploading = ref(false)
+const iconError = ref(false)
 
 /** 记录被改动过的字段，保存时只提交这些 */
 const dirty = ref(new Set<string>())
@@ -92,9 +96,8 @@ function onThemeChange(): void {
   applyPreview()
 }
 
-async function onUpload(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
+async function onUpload(files: File[]): Promise<void> {
+  const file = files[0]
   if (!file) return
   uploading.value = true
   error.value = null
@@ -108,7 +111,26 @@ async function onUpload(event: Event): Promise<void> {
     error.value = err instanceof Error ? err.message : '上传失败'
   } finally {
     uploading.value = false
-    input.value = ''
+  }
+}
+
+async function onPoliceIconUpload(files: File[]): Promise<void> {
+  const file = files[0]
+  if (!file) return
+  iconUploading.value = true
+  error.value = null
+  try {
+    // `beian_icon` 场景属 RAW：**不转 WebP**，保留 PNG/SVG 原样
+    // （公安备案图标有官方样式，重编码可能失真）。
+    const result = await uploadFile(file, 'beian_icon')
+    police.icon = result.url
+    iconError.value = false
+    mark('police')
+    notice.value = '图标已上传，记得保存'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '图标上传失败'
+  } finally {
+    iconUploading.value = false
   }
 }
 
@@ -248,10 +270,15 @@ onUnmounted(() => {
             <span v-if="!theme.background_image" class="bg-preview__empty">未设置背景图</span>
           </div>
           <div class="bg-preview__actions">
-            <label class="button button--file">
-              {{ uploading ? '上传中…' : '上传背景图' }}
-              <input type="file" accept="image/*" :disabled="uploading" @change="onUpload" />
-            </label>
+            <FileUploader
+              accept="image/*"
+              :disabled="uploading"
+              :label="uploading ? '上传中…' : '上传背景图'"
+              hint="JPG / PNG / WebP，长边不超过 2560"
+              compact
+              class="bg-preview__uploader"
+              @select="onUpload"
+            />
             <button
               v-if="theme.background_image"
               class="button"
@@ -399,26 +426,36 @@ onUnmounted(() => {
       <!-- 备案 -->
       <section class="panel">
         <h2 class="panel__title">备案信息</h2>
+        <p class="panel__desc">
+          填写后仅显示在页脚。ICP 与公安备案是两套独立的备案，按实际持有情况分别开启。
+        </p>
 
         <label class="confirm">
           <input v-model="icp.enabled" type="checkbox" @change="mark('icp')" />
           <span>显示 ICP 备案号</span>
         </label>
         <div class="grid">
-          <input
-            v-model="icp.number"
-            class="field__input"
-            type="text"
-            placeholder="京ICP备00000000号"
-            @input="mark('icp')"
-          />
-          <input
-            v-model="icp.link"
-            class="field__input"
-            type="text"
-            placeholder="备案查询链接"
-            @input="mark('icp')"
-          />
+          <label class="field">
+            <span class="field__label">备案号</span>
+            <input
+              v-model="icp.number"
+              class="field__input"
+              type="text"
+              placeholder="京ICP备00000000号"
+              @input="mark('icp')"
+            />
+          </label>
+          <label class="field">
+            <span class="field__label">查询链接</span>
+            <input
+              v-model="icp.link"
+              class="field__input"
+              type="text"
+              placeholder="https://beian.miit.gov.cn/"
+              @input="mark('icp')"
+            />
+            <span class="field__hint">留空则用工信部备案系统首页。</span>
+          </label>
         </div>
 
         <label class="confirm">
@@ -426,27 +463,71 @@ onUnmounted(() => {
           <span>显示公安备案</span>
         </label>
         <div class="grid">
-          <input
-            v-model="police.number"
-            class="field__input"
-            type="text"
-            placeholder="京公网安备00000000号"
-            @input="mark('police')"
-          />
-          <input
-            v-model="police.link"
-            class="field__input"
-            type="text"
-            placeholder="公安备案链接"
-            @input="mark('police')"
-          />
-          <input
-            v-model="police.icon"
-            class="field__input"
-            type="text"
-            placeholder="图标地址（可留空）"
-            @input="mark('police')"
-          />
+          <label class="field">
+            <span class="field__label">备案号</span>
+            <input
+              v-model="police.number"
+              class="field__input"
+              type="text"
+              placeholder="京公网安备00000000号"
+              @input="mark('police')"
+            />
+          </label>
+          <label class="field">
+            <span class="field__label">查询链接</span>
+            <input
+              v-model="police.link"
+              class="field__input"
+              type="text"
+              placeholder="https://beian.mps.gov.cn/#/query/webSearch?code=…"
+              @input="mark('police')"
+            />
+            <span class="field__hint">公安备案后台生成的查询链接，留空则不可点击。</span>
+          </label>
+        </div>
+
+        <!-- 图标地址：这是个容易被问「怎么填」的字段，说明写在字段旁边 -->
+        <div class="field">
+          <span class="field__label">备案图标</span>
+          <div class="icon-row">
+            <span class="icon-preview" :class="{ 'icon-preview--empty': !police.icon }">
+              <img v-if="police.icon" :src="police.icon" alt="备案图标预览" @error="iconError = true" />
+              <span v-else>无</span>
+            </span>
+            <input
+              v-model="police.icon"
+              class="field__input"
+              type="text"
+              placeholder="留空则不显示图标"
+              @input="
+                () => {
+                  iconError = false
+                  mark('police')
+                }
+              "
+            />
+            <FileUploader
+              accept="image/png,image/gif,image/webp,image/svg+xml"
+              :disabled="iconUploading"
+              :label="iconUploading ? '上传中…' : '上传图标'"
+              compact
+              class="icon-row__uploader"
+              @select="onPoliceIconUpload"
+            />
+          </div>
+          <p v-if="iconError" class="field__hint field__hint--error">
+            这个地址加载不出图片，请检查是否是可公开访问的图片 URL。
+          </p>
+          <div class="field__hint field__hint--block">
+            <strong>怎么填：</strong>这里填**图片的网址**（以
+            <code>http</code> 开头）或本站上传后的**路径**（以
+            <code>/uploads/</code> 开头），例如：<br />
+            · 点右侧「上传图标」：上传后自动填入 <code>/uploads/…</code>，<strong>推荐</strong>；<br />
+            · 公安备案平台提供的官方图标地址：直接粘贴完整网址；<br />
+            · 留空：只显示备案号文字，不显示图标。<br />
+            <strong>尺寸建议</strong>：正方形容器里按 1rem × 1rem 最小缩放显示，
+            建议用 32×32 或 64×64 的 PNG / SVG，透明底最佳。
+          </div>
         </div>
       </section>
     </template>
@@ -530,18 +611,6 @@ onUnmounted(() => {
   gap: 0.6rem;
 }
 
-.button--file {
-  position: relative;
-  overflow: hidden;
-}
-
-.button--file input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -564,25 +633,16 @@ onUnmounted(() => {
   accent-color: var(--color-accent);
 }
 
+/* 视觉（边框/底色/圆角/聚焦光晕）由全局基础组件层提供，
+   组件内只声明本页特有的布局与字号微调。 */
 .field__input,
 .field__textarea {
   width: 100%;
-  padding: 0.5rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
   font-size: 0.875rem;
 }
 
-.field__input:focus,
-.field__textarea:focus {
-  outline: none;
-  border-color: var(--color-accent);
-}
-
 .field__input--mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .field__color {

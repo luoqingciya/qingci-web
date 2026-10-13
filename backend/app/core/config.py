@@ -33,7 +33,7 @@ class Settings(BaseSettings):
 
     # ---------- 通用 ----------
     APP_ENV: Literal["development", "production"] = "development"
-    APP_NAME: str = "qingci-web"
+    APP_NAME: str = "清辞"
     SECRET_KEY: str = Field(..., min_length=16, description="会话签名密钥")
     LOG_LEVEL: str = "INFO"
     #: 错误响应是否包含 detail（规划书 3.1：生产环境可关闭）。
@@ -48,13 +48,15 @@ class Settings(BaseSettings):
 
     # ---------- 认证 ----------
     RP_ID: str = Field(..., description="WebAuthn RP ID：生产 admin.example.com，本地 localhost")
-    RP_NAME: str = "qingci-web"
+    #: WebAuthn RP 显示名：出现在浏览器 Passkey 选择界面，写用户看得懂的中文。
+    RP_NAME: str = "清辞"
     RP_ORIGIN: str = Field(
         ...,
         description="WebAuthn Origin：生产 https://admin.example.com，本地 http://localhost:5173",
     )
     SESSION_EXPIRE_DAYS: int = 7
-    TOTP_ISSUER: str = "qingci-web"
+    #: 验证器 App 里显示的发行方名称。
+    TOTP_ISSUER: str = "清辞"
     FERNET_KEY: str = Field(..., description="TOTP secret 加密密钥")
 
     # ---------- 搜索 ----------

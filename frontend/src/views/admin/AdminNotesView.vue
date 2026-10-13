@@ -13,6 +13,7 @@ import type { Note } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -22,6 +23,8 @@ const PAGE_SIZE = 20
 
 const route = useRoute()
 const router = useRouter()
+
+const dialog = useDialog()
 
 const notes = ref<Note[]>([])
 const total = ref(0)
@@ -140,7 +143,7 @@ async function createBlank(): Promise<void> {
 }
 
 async function remove(note: Note): Promise<void> {
-  if (!window.confirm('删除这条笔记？')) return
+  if (!(await dialog.confirm({ title: '删除这条笔记？', tone: 'danger', confirmText: '删除' }))) return
   try {
     await deleteNote(note.id)
     if (editingId.value === note.id) closeEditor()

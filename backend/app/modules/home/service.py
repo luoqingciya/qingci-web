@@ -58,11 +58,11 @@ DEFAULT_ABOUT = """## 关于
 def _defaults() -> dict[str, Any]:
     """数据库尚无配置行时的兜底值，保证接口永不 404。"""
     return {
-        "site_name": "qingci-web",
+        "site_name": "清辞",
         "tagline": "记录与输出",
         "hero_images": [],
         "about_content": DEFAULT_ABOUT,
-        "footer_text": "© qingci-web",
+        "footer_text": "© 清辞",
         "social_links": [],
         # 外观默认值：夜空渐变背景 + 樱粉主色（见 frontend/src/styles/global.css）
         "theme": {

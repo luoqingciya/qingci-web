@@ -19,7 +19,10 @@ import {
 import { TODO_STATUS, type Todo } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import DateTimeField from '../../components/DateTimeField.vue'
+import SelectField from '../../components/SelectField.vue'
 import { describeAIError, useAI } from '../../composables/useAI'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -33,8 +36,18 @@ const PRIORITY_LABELS: Record<number, string> = {
   3: '高',
 }
 
+/** 自定义下拉的选项（顺序即显示顺序）。 */
+const PRIORITY_OPTIONS = [
+  { value: 0, label: '优先级：无' },
+  { value: 1, label: '优先级：低' },
+  { value: 2, label: '优先级：中' },
+  { value: 3, label: '优先级：高' },
+]
+
 const route = useRoute()
 const router = useRouter()
+
+const dialog = useDialog()
 
 const todos = ref<Todo[]>([])
 const total = ref(0)
@@ -197,7 +210,14 @@ async function archive(todo: Todo): Promise<void> {
 }
 
 async function remove(todo: Todo): Promise<void> {
-  if (!window.confirm(`删除待办「${todo.title}」？`)) return
+  if (
+      !(await dialog.confirm({
+        title: `删除待办「${todo.title}」？`,
+        tone: 'danger',
+        confirmText: '删除',
+      }))
+    )
+      return
   busy.value = true
   try {
     await deleteTodo(todo.id)
@@ -251,13 +271,12 @@ watch(() => route.query, load)
         maxlength="255"
         placeholder="要做点什么？"
       />
-      <select v-model.number="form.priority" class="composer__field">
-        <option :value="0">优先级：无</option>
-        <option :value="1">优先级：低</option>
-        <option :value="2">优先级：中</option>
-        <option :value="3">优先级：高</option>
-      </select>
-      <input v-model="form.dueLocal" class="composer__field" type="datetime-local" />
+      <SelectField
+        v-model.number="form.priority"
+        class="composer__field"
+        :options="PRIORITY_OPTIONS"
+      />
+      <DateTimeField v-model="form.dueLocal" class="composer__field" placeholder="截止时间（可选）" />
       <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
         {{ editing ? '保存' : '添加' }}
       </button>

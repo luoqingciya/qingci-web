@@ -23,6 +23,8 @@ import {
 import { EXAM_MODE, EXAM_STATUS, type Exam, type PurgePreview } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import SelectField from '../../components/SelectField.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath, areaUrl } from '../../utils/nav'
@@ -35,10 +37,18 @@ const GROUPS = [
   { key: 'trash', label: '回收站' },
 ] as const
 
+/** 自定义下拉的选项。 */
+const MODE_OPTIONS = [
+  { value: EXAM_MODE.PRACTICE, label: '刷题模式', hint: '凭链接练习' },
+  { value: EXAM_MODE.EXAM, label: '考试模式', hint: '限时 + 名单' },
+]
+
 type GroupKey = (typeof GROUPS)[number]['key']
 
 const route = useRoute()
 const router = useRouter()
+
+const dialog = useDialog()
 
 const exams = ref<Exam[]>([])
 const total = ref(0)
@@ -138,7 +148,14 @@ async function archive(exam: Exam): Promise<void> {
 }
 
 async function remove(exam: Exam): Promise<void> {
-  if (!window.confirm(`把《${exam.title}》移入回收站？之后可在回收站还原。`)) return
+  if (
+      !(await dialog.confirm({
+        title: `把《${exam.title}》移入回收站？`,
+        message: '之后可在回收站还原。',
+        confirmText: '移入回收站',
+      }))
+    )
+      return
   busy.value = true
   error.value = null
   notice.value = null
@@ -149,7 +166,15 @@ async function remove(exam: Exam): Promise<void> {
   } catch (err) {
     // 33007：还有待评判的答卷，删掉就得先还原才能继续评卷，必须显式确认
     if (err instanceof ApiError && err.code === 33007) {
-      if (!window.confirm(`${err.message}。仍要移入回收站吗？`)) return
+      if (
+        !(await dialog.confirm({
+          title: '仍要移入回收站吗？',
+          message: err.message,
+          tone: 'warn',
+          confirmText: '继续',
+        }))
+      )
+        return
       try {
         const data = await deleteExam(exam.id, true)
         notice.value = `已移入回收站（含 ${data.pending_reviews} 份待评判答卷）`
@@ -260,10 +285,7 @@ watch(() => route.query, load)
         maxlength="255"
         placeholder="考试名称，如「Python 基础练习」"
       />
-      <select v-model.number="form.mode" class="composer__field">
-        <option :value="EXAM_MODE.PRACTICE">刷题模式</option>
-        <option :value="EXAM_MODE.EXAM">考试模式</option>
-      </select>
+      <SelectField v-model.number="form.mode" class="composer__field" :options="MODE_OPTIONS" />
       <input
         v-model="form.token"
         class="composer__field"

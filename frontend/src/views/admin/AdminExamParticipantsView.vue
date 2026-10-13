@@ -14,10 +14,14 @@ import type { Exam, Participant } from '../../api/types'
 import { SUBMISSION_STATUS } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import FileUploader from '../../components/FileUploader.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
+
+const dialog = useDialog()
 const examId = computed(() => Number(route.params.id))
 
 const exam = ref<Exam | null>(null)
@@ -45,10 +49,8 @@ async function load(): Promise<void> {
   }
 }
 
-async function importFile(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
+async function importFile(files: File[]): Promise<void> {
+  const file = files[0]
   if (!file) return
 
   busy.value = true
@@ -70,7 +72,15 @@ async function importFile(event: Event): Promise<void> {
 }
 
 async function remove(participant: Participant): Promise<void> {
-  if (!window.confirm(`移除考生「${participant.name}」？`)) return
+  if (
+      !(await dialog.confirm({
+        title: `移除考生「${participant.name}」？`,
+        message: '移除后该考生将无法再进入这场考试。',
+        tone: 'danger',
+        confirmText: '移除',
+      }))
+    )
+      return
   busy.value = true
   error.value = null
   try {
@@ -121,17 +131,15 @@ onMounted(() => {
           <input v-model="replaceOnImport" type="checkbox" />
           <span>先清空已有名单</span>
         </label>
-        <label class="button button--primary">
-          <input
-            class="hidden"
-            type="file"
-            accept=".csv,.xlsx"
-            :disabled="busy"
-            @change="importFile"
-          />
-          导入名单
-        </label>
       </div>
+
+      <FileUploader
+        accept=".csv,.xlsx"
+        :disabled="busy"
+        label="选择名单文件，或拖拽到此处"
+        hint="支持 .csv / .xlsx，表头可为「姓名/学号」或 name/student_no"
+        @select="importFile"
+      />
     </section>
 
     <p v-if="error" class="hint hint--error">{{ error }}</p>
@@ -271,10 +279,6 @@ onMounted(() => {
 
 .link--danger {
   color: var(--color-danger);
-}
-
-.hidden {
-  display: none;
 }
 
 .total {

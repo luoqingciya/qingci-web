@@ -18,6 +18,7 @@ import {
   renamePasskey,
 } from '../../api/auth'
 import { createPasskey, describePasskeyError } from '../../composables/usePasskey'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useAuthStore } from '../../stores/auth'
 import { areaPath } from '../../utils/nav'
@@ -28,6 +29,8 @@ import type { PasskeyCredential } from '../../api/types'
 import { formatDateTime } from '../../utils/format'
 
 const router = useRouter()
+
+const dialog = useDialog()
 const auth = useAuthStore()
 
 const passkeys = ref<PasskeyCredential[]>([])
@@ -137,7 +140,13 @@ async function addPasskey(): Promise<void> {
 }
 
 async function rename(item: PasskeyCredential): Promise<void> {
-  const name = window.prompt('设备别名', item.name)
+  const name = await dialog.promptOne({
+    title: '重命名设备',
+    label: '设备别名',
+    value: item.name,
+    confirmText: '保存',
+    validate: (v) => (v.trim() ? null : '名称不能为空'),
+  })
   if (!name?.trim() || name === item.name) return
   busy.value = true
   try {
@@ -151,7 +160,15 @@ async function rename(item: PasskeyCredential): Promise<void> {
 }
 
 async function remove(item: PasskeyCredential): Promise<void> {
-  if (!window.confirm(`删除 Passkey「${item.name}」？删除后该设备将无法登录。`)) return
+  if (
+      !(await dialog.confirm({
+        title: `删除 Passkey「${item.name}」？`,
+        message: '删除后该设备将无法用它登录。',
+        tone: 'danger',
+        confirmText: '删除',
+      }))
+    )
+      return
   busy.value = true
   error.value = null
   try {
@@ -167,7 +184,15 @@ async function remove(item: PasskeyCredential): Promise<void> {
 }
 
 async function turnOffTotp(): Promise<void> {
-  if (!window.confirm('解绑 TOTP 会同时作废全部恢复码，确定继续？')) return
+  if (
+      !(await dialog.confirm({
+        title: '解绑 TOTP？',
+        message: '会同时作废全部恢复码，之后只能靠密码或 Passkey 登录。',
+        tone: 'danger',
+        confirmText: '解绑',
+      }))
+    )
+      return
   busy.value = true
   try {
     await disableTotp()
@@ -181,7 +206,15 @@ async function turnOffTotp(): Promise<void> {
 }
 
 async function regenerate(): Promise<void> {
-  if (!window.confirm('重新生成会立即作废现有恢复码，确定继续？')) return
+  if (
+      !(await dialog.confirm({
+        title: '重新生成恢复码？',
+        message: '现有的恢复码会立即作废。',
+        tone: 'danger',
+        confirmText: '重新生成',
+      }))
+    )
+      return
   busy.value = true
   try {
     const data = await regenerateRecoveryCodes()

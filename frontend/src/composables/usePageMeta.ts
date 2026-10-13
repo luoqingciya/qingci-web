@@ -11,7 +11,12 @@ export interface PageMeta {
   image?: string | null
   url?: string
   type?: string
+  /** 站点名；写入 og:site_name。缺省时用「清辞」。 */
+  siteName?: string
 }
+
+/** 站点中文名缺省值，与后端 `home.service._defaults()` 保持一致。 */
+const DEFAULT_SITE_NAME = '清辞'
 
 /** 由本模块管理的标签，重复调用时复用而非堆叠。 */
 const MANAGED: ReadonlyArray<readonly ['name' | 'property', string]> = [
@@ -54,6 +59,7 @@ export function setPageMeta(meta: PageMeta): void {
     const attr = key.startsWith('og:') ? 'property' : 'name'
     upsert(attr, key, value)
   }
+  upsert('property', 'og:site_name', meta.siteName ?? DEFAULT_SITE_NAME)
   upsert('name', 'twitter:card', meta.image ? 'summary_large_image' : 'summary')
 }
 

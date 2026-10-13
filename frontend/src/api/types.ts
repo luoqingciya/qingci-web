@@ -291,8 +291,9 @@ export interface Dashboard {
   recent_shares: Share[]
   todos: DashboardTodoStats
   notes_count: number
-  /** TODO(P6)：考试模块落地后接入待评判提交数 */
+  /** 待评判答卷数（规划书 10.4 的红点）。实时统计，不是缓存值。 */
   pending_reviews: number
+  /** 本次团聚数据的服务端时刻。每次请求都重新计算，故它就是「统计截至时间」。 */
   generated_at: string | null
 }
 

@@ -12,6 +12,8 @@ import { createShare, fetchShare, updateShare } from '../../api/share'
 import { uploadFile } from '../../api/upload'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
+import FileUploader from '../../components/FileUploader.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath } from '../../utils/nav'
 
@@ -23,6 +25,8 @@ const HANDOFF_KEY = 'qingci:handoff:post'
 
 const route = useRoute()
 const router = useRouter()
+
+const dialog = useDialog()
 
 const shareId = computed(() => String(route.params.id ?? 'new'))
 const isNew = computed(() => shareId.value === 'new')
@@ -97,10 +101,7 @@ async function save(): Promise<void> {
   }
 }
 
-async function onPickImages(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  input.value = ''
+async function onPickImages(files: File[]): Promise<void> {
   if (!files.length) return
 
   uploading.value = true
@@ -153,9 +154,15 @@ onMounted(async () => {
 
 onUnmounted(() => window.removeEventListener('beforeunload', beforeUnload))
 
-onBeforeRouteLeave(() => {
+onBeforeRouteLeave(async () => {
   if (!dirty.value) return true
-  return window.confirm('有未保存的修改，确定离开？')
+  return dialog.confirm({
+    title: '有未保存的修改',
+    message: '确定离开？已填写的内容会丢失。',
+    tone: 'warn',
+    confirmText: '离开',
+    cancelText: '继续编辑',
+  })
 })
 
 watch(form, () => {
@@ -212,17 +219,15 @@ watch(form, () => {
             </button>
           </div>
         </div>
-        <label class="upload">
-          <input
-            class="hidden"
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            multiple
-            :disabled="uploading || form.images.length >= MAX_IMAGES"
-            @change="onPickImages"
-          />
-          <span class="link">{{ uploading ? '上传中…' : '添加图片' }}</span>
-        </label>
+        <FileUploader
+          accept="image/jpeg,image/png,image/webp"
+          multiple
+          :disabled="uploading || form.images.length >= MAX_IMAGES"
+          :label="uploading ? '上传中…' : '添加图片'"
+          :hint="`最多 ${MAX_IMAGES} 张，JPG / PNG / WebP`"
+          compact
+          @select="onPickImages"
+        />
       </div>
 
       <label class="field field--narrow">
@@ -355,14 +360,6 @@ watch(form, () => {
   font-size: 0.875rem;
   line-height: 1;
   cursor: pointer;
-}
-
-.upload {
-  align-self: flex-start;
-}
-
-.hidden {
-  display: none;
 }
 
 .button {

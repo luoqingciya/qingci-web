@@ -40,12 +40,18 @@ function target(
   return { external: true, href: areaUrl(area, path) }
 }
 
+/**
+ * 前台导航项。
+ *
+ * **刻意不放「后台」入口**：后台是单账号私有区域，前台导航里出现「后台」二字
+ * 等于对所有访客广播管理入口。进入后台靠**直接访问** `/admin`（本地路径前缀）
+ * 或 `admin` 子域名（生产），路由守卫会按登录态决定去初始化引导、登录页还是仪表盘。
+ */
 const navItems = computed<NavItem[]>(() => [
   { key: 'blog', label: '文章', ...target('blog') },
   { key: 'share', label: '动态', ...target('share') },
   { key: 'archive', label: '归档', ...target('blog', '/archive') },
   { key: 'about', label: '关于', ...target('home', '/about') },
-  { key: 'admin', label: '后台', ...target('admin') },
 ])
 
 /** 首页在 www 子域名，始终用绝对地址。 */
@@ -98,7 +104,7 @@ onUnmounted(() => {
     <header ref="headerEl" class="shell__header" :class="{ 'is-scrolled': scrolled }">
       <a class="shell__brand" :href="brandHref">
         <span class="shell__mark" aria-hidden="true"></span>
-        <span class="shell__name">{{ site.config?.site_name ?? 'qingci-web' }}</span>
+        <span class="shell__name">{{ site.config?.site_name ?? '清辞' }}</span>
       </a>
 
       <nav class="shell__nav">

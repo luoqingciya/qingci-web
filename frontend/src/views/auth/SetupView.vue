@@ -128,7 +128,7 @@ async function finish(): Promise<void> {
   await router.push(areaPath('admin'))
 }
 
-onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
+onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
 </script>
 
 <template>
@@ -155,7 +155,7 @@ onMounted(() => setPageMeta({ title: '初始化 · qingci-web' }))
         </label>
         <label class="field">
           <span class="field__label">显示名</span>
-          <input v-model="displayName" class="field__input" type="text" placeholder="青瓷" />
+          <input v-model="displayName" class="field__input" type="text" placeholder="清辞" />
         </label>
         <label class="field">
           <span class="field__label">密码</span>

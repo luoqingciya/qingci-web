@@ -8,6 +8,7 @@ import { deleteShare, fetchShares } from '../../api/share'
 import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -16,6 +17,8 @@ const PAGE_SIZE = 20
 
 const route = useRoute()
 const router = useRouter()
+
+const dialog = useDialog()
 
 const shares = ref<Share[]>([])
 const total = ref(0)
@@ -46,7 +49,15 @@ function goToPage(next: number): void {
 }
 
 async function remove(share: Share): Promise<void> {
-  if (!window.confirm('删除这条动态？该操作不可撤销。')) return
+  if (
+      !(await dialog.confirm({
+        title: '删除这条动态？',
+        message: '该操作不可撤销。',
+        tone: 'danger',
+        confirmText: '删除',
+      }))
+    )
+      return
   busyId.value = share.id
   error.value = null
   try {
@@ -62,7 +73,12 @@ async function remove(share: Share): Promise<void> {
 /** 转为博客草稿：补一个标题即可，分类与标签可在编辑器里再补。 */
 async function toPost(share: Share): Promise<void> {
   const fallback = (share.content.split('\n')[0] ?? '').slice(0, 60) || '未命名文章'
-  const title = window.prompt('文章标题', fallback)
+  const title = await dialog.promptOne({
+    title: '转为博客文章',
+    label: '文章标题',
+    value: fallback,
+    confirmText: '创建草稿',
+  })
   if (!title?.trim()) return
 
   busyId.value = share.id

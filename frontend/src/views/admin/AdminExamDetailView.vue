@@ -18,10 +18,14 @@ import {
 import { EXAM_MODE, EXAM_STATUS, type Exam, type ExamQuestion } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import FileUploader from '../../components/FileUploader.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath, areaUrl } from '../../utils/nav'
 
 const route = useRoute()
+
+const dialog = useDialog()
 
 const examId = computed(() => Number(route.params.id))
 
@@ -78,7 +82,12 @@ async function toggleStatus(): Promise<void> {
 
 async function renameExam(): Promise<void> {
   if (!exam.value) return
-  const title = window.prompt('考试名称', exam.value.title)
+  const title = await dialog.promptOne({
+    title: '修改考试名称',
+    label: '考试名称',
+    value: exam.value.title,
+    confirmText: '保存',
+  })
   if (!title?.trim() || title === exam.value.title) return
   busy.value = true
   try {
@@ -127,10 +136,8 @@ async function importFromText(): Promise<void> {
   }
 }
 
-async function importFromFile(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
+async function importFromFile(files: File[]): Promise<void> {
+  const file = files[0]
   if (!file) return
 
   busy.value = true
@@ -148,7 +155,14 @@ async function importFromFile(event: Event): Promise<void> {
 }
 
 async function removeQuestion(question: ExamQuestion): Promise<void> {
-  if (!window.confirm(`删除第 ${question.order_no} 题？`)) return
+  if (
+      !(await dialog.confirm({
+        title: `删除第 ${question.order_no} 题？`,
+        tone: 'danger',
+        confirmText: '删除',
+      }))
+    )
+      return
   busy.value = true
   try {
     await deleteExamQuestion(examId.value, question.id)
@@ -305,16 +319,15 @@ onMounted(() => {
           >
             导入 JSON
           </button>
-          <label class="button">
-            <input
-              class="hidden"
-              type="file"
-              accept=".json,.xlsx"
-              :disabled="busy"
-              @change="importFromFile"
-            />
-            上传文件
-          </label>
+          <FileUploader
+            class="composer__upload"
+            accept=".json,.xlsx"
+            :disabled="busy"
+            label="选择题目文件，或拖拽到此处"
+            hint="支持 .json / .xlsx"
+            compact
+            @select="importFromFile"
+          />
         </div>
       </section>
 
@@ -560,7 +573,4 @@ onMounted(() => {
   color: var(--color-danger);
 }
 
-.hidden {
-  display: none;
-}
 </style>
