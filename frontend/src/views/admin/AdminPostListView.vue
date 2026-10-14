@@ -286,11 +286,17 @@ watch(() => route.query.status, load)
   font-variant-numeric: tabular-nums;
 }
 
+/* ⚠️ 不要用 `display: flex`。
+   这个类是加在 `<td>` 上的，一旦改成 flex，它就不再是 `table-cell`，
+   表格布局不会把它拉伸到行高——它的下边框就比同行其它单元格高出一截
+   （实测差 27px，看起来就是「底下那条分割线没对齐」）。
+   按钮之间的间距改用相邻兄弟的 margin，效果与 gap 一致。 */
 .table__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
   white-space: nowrap;
+}
+
+.table__actions > * + * {
+  margin-left: 0.6rem;
 }
 
 .badge {
