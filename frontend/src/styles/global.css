@@ -587,15 +587,30 @@ button {
 }
 
 /* ---------- 表格 ---------- */
+/*
+ * 表格自带一层更实的底。
+ *
+ * 分隔线是**半透明白**，而表格原先没有自己的底色、直接浮在背景图上——于是同一条线
+ * 在暗处看得见（对比度约 1.9）、在背景图的亮处几乎完全看不见（0.2 白叠在近白背景上
+ * 对比度只有约 1.06），看起来就像「只有部分列有分隔线」。
+ *
+ * 给表格固定一层底色后，线条的可见度不再取决于背后的图。
+ * 这也与导航的做法一致（那里用 `--color-glass-nav` 的更实玻璃）。
+ */
+.table {
+  background: var(--color-surface-strong);
+}
+
 .table th {
-  border-bottom: 1px solid var(--color-border);
+  /* 表头线比数据行线更实，保留层次 */
+  border-bottom: 1px solid var(--color-border-strong);
   color: var(--color-text-muted);
   font-weight: 500;
   text-align: left;
 }
 
 .table td {
-  border-bottom: 1px solid var(--color-border-soft);
+  border-bottom: 1px solid var(--color-border);
 }
 
 /* ---------- Markdown 正文（v-html 注入的内容） ---------- */
