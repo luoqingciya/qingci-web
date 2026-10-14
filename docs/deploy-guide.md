@@ -704,6 +704,39 @@ docker exec qingci-web python -m app.cli purge-snapshots --days 30
 
 **确认做对了**：计划任务列表里五条都在，且下一次执行时间正确。
 
+### 17.3 开启 gzip（首次加载慢多半是它）
+
+前端产物未压缩时入口 JS 有 **68KB**，gzip 后只有 **26KB**。OpenResty 若没开 gzip，
+每次首访都要多传 2~3 倍的数据 —— 而**第二次打开快是因为浏览器缓存生效**，
+很容易误判成「后端慢」。
+
+**检查**（在服务器上执行，看响应头有没有 `content-encoding: gzip`）：
+
+```bash
+curl -sI -H 'Accept-Encoding: gzip' https://admin.luoqingciya.cn/ | grep -i content-encoding
+```
+
+有输出 = 已开；没有 = 没开。
+
+**开启**：gzip 是 http / server 级指令，**不能写进 `qingci-locations.conf`**（那个片段
+只能放 location / if）。在 1Panel「网站 → 网站设置 → 配置文件」里，于生成的
+`server { ... }` 块**内部**加：
+
+```nginx
+gzip on;
+gzip_min_length 1k;
+gzip_comp_level 5;
+gzip_types text/plain text/css application/javascript application/json
+           image/svg+xml application/wasm;
+gzip_vary on;
+```
+
+或直接改 OpenResty 全局 `nginx.conf` 的 `http { ... }` 块（对所有站点生效）。
+改完 `nginx -t && nginx -s reload`。
+
+> ⚠️ 别顺手把 `index.html` 也缓存了 —— 它必须 `no-cache`（本项目片段里已经这么配），
+> 否则发新版后用户拿到旧 HTML、却引用到已删除的旧 hash 资源，会直接白屏。
+
 ---
 
 # 第八部分：之后的每次发版

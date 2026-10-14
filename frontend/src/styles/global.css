@@ -763,6 +763,41 @@ img {
   outline-offset: 2px;
 }
 
+/* ---------- 页面切换过渡 ---------- */
+/*
+ * 两种切换要走两条路：
+ *   - **同板块内**是 SPA 跳转，由 `App.vue` 的 `<Transition name="page">` 接管（下面几行）；
+ *   - **跨板块**（首页 → 文章这类）在生产是不同子域名，属于**整页导航**，Vue 管不到 ——
+ *     用浏览器原生的 `@view-transition` 让它也平滑，否则会有一下白屏闪烁。
+ */
+
+.page-enter-active,
+.page-leave-active {
+  transition: opacity 0.12s ease;
+}
+
+.page-enter-from,
+.page-leave-to {
+  opacity: 0;
+}
+
+/*
+ * 跨文档（整页导航）的过渡。Chrome 126+ / Edge 支持；不支持的浏览器会忽略这条规则，
+ * 退化成原来的直接切换，没有副作用。
+ */
+@view-transition {
+  navigation: auto;
+}
+
+/* 尊重「减少动态效果」偏好：连原生过渡一起关掉 */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
 /* ---------- 移动端适配 ---------- */
 /*
  * 断点只用两个，避免散落各处：

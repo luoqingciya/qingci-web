@@ -16,7 +16,17 @@ onMounted(() => {
 
 <template>
   <AppBackground />
-  <RouterView />
+  <!--
+    页面切换加淡入淡出。
+    `mode="out-in"`：旧页面先淡出、新页面再淡入，否则两个页面会叠在一起。
+    `:key="route.path"` 强制换页时重新挂载，避免复用组件留下上一页的视觉残留。
+    （跨板块的整页跳转不走这里，那由 CSS 的 `@view-transition` 负责，见 global.css。）
+  -->
+  <RouterView v-slot="{ Component, route }">
+    <Transition name="page" mode="out-in">
+      <component :is="Component" :key="route.path" />
+    </Transition>
+  </RouterView>
   <!-- 全局对话框宿主：全站唯一，替代 window.confirm / prompt / alert -->
   <DialogHost />
 </template>
