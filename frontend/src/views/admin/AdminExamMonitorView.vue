@@ -389,7 +389,7 @@ onUnmounted(() => {
   gap: 1.25rem;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 48rem) {
   .detail__grid {
     grid-template-columns: 1fr;
   }

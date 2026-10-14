@@ -175,7 +175,7 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 40rem) {
+@media (max-width: 34rem) {
   .lightbox__nav {
     width: 2.25rem;
     height: 2.25rem;

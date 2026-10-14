@@ -445,9 +445,10 @@ watch(() => [route.query.page, route.query.tag], load)
   color: var(--color-text-muted);
 }
 
-/* 标签现在是按钮（点了按它筛选），要抹掉浏览器给 button 的默认底色与字体 */
+/* 标签现在是按钮（点了按它筛选），要抹掉浏览器给 button 的默认底色与字体。
+   `padding` 交给全局的 `.tag`——那里窄屏会把它放大成合适的触控目标，
+   在这里再写一份会因 scoped 特异性更高而把那个规则盖掉。 */
 .tag {
-  padding: 0.05rem 0.4rem;
   background: none;
   font: inherit;
   cursor: pointer;

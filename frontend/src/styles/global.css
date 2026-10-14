@@ -741,6 +741,61 @@ img {
   outline-offset: 2px;
 }
 
+/* ---------- 移动端适配 ---------- */
+/*
+ * 断点只用两个，避免散落各处：
+ *   48rem（768px）—— 多列布局转单列、表格改为横向滚动
+ *   34rem（544px）—— 更窄的手机上进一步收紧
+ * 改之前项目里用 720px / 46rem / 40rem / 34rem 四种值表达同一个意图。
+ */
+
+/* 长 URL、无空格长串不该撑破容器。
+   此前各视图各写一份 `word-break`（共 10 处），这里统一兜住。 */
+p,
+li,
+dd,
+dt,
+td,
+th,
+code,
+pre,
+.hint,
+.item__text {
+  overflow-wrap: break-word;
+}
+
+@media (max-width: 48rem) {
+  /*
+   * 表格在窄屏改为**横向滚动**，而不是把列压成看不清的窄条。
+   * 用 `:has()` 选「直接装着表格的那个容器」，这样不必给每个用到表格的视图
+   * 都加一层 wrapper（全站 5 个视图用到表格）。
+   */
+  *:has(> table),
+  *:has(> .table) {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 横向滚动条在手机上很占地方，压细一点 */
+  *:has(> table)::-webkit-scrollbar,
+  *:has(> .table)::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  /*
+   * 触控目标：`.link`（编辑 / 删除这类文字按钮）在手机上只有 23px 高、`.tag` 25px，
+   * 手指很难点准。加内边距撑到 ~36px —— iOS HIG 建议 44px，但后台操作密集，
+   * 36px 是「点得准」与「一屏放得下」之间的折中。
+   *
+   * 用 padding 而不是 `::after` 向外扩展点击区：`.item__ops` 的间距不够，
+   * 扩展区会互相重叠，反而更容易点错。
+   */
+  .link,
+  .tag {
+    padding: 0.4rem 0.45rem;
+  }
+}
+
 /* 尊重系统的「减少动态效果」偏好 */
 @media (prefers-reduced-motion: reduce) {
   *,

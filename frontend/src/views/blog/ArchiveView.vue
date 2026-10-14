@@ -318,7 +318,7 @@ onBeforeUnmount(() => {
 }
 
 /* ---------- 窄屏：年份列退化为顶部横向胶囊条 ---------- */
-@media (max-width: 46rem) {
+@media (max-width: 48rem) {
   .archive {
     flex-direction: column;
     gap: 1.25rem;
