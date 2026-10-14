@@ -344,9 +344,7 @@ def test_neighbor_posts_break_ties_by_id(client: TestClient) -> None:
     for index in range(4):
         _publish(client, _create(client, title=f"第 {index} 篇")["id"])
 
-    slugs = [
-        item["slug"] for item in client.get("/api/blog/posts").json()["data"]["items"]
-    ]
+    slugs = [item["slug"] for item in client.get("/api/blog/posts").json()["data"]["items"]]
     # 取列表第二篇，它的 prev/next 必须与列表顺序严格对应
     detail = client.get(f"/api/blog/posts/{slugs[1]}").json()["data"]
 
@@ -421,21 +419,16 @@ def test_scheduled_post_can_be_cancelled_by_republishing(client: TestClient) -> 
 
 
 def _tag_ids(client: TestClient, names: list[str]) -> list[int]:
-    """按名字拿到标签 id，**不存在才创建**。
+    """按名字拿标签 id（不存在则创建）。
 
-    必须先查再建：后端对重名标签会生成新 slug（`python-2`）而不是拒绝，
-    每次盲目 POST 都会造出一批「名字相同、id 不同」的标签，相关文章就匹配不上了。
+    创建接口是**幂等**的：同名（忽略大小写）会返回已有标签，所以可以放心直接 POST。
+    反过来说，幂等一旦被破坏，同一个名字会拿到不同 id——下面那些「按共同标签找
+    相关文章」的用例就会失败，这条链路因此自带回归防护。
     """
-    existing = {item["name"]: item["id"] for item in client.get("/api/blog/tags").json()["data"]}
-    result: list[int] = []
-    for name in names:
-        if name in existing:
-            result.append(existing[name])
-            continue
-        created = client.post("/api/blog/admin/tags", json={"name": name}).json()["data"]
-        existing[name] = created["id"]
-        result.append(created["id"])
-    return result
+    return [
+        client.post("/api/blog/admin/tags", json={"name": name}).json()["data"]["id"]
+        for name in names
+    ]
 
 
 def _tagged(client: TestClient, title: str, tags: list[str], *, publish: bool = True) -> dict:

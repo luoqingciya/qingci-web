@@ -24,11 +24,14 @@ from app.modules.blog import service
 from app.modules.blog.models import PostStatus
 from app.modules.blog.schemas import (
     CategoryCreate,
+    CategoryUpdate,
     PostCreate,
     PostFromShareRequest,
     PostStatusUpdate,
     PostUpdate,
     TagCreate,
+    TagMerge,
+    TagUpdate,
 )
 from app.modules.search import service as search_service
 
@@ -197,3 +200,72 @@ async def admin_create_tag(
     db: DbSession,
 ) -> dict[str, Any]:
     return ok(await service.create_tag(db, body))
+
+
+# ---------------- 分类 / 标签的治理（改名、删除、合并） ----------------
+#
+# 这一组端点的存在理由：此前分类与标签**只增不减**（只有列表和新建），任何建错的
+# 东西都只能去改数据库——而「重名」正是这个缺口最容易撞到的表现（唯一约束只在
+# slug 上，同名可以反复创建成功，且 slug 会被自动加后缀或随机兜底，不报错）。
+
+
+@router.get("/admin/categories", summary="分类列表（含文章数）")
+async def admin_list_categories(user: CurrentUser, db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_categories_with_counts(db))
+
+
+@router.patch("/admin/categories/{category_id}", summary="分类改名 / 改 slug")
+async def admin_update_category(
+    category_id: int,
+    body: CategoryUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.update_category(db, category_id, body))
+
+
+@router.delete("/admin/categories/{category_id}", summary="删除分类")
+async def admin_delete_category(
+    category_id: int,
+    user: CurrentUser,
+    db: DbSession,
+    force: Annotated[bool, Query(description="该分类下有文章时是否仍然删除")] = False,
+) -> dict[str, Any]:
+    await service.delete_category(db, category_id, force=force)
+    return ok(None)
+
+
+@router.get("/admin/tags", summary="标签列表（含文章数）")
+async def admin_list_tags(user: CurrentUser, db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_tags_with_counts(db))
+
+
+@router.patch("/admin/tags/{tag_id}", summary="标签改名 / 改 slug")
+async def admin_update_tag(
+    tag_id: int,
+    body: TagUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.update_tag(db, tag_id, body))
+
+
+@router.delete("/admin/tags/{tag_id}", summary="删除标签")
+async def admin_delete_tag(
+    tag_id: int,
+    user: CurrentUser,
+    db: DbSession,
+    force: Annotated[bool, Query(description="该标签仍被文章使用时是否仍然删除")] = False,
+) -> dict[str, Any]:
+    await service.delete_tag(db, tag_id, force=force)
+    return ok(None)
+
+
+@router.post("/admin/tags/{tag_id}/merge", summary="合并标签（本标签并入目标标签）")
+async def admin_merge_tag(
+    tag_id: int,
+    body: TagMerge,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.merge_tag(db, tag_id, body.target_id))

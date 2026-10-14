@@ -335,9 +335,13 @@ async function addCategory(): Promise<void> {
   if (!name?.trim()) return
   try {
     const created = await createCategory({ name: name.trim() })
-    categories.value.push(created)
+    // 创建接口是**幂等**的：同名会返回已有的那个。所以不能无条件 push——
+    // 否则列表里会出现两条同 id 的记录（Vue 的 key 重复告警）。
+    const existed = categories.value.some((item) => item.id === created.id)
+    if (!existed) categories.value.push(created)
     form.categoryId = created.id
     dirty.value = true
+    if (existed) notice.value = `已有同名分类「${created.name}」，已为你选中`
   } catch (err) {
     handleApiError(err, '创建分类失败')
   }
@@ -353,9 +357,12 @@ async function addTag(): Promise<void> {
   if (!name?.trim()) return
   try {
     const created = await createTag({ name: name.trim() })
-    tags.value.push(created)
-    form.tagIds.push(created.id)
+    const existed = tags.value.some((item) => item.id === created.id)
+    if (!existed) tags.value.push(created)
+    // 已勾选时也不要重复 push：后端会去重，但前端数组里留重复值不干净
+    if (!form.tagIds.includes(created.id)) form.tagIds.push(created.id)
     dirty.value = true
+    if (existed) notice.value = `已有同名标签「${created.name}」，已为你选中`
   } catch (err) {
     handleApiError(err, '创建标签失败')
   }

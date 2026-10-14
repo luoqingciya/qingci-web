@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,10 +26,12 @@ from app.modules.blog import repository as repo
 from app.modules.blog.models import Category, Post, PostStatus, Tag
 from app.modules.blog.schemas import (
     CategoryCreate,
+    CategoryUpdate,
     PostCreate,
     PostFromShareRequest,
     PostUpdate,
     TagCreate,
+    TagUpdate,
     normalize_slug,
 )
 from app.modules.blog.urls import post_url
@@ -95,7 +97,7 @@ def _to_naive_utc(value: datetime) -> datetime:
        而查不到（公开列表空、归档少一篇，只在发布的同一秒内出现，极难复现）。
     """
     if value.tzinfo is not None:
-        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        value = value.astimezone(UTC).replace(tzinfo=None)
     return value.replace(microsecond=0)
 
 
@@ -169,30 +171,199 @@ async def list_categories(db: AsyncSession) -> list[dict[str, Any]]:
     return [_category_out(item) for item in await repo.list_categories(db)]  # type: ignore[misc]
 
 
+async def list_categories_with_counts(db: AsyncSession) -> list[dict[str, Any]]:
+    """后台管理用：分类 + 各自文章数。一次聚合查询，不逐行查。"""
+    counts = await repo.list_category_usage_counts(db)
+    return [
+        {
+            "id": item.id,
+            "name": item.name,
+            "slug": item.slug,
+            "post_count": counts.get(item.id, 0),
+        }
+        for item in await repo.list_categories(db)
+    ]
+
+
 async def create_category(db: AsyncSession, payload: CategoryCreate) -> dict[str, Any]:
-    slug = payload.slug or await _generate_taxonomy_slug(db, payload.name, "category")
+    """新建分类，**幂等**：同名（忽略大小写）已存在时直接返回它。
+
+    为什么必须幂等：唯一约束只在 ``slug`` 上，而 slug 由名称推导——中文名兜底成
+    随机串（``category-a3f9c1``）、英文名冲突时自动加后缀（``python`` → ``python-2``），
+    两条路径都**不会报错**。于是「新建一个已存在的分类」永远成功，列表里出现两个
+    同名项：用户不知道该勾哪个，文章也被打散到两处。而用户的本意是「我要用这个
+    分类」——返回已有项才是对的。
+    """
+    name = payload.name
+    existing = await repo.get_category_by_name(db, name)
+    if existing is not None:
+        return _category_out(existing)  # type: ignore[return-value]
+
+    slug = payload.slug or await _generate_taxonomy_slug(db, name, "category")
     if await repo.get_category_by_slug(db, slug) is not None:
         raise BizError(ErrorCode.CATEGORY_SLUG_CONFLICT)
-    category = Category(name=payload.name, slug=slug)
+    category = Category(name=name, slug=slug)
     await repo.add_category(db, category)
     await db.commit()
     await db.refresh(category)
     return _category_out(category)  # type: ignore[return-value]
 
 
+async def update_category(
+    db: AsyncSession, category_id: int, payload: CategoryUpdate
+) -> dict[str, Any]:
+    """改名 / 改 slug。
+
+    **改名不会自动重算 slug**：slug 是 URL 里的标识，跟着名字变会让已发出的链接
+    全部 404。想改 slug 就显式传。
+    """
+    category = await repo.get_category(db, category_id)
+    if category is None:
+        raise BizError(ErrorCode.CATEGORY_NOT_FOUND)
+    if payload.name is None and payload.slug is None:
+        raise BizError(ErrorCode.PARAM_INVALID, "没有需要更新的字段")
+
+    if payload.name is not None:
+        clash = await repo.get_category_by_name(db, payload.name)
+        if clash is not None and clash.id != category.id:
+            # 不静默合并：合并会牵动文章关联，必须由用户显式走「合并」并确认
+            raise BizError(ErrorCode.CATEGORY_NAME_CONFLICT)
+        category.name = payload.name
+
+    if payload.slug is not None:
+        clash = await repo.get_category_by_slug(db, payload.slug)
+        if clash is not None and clash.id != category.id:
+            raise BizError(ErrorCode.CATEGORY_SLUG_CONFLICT)
+        category.slug = payload.slug
+
+    await db.commit()
+    await db.refresh(category)
+    return _category_out(category)  # type: ignore[return-value]
+
+
+async def delete_category(db: AsyncSession, category_id: int, *, force: bool = False) -> None:
+    """删除分类。
+
+    被文章使用时先抛 409 并带上数量，前端确认后带 ``force`` 重试——避免一次误点
+    就把几十篇文章的分类清空。删除后这些文章的 ``category_id`` 由外键
+    ``ON DELETE SET NULL`` 自动置空（变成「未分类」）。
+    """
+    category = await repo.get_category(db, category_id)
+    if category is None:
+        raise BizError(ErrorCode.CATEGORY_NOT_FOUND)
+
+    used = await repo.count_posts_for_category(db, category_id)
+    if used and not force:
+        raise BizError(
+            ErrorCode.CATEGORY_IN_USE,
+            f"该分类下还有 {used} 篇文章，删除后它们会变成「未分类」",
+            detail={"post_count": used},
+        )
+
+    await db.delete(category)
+    await db.commit()
+
+
 async def list_tags(db: AsyncSession) -> list[dict[str, Any]]:
     return [_tag_out(item) for item in await repo.list_tags(db)]
 
 
+async def list_tags_with_counts(db: AsyncSession) -> list[dict[str, Any]]:
+    """后台管理用：标签 + 各自文章数。"""
+    counts = await repo.list_tag_usage_counts(db)
+    return [
+        {
+            "id": item.id,
+            "name": item.name,
+            "slug": item.slug,
+            "post_count": counts.get(item.id, 0),
+        }
+        for item in await repo.list_tags(db)
+    ]
+
+
 async def create_tag(db: AsyncSession, payload: TagCreate) -> dict[str, Any]:
-    slug = payload.slug or await _generate_taxonomy_slug(db, payload.name, "tag")
+    """新建标签，**幂等**（理由见 ``create_category``）。"""
+    name = payload.name
+    existing = await repo.get_tag_by_name(db, name)
+    if existing is not None:
+        return _tag_out(existing)  # type: ignore[return-value]
+
+    slug = payload.slug or await _generate_taxonomy_slug(db, name, "tag")
     if await repo.get_tag_by_slug(db, slug) is not None:
         raise BizError(ErrorCode.TAG_SLUG_CONFLICT)
-    tag = Tag(name=payload.name, slug=slug)
+    tag = Tag(name=name, slug=slug)
     await repo.add_tag(db, tag)
     await db.commit()
     await db.refresh(tag)
     return _tag_out(tag)
+
+
+async def update_tag(db: AsyncSession, tag_id: int, payload: TagUpdate) -> dict[str, Any]:
+    """改名 / 改 slug（同 ``update_category``：改名不动 slug）。"""
+    tag = await repo.get_tag(db, tag_id)
+    if tag is None:
+        raise BizError(ErrorCode.TAG_NOT_FOUND)
+    if payload.name is None and payload.slug is None:
+        raise BizError(ErrorCode.PARAM_INVALID, "没有需要更新的字段")
+
+    if payload.name is not None:
+        clash = await repo.get_tag_by_name(db, payload.name)
+        if clash is not None and clash.id != tag.id:
+            raise BizError(ErrorCode.TAG_NAME_CONFLICT)
+        tag.name = payload.name
+
+    if payload.slug is not None:
+        clash = await repo.get_tag_by_slug(db, payload.slug)
+        if clash is not None and clash.id != tag.id:
+            raise BizError(ErrorCode.TAG_SLUG_CONFLICT)
+        tag.slug = payload.slug
+
+    await db.commit()
+    await db.refresh(tag)
+    return _tag_out(tag)
+
+
+async def delete_tag(db: AsyncSession, tag_id: int, *, force: bool = False) -> None:
+    """删除标签（被使用时与 ``delete_category`` 同样的两次确认机制）。
+
+    关联行由 ``post_tags`` 的外键 ``ON DELETE CASCADE`` 自动清理。
+    """
+    tag = await repo.get_tag(db, tag_id)
+    if tag is None:
+        raise BizError(ErrorCode.TAG_NOT_FOUND)
+
+    used = await repo.count_posts_for_tag(db, tag_id)
+    if used and not force:
+        raise BizError(
+            ErrorCode.TAG_IN_USE,
+            f"该标签还被 {used} 篇文章使用，删除后这些文章会失去此标签",
+            detail={"post_count": used},
+        )
+
+    await db.delete(tag)
+    await db.commit()
+
+
+async def merge_tag(db: AsyncSession, tag_id: int, target_id: int) -> dict[str, Any]:
+    """把 ``tag_id`` 并入 ``target_id``，源标签随后被删除。
+
+    这是清理**已存在的重复标签**的唯一优雅方式：不必逐篇文章改标签，
+    关联整体转移；「两边都打过」的文章也不会留下重复关联。
+    """
+    if tag_id == target_id:
+        raise BizError(ErrorCode.PARAM_INVALID, "不能把标签合并到它自己")
+
+    if await repo.get_tag(db, tag_id) is None:
+        raise BizError(ErrorCode.TAG_NOT_FOUND)
+    target = await repo.get_tag(db, target_id)
+    if target is None:
+        raise BizError(ErrorCode.TAG_NOT_FOUND)
+
+    await repo.merge_tag_into(db, tag_id, target_id)
+    await db.commit()
+    await db.refresh(target)
+    return _tag_out(target)  # type: ignore[return-value]
 
 
 async def _validate_taxonomy_refs(

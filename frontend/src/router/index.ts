@@ -25,6 +25,7 @@ const LoginView = () => import('../views/auth/LoginView.vue')
 const SetupView = () => import('../views/auth/SetupView.vue')
 const AdminPostListView = () => import('../views/admin/AdminPostListView.vue')
 const AdminPostEditView = () => import('../views/admin/AdminPostEditView.vue')
+const AdminTaxonomyView = () => import('../views/admin/AdminTaxonomyView.vue')
 const AdminShareListView = () => import('../views/admin/AdminShareListView.vue')
 const AdminShareComposeView = () => import('../views/admin/AdminShareComposeView.vue')
 const AdminDashboardView = () => import('../views/admin/AdminDashboardView.vue')
@@ -116,6 +117,12 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/posts/:id',
     name: 'admin-post-edit',
     component: AdminPostEditView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/taxonomy',
+    name: 'admin-taxonomy',
+    component: AdminTaxonomyView,
     meta: { requiresAuth: true },
   },
   {

@@ -9,6 +9,7 @@ import type {
   PostDetail,
   PostWritePayload,
   Tag,
+  TaxonomyRow,
 } from './types'
 
 /** 过滤掉空值，避免把 `category=` 这类空参数发给后端。 */
@@ -94,6 +95,51 @@ export function createCategory(payload: {
 
 export function createTag(payload: { name: string; slug?: string }): Promise<Tag> {
   return http.post<Tag>('/blog/admin/tags', payload)
+}
+
+// ---------------- 分类 / 标签治理（改名、删除、合并） ----------------
+//
+// 创建接口是**幂等**的：同名（忽略大小写）会返回已有项而不是新建一个。
+
+export function fetchAdminCategories(): Promise<TaxonomyRow[]> {
+  return http.get<TaxonomyRow[]>('/blog/admin/categories')
+}
+
+export function fetchAdminTags(): Promise<TaxonomyRow[]> {
+  return http.get<TaxonomyRow[]>('/blog/admin/tags')
+}
+
+export function updateCategory(
+  id: number,
+  payload: { name?: string; slug?: string },
+): Promise<Category> {
+  return http.patch<Category>(`/blog/admin/categories/${id}`, payload)
+}
+
+export function updateTag(
+  id: number,
+  payload: { name?: string; slug?: string },
+): Promise<Tag> {
+  return http.patch<Tag>(`/blog/admin/tags/${id}`, payload)
+}
+
+/**
+ * 删除分类 / 标签。
+ *
+ * `force=false` 时，若仍被文章使用，后端返回 409 并带上数量——前端据此弹确认，
+ * 用户同意后再用 `force=true` 重试。这是为了避免一次误点清掉几十篇文章的标签。
+ */
+export function deleteCategory(id: number, force = false): Promise<null> {
+  return http.delete<null>(`/blog/admin/categories/${id}${force ? '?force=true' : ''}`)
+}
+
+export function deleteTag(id: number, force = false): Promise<null> {
+  return http.delete<null>(`/blog/admin/tags/${id}${force ? '?force=true' : ''}`)
+}
+
+/** 把 `id` 标签并入 `targetId`，源标签随后被删除。 */
+export function mergeTag(id: number, targetId: number): Promise<Tag> {
+  return http.post<Tag>(`/blog/admin/tags/${id}/merge`, { target_id: targetId })
 }
 
 /** 把一条分享转成博客草稿（规划书 9.7）。端点属博客模块。 */

@@ -32,23 +32,72 @@ class TagOut(BaseModel):
     slug: str
 
 
+def _normalize_optional_slug(value: str | None) -> str | None:
+    """校验并归一化可选 slug（``None`` 表示「不指定」，交给后端生成）。"""
+    if value is None:
+        return None
+    normalized = normalize_slug(value)
+    if not _SLUG_RE.match(normalized):
+        raise ValueError("slug 只能由小写字母、数字与连字符组成")
+    return normalized
+
+
+def _strip_name(value: str) -> str:
+    """名称去首尾空格并保证非空（纯空格的名称没有意义）。"""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("名称不能为空")
+    return stripped
+
+
 class CategoryCreate(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     slug: str | None = Field(default=None, max_length=64)
 
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        return _strip_name(value)
+
     @field_validator("slug")
     @classmethod
     def _validate_slug(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = normalize_slug(value)
-        if not _SLUG_RE.match(normalized):
-            raise ValueError("slug 只能由小写字母、数字与连字符组成")
-        return normalized
+        return _normalize_optional_slug(value)
 
 
 class TagCreate(CategoryCreate):
     """标签与分类的字段完全一致。"""
+
+
+class CategoryUpdate(BaseModel):
+    """分类/标签的部分更新。
+
+    两个字段都不传 → service 层抛「没有需要更新的字段」。
+    ``slug`` 传 ``None`` 表示**不改**（而不是清空——slug 是 NOT NULL 且有唯一约束）。
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    slug: str | None = Field(default=None, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str | None) -> str | None:
+        return None if value is None else _strip_name(value)
+
+    @field_validator("slug")
+    @classmethod
+    def _validate_slug(cls, value: str | None) -> str | None:
+        return _normalize_optional_slug(value)
+
+
+class TagUpdate(CategoryUpdate):
+    """标签与分类的更新字段完全一致。"""
+
+
+class TagMerge(BaseModel):
+    """把本标签并入另一个标签，源标签随后被删除。"""
+
+    target_id: int = Field(gt=0)
 
 
 class PostCreate(BaseModel):

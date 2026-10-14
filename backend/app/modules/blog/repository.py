@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import Select, delete, func, select
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 
@@ -151,12 +151,12 @@ async def get_neighbor_posts(db: AsyncSession, post: Post) -> tuple[Post | None,
         return None, None
 
     published = published_conditions()
-    older = (
-        Post.published_at < post.published_at
-    ) | ((Post.published_at == post.published_at) & (Post.id < post.id))
-    newer = (
-        Post.published_at > post.published_at
-    ) | ((Post.published_at == post.published_at) & (Post.id > post.id))
+    older = (Post.published_at < post.published_at) | (
+        (Post.published_at == post.published_at) & (Post.id < post.id)
+    )
+    newer = (Post.published_at > post.published_at) | (
+        (Post.published_at == post.published_at) & (Post.id > post.id)
+    )
 
     async def pick(condition: Any, *order: Any) -> Post | None:
         result = await db.execute(
@@ -188,6 +188,19 @@ async def get_category_by_slug(db: AsyncSession, slug: str) -> Category | None:
     return result.scalar_one_or_none()
 
 
+async def get_category_by_name(db: AsyncSession, name: str) -> Category | None:
+    """按名称查分类，**忽略大小写**。
+
+    显式用 ``lower()`` 而不是依赖 MySQL 的 collation：库/表的 collation 若被改过
+    （或换成大小写敏感的），查重行为会静默变化——那是很难发现的一类 bug。
+    分类数量很少，函数索引失效无所谓。
+    """
+    result = await db.execute(
+        select(Category).where(func.lower(Category.name) == name.lower()).limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
 async def add_category(db: AsyncSession, category: Category) -> Category:
     db.add(category)
     await db.flush()
@@ -209,8 +222,19 @@ async def get_tags_by_ids(db: AsyncSession, tag_ids: Sequence[int]) -> list[Tag]
     return list(result.scalars().all())
 
 
+async def get_tag(db: AsyncSession, tag_id: int) -> Tag | None:
+    result = await db.execute(select(Tag).where(Tag.id == tag_id))
+    return result.scalar_one_or_none()
+
+
 async def get_tag_by_slug(db: AsyncSession, slug: str) -> Tag | None:
     result = await db.execute(select(Tag).where(Tag.slug == slug))
+    return result.scalar_one_or_none()
+
+
+async def get_tag_by_name(db: AsyncSession, name: str) -> Tag | None:
+    """按名称查标签，**忽略大小写**（理由见 ``get_category_by_name``）。"""
+    result = await db.execute(select(Tag).where(func.lower(Tag.name) == name.lower()).limit(1))
     return result.scalar_one_or_none()
 
 
@@ -301,3 +325,74 @@ async def load_taxonomy(
         tags_by_post.setdefault(int(post_id), []).append(tag)
 
     return categories, tags_by_post
+
+
+# ---------------- 使用量与合并（后台标签 / 分类治理） ----------------
+
+
+async def count_posts_for_category(db: AsyncSession, category_id: int) -> int:
+    """该分类下的文章数。
+
+    含草稿：删除分类会影响草稿（``category_id`` 被置空），只统计已发布会让用户
+    低估影响面——他看到的数字应当等于「这一删会牵动几篇文章」。
+    """
+    result = await db.execute(
+        select(func.count()).select_from(Post).where(Post.category_id == category_id)
+    )
+    return int(result.scalar_one())
+
+
+async def count_posts_for_tag(db: AsyncSession, tag_id: int) -> int:
+    result = await db.execute(
+        select(func.count()).select_from(post_tags).where(post_tags.c.tag_id == tag_id)
+    )
+    return int(result.scalar_one())
+
+
+async def list_category_usage_counts(db: AsyncSession) -> dict[int, int]:
+    """一次查出全部分类的文章数，供管理页列表用（避免逐行查询）。"""
+    rows = await db.execute(
+        select(Post.category_id, func.count())
+        .where(Post.category_id.is_not(None))
+        .group_by(Post.category_id)
+    )
+    return {int(category_id): int(count) for category_id, count in rows.all()}
+
+
+async def list_tag_usage_counts(db: AsyncSession) -> dict[int, int]:
+    rows = await db.execute(select(post_tags.c.tag_id, func.count()).group_by(post_tags.c.tag_id))
+    return {int(tag_id): int(count) for tag_id, count in rows.all()}
+
+
+async def merge_tag_into(db: AsyncSession, source_id: int, target_id: int) -> None:
+    """把 source 标签的文章关联整体转移到 target，然后删掉 source。
+
+    不能直接 ``UPDATE post_tags SET tag_id = target``：``post_tags`` 的主键是
+    ``(post_id, tag_id)``，那些**同时打了两个标签**的文章会产生重复行 → 撞主键。
+    所以先求出两侧的交集、删掉 target 侧的重复行，再整体改指，最后删标签。
+    """
+    source_posts = set(
+        (await db.execute(select(post_tags.c.post_id).where(post_tags.c.tag_id == source_id)))
+        .scalars()
+        .all()
+    )
+    target_posts = set(
+        (await db.execute(select(post_tags.c.post_id).where(post_tags.c.tag_id == target_id)))
+        .scalars()
+        .all()
+    )
+
+    duplicates = source_posts & target_posts
+    if duplicates:
+        await db.execute(
+            delete(post_tags).where(
+                post_tags.c.tag_id == target_id,
+                post_tags.c.post_id.in_(duplicates),
+            )
+        )
+
+    await db.execute(
+        update(post_tags).where(post_tags.c.tag_id == source_id).values(tag_id=target_id)
+    )
+    await db.execute(delete(Tag).where(Tag.id == source_id))
+    await db.flush()

@@ -70,6 +70,19 @@ export interface Tag {
   slug: string
 }
 
+/**
+ * 后台分类 / 标签列表行。
+ *
+ * 比公开列表多一个 `post_count`——管理页要显示「被几篇文章使用」，
+ * 删除前用户得知道这一删会牵动多少内容。
+ */
+export interface TaxonomyRow {
+  id: number
+  name: string
+  slug: string
+  post_count: number
+}
+
 export interface PostBrief {
   id: number
   title: string

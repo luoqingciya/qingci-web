@@ -47,6 +47,12 @@ class ErrorCode(IntEnum):
     TAG_NOT_FOUND = 30004
     CATEGORY_SLUG_CONFLICT = 30005
     TAG_SLUG_CONFLICT = 30006
+    #: 删除分类/标签时仍被文章引用（需前端确认后带 force 重试）
+    CATEGORY_IN_USE = 30007
+    TAG_IN_USE = 30008
+    #: 改名后与另一个分类/标签重名（提示用户改用「合并」）
+    CATEGORY_NAME_CONFLICT = 30009
+    TAG_NAME_CONFLICT = 30010
 
     # ---------- 分享 31000–31999 ----------
     SHARE_NOT_FOUND = 31001
@@ -97,6 +103,10 @@ DEFAULT_MESSAGES: dict[int, str] = {
     ErrorCode.TAG_NOT_FOUND: "标签不存在",
     ErrorCode.CATEGORY_SLUG_CONFLICT: "分类 slug 已存在",
     ErrorCode.TAG_SLUG_CONFLICT: "标签 slug 已存在",
+    ErrorCode.CATEGORY_IN_USE: "该分类下还有文章",
+    ErrorCode.TAG_IN_USE: "该标签仍被文章使用",
+    ErrorCode.CATEGORY_NAME_CONFLICT: "分类名称已存在",
+    ErrorCode.TAG_NAME_CONFLICT: "标签名称已存在",
     ErrorCode.SHARE_NOT_FOUND: "动态不存在",
     ErrorCode.TODO_NOT_FOUND: "待办不存在",
     ErrorCode.NOTE_NOT_FOUND: "笔记不存在",
@@ -139,6 +149,10 @@ _HTTP_STATUS_OVERRIDES: dict[int, int] = {
     ErrorCode.POST_SLUG_CONFLICT: 409,
     ErrorCode.CATEGORY_SLUG_CONFLICT: 409,
     ErrorCode.TAG_SLUG_CONFLICT: 409,
+    ErrorCode.CATEGORY_IN_USE: 409,
+    ErrorCode.TAG_IN_USE: 409,
+    ErrorCode.CATEGORY_NAME_CONFLICT: 409,
+    ErrorCode.TAG_NAME_CONFLICT: 409,
     ErrorCode.EXAM_TOKEN_CONFLICT: 409,
     ErrorCode.EXAM_STATE_CONFLICT: 409,
     ErrorCode.EXAM_DELETE_NEEDS_CONFIRM: 409,
