@@ -15,6 +15,8 @@ import MarkdownIt from 'markdown-it'
 
 import 'highlight.js/styles/github-dark.css'
 
+import { buildImageSrcset } from '../utils/image'
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -43,30 +45,12 @@ const md = new MarkdownIt({
   },
 })
 
-/** 正文图片的响应式处理：缩略图长边（与后端 `THUMBNAIL_MAX_EDGE` 一致）。 */
-const THUMBNAIL_MAX_EDGE = 400
-
 /**
  * 给正文里的站内图片补 `srcset` 与懒加载。
  *
- * 上传时后端已经为 `blog_image` 场景生成了 `xxx_thumb.webp`（长边 400），但
- * Markdown 正文里只有一个 URL，手机上会照原图（可能 2000+ px）下载。
- *
- * `w` 描述符是**提示**而非精确值：浏览器按 `sizes` 算出所需宽度，再选最接近的
- * 候选。所以即使把原图写成 1600w 而它实际是 1200w，小屏仍会选缩略图、大屏仍会
- * 选原图——选择结果不受影响，不必为拿真实尺寸再去请求一次。
+ * `srcset` 的推导在 `utils/image.ts`（分享时间线也用同一套，避免两处各写一遍后缀
+ * 规则）；这里只负责把它落到 DOM 上。
  */
-/**
- * 由主图 URL 推导 `srcset`；不是站内的 WebP（外链、gif 等）返回 null。
- *
- * 抽成纯函数是为了能测：真正的 DOM 改写要走 DOMPurify 钩子，在 node 环境跑不了。
- */
-export function buildImageSrcset(src: string): string | null {
-  if (!src.startsWith('/uploads/') || !src.endsWith('.webp')) return null
-  const thumb = src.replace(/\.webp$/, '_thumb.webp')
-  return `${thumb} ${THUMBNAIL_MAX_EDGE}w, ${src} 1600w`
-}
-
 function decorateImage(node: Element): void {
   const src = node.getAttribute('src')
   const srcset = src ? buildImageSrcset(src) : null

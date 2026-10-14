@@ -11,8 +11,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchShares } from '../../api/share'
 import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import ImageLightbox from '../../components/ImageLightbox.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
+import { buildImageSrcset } from '../../utils/image'
 
 const PAGE_SIZE = 20
 
@@ -23,6 +25,30 @@ const shares = ref<Share[]>([])
 const total = ref(0)
 const loading = ref(true)
 const error = ref<string | null>(null)
+
+/** 灯箱状态；`null` 表示关闭。网格里用缩略图，点开的大图用原图。 */
+const lightbox = ref<{ images: string[]; index: number } | null>(null)
+
+function openLightbox(images: string[], index: number): void {
+  lightbox.value = { images, index }
+}
+
+function onLightboxNavigate(index: number): void {
+  if (lightbox.value) lightbox.value.index = index
+}
+
+/**
+ * 网格里图片的实际显示宽度，用于 `sizes`。
+ *
+ * 单图最宽约 30rem（480px），此时 400px 的缩略图在高分屏上会糊，所以让浏览器去选
+ * 原图；两图与三图都远小于 400px，会选缩略图——一页 20 条、每条最多 9 图，
+ * 省下的流量很可观。
+ */
+function imageSizes(count: number): string {
+  if (count === 1) return '(max-width: 46rem) 100vw, 480px'
+  if (count === 2) return '(max-width: 46rem) 50vw, 240px'
+  return '(max-width: 46rem) 33vw, 160px'
+}
 
 const page = computed(() => Number(route.query.page ?? 1) || 1)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
@@ -77,14 +103,24 @@ watch(() => route.query.page, load)
             class="grid"
             :class="`grid--${Math.min(share.images.length, 9)}`"
           >
-            <img
-              v-for="image in share.images"
+            <button
+              v-for="(image, index) in share.images"
               :key="image"
-              class="grid__image"
-              :src="image"
-              alt=""
-              loading="lazy"
-            />
+              class="grid__cell"
+              type="button"
+              :aria-label="`查看第 ${index + 1} 张图片`"
+              @click="openLightbox(share.images, index)"
+            >
+              <img
+                class="grid__image"
+                :src="image"
+                :srcset="buildImageSrcset(image) ?? undefined"
+                :sizes="imageSizes(share.images.length)"
+                alt=""
+                loading="lazy"
+                decoding="async"
+              />
+            </button>
           </div>
         </div>
       </li>
@@ -109,6 +145,14 @@ watch(() => route.query.page, load)
         下一页
       </button>
     </nav>
+
+    <ImageLightbox
+      v-if="lightbox"
+      :images="lightbox.images"
+      :index="lightbox.index"
+      @navigate="onLightboxNavigate"
+      @close="lightbox = null"
+    />
   </ContentPage>
 </template>
 
@@ -205,11 +249,33 @@ watch(() => route.query.page, load)
   grid-template-columns: repeat(3, 1fr);
 }
 
+/* 格子做成按钮：可聚焦、可回车打开，比给 <img> 挂 click 更可访问 */
+.grid__cell {
+  display: block;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+}
+
 .grid__image {
   width: 100%;
   aspect-ratio: 1 / 1;
   border-radius: var(--radius-sm);
   object-fit: cover;
+  transition: opacity 0.2s ease;
+}
+
+.grid__cell:hover .grid__image {
+  opacity: 0.88;
+}
+
+/* 单图保持原比例：1:1 是为了多图对齐，套在单图上会把竖图裁掉大半。
+   固定 3:2 容器 + `contain` 既完整显示图片，又避免加载前后的高度跳动（CLS）。 */
+.grid--1 .grid__image {
+  aspect-ratio: 3 / 2;
+  object-fit: contain;
+  background: var(--color-surface-soft);
 }
 
 .pager {
