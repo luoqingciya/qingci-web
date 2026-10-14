@@ -120,8 +120,9 @@ async def list_notes(
     params: PageDep,
     user: CurrentUser,
     db: DbSession,
+    tag: Annotated[str | None, Query(description="按标签筛选（不含 # 号）")] = None,
 ) -> dict[str, Any]:
-    items, total = await service.list_notes(db, params)
+    items, total = await service.list_notes(db, params, tag=tag)
     return page_response(items, total, params)
 
 

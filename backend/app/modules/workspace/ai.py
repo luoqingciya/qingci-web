@@ -213,6 +213,7 @@ def _provider_from_settings() -> AIProvider | None:
         base_url=settings.AI_BASE_URL,
         api_key=settings.AI_API_KEY,
         model=settings.AI_MODEL,
+        timeout=settings.AI_TIMEOUT,
     )
 
 

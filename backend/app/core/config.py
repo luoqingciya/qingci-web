@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     AI_API_KEY: str | None = None
     AI_BASE_URL: str | None = None
     AI_MODEL: str | None = None
+    #: 单次调用超时（秒）。摘要长文本可能超过 30 秒，按需调大；写死会让
+    #: 「解析一句话待办」（几秒）和「摘要一篇长笔记」被迫共用同一个值。
+    AI_TIMEOUT: float = 30.0
 
     # ---------- 上传 ----------
     UPLOAD_DIR: str = "./uploads"

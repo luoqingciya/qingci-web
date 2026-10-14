@@ -14,6 +14,7 @@ import AdminNav from '../../components/AdminNav.vue'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
+import { renderMarkdown } from '../../composables/useMarkdown'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -37,9 +38,20 @@ const editingId = ref<number | null>(null)
 const draft = ref('')
 const savedDraft = ref('')
 
+/** 预览态：切到渲染结果。笔记存的是 Markdown，只看源码看不出效果。 */
+const previewing = ref(false)
+// 渲染结果已过 markdown-it(html:false) + DOMPurify 双层消毒，故 v-html 安全
+const previewHtml = computed(() => renderMarkdown(draft.value))
+
 const page = computed(() => Number(route.query.page ?? 1) || 1)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 const dirty = computed(() => editingId.value !== null && draft.value !== savedDraft.value)
+
+/** 当前标签筛选。放在 URL 里，可分享、可后退。 */
+const activeTag = computed(() => {
+  const raw = route.query.tag
+  return typeof raw === 'string' ? raw : ''
+})
 
 const draftEl = ref<HTMLTextAreaElement | null>(null)
 const selectedText = ref('')
@@ -88,7 +100,11 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const data = await fetchNotes({ page: page.value, page_size: PAGE_SIZE })
+    const data = await fetchNotes({
+      page: page.value,
+      page_size: PAGE_SIZE,
+      tag: activeTag.value || undefined,
+    })
     notes.value = data.items
     total.value = data.total
   } catch (err) {
@@ -98,11 +114,26 @@ async function load(): Promise<void> {
   }
 }
 
+/**
+ * 点标签筛选。
+ *
+ * **同时清掉 page**：否则在第 3 页点一个只有 1 页的标签会看到空白。
+ * 再点同一个标签则取消筛选（标签既能进也能出）。
+ */
+function filterByTag(tag: string): void {
+  const next = tag === activeTag.value ? '' : tag
+  void router.push({
+    path: areaPath('admin', '/notes'),
+    query: next ? { tag: next } : {},
+  })
+}
+
 function openNote(note: Note): void {
   editingId.value = note.id
   draft.value = note.content
   savedDraft.value = note.content
   status.value = null
+  previewing.value = false
 }
 
 function closeEditor(): void {
@@ -110,6 +141,7 @@ function closeEditor(): void {
   draft.value = ''
   savedDraft.value = ''
   selectedText.value = ''
+  previewing.value = false
 }
 
 async function save(): Promise<void> {
@@ -173,7 +205,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', beforeUnload)
 })
 
-watch(() => route.query.page, load)
+watch(() => [route.query.page, route.query.tag], load)
 </script>
 
 <template>
@@ -198,12 +230,16 @@ watch(() => route.query.page, load)
       <div class="editor__head">
         <span class="editor__label">编辑中 #{{ editingId }}</span>
         <span v-if="dirty" class="editor__dirty">未保存</span>
+        <button class="link" type="button" @click="previewing = !previewing">
+          {{ previewing ? '继续编辑' : '预览' }}
+        </button>
         <button class="link" type="button" :disabled="saving" @click="save">
           {{ saving ? '保存中…' : '立即保存' }}
         </button>
         <button class="link" type="button" @click="closeEditor">关闭</button>
       </div>
       <textarea
+        v-if="!previewing"
         ref="draftEl"
         v-model="draft"
         class="editor__input"
@@ -212,6 +248,8 @@ watch(() => route.query.page, load)
         @keyup="syncSelection"
         @mouseup="syncSelection"
       />
+      <!-- 预览态：渲染结果已过 markdown-it(html:false) + DOMPurify，v-html 安全 -->
+      <div v-else class="markdown editor__preview" v-html="previewHtml" />
 
       <AiTextAssist
         :text="aiSource"
@@ -225,15 +263,34 @@ watch(() => route.query.page, load)
       </p>
     </section>
 
+    <p v-if="activeTag" class="filter">
+      <span>正在看标签 <strong>#{{ activeTag }}</strong></span>
+      <button class="link" type="button" @click="filterByTag(activeTag)">清除筛选</button>
+    </p>
+
     <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!notes.length" class="hint">还没有笔记，按 Ctrl/⌘ + K 记一条。</p>
+    <p v-else-if="!notes.length" class="hint">
+      {{
+        activeTag ? `没有带 #${activeTag} 标签的笔记。` : '还没有笔记，按 Ctrl/⌘ + K 记一条。'
+      }}
+    </p>
 
     <ul v-else class="list">
       <li v-for="note in notes" :key="note.id" class="item">
         <div class="item__main">
           <p class="item__text">{{ note.content.split('\n')[0] }}</p>
           <p class="item__meta">
-            <span v-for="tag in note.tags" :key="tag" class="tag">#{{ tag }}</span>
+            <!-- 标签是**入口**而不是装饰：点了就按它筛选，再点一次取消 -->
+            <button
+              v-for="tag in note.tags"
+              :key="tag"
+              class="tag"
+              :class="{ 'is-active': tag === activeTag }"
+              type="button"
+              @click="filterByTag(tag)"
+            >
+              #{{ tag }}
+            </button>
             <span>{{ formatDateTime(note.updated_at) }}</span>
           </p>
         </div>
@@ -249,7 +306,7 @@ watch(() => route.query.page, load)
         class="pager__button"
         type="button"
         :disabled="page <= 1"
-        @click="router.push({ path: areaPath('admin', '/notes'), query: { page: page - 1 } })"
+        @click="router.push({ path: areaPath('admin', '/notes'), query: { ...route.query, page: page - 1 } })"
       >
         上一页
       </button>
@@ -258,7 +315,7 @@ watch(() => route.query.page, load)
         class="pager__button"
         type="button"
         :disabled="page >= totalPages"
-        @click="router.push({ path: areaPath('admin', '/notes'), query: { page: page + 1 } })"
+        @click="router.push({ path: areaPath('admin', '/notes'), query: { ...route.query, page: page + 1 } })"
       >
         下一页
       </button>
@@ -318,10 +375,36 @@ watch(() => route.query.page, load)
   border-color: var(--color-accent);
 }
 
+/* 预览态：与编辑框同宽同内边距的容器，正文排版交给全局 `.markdown` */
+.editor__preview {
+  min-height: 12rem;
+  padding: 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  overflow-x: auto;
+}
+
 .editor__hint {
   margin: 0.5rem 0 0;
   font-size: 0.75rem;
   color: var(--color-text-muted);
+}
+
+/* 当前标签筛选：显示正在看什么，并给一个清除入口 */
+.filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.filter strong {
+  font-weight: 500;
+  color: var(--color-accent);
 }
 
 .list {
@@ -362,8 +445,27 @@ watch(() => route.query.page, load)
   color: var(--color-text-muted);
 }
 
+/* 标签现在是按钮（点了按它筛选），要抹掉浏览器给 button 的默认底色与字体 */
 .tag {
   padding: 0.05rem 0.4rem;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 0.2s ease,
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+
+.tag:hover {
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.tag.is-active {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .item__actions {

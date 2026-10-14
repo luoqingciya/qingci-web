@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 
@@ -65,18 +66,41 @@ async def count_todos(db: AsyncSession, **filters: Any) -> int:
     return int((await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one())
 
 
-async def count_overdue_todos(db: AsyncSession, *, now: datetime) -> int:
-    """统计已逾期且仍未完成的待办。"""
-    stmt = (
-        select(func.count())
-        .select_from(Todo)
-        .where(
-            Todo.status == int(TodoStatus.PENDING),
-            Todo.due_at.is_not(None),
-            Todo.due_at < now,
+async def todo_dashboard_stats(
+    db: AsyncSession, *, now: datetime, day_start: datetime, day_end: datetime
+) -> dict[str, int]:
+    """仪表盘要的三个待办数字，用**一条条件聚合**查完。
+
+    原来是三次独立 count（pending / due_today / overdue），各自扫一遍同一批行。
+    数据量不大，但没有理由付这个成本。
+
+    语义与原来一致：「今日到期」与「逾期」**可以重叠**（今天早上到期的既在今日区间内、
+    也早于此刻），这是既有行为，不在这里改。
+    """
+    is_pending = Todo.status == int(TodoStatus.PENDING)
+    has_due = Todo.due_at.is_not(None)
+
+    pending = func.sum(case((is_pending, 1), else_=0))
+    due_today = func.sum(
+        case(
+            (
+                is_pending
+                & has_due
+                & (Todo.due_at >= day_start)
+                & (Todo.due_at <= day_end),
+                1,
+            ),
+            else_=0,
         )
     )
-    return int((await db.execute(stmt)).scalar_one())
+    overdue = func.sum(case((is_pending & has_due & (Todo.due_at < now), 1), else_=0))
+
+    row = (await db.execute(select(pending, due_today, overdue))).one()
+    return {
+        "pending": int(row[0] or 0),
+        "due_today": int(row[1] or 0),
+        "overdue": int(row[2] or 0),
+    }
 
 
 def build_todo(
@@ -112,10 +136,15 @@ async def get_note(db: AsyncSession, note_id: int) -> Note | None:
     return result.scalar_one_or_none()
 
 
-def build_note_query(*, keyword: str | None = None) -> Select[Any]:
+def build_note_query(*, keyword: str | None = None, tag: str | None = None) -> Select[Any]:
     stmt = select(Note)
     if keyword:
         stmt = stmt.where(Note.content.like(f"%{keyword}%"))
+    if tag:
+        # 标签存在 JSON 数组列里，用 MySQL 的 JSON_CONTAINS 判断是否包含。
+        # 第二个参数必须是 **JSON 值**，所以字符串要再包一层引号——`json.dumps` 正好做这个；
+        # 直接传 `python` 会被当成非法 JSON 而报错。
+        stmt = stmt.where(func.json_contains(Note.tags, json.dumps(tag)))
     return stmt
 
 

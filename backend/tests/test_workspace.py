@@ -234,6 +234,60 @@ def test_note_without_tags(client: TestClient) -> None:
     assert note["tags"] == []
 
 
+# ---------------- 按标签筛选（规划书 10.2「#标签 自动归类」） ----------------
+
+
+def test_filter_notes_by_tag(client: TestClient) -> None:
+    """标签要能当**入口**用，而不只是显示出来。"""
+    setup_account(client)
+    _create_note(client, "读了点 #读书 的东西")
+    _create_note(client, "写代码 #技术 记录")
+    _create_note(client, "两样都占 #读书 #技术")
+
+    body = client.get(NOTES, params={"tag": "读书"}).json()["data"]
+
+    assert body["total"] == 2
+    assert all("读书" in note["tags"] for note in body["items"])
+
+
+def test_filter_notes_by_tag_is_exact_not_substring(client: TestClient) -> None:
+    """标签是**精确匹配**：搜「技术」不该命中「技术债」。
+
+    `JSON_CONTAINS` 比的是数组元素是否相等，所以这里天然是精确匹配——
+    如果哪天改成 `LIKE`，这条会失败。
+    """
+    setup_account(client)
+    _create_note(client, "关于 #技术债 的思考")
+    _create_note(client, "关于 #技术 的思考")
+
+    body = client.get(NOTES, params={"tag": "技术"}).json()["data"]
+
+    assert body["total"] == 1
+    assert body["items"][0]["tags"] == ["技术"]
+
+
+def test_filter_notes_by_unknown_tag_returns_empty(client: TestClient) -> None:
+    setup_account(client)
+    _create_note(client, "只有 #读书")
+
+    body = client.get(NOTES, params={"tag": "不存在"}).json()["data"]
+
+    assert body["total"] == 0
+    assert body["items"] == []
+
+
+def test_filter_notes_by_tag_combines_with_keyword(client: TestClient) -> None:
+    """标签与关键词是「与」的关系，不是互相覆盖。"""
+    setup_account(client)
+    _create_note(client, "读书笔记 A #读书")
+    _create_note(client, "读书笔记 B #技术")
+
+    body = client.get(NOTES, params={"tag": "读书", "keyword": "笔记"}).json()["data"]
+
+    assert body["total"] == 1
+    assert body["items"][0]["content"].startswith("读书笔记 A")
+
+
 def test_hashtag_not_confused_by_chinese_punctuation(client: TestClient) -> None:
     setup_account(client)
 
