@@ -18,6 +18,22 @@ describe('describeDevice', () => {
     expect(describeDevice(CHROME_ANDROID)).toBe('Chrome · Android')
   })
 
+  it('鸿蒙要能与 Android 区分开', () => {
+    // 兼容 Android 的鸿蒙：UA 里**同时**含 Android 与 HarmonyOS —— 判断顺序反了就会判成 Android
+    const harmonyOnAndroid =
+      'Mozilla/5.0 (Linux; Android 12; HarmonyOS; ALN-AL00) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36'
+    expect(describeDevice(harmonyOnAndroid)).toBe('Chrome · HarmonyOS')
+
+    // 纯血鸿蒙（HarmonyOS NEXT）：用 OpenHarmony / ArkWeb 标识
+    const harmonyNext =
+      'Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile'
+    expect(describeDevice(harmonyNext)).toBe('Chrome · HarmonyOS')
+  })
+
+  it('真 Android 不会被误判成鸿蒙', () => {
+    expect(describeDevice(CHROME_ANDROID)).toBe('Chrome · Android')
+  })
+
   it('Edge 的 UA 里同时含 Chrome 与 Safari，仍要判成 Edge', () => {
     // 这是最容易判错的一种：顺序反了就会显示成 Chrome
     expect(describeDevice(EDGE_WIN)).toBe('Edge · Windows')

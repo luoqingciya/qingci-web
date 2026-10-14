@@ -18,6 +18,9 @@ function detectBrowser(ua: string): string {
 
 function detectOs(ua: string): string {
   if (/iPhone|iPad|iPod/.test(ua)) return 'iOS'
+  // 鸿蒙必须排在 Android **之前**：兼容 Android 的鸿蒙设备，UA 里同时含 `Android`
+  // 与 `HarmonyOS`（或 `OpenHarmony` / `ArkWeb`），顺序反了就会被判成 Android。
+  if (/HarmonyOS|OpenHarmony|ArkWeb/i.test(ua)) return 'HarmonyOS'
   if (/Android/.test(ua)) return 'Android'
   if (/Windows/.test(ua)) return 'Windows'
   if (/Mac OS X|Macintosh/.test(ua)) return 'macOS'
