@@ -435,9 +435,12 @@ button {
    伪元素会给内部绝对定位的子元素带来层级麻烦。 */
 .card,
 .panel {
-  border: 1px solid var(--color-border-soft);
+  /* 底色从 0.5 加到 0.72、边框从 `-soft` 提到普通：白色半透明边框叠在背景图的
+     亮处对比度只有约 1.18，等于看不见；底色加实之后边框才稳定可见，
+     卡片上的文字对比度也更好。与 `.table` 同一套做法。 */
+  border: 1px solid var(--color-border);
   border-radius: var(--radius);
-  background-color: var(--color-surface);
+  background-color: var(--color-surface-strong);
   background-image: linear-gradient(
     180deg,
     var(--color-sheen) 0%,
@@ -457,13 +460,15 @@ button {
   padding: 0.05rem 0.45rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
+  /* 底色原先只有 `.chip` 有，`.badge` / `.tag` 是透明的——边框直接叠在背景图上，
+     在亮处同样看不见。统一给上。 */
+  background: var(--color-surface-soft);
   color: var(--color-text-muted);
   white-space: nowrap;
 }
 
 .chip {
   padding: 0.28rem 0.75rem;
-  background: var(--color-surface-soft);
   font-size: 0.8125rem;
   cursor: pointer;
   transition:
@@ -705,6 +710,8 @@ button {
 .markdown td {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--color-border);
+  /* 正文里的表格同样需要自己的底，否则边框在背景图亮处不可见 */
+  background: var(--color-surface-strong);
   text-align: left;
 }
 
