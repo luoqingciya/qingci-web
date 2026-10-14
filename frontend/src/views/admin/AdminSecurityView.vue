@@ -38,6 +38,9 @@ const auth = useAuthStore()
 
 const passkeys = ref<PasskeyCredential[]>([])
 const sessions = ref<LoginSession[]>([])
+
+/** 列表里有没有认不出的旧会话——有才显示那段解释，免得平时啰嗦。 */
+const hasUnidentified = computed(() => sessions.value.some((item) => !item.user_agent))
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -126,6 +129,17 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false
   }
+}
+
+/**
+ * 设备名。
+ *
+ * 加设备字段之前创建的会话没有 UA，认不出来 —— 与其笼统地写「未知设备」，不如说清
+ * 原因：用户看到就知道「重新登录一次」即可，而不是以为功能坏了。
+ */
+function deviceLabel(session: LoginSession): string {
+  if (session.user_agent) return describeDevice(session.user_agent)
+  return '本功能上线前登录的设备'
 }
 
 /** 踢掉某台设备。当前设备不提供这个操作（后端也会拒），要用下方的「退出登录」。 */
@@ -490,6 +504,10 @@ onMounted(() => {
       <h2 class="block__title">已登录设备</h2>
       <p class="block__hint">
         这些设备当前无需再验证身份即可进入后台。看到不认识的设备时，撤销它的登录。
+        <template v-if="hasUnidentified">
+          标注「本功能上线前登录的设备」的那几条，是加设备记录之前创建的会话——
+          重新登录一次就会显示成可辨认的设备。
+        </template>
       </p>
 
       <p v-if="loading" class="muted">加载中…</p>
@@ -497,11 +515,11 @@ onMounted(() => {
         <li v-for="item in sessions" :key="item.id" class="device">
           <div class="device__info">
             <span class="device__name">
-              {{ describeDevice(item.user_agent) }}
+              {{ deviceLabel(item) }}
               <span v-if="item.current" class="badge badge--on">当前设备</span>
             </span>
             <span class="device__meta">
-              {{ item.ip_address || '未知 IP' }} · 登录于
+              {{ item.ip_address || 'IP 未记录' }} · 登录于
               {{ formatDateTime(item.created_at) }}
               <template v-if="item.last_seen_at">
                 · 最近活跃 {{ formatDateTime(item.last_seen_at) }}
