@@ -142,19 +142,21 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
   busy.value = true
   error.value = null
   try {
-    await scoreAnswer(answer.id, value, draft.comment.trim() || null)
+    const summary = await scoreAnswer(answer.id, value, draft.comment.trim() || null)
     toast.success(`第 ${answer.order_no} 题已评分`)
-    await load()
-    if (detail.value) {
-      const refreshed = await fetchSubmissionDetail(detail.value.submission_id)
-      detail.value = refreshed
-      for (const item of refreshed.answers) {
-        editing[item.id] = {
-          score: String(item.score),
-          comment: item.reviewer_comment ?? '',
-        }
-      }
-    }
+
+    // ⚠️ 只改本地这几处，**不要**重新拉列表或详情。
+    //
+    // 这里原来写的是 `await load()` + 重新 fetch 详情并整个替换 `detail.value` ——
+    // 那样 Vue 会重建整个答案列表，**滚动位置立刻回到顶部**，而批改时用户正逐题往下
+    // 走，每保存一题就被弹回开头，非常难受。接口已经返回了最新汇总，够用了。
+    answer.score = value
+    answer.reviewer_comment = draft.comment.trim() || null
+    answer.needs_manual_review = false
+
+    // 外层列表那一行的统计顺手更新，同样不重建列表
+    const row = rows.value.find((item) => item.submission_id === summary.submission_id)
+    if (row) Object.assign(row, summary)
   } catch (err) {
     error.value = err instanceof Error ? err.message : '评分失败'
   } finally {
