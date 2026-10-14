@@ -816,6 +816,19 @@ pre,
   .tag {
     padding: 0.4rem 0.45rem;
   }
+
+  /*
+   * 移动端把两处渲染开销降下来（桌面 Chrome 上测不出来，用 4 倍 CPU 节流才显现）：
+   *
+   * 1. `background-attachment: fixed` 在移动端会让**每次滚动都重绘整个背景**，
+   *    是移动端卡顿的经典来源 → 改成 `scroll`（背景随内容滚动，不再固定）。
+   * 2. 毛玻璃的模糊半径从 18px 降到 10px：`backdrop-filter` 的开销大致与半径成正比，
+   *    而手机 GPU 弱得多。10px 与 18px 的观感差异很小。
+   */
+  :root {
+    --bg-attachment: scroll;
+    --glass-blur: 10px;
+  }
 }
 
 /* 尊重系统的「减少动态效果」偏好 */

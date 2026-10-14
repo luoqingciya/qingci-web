@@ -14,7 +14,6 @@ import AdminNav from '../../components/AdminNav.vue'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
-import { renderMarkdown } from '../../composables/useMarkdown'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -40,8 +39,22 @@ const savedDraft = ref('')
 
 /** 预览态：切到渲染结果。笔记存的是 Markdown，只看源码看不出效果。 */
 const previewing = ref(false)
-// 渲染结果已过 markdown-it(html:false) + DOMPurify 双层消毒，故 v-html 安全
-const previewHtml = computed(() => renderMarkdown(draft.value))
+/**
+ * 渲染结果。`useMarkdown` 里有 markdown-it + DOMPurify（打包后约 253KB），
+ * **按需动态导入**——笔记页绝大多数时候用不到预览，不该为它拖慢首屏。
+ * 渲染结果已过 `html:false` + DOMPurify 双层消毒，故 v-html 安全。
+ */
+const previewHtml = ref('')
+
+async function togglePreview(): Promise<void> {
+  if (previewing.value) {
+    previewing.value = false
+    return
+  }
+  const { renderMarkdown } = await import('../../composables/useMarkdown')
+  previewHtml.value = renderMarkdown(draft.value)
+  previewing.value = true
+}
 
 const page = computed(() => Number(route.query.page ?? 1) || 1)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
@@ -230,7 +243,7 @@ watch(() => [route.query.page, route.query.tag], load)
       <div class="editor__head">
         <span class="editor__label">编辑中 #{{ editingId }}</span>
         <span v-if="dirty" class="editor__dirty">未保存</span>
-        <button class="link" type="button" @click="previewing = !previewing">
+        <button class="link" type="button" @click="togglePreview">
           {{ previewing ? '继续编辑' : '预览' }}
         </button>
         <button class="link" type="button" :disabled="saving" @click="save">
