@@ -23,6 +23,7 @@ from typing import Any
 import bcrypt
 import pyotp
 from cryptography.fernet import Fernet, InvalidToken
+from fastapi import Request
 from fastapi_passkeys.exceptions import (
     ChallengeExpired,
     ChallengeNotFound,
@@ -136,9 +137,46 @@ async def create_initial_user(
 
 # ---------------- 会话 ----------------
 
+# 「最后活跃」的写入间隔：后台只是展示给人看，没必要每个请求都 UPDATE 一次
+_LAST_SEEN_INTERVAL = timedelta(minutes=5)
 
-async def create_session(db: AsyncSession, user: User) -> str:
-    """签发会话，返回明文 token（仅此一次，库内只存哈希）。"""
+
+def extract_user_agent(request: Request | None) -> str | None:
+    """取原始 UA 串（截断到列宽）。辨认设备用，不做解析——解析交给前端。"""
+    if request is None:
+        return None
+    ua = request.headers.get("user-agent")
+    return ua[:400] if ua else None
+
+
+def extract_client_ip(request: Request | None) -> str | None:
+    """取客户端 IP。
+
+    后端跑在容器里、前面是 OpenResty，`request.client.host` 只会是反代自己的地址，
+    所以优先读反代写入的头。`X-Real-IP` 是单值、由 nginx 覆写，比可被追加的
+    `X-Forwarded-For` 更可信，故优先。取不到时退回 TCP 来源（本地直连场景）。
+
+    注意：这个值**只用于展示**，不参与任何鉴权判断。
+    """
+    if request is None:
+        return None
+    real = request.headers.get("x-real-ip")
+    if real:
+        return real.strip()[:64]
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64]
+    return request.client.host if request.client else None
+
+
+async def create_session(
+    db: AsyncSession, user: User, *, request: Request | None = None
+) -> str:
+    """签发会话，返回明文 token（仅此一次，库内只存哈希）。
+
+    `request` 用来记录设备信息（UA / IP），后台「已登录设备」列表靠它辨认。
+    留成可选是为了让测试与内部调用不必构造请求对象。
+    """
     token = generate_token(32)
     now = utc_now_naive()
     session = Session(
@@ -146,10 +184,57 @@ async def create_session(db: AsyncSession, user: User) -> str:
         token_hash=sha256_hex(token),
         expires_at=now + timedelta(days=settings.SESSION_EXPIRE_DAYS),
         created_at=now,
+        user_agent=extract_user_agent(request),
+        ip_address=extract_client_ip(request),
+        last_seen_at=now,
     )
     await repo.add_session(db, session)
     await db.commit()
     return token
+
+
+async def list_sessions(
+    db: AsyncSession, user: User, *, current_token: str | None = None
+) -> list[dict[str, Any]]:
+    """列出该账号所有未过期的登录会话，标出哪条是当前这条。
+
+    只回设备信息，**不回 token**（库内也只存哈希，本来就拿不到）。
+    """
+    rows = await repo.list_active_sessions(db, user.id, utc_now_naive())
+    current_hash = sha256_hex(current_token) if current_token else None
+    return [
+        {
+            "id": s.id,
+            "user_agent": s.user_agent,
+            "ip_address": s.ip_address,
+            "created_at": to_iso8601(s.created_at),
+            "last_seen_at": to_iso8601(s.last_seen_at) if s.last_seen_at else None,
+            "expires_at": to_iso8601(s.expires_at),
+            "current": current_hash is not None and s.token_hash == current_hash,
+        }
+        for s in rows
+    ]
+
+
+async def revoke_session_by_id(
+    db: AsyncSession,
+    user: User,
+    session_id: int,
+    *,
+    current_token: str | None = None,
+) -> None:
+    """撤销指定设备的登录（按会话主键）。
+
+    与下面的 `revoke_session`（按 token 撤销，登出用）区分开：
+    那个是自己退出，这个是踢掉别的设备。
+    """
+    session = await repo.get_session(db, session_id)
+    if session is None or session.user_id != user.id:
+        raise BizError(ErrorCode.SESSION_NOT_FOUND)
+    if current_token and session.token_hash == sha256_hex(current_token):
+        raise BizError(ErrorCode.CANNOT_REVOKE_CURRENT_SESSION)
+    await repo.delete_session(db, session)
+    await db.commit()
 
 
 async def resolve_session(db: AsyncSession, token: str) -> User | None:
@@ -166,10 +251,18 @@ async def resolve_session(db: AsyncSession, token: str) -> User | None:
         await db.commit()
         return None
 
-    # 滑动续期：仅在剩余有效期不足一半时写库，避免每个请求都产生一次 UPDATE
+    # 两处更新都节流，避免每个请求都写一次库：
+    # - 滑动续期：剩余有效期不足一半时才续；
+    # - last_seen_at：距上次记录超过 5 分钟才更新（后台展示「最后活跃」，不必精确）。
     window = timedelta(days=settings.SESSION_EXPIRE_DAYS)
+    touched = False
     if session.expires_at - now < window / 2:
         await repo.extend_session(db, session, now + window)
+        touched = True
+    if session.last_seen_at is None or now - session.last_seen_at > _LAST_SEEN_INTERVAL:
+        await repo.touch_session(db, session, now)
+        touched = True
+    if touched:
         await db.commit()
 
     return await repo.get_user(db, session.user_id)

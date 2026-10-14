@@ -87,8 +87,31 @@ async def get_session_by_hash(db: AsyncSession, token_hash: str) -> Session | No
     return result.scalar_one_or_none()
 
 
+async def get_session(db: AsyncSession, session_id: int) -> Session | None:
+    """按主键取会话，用于「撤销指定设备」。"""
+    return await db.get(Session, session_id)
+
+
+async def list_active_sessions(
+    db: AsyncSession, user_id: int, now: datetime
+) -> list[Session]:
+    """列出该账号所有未过期的会话，最近登录的在前。"""
+    result = await db.execute(
+        select(Session)
+        .where(Session.user_id == user_id, Session.expires_at > now)
+        .order_by(Session.created_at.desc(), Session.id.desc())
+    )
+    return list(result.scalars().all())
+
+
 async def extend_session(db: AsyncSession, session: Session, expires_at: datetime) -> None:
     session.expires_at = expires_at
+    await db.flush()
+
+
+async def touch_session(db: AsyncSession, session: Session, seen_at: datetime) -> None:
+    """记录会话的最后活跃时间（调用方负责节流）。"""
+    session.last_seen_at = seen_at
     await db.flush()
 
 

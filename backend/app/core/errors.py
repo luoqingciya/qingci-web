@@ -39,6 +39,8 @@ class ErrorCode(IntEnum):
     LOGIN_LOCKED = 20009
     PASSWORD_NOT_SET = 20010
     PASSKEY_REQUIRED = 20011
+    SESSION_NOT_FOUND = 20012
+    CANNOT_REVOKE_CURRENT_SESSION = 20013
 
     # ---------- 博客 30000–30999 ----------
     POST_NOT_FOUND = 30001
@@ -92,6 +94,8 @@ DEFAULT_MESSAGES: dict[int, str] = {
     ErrorCode.SETUP_ALREADY_DONE: "初始化已完成",
     ErrorCode.FORBIDDEN: "无权限",
     ErrorCode.SESSION_EXPIRED: "会话已过期",
+    ErrorCode.SESSION_NOT_FOUND: "该设备已不在登录状态",
+    ErrorCode.CANNOT_REVOKE_CURRENT_SESSION: "不能撤销当前设备，请直接退出登录",
     ErrorCode.PASSWORD_INVALID: "账号或密码不正确",
     ErrorCode.PASSWORD_TOO_WEAK: "密码强度不足",
     ErrorCode.LOGIN_LOCKED: "登录尝试过于频繁，请稍后再试",
@@ -134,6 +138,8 @@ _HTTP_STATUS_OVERRIDES: dict[int, int] = {
     ErrorCode.INTERNAL_ERROR: 500,
     ErrorCode.UNAUTHENTICATED: 401,
     ErrorCode.SESSION_EXPIRED: 401,
+    ErrorCode.SESSION_NOT_FOUND: 404,
+    ErrorCode.CANNOT_REVOKE_CURRENT_SESSION: 400,
     ErrorCode.PASSKEY_VERIFY_FAILED: 401,
     ErrorCode.TOTP_VERIFY_FAILED: 401,
     ErrorCode.RECOVERY_CODE_INVALID: 401,

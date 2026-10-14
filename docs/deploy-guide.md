@@ -200,7 +200,7 @@ cd /path/to/qingci-web
 ./release.sh --out /tmp          # 换个输出目录
 ```
 
-> **Windows 上怎么跑**：`release.sh` 是 POSIX bash 脚本，**不能在 cmd / PowerShell 里
+> **Windows 上怎么跑**：`release.sh` 是 POSIX bash 脚本，**不能在 cmd / PowerShell 里  
 > 直接执行**，需要 Git Bash。两种方式任选：
 >
 > ```cmd
@@ -212,10 +212,10 @@ cd /path/to/qingci-web
 > "C:\Program Files\Git\bin\bash.exe" -lc "cd /d/Project/qingci-web && ./release.sh"
 > ```
 >
-> `release.cmd` 只是个包装：自动定位 `bash.exe`、把 Windows 路径转成 bash 能认的
-> 正斜杠形式，再委托给 `release.sh`，参数原样透传。
-> 脚本依赖的 `tar` / `sha256sum` / `du` / `find` 由 Git Bash 自带；`node` / `npm` 需在
-> PATH 中；Python 用的是 `backend/.venv/Scripts/python.exe` **绝对路径**——不依赖 PATH，
+> `release.cmd` 只是个包装：自动定位 `bash.exe`、把 Windows 路径转成 bash 能认的  
+> 正斜杠形式，再委托给 `release.sh`，参数原样透传。  
+> 脚本依赖的 `tar` / `sha256sum` / `du` / `find` 由 Git Bash 自带；`node` / `npm` 需在  
+> PATH 中；Python 用的是 `backend/.venv/Scripts/python.exe` **绝对路径**——不依赖 PATH，  
 > 正好避开 Microsoft Store 的 `python` 占位符。
 
 产物在 `release/`：
@@ -355,112 +355,6 @@ cd /opt/qingci-web
 **确认做对了**：没有 `FAIL` 项。数据库连通那一项失败时，回第 8 步确认主机位填的是  
 **MySQL 容器的 IP 或容器名**。
 
----
-
-# 第五部分：创建容器
-
-## 第 10 步：创建 Python 运行环境容器
-
-1Panel「运行环境」→「Python」→ 右上角「创建」，按下表填：
-
-| 字段       | 填什么                                  |
-| -------- | ------------------------------------ |
-| 名称       | `qingci-web`（容器列表里显示的名字，随便取）         |
-| **项目目录** | `/opt/qingci-web/backend`（宿主机上的真实路径） |
-| **启动命令** | 见下方（**一行粘完**）                        |
-| 应用       | `Python`                             |
-| 版本       | **`3.11` 或更高**（实测 3.14.7 全部依赖可装可导入）  |
-| 容器名称     | `qingci-web`（Docker 容器名）             |
-| **端口**   | `127.0.0.1:8000` → `8000`（**必填**，见下） |
-| 环境变量     | **留空**（配置统一走 `backend/.env`）         |
-| 挂载       | **不需要**（项目目录已经是宿主目录）                 |
-
-
-**启动命令**（一整行，直接粘）：
-
-```bash
-pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
-```
-
-> ⚠️ **粘完检查末尾**：1Panel 的输入框较窄，长命令容易被**截断显示**。  
-> 保存前点一下输入框、按 `End` 键，确认末尾是完整的 `--workers 2`，而不是停在 `u`。  
-> 截断的启动命令会因为半截 token 不是合法命令而立即退出 → 无限重启。
-
-这条命令的四个要点：
-
-1. **`&&` 串联**：装依赖 → 跑迁移到 head → 起服务。任一环节失败就整个不启动 ——  
-   比「起来了但表结构是旧的」好排查得多。
-2. **`-i https://pypi.tuna.tsinghua.edu.cn/simple`** 走清华 TUNA 镜像源。  
-   默认从 `pypi.org` 拉包国内常常几十 KB/s，换源后一般十几秒装完。**只影响速度，不影响正确性。**  
-   其他可用源（挑一个顺手的）：
-   | 源       | 地址                                                                                 |
-   | ------- | ---------------------------------------------------------------------------------- |
-   | 清华 TUNA | `https://pypi.tuna.tsinghua.edu.cn/simple`                                         |
-   | 阿里云     | `https://mirrors.aliyun.com/pypi/simple/`（建议加 `--trusted-host mirrors.aliyun.com`） |
-   | 腾讯云     | `https://mirrors.cloud.tencent.com/pypi/simple/`                                   |
-   | 中科大     | `https://pypi.mirrors.ustc.edu.cn/simple/`                                         |
-3. **`--host 0.0.0.0`**，不能是 `127.0.0.1`。容器里的 `127.0.0.1` 只绑容器自己，  
-   宿主机上的 OpenResty 转发不进来。
-4. **`--workers 2`**。Passkey 挑战已用 `StatelessChallengeStore`（HMAC 签名、无服务端状态），  
-   多 worker 下不会随机失败。
-
-### 为什么端口映射是「必填」
-
-**1Panel 的 OpenResty 使用 host 网络**，与宿主机共用网络命名空间。  
-所以站点配置里的 `proxy_pass http://127.0.0.1:8000` 请求的是**宿主机的 8000 端口**  
-—— 只有后端容器做了端口映射，宿主机上才会有这个监听。
-
-**端口栏留空 → 宿主机 8000 上没有东西在听 → 反代全部 502。**
-
-> ⚠️ **绑定地址必须是 `127.0.0.1`，不要填 `0.0.0.0`**。后者会监听所有网卡，  
-> 等于把后端 API 直接暴露到公网，绕过 OpenResty 的所有规则 —— 包括  
-> `/uploads/proctor/` 的抓拍拒绝规则（见第 14 步 ①）。考生的屏幕截图会变成公开可下载。
->
-> （注意区分：第 8 步的 `DATABASE_URL` **不能**填 `127.0.0.1`，因为那是**从后端容器内部**  
-> 发起连接。判断依据始终是「谁在发起连接」：  
-> · 后端容器 → MySQL：不能填 `127.0.0.1`（容器内它是自己）  
-> · OpenResty(host 网络) → 后端：**就是要**填 `127.0.0.1:8000`（宿主机回环））
-
-### 关于容器内路径的说明
-
-日志里可能出现 `/app/app/core/config.py`、`/app/alembic/env.py` —— **这是正常的**。
-
-1Panel 的 Python 镜像把**宿主项目目录挂到容器的 `/app`** 并以 `/app` 为工作目录，  
-所以 `/app/...` 等价于宿主机 `/opt/qingci-web/backend/...`。  
-**不要为了「消除」它去改「项目目录」字段。**
-
-第 11 步的验证命令会顺带确认这一点。
-
-## 第 11 步：确认容器起来了
-
-```bash
-docker restart qingci-web
-docker logs -f --tail 100 qingci-web      # 看启动过程，Ctrl+C 退出
-```
-
-启动命令分三段（用 `&&` 串联）：**装依赖 → 跑迁移 → 起服务**。  
-第一次启动要装几十个包，走清华源一般十几秒到一分钟。
-
-看到 `Application startup complete` 就成功了。然后从**宿主机**确认端口在听：
-
-```bash
-curl -s http://127.0.0.1:8000/api/health          # 期望返回 {"code":0,...}
-curl -s http://127.0.0.1:8000/api/health/db       # 期望 "database":"up"
-```
-
-**确认做对了**：两条 `curl` 都有正常 JSON 响应。
-
-> 若第一条返回 `Connection refused`，说明**端口映射没加**（回第 10 步）。  
-> 若第一条通、第二条 `database: down`，是数据库连不上（回第 8 步查主机位）。
-
-## 第 12 步：设置开机自启
-
-1Panel 容器列表里给 `qingci-web` 打开「开机自启」；  
-或在「计划任务」里加一条开机执行 `docker start qingci-web`。
-
-**确认做对了**：容器详情页的「开机自启」开关是打开的。
-
----
 
 # 第六部分：反向代理
 
@@ -677,10 +571,10 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 
 再建两条清理任务，命令都在**后端容器内**执行：
 
-| 任务      | 频率    | 命令                                            |
-| ------- | ----- | --------------------------------------------- |
-| 抓拍保留期   | 每日一次  | `python -m app.cli purge-snapshots --days 30` |
-| 孤儿文件巡检  | 每周一次  | `python -m app.cli purge-orphans --force`     |
+| 任务     | 频率   | 命令                                            |
+| ------ | ---- | --------------------------------------------- |
+| 抓拍保留期  | 每日一次 | `python -m app.cli purge-snapshots --days 30` |
+| 孤儿文件巡检 | 每周一次 | `python -m app.cli purge-orphans --force`     |
 
 在 1Panel「计划任务 → Shell 脚本」里，执行用户选 root，脚本内容形如：
 
@@ -690,42 +584,37 @@ docker exec qingci-web python -m app.cli purge-snapshots --days 30
 
 两条各自的作用：
 
-- **抓拍保留期**：兑现知情同意里对考生的承诺——「截屏考试结束后 30 天内自动删除」
+- **抓拍保留期**：兑现知情同意里对考生的承诺——「截屏考试结束后 30 天内自动删除」  
   （规划书 11.11）。考试抓拍**不受**孤儿巡检管辖，它只认这条保留期。
-- **孤儿文件巡检**：删掉 `uploads/` 下**没有任何地方引用**的图片（文章删了但图还留着、
-  上传后没用上的等，规划书 196 行）。文章与动态删除时会即时清掉自己独占的图，
+- **孤儿文件巡检**：删掉 `uploads/` 下**没有任何地方引用**的图片（文章删了但图还留着、  
+  上传后没用上的等，规划书 196 行）。文章与动态删除时会即时清掉自己独占的图，  
   这条是**兜底**，负责历史遗留与漏网。
 
-> ⚠️ `purge-orphans` **第一次先不加 `--force`**：默认只列出待删文件、不真删。
-> 核对一遍列表（确认没有「其实还在用、只是没扫到」的图片）之后再加 `--force`，
+> ⚠️ `purge-orphans` **第一次先不加 `--force`**：默认只列出待删文件、不真删。  
+> 核对一遍列表（确认没有「其实还在用、只是没扫到」的图片）之后再加 `--force`，  
 > 之后就可以放心按周自动跑了。
 >
 > 它**刻意不碰 `proctor/`**（考试抓拍），因为那边有自己的保留期策略，两套混在一起会打架。
+
 
 **确认做对了**：计划任务列表里五条都在，且下一次执行时间正确。
 
 ### 17.3 开启 gzip（首次加载慢多半是它）
 
-前端产物未压缩时入口 JS 有 **68KB**，gzip 后只有 **26KB**。OpenResty 若没开 gzip，
-每次首访都要多传 2~3 倍的数据 —— 而**第二次打开快是因为浏览器缓存生效**，
+前端产物未压缩时入口 JS 有 **68KB**，gzip 后只有 **26KB**。OpenResty 若没开 gzip，  
+每次首访都要多传 2~3 倍的数据 —— 而**第二次打开快是因为浏览器缓存生效**，  
 很容易误判成「后端慢」。
 
-**检查**（在服务器上执行）。⚠️ **不要测首页** —— `index.html` 只有 0.7KB，低于
-`gzip_min_length 1k`，**本来就不会被压缩**，测它会得到「没开 gzip」的错误结论。
-要测 JS / CSS 这类大资源：
+**检查**（在服务器上执行，看响应头有没有 `content-encoding: gzip`）：
 
 ```bash
-# 从首页里取出一个 JS 资源名，再单独请求它
-JS=$(curl -s https://admin.luoqingciya.cn/ | grep -o 'assets/[^"]*\.js' | head -1)
-echo "测试资源：$JS"
-curl -sI -H 'Accept-Encoding: gzip' "https://admin.luoqingciya.cn/$JS" \
-  | grep -iE 'content-encoding|content-length'
+curl -sI -H 'Accept-Encoding: gzip' https://admin.luoqingciya.cn/ | grep -i content-encoding
 ```
 
-有 `content-encoding: gzip` = 已生效；没有 = 没开。
+有输出 = 已开；没有 = 没开。
 
-**开启**：gzip 是 http / server 级指令，**不能写进 `qingci-locations.conf`**（那个片段
-只能放 location / if）。在 1Panel「网站 → 网站设置 → 配置文件」里，于生成的
+**开启**：gzip 是 http / server 级指令，**不能写进 `qingci-locations.conf`**（那个片段  
+只能放 location / if）。在 1Panel「网站 → 网站设置 → 配置文件」里，于生成的  
 `server { ... }` 块**内部**加：
 
 ```nginx
@@ -737,10 +626,10 @@ gzip_types text/plain text/css application/javascript application/json
 gzip_vary on;
 ```
 
-或直接改 OpenResty 全局 `nginx.conf` 的 `http { ... }` 块（对所有站点生效）。
+或直接改 OpenResty 全局 `nginx.conf` 的 `http { ... }` 块（对所有站点生效）。  
 改完 `nginx -t && nginx -s reload`。
 
-> ⚠️ 别顺手把 `index.html` 也缓存了 —— 它必须 `no-cache`（本项目片段里已经这么配），
+> ⚠️ 别顺手把 `index.html` 也缓存了 —— 它必须 `no-cache`（本项目片段里已经这么配），  
 > 否则发新版后用户拿到旧 HTML、却引用到已删除的旧 hash 资源，会直接白屏。
 
 ---
@@ -800,7 +689,6 @@ docker exec -it 1Panel-openresty-xxxx ls /opt/qingci-web/frontend/dist/index.htm
 > 两次 `mv` 之间 `dist` 会短暂不存在（毫秒级），实际影响可忽略。
 
 ### 18.2 改了后端或迁移
-
 
 **开发机**：
 

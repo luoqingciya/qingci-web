@@ -4,6 +4,7 @@ import type {
   AuthenticationOptionsJSON,
   AuthenticationResponseJSON,
   LoginFinishResult,
+  LoginSession,
   PasskeyCredential,
   RegistrationOptionsJSON,
   RegistrationResponseJSON,
@@ -155,4 +156,17 @@ export function fetchMe(): Promise<SessionUser> {
 
 export function logout(): Promise<null> {
   return http.post<null>('/auth/logout')
+}
+
+/** 列出已登录的设备（会话）。 */
+export function fetchSessions(): Promise<{ items: LoginSession[] }> {
+  return http.get<{ items: LoginSession[] }>('/auth/sessions')
+}
+
+/**
+ * 撤销指定设备的登录。
+ * 当前这台设备不能走这里（后端会拒），退出当前设备用 `logout`。
+ */
+export function revokeSession(sessionId: number): Promise<null> {
+  return http.delete<null>(`/auth/sessions/${sessionId}`)
 }

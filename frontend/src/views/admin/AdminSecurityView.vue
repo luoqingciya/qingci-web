@@ -13,9 +13,11 @@ import {
   deletePasskey,
   disableTotp,
   fetchPasskeys,
+  fetchSessions,
   finishPasskeyRegistration,
   regenerateRecoveryCodes,
   renamePasskey,
+  revokeSession,
 } from '../../api/auth'
 import { createPasskey, describePasskeyError } from '../../composables/usePasskey'
 import { useDialog } from '../../composables/useDialog'
@@ -25,8 +27,9 @@ import { areaPath } from '../../utils/nav'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import TotpBindPanel from '../../components/TotpBindPanel.vue'
-import type { PasskeyCredential } from '../../api/types'
+import type { LoginSession, PasskeyCredential } from '../../api/types'
 import { formatDateTime } from '../../utils/format'
+import { describeDevice } from '../../utils/device'
 
 const router = useRouter()
 
@@ -34,6 +37,7 @@ const dialog = useDialog()
 const auth = useAuthStore()
 
 const passkeys = ref<PasskeyCredential[]>([])
+const sessions = ref<LoginSession[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -109,11 +113,43 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    passkeys.value = await fetchPasskeys()
+    // 两个都拉：Passkey 是「能用来登录的凭据」，会话是「已经登录的设备」，
+    // 用户在安全页上需要同时看到这两件事。
+    const [credentials, sessionList] = await Promise.all([
+      fetchPasskeys(),
+      fetchSessions(),
+    ])
+    passkeys.value = credentials
+    sessions.value = sessionList.items
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+/** 踢掉某台设备。当前设备不提供这个操作（后端也会拒），要用下方的「退出登录」。 */
+async function revokeDevice(session: LoginSession): Promise<void> {
+  const label = describeDevice(session.user_agent)
+  const confirmed = await dialog.confirm({
+    title: '撤销这台设备的登录',
+    message: `将让「${label}」立即退出登录，需要重新验证身份才能回来。`,
+    confirmText: '撤销',
+    tone: 'danger',
+  })
+  if (!confirmed) return
+
+  busy.value = true
+  notice.value = null
+  error.value = null
+  try {
+    await revokeSession(session.id)
+    sessions.value = sessions.value.filter((item) => item.id !== session.id)
+    notice.value = `已撤销「${label}」的登录`
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '撤销失败'
+  } finally {
+    busy.value = false
   }
 }
 
@@ -449,10 +485,48 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 会话 -->
+    <!-- 会话：已登录的设备 -->
     <section class="block">
-      <h2 class="block__title">会话</h2>
-      <button class="button" type="button" @click="doLogout">退出登录</button>
+      <h2 class="block__title">已登录设备</h2>
+      <p class="block__hint">
+        这些设备当前无需再验证身份即可进入后台。看到不认识的设备时，撤销它的登录。
+      </p>
+
+      <p v-if="loading" class="muted">加载中…</p>
+      <ul v-else-if="sessions.length" class="devices">
+        <li v-for="item in sessions" :key="item.id" class="device">
+          <div class="device__info">
+            <span class="device__name">
+              {{ describeDevice(item.user_agent) }}
+              <span v-if="item.current" class="badge badge--on">当前设备</span>
+            </span>
+            <span class="device__meta">
+              {{ item.ip_address || '未知 IP' }} · 登录于
+              {{ formatDateTime(item.created_at) }}
+              <template v-if="item.last_seen_at">
+                · 最近活跃 {{ formatDateTime(item.last_seen_at) }}
+              </template>
+            </span>
+          </div>
+          <div class="device__actions">
+            <!-- 当前设备不给撤销按钮：那应该走下面的「退出登录」 -->
+            <button
+              v-if="!item.current"
+              class="link link--danger"
+              type="button"
+              :disabled="busy"
+              @click="revokeDevice(item)"
+            >
+              撤销登录
+            </button>
+          </div>
+        </li>
+      </ul>
+      <p v-else class="muted">没有其它已登录的设备。</p>
+
+      <div class="inline">
+        <button class="button" type="button" @click="doLogout">退出登录</button>
+      </div>
     </section>
   </ContentPage>
 </template>

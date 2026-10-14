@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Request, Response, status
 
 from app.core.response import ok
 from app.modules.auth import service
@@ -44,7 +44,9 @@ async def setup_status(db: DbSession) -> dict[str, Any]:
     status_code=status.HTTP_201_CREATED,
     summary="创建单账号（仅 users 为空时可用）",
 )
-async def setup(body: SetupRequest, response: Response, db: DbSession) -> dict[str, Any]:
+async def setup(
+    body: SetupRequest, response: Response, request: Request, db: DbSession
+) -> dict[str, Any]:
     user = await service.create_initial_user(
         db,
         username=body.username,
@@ -52,7 +54,7 @@ async def setup(body: SetupRequest, response: Response, db: DbSession) -> dict[s
         password=body.password,
     )
     # 初始化者即所有者，直接签发会话，便于紧接着注册第一枚 Passkey
-    token = await service.create_session(db, user)
+    token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     return ok(
         {
@@ -114,11 +116,14 @@ async def passkey_login_begin(db: DbSession) -> dict[str, Any]:
 
 @router.post("/passkey/login/finish", summary="完成 Passkey 登录")
 async def passkey_login_finish(
-    body: PasskeyLoginFinishRequest, response: Response, db: DbSession
+    body: PasskeyLoginFinishRequest,
+    response: Response,
+    request: Request,
+    db: DbSession,
 ) -> dict[str, Any]:
     # Passkey 是完整的一条登录路径，不再追加 TOTP（见 service 的说明）
     user = await service.finish_passkey_login(db, credential=body.credential, state=body.state)
-    token = await service.create_session(db, user)
+    token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     return ok(
         {
@@ -134,7 +139,10 @@ async def passkey_login_finish(
 
 @router.post("/password/login", summary="使用密码登录")
 async def password_login(
-    body: PasswordLoginRequest, response: Response, db: DbSession
+    body: PasswordLoginRequest,
+    response: Response,
+    request: Request,
+    db: DbSession,
 ) -> dict[str, Any]:
     user, totp_required = await service.login_with_password(db, password=body.password)
     if totp_required:
@@ -146,7 +154,7 @@ async def password_login(
                 "methods": ["totp", "recovery_code"],
             }
         )
-    token = await service.create_session(db, user)
+    token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     return ok(
         {
@@ -189,10 +197,12 @@ async def totp_confirm(
 
 
 @router.post("/totp/verify", summary="登录时校验 TOTP")
-async def totp_verify(body: TotpVerifyRequest, response: Response, db: DbSession) -> dict[str, Any]:
+async def totp_verify(
+    body: TotpVerifyRequest, response: Response, request: Request, db: DbSession
+) -> dict[str, Any]:
     user = await service.get_user_by_pending_token(db, body.pending_token)
     await service.verify_totp_login(db, user, body.code)
-    token = await service.create_session(db, user)
+    token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     return ok(
         {
@@ -214,11 +224,14 @@ async def totp_disable(user: CurrentUser, db: DbSession) -> dict[str, Any]:
 
 @router.post("/recovery/verify", summary="登录时使用恢复码")
 async def recovery_verify(
-    body: RecoveryVerifyRequest, response: Response, db: DbSession
+    body: RecoveryVerifyRequest,
+    response: Response,
+    request: Request,
+    db: DbSession,
 ) -> dict[str, Any]:
     user = await service.get_user_by_pending_token(db, body.pending_token)
     await service.consume_recovery_code(db, user, body.code)
-    token = await service.create_session(db, user)
+    token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     state = await service.get_account_state(db, user)
     return ok(
@@ -238,6 +251,22 @@ async def recovery_regenerate(user: CurrentUser, db: DbSession) -> dict[str, Any
 
 
 # ---------------- 会话 ----------------
+
+
+@router.get("/sessions", summary="列出已登录设备")
+async def sessions(
+    user: CurrentUser, db: DbSession, token: SessionToken = None
+) -> dict[str, Any]:
+    items = await service.list_sessions(db, user, current_token=token)
+    return ok({"items": items})
+
+
+@router.delete("/sessions/{session_id}", summary="撤销指定设备的登录")
+async def revoke_device(
+    session_id: int, user: CurrentUser, db: DbSession, token: SessionToken = None
+) -> dict[str, Any]:
+    await service.revoke_session_by_id(db, user, session_id, current_token=token)
+    return ok(None)
 
 
 @router.get("/me", summary="当前账号状态")

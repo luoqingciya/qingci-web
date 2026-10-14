@@ -38,7 +38,7 @@ pk_<表名>                               主键
 | `passkey_credentials` | `credential_id` **VARBINARY(255) UNIQUE**、`public_key` BLOB、`sign_count`、`transports`、设备别名 `name`；另含 `aaguid`、`backup_eligible`、`backup_state`、`is_discoverable`、`attestation_fmt`、`last_used_at` |
 | `totp_secrets` | `secret_encrypted`（Fernet 加密，VARBINARY(255)）、`confirmed` |
 | `recovery_codes` | `code_hash`（bcrypt）、`used`、`used_at` |
-| `sessions` | `token_hash`（SHA-256）UNIQUE、`expires_at` |
+| `sessions` | `token_hash`（SHA-256）UNIQUE、`expires_at`；另有设备信息 `user_agent`、`ip_address`、`last_seen_at`（迁移 `e41d6201aeb1`，见附录 A D53） |
 
 **`users` 的密码相关字段**（迁移 `8e534232f009`，见附录 A D50）
 

@@ -113,7 +113,11 @@ class RecoveryCode(Base):
 
 
 class Session(Base):
-    """登录会话。库内只存 token 的 SHA-256 哈希。"""
+    """登录会话。库内只存 token 的 SHA-256 哈希。
+
+    带上设备信息（UA / IP）是为了在后台「安全设置」里能列出来辨认——单账号站也有
+    多设备登录的场景（电脑 + 手机），需要能单独踢掉其中一台。
+    """
 
     __tablename__ = "sessions"
 
@@ -124,3 +128,7 @@ class Session(Base):
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # 设备信息：三者都可空，以兼容加字段之前就已存在的会话行
+    user_agent: Mapped[str | None] = mapped_column(String(400))
+    ip_address: Mapped[str | None] = mapped_column(String(64))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)
