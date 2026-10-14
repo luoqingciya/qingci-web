@@ -65,12 +65,21 @@ def _detail_or_none(detail: Any) -> Any:
     return detail if settings.expose_error_detail else None
 
 
+# 这几个错误码记 INFO 而不是 WARNING：它们是正常流程的一部分（见下方 handler 里的说明）。
+_QUIET_CODES = frozenset({ErrorCode.UNAUTHENTICATED, ErrorCode.SESSION_EXPIRED})
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """在应用上注册全部异常处理器。"""
 
     @app.exception_handler(BizError)
     async def _handle_biz_error(request: Request, exc: BizError) -> JSONResponse:
-        logger.warning(
+        # 「没登录」类的是**正常流程的一部分**，不是故障：前端每次加载都会问一次
+        # `/api/auth/me`，退出登录后那一次必然 401；会话放久了过期同理。
+        # 这类记 INFO，免得把真正需要看的告警淹在黄色里。
+        # 其余（密码错、验证码错、无权限、找不到资源……）保持 WARNING。
+        log = logger.info if exc.code in _QUIET_CODES else logger.warning
+        log(
             "业务异常 {} {} -> [{}] {} detail={}",
             request.method,
             request.url.path,
