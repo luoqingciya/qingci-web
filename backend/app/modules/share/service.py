@@ -18,6 +18,7 @@ from app.core.utils import to_iso8601
 from app.modules.share import repository as repo
 from app.modules.share.models import Share
 from app.modules.share.schemas import ShareCreate, ShareUpdate
+from app.modules.upload import cleanup
 
 # 自动分享的文案模板（规划书 9.7：我写了新文章：《xxx》+ 链接）
 AUTO_SHARE_TEMPLATE = "我写了新文章：《{title}》\n{url}"
@@ -99,8 +100,16 @@ async def delete_share(db: AsyncSession, share_id: int) -> None:
     share = await repo.get_share(db, share_id)
     if share is None:
         raise BizError(ErrorCode.SHARE_NOT_FOUND)
+
+    # 先收集配图 URL：删完就查不到 images 了
+    urls = cleanup.collect_urls_from(share.images)
+
     await db.delete(share)
     await db.commit()
+
+    # **commit 之后**才清磁盘：此时这条动态不再算「引用者」，
+    # 只有别处也没引用的图片才会被真正删掉（规划书 196 行）
+    await cleanup.remove_unreferenced(db, urls)
 
 
 # ---------------- 供博客模块调用的桥接能力 ----------------

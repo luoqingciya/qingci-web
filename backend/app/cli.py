@@ -37,6 +37,7 @@ from app.modules.auth.password import (
     validate_password_strength,
 )
 from app.modules.exam import proctor_service
+from app.modules.upload import cleanup
 from app.modules.upload.scenes import format_size
 
 SessionFactory = Callable[[], AsyncSession]
@@ -112,6 +113,33 @@ async def cmd_unlock(db: AsyncSession, args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_purge_orphans(db: AsyncSession, args: argparse.Namespace) -> int:
+    """巡检 ``uploads/`` 下的孤儿文件（没有任何地方引用的图片）。
+
+    对应规划书 196 行的「每周巡检清理孤儿文件」。
+
+    **默认只报告不删**：孤儿判定依赖「引用来源扫描得够全」，漏扫一处就会误删。
+    建议先跑一次看报告，确认无误后再配成带 ``--force`` 的每周计划任务。
+    """
+    result = await cleanup.purge_orphans(db, dry_run=not args.force)
+
+    if result["dry_run"]:
+        print(
+            f"被引用的文件 {result['referenced']} 个；"
+            f"发现孤儿 {result['orphans']} 个（未删除）"
+        )
+        for name in result["files"][:20]:
+            print(f"  {name}")
+        if result["orphans"] > 20:
+            print(f"  …另有 {result['orphans'] - 20} 个未列出")
+        if result["orphans"]:
+            print("确认无误后加 --force 真删。")
+        return 0
+
+    print(f"已删除 {result['removed']} / {result['orphans']} 个孤儿文件")
+    return 0
+
+
 async def cmd_purge_snapshots(db: AsyncSession, args: argparse.Namespace) -> int:
     """删除超过保留期的考生抓拍。
 
@@ -168,6 +196,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="保留天数，默认 30（与知情同意文案一致）",
     )
     purge.set_defaults(handler=cmd_purge_snapshots)
+
+    orphans = sub.add_parser(
+        "purge-orphans",
+        help="巡检 uploads/ 下的孤儿文件（默认只报告，--force 才真删）",
+    )
+    orphans.add_argument(
+        "--force",
+        action="store_true",
+        help="真正删除；不加时只列出待删文件，便于先核对",
+    )
+    orphans.set_defaults(handler=cmd_purge_orphans)
     return parser
 
 

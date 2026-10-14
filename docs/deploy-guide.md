@@ -656,7 +656,9 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 
 **确认做对了**：`docs/launch-checklist.md` 全部勾选。
 
-## 第 17 步：配置备份
+## 第 17 步：配置备份与清理
+
+### 17.1 备份
 
 登录 1Panel「计划任务」，建三条：
 
@@ -671,7 +673,36 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 
 详细策略见 `docs/backup-restore.md`。
 
-**确认做对了**：计划任务列表里三条都在，且下一次执行时间正确。
+### 17.2 清理
+
+再建两条清理任务，命令都在**后端容器内**执行：
+
+| 任务      | 频率    | 命令                                            |
+| ------- | ----- | --------------------------------------------- |
+| 抓拍保留期   | 每日一次  | `python -m app.cli purge-snapshots --days 30` |
+| 孤儿文件巡检  | 每周一次  | `python -m app.cli purge-orphans --force`     |
+
+在 1Panel「计划任务 → Shell 脚本」里，执行用户选 root，脚本内容形如：
+
+```bash
+docker exec qingci-web python -m app.cli purge-snapshots --days 30
+```
+
+两条各自的作用：
+
+- **抓拍保留期**：兑现知情同意里对考生的承诺——「截屏考试结束后 30 天内自动删除」
+  （规划书 11.11）。考试抓拍**不受**孤儿巡检管辖，它只认这条保留期。
+- **孤儿文件巡检**：删掉 `uploads/` 下**没有任何地方引用**的图片（文章删了但图还留着、
+  上传后没用上的等，规划书 196 行）。文章与动态删除时会即时清掉自己独占的图，
+  这条是**兜底**，负责历史遗留与漏网。
+
+> ⚠️ `purge-orphans` **第一次先不加 `--force`**：默认只列出待删文件、不真删。
+> 核对一遍列表（确认没有「其实还在用、只是没扫到」的图片）之后再加 `--force`，
+> 之后就可以放心按周自动跑了。
+>
+> 它**刻意不碰 `proctor/`**（考试抓拍），因为那边有自己的保留期策略，两套混在一起会打架。
+
+**确认做对了**：计划任务列表里五条都在，且下一次执行时间正确。
 
 ---
 

@@ -36,6 +36,7 @@ from app.modules.blog.schemas import (
 )
 from app.modules.blog.urls import post_url
 from app.modules.share import service as share_service
+from app.modules.upload import cleanup
 
 SLUG_MAX_LENGTH = 200
 SUMMARY_LIMIT = 160
@@ -495,9 +496,17 @@ async def delete_post(db: AsyncSession, post_id: int) -> None:
     post = await repo.get_post(db, post_id)
     if post is None:
         raise BizError(ErrorCode.POST_NOT_FOUND)
+
+    # 先把图片 URL 收集起来：删完就查不到正文了
+    urls = cleanup.collect_urls_from(post.cover, post.content)
+
     await repo.replace_post_tags(db, post_id, [])
     await db.delete(post)
     await db.commit()
+
+    # **commit 之后**才清磁盘：此时这篇文章不再算「引用者」，只有别处也没引用的
+    # 图片才会被真正删掉（规划书 196 行「内容删除时清理关联图片」）
+    await cleanup.remove_unreferenced(db, urls)
 
 
 # ---------------- 与生活分享的桥接（规划书 9.7） ----------------
