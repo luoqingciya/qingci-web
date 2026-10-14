@@ -14,6 +14,7 @@ import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import { useDialog } from '../../composables/useDialog'
+import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath } from '../../utils/nav'
 
@@ -25,6 +26,7 @@ const HANDOFF_KEY = 'qingci:handoff:post'
 
 const route = useRoute()
 const router = useRouter()
+const toast = useToast()
 
 const dialog = useDialog()
 
@@ -41,7 +43,6 @@ const loading = ref(true)
 const saving = ref(false)
 const uploading = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 const dirty = ref(false)
 
 const charCount = computed(() => form.content.trim().length)
@@ -49,7 +50,7 @@ const overThreshold = computed(() => charCount.value > BLOG_HINT_THRESHOLD)
 const heading = computed(() => (isNew.value ? '发动态' : '编辑动态'))
 
 function handleError(err: unknown, fallback: string): void {
-  error.value = err instanceof Error ? err.message : fallback
+  toast.error(err instanceof Error ? err.message : fallback)
 }
 
 async function load(): Promise<void> {
@@ -77,7 +78,6 @@ async function save(): Promise<void> {
   }
   saving.value = true
   error.value = null
-  notice.value = null
   try {
     const payload = {
       content: form.content.trim(),
@@ -88,11 +88,11 @@ async function save(): Promise<void> {
       const created = await createShare(payload)
       dirty.value = false
       await router.replace(areaPath('admin', `/shares/${created.id}`))
-      notice.value = '已发布'
+      toast.success('已发布')
     } else {
       await updateShare(Number(shareId.value), payload)
       dirty.value = false
-      notice.value = '已保存'
+      toast.success('已保存')
     }
   } catch (err) {
     handleError(err, '保存失败')
@@ -186,7 +186,6 @@ watch(form, () => {
     </div>
 
     <p v-if="error" class="alert">{{ error }}</p>
-    <p v-else-if="notice" class="ok">{{ notice }}</p>
 
     <div class="form">
       <label class="field">

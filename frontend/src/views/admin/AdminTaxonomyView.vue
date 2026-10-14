@@ -33,19 +33,19 @@ import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
 
 const dialog = useDialog()
+const toast = useToast()
 
 const categories = ref<TaxonomyRow[]>([])
 const tags = ref<TaxonomyRow[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 
 function showError(message: string): void {
   error.value = message
-  notice.value = null
 }
 
 function fail(err: unknown, fallback: string): void {
@@ -102,7 +102,7 @@ async function addCategory(): Promise<void> {
   busy.value = true
   try {
     const created = await createCategory({ name })
-    notice.value = `分类「${created.name}」已就绪`
+    toast.success(`分类「${created.name}」已就绪`)
     await load()
   } catch (err) {
     fail(err, '创建分类失败')
@@ -123,7 +123,7 @@ async function renameCategory(item: TaxonomyRow): Promise<void> {
   busy.value = true
   try {
     await updateCategory(item.id, { name })
-    notice.value = `分类已改名为「${name}」`
+    toast.success(`分类已改名为「${name}」`)
     await load()
   } catch (err) {
     fail(err, '改名失败')
@@ -147,7 +147,7 @@ async function removeCategory(item: TaxonomyRow): Promise<void> {
   try {
     // 影响面已经在上面展示给用户了，所以直接带 force，不必再让后端拒一次
     await deleteCategory(item.id, item.post_count > 0)
-    notice.value = `已删除分类「${item.name}」`
+    toast.success(`已删除分类「${item.name}」`)
     await load()
   } catch (err) {
     fail(err, '删除失败')
@@ -165,7 +165,7 @@ async function addTag(): Promise<void> {
   busy.value = true
   try {
     const created = await createTag({ name })
-    notice.value = `标签「${created.name}」已就绪`
+    toast.success(`标签「${created.name}」已就绪`)
     await load()
   } catch (err) {
     fail(err, '创建标签失败')
@@ -186,7 +186,7 @@ async function renameTag(item: TaxonomyRow): Promise<void> {
   busy.value = true
   try {
     await updateTag(item.id, { name })
-    notice.value = `标签已改名为「${name}」`
+    toast.success(`标签已改名为「${name}」`)
     await load()
   } catch (err) {
     fail(err, '改名失败')
@@ -209,7 +209,7 @@ async function removeTag(item: TaxonomyRow): Promise<void> {
   busy.value = true
   try {
     await deleteTag(item.id, item.post_count > 0)
-    notice.value = `已删除标签「${item.name}」`
+    toast.success(`已删除标签「${item.name}」`)
     await load()
   } catch (err) {
     fail(err, '删除失败')
@@ -262,7 +262,7 @@ async function mergeTagInto(item: TaxonomyRow): Promise<void> {
   busy.value = true
   try {
     await mergeTag(item.id, target.id)
-    notice.value = `已把「${item.name}」并入「${target.name}」`
+    toast.success(`已把「${item.name}」并入「${target.name}」`)
     await load()
   } catch (err) {
     fail(err, '合并失败')
@@ -291,7 +291,6 @@ onMounted(() => {
     </p>
 
     <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
 
     <section class="block">
       <div class="block__head">

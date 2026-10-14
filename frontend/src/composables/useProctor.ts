@@ -69,7 +69,7 @@ export interface UseProctorReturn {
   windowBlurCount: Ref<number>
   clientInfoSent: Ref<boolean>
   lastError: Ref<string | null>
-  start: () => Promise<void>
+  start: (preGrantedStream?: MediaStream | null) => Promise<void>
   /** 停止监听并投递最后一批事件；调用方应先 await 它再交卷。 */
   stop: () => Promise<void>
   /** 屏幕共享被拒/停止后，允许考生重新授权。 */
@@ -163,6 +163,27 @@ export function fitRect(
 function describeError(error: unknown): string {
   if (error instanceof ApiError) return error.message
   return error instanceof Error ? error.message : '监控上报失败'
+}
+
+/**
+ * 请求屏幕共享，返回视频流；用户拒绝或浏览器不支持时返回 `null`。
+ *
+ * **必须在用户手势里调用**（点击处理函数的最外层）—— 一旦中间 `await` 过别的东西，
+ * 浏览器就不再认这个手势，`getDisplayMedia` 会直接抛 `NotAllowedError`。
+ * 所以考试页把它放在「开始答题」点击处理的**开头**，而不是等 `startExam` 返回之后。
+ */
+export async function requestDisplayMedia(): Promise<MediaStream | null> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
+    return null
+  }
+  try {
+    return await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: 1 },
+      audio: false,
+    })
+  } catch {
+    return null
+  }
 }
 
 export function useProctor(options: UseProctorOptions): UseProctorReturn {
@@ -401,6 +422,23 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
     }, TAB_HIDDEN_CAPTURE_DELAY_MS)
   }
 
+  /** 采用一个已经拿到的流（调用方在用户手势里请求的，或下面自己请求的）。 */
+  async function adoptStream(next: MediaStream): Promise<void> {
+    stream = next
+    screenShare.value = 'granted'
+    const track = next.getVideoTracks()[0]
+    track?.addEventListener('ended', () => {
+      // 考生点了「停止共享」
+      screenShare.value = 'stopped'
+      clearSnapshotTimer()
+      record(PROCTOR_EVENT.SCREEN_SHARE_STOPPED)
+      void flush(true)
+    })
+
+    await attachVideo()
+    scheduleSnapshot(FIRST_SNAPSHOT_DELAY_MS, 'first')
+  }
+
   async function requestScreenShare(): Promise<void> {
     if (stopped) return
 
@@ -415,12 +453,8 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
       return
     }
 
-    try {
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 1 },
-        audio: false,
-      })
-    } catch {
+    const granted = await requestDisplayMedia()
+    if (!granted) {
       // 用户拒绝授权：降级为仅切屏检测，不阻断答题（规划书 11.5）
       screenShare.value = 'denied'
       record(PROCTOR_EVENT.SCREEN_SHARE_DENIED)
@@ -428,23 +462,19 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
       return
     }
 
-    screenShare.value = 'granted'
-    const track = stream.getVideoTracks()[0]
-    track?.addEventListener('ended', () => {
-      // 考生点了「停止共享」
-      screenShare.value = 'stopped'
-      clearSnapshotTimer()
-      record(PROCTOR_EVENT.SCREEN_SHARE_STOPPED)
-      void flush(true)
-    })
-
-    await attachVideo()
-    scheduleSnapshot(FIRST_SNAPSHOT_DELAY_MS, 'first')
+    await adoptStream(granted)
   }
 
   // ---------------- 生命周期 ----------------
 
-  async function start(): Promise<void> {
+  /**
+   * 启动监考。
+   *
+   * `preGrantedStream` 是调用方**在用户手势里**已经拿到的屏幕流（见
+   * `requestDisplayMedia` 的说明）。传了就直接采用；没传则在这里兜底再试一次，
+   * 但那时通常已不在手势上下文，多半会被浏览器拒绝。
+   */
+  async function start(preGrantedStream?: MediaStream | null): Promise<void> {
     if (running.value) return
     running.value = true
     stopped = false
@@ -458,7 +488,12 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
 
     await sendClientInfo()
     void heartbeat()
-    await requestScreenShare()
+
+    if (preGrantedStream) {
+      await adoptStream(preGrantedStream)
+    } else {
+      await requestScreenShare()
+    }
   }
 
   async function stop(): Promise<void> {

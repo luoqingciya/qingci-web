@@ -18,8 +18,10 @@ import FileUploader from '../../components/FileUploader.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath } from '../../utils/nav'
+import { useToast } from '../../composables/useToast'
 
 const route = useRoute()
+const toast = useToast()
 const router = useRouter()
 
 const dialog = useDialog()
@@ -37,7 +39,6 @@ const loading = ref(true)
 const busy = ref(false)
 const replaceOnImport = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -63,14 +64,13 @@ async function importFile(files: File[]): Promise<void> {
 
   busy.value = true
   error.value = null
-  notice.value = null
   try {
     const result = await importParticipantsFile(
       examId.value,
       file,
       replaceOnImport.value,
     )
-    notice.value = `已导入 ${result.imported} 人，跳过重复 ${result.skipped} 人，当前共 ${result.total} 人`
+    toast.success(`已导入 ${result.imported} 人，跳过重复 ${result.skipped} 人，当前共 ${result.total} 人`)
     await load()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '导入失败'
@@ -154,7 +154,6 @@ watch(() => route.query, load)
     </section>
 
     <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
     <p v-if="loading" class="hint">加载中…</p>
     <p v-else-if="!participants.length" class="hint">还没有考生名单。</p>
 

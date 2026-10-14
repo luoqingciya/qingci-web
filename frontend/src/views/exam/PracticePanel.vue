@@ -12,6 +12,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 
 import { checkAnswer, fetchTakeQuestions } from '../../api/exam'
 import { search } from '../../api/search'
+import { useToast } from '../../composables/useToast'
 import { areaPath } from '../../utils/nav'
 import {
   addWrongQuestion,
@@ -32,6 +33,7 @@ const questions = ref<ExamQuestion[]>([])
 const index = ref(0)
 const loading = ref(true)
 const judging = ref(false)
+const toast = useToast()
 const error = ref<string | null>(null)
 
 const answers = ref<Record<number, string>>({})
@@ -176,7 +178,7 @@ function submit(): void {
       }
     })
     .catch((err: unknown) => {
-      error.value = err instanceof Error ? err.message : '判题失败'
+      toast.error(err instanceof Error ? err.message : '判题失败')
     })
     .finally(() => {
       judging.value = false

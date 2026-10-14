@@ -28,8 +28,10 @@ import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath, areaUrl } from '../../utils/nav'
+import { useToast } from '../../composables/useToast'
 
 const PAGE_SIZE = 20
+const toast = useToast()
 
 const GROUPS = [
   { key: 'default', label: '进行中 / 未发布' },
@@ -55,7 +57,6 @@ const total = ref(0)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 const copiedToken = ref<string | null>(null)
 
 const form = reactive({ title: '', mode: EXAM_MODE.PRACTICE, token: '' })
@@ -99,7 +100,6 @@ async function submit(): Promise<void> {
   if (!form.title.trim()) return
   busy.value = true
   error.value = null
-  notice.value = null
   try {
     const created = await createExam({
       title: form.title.trim(),
@@ -124,7 +124,7 @@ async function toggleStatus(exam: Exam): Promise<void> {
     const next =
       exam.status === EXAM_STATUS.RUNNING ? EXAM_STATUS.FINISHED : EXAM_STATUS.RUNNING
     await updateExam(exam.id, { status: next })
-    notice.value = next === EXAM_STATUS.RUNNING ? '已开放' : '已结束'
+    toast.success(next === EXAM_STATUS.RUNNING ? '已开放' : '已结束')
     await load()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '操作失败'
@@ -158,10 +158,9 @@ async function remove(exam: Exam): Promise<void> {
       return
   busy.value = true
   error.value = null
-  notice.value = null
   try {
     await deleteExam(exam.id)
-    notice.value = '已移入回收站'
+    toast.success('已移入回收站')
     await load()
   } catch (err) {
     // 33007：还有待评判的答卷，删掉就得先还原才能继续评卷，必须显式确认
@@ -177,7 +176,7 @@ async function remove(exam: Exam): Promise<void> {
         return
       try {
         const data = await deleteExam(exam.id, true)
-        notice.value = `已移入回收站（含 ${data.pending_reviews} 份待评判答卷）`
+        toast.success(`已移入回收站（含 ${data.pending_reviews} 份待评判答卷）`)
         await load()
       } catch (retryErr) {
         error.value = retryErr instanceof Error ? retryErr.message : '删除失败'
@@ -230,7 +229,7 @@ async function confirmPurge(): Promise<void> {
   error.value = null
   try {
     const data = await purgeExam(exam.id, purgeTitle.value.trim())
-    notice.value = `已彻底删除《${data.title}》，同时清理 ${data.removed_files} 个抓拍文件`
+    toast.success(`已彻底删除《${data.title}》，同时清理 ${data.removed_files} 个抓拍文件`)
     closePurge()
     await load()
   } catch (err) {
@@ -312,7 +311,6 @@ watch(() => route.query, load)
     </div>
 
     <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
     <p v-if="loading" class="hint">加载中…</p>
     <p v-else-if="!exams.length" class="hint">这个分组下还没有内容。</p>
 

@@ -9,6 +9,7 @@ import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
+import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -17,6 +18,7 @@ const PAGE_SIZE = 20
 
 const route = useRoute()
 const router = useRouter()
+const toast = useToast()
 
 const dialog = useDialog()
 
@@ -25,7 +27,6 @@ const total = ref(0)
 const loading = ref(true)
 const busyId = ref<number | null>(null)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 
 const page = computed(() => Number(route.query.page ?? 1) || 1)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
@@ -64,7 +65,7 @@ async function remove(share: Share): Promise<void> {
     await deleteShare(share.id)
     await load()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '删除失败'
+    toast.error(err instanceof Error ? err.message : '删除失败')
   } finally {
     busyId.value = null
   }
@@ -83,13 +84,12 @@ async function toPost(share: Share): Promise<void> {
 
   busyId.value = share.id
   error.value = null
-  notice.value = null
   try {
     const post = await createPostFromShare({ share_id: share.id, title: title.trim() })
-    notice.value = `已生成草稿《${post.title}》`
+    toast.success(`已生成草稿《${post.title}》`)
     await router.push(areaPath('admin', `/posts/${post.id}`))
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '转换失败'
+    toast.error(err instanceof Error ? err.message : '转换失败')
   } finally {
     busyId.value = null
   }
@@ -113,7 +113,6 @@ watch(() => route.query.page, load)
     </div>
 
     <p v-if="error" class="alert">{{ error }}</p>
-    <p v-else-if="notice" class="ok">{{ notice }}</p>
 
     <p v-if="loading" class="hint">加载中…</p>
     <p v-else-if="!shares.length" class="hint">还没有动态，点右上角发一条。</p>

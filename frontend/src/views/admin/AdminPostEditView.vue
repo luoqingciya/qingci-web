@@ -35,8 +35,10 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { pickImageFiles } from '../../utils/clipboard'
 import { areaPath } from '../../utils/nav'
+import { useToast } from '../../composables/useToast'
 
 const AUTOSAVE_INTERVAL_MS = 30_000
+const toast = useToast()
 /** 与「发动态」页面约定的交接 key（规划书 9.5：超 500 字提示改为博客） */
 const HANDOFF_KEY = 'qingci:handoff:post'
 
@@ -73,7 +75,6 @@ const loading = ref(true)
 const saving = ref(false)
 const dirty = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 const unauthenticated = ref(false)
 const lastSavedAt = ref<string | null>(null)
 
@@ -108,7 +109,7 @@ function syncSelection(): void {
 function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
   if (payload.mode === 'summary') {
     form.summary = payload.text.slice(0, 500)
-    notice.value = '已填入摘要字段'
+    toast.success('已填入摘要字段')
     return
   }
   const el = contentInput.value
@@ -119,7 +120,7 @@ function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
     form.content = payload.text
   }
   selectedText.value = ''
-  notice.value = '已应用改写'
+  toast.success('已应用改写')
 }
 /** 发布时是否同时在分享域发一条动态（规划书 9.7） */
 const autoShare = ref(false)
@@ -194,7 +195,7 @@ async function load(): Promise<void> {
         form.title = parsed.title ?? ''
         form.content = parsed.content ?? ''
         dirty.value = true
-        notice.value = '已从「发动态」带入内容，请补充标题后保存'
+        toast.success('已从「发动态」带入内容，请补充标题后保存')
       }
     }
   } catch (err) {
@@ -223,9 +224,9 @@ async function save(silent = false): Promise<void> {
     dirty.value = false
     clearLocalDraft()
     if (silent) {
-      notice.value = `已自动保存于 ${formatDateTime(saved.updated_at)}`
+      toast.success(`已自动保存于 ${formatDateTime(saved.updated_at)}`)
     } else {
-      notice.value = '已保存'
+      toast.success('已保存')
     }
     if (isNew.value) {
       // 新文章创建后切到编辑态，后续自动保存走 PATCH
@@ -261,12 +262,13 @@ async function togglePublish(): Promise<void> {
       publishedAt,
     )
     status.value = updated.status
-    notice.value =
+    toast.success(
       next === POST_STATUS.PUBLISHED
         ? publishedAt && new Date(publishedAt).getTime() > Date.now()
           ? '已预约发布，到点自动对外可见'
           : '已发布'
-        : '已转为草稿'
+        : '已转为草稿',
+    )
     if (next === POST_STATUS.PUBLISHED) scheduleAt.value = ''
   } catch (err) {
     handleApiError(err, '操作失败')
@@ -341,7 +343,7 @@ async function addCategory(): Promise<void> {
     if (!existed) categories.value.push(created)
     form.categoryId = created.id
     dirty.value = true
-    if (existed) notice.value = `已有同名分类「${created.name}」，已为你选中`
+    if (existed) toast.success(`已有同名分类「${created.name}」，已为你选中`)
   } catch (err) {
     handleApiError(err, '创建分类失败')
   }
@@ -362,7 +364,7 @@ async function addTag(): Promise<void> {
     // 已勾选时也不要重复 push：后端会去重，但前端数组里留重复值不干净
     if (!form.tagIds.includes(created.id)) form.tagIds.push(created.id)
     dirty.value = true
-    if (existed) notice.value = `已有同名标签「${created.name}」，已为你选中`
+    if (existed) toast.success(`已有同名标签「${created.name}」，已为你选中`)
   } catch (err) {
     handleApiError(err, '创建标签失败')
   }
@@ -398,7 +400,7 @@ function restoreLocal(): void {
   if (!restored) return
   Object.assign(form, restored)
   dirty.value = true
-  notice.value = '已恢复本地草稿，记得保存'
+  toast.success('已恢复本地草稿，记得保存')
 }
 
 function beforeUnload(event: BeforeUnloadEvent): void {
@@ -436,7 +438,6 @@ onBeforeRouteLeave(async () => {
 watch(form, () => {
   if (loading.value) return
   dirty.value = true
-  notice.value = null
   persistLocal()
 })
 </script>
@@ -477,7 +478,6 @@ watch(form, () => {
       未登录或会话已过期，请先登录后台。
     </p>
     <p v-else-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
 
     <div v-if="localDraft" class="restore">
       <span>检测到本地暂存的草稿（{{ formatDateTime(localDraft.savedAt) }}）</span>

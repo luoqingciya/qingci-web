@@ -26,14 +26,16 @@ import type {
 } from '../../api/types'
 import { EXAM_MODE, SCREEN_SHARE_LABELS } from '../../api/types'
 import { useDialog } from '../../composables/useDialog'
+import { useToast } from '../../composables/useToast'
 import { useExamGuard } from '../../composables/useExamGuard'
-import { SNAPSHOT_LIMIT, useProctor } from '../../composables/useProctor'
+import { requestDisplayMedia, SNAPSHOT_LIMIT, useProctor } from '../../composables/useProctor'
 import ExamProctorBar from './ExamProctorBar.vue'
 import ExamResultPanel from './ExamResultPanel.vue'
 
 const props = defineProps<{ info: TakeInfo; token: string }>()
 
 const dialog = useDialog()
+const toast = useToast()
 
 type Phase = 'entry' | 'answering' | 'submitted'
 
@@ -42,7 +44,6 @@ const SAVE_DEBOUNCE_MS = 800
 const phase = ref<Phase>('entry')
 const busy = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 
 // 入口表单
 const name = ref('')
@@ -176,6 +177,11 @@ async function begin(): Promise<void> {
   busy.value = true
   error.value = null
   try {
+    // ⚠️ 屏幕共享必须在**用户手势里**发起，所以放在最前面 —— 一旦 await 过
+    // `startExam`，浏览器就不再认这次点击，`getDisplayMedia` 会直接抛 NotAllowedError。
+    // 考生在这里自己选要共享哪个屏幕 / 窗口 / 标签页；拒绝授权不阻断答题（规划书 11.5）。
+    const grantedStream = await requestDisplayMedia()
+
     const data = await startExam(props.token, {
       name: name.value.trim(),
       student_no: studentNo.value.trim(),
@@ -190,19 +196,19 @@ async function begin(): Promise<void> {
     // 开始为第一题计时
     questionEnteredAt = Date.now()
     startCountdown(data.deadline)
-    // 监考不阻塞答题：失败只在控制台留痕，考生界面不弹错
-    void startProctor()
+    // 把刚拿到的流交给监考，免得它再请求一次（那时已不在手势里，必然失败）
+    void startProctor(grantedStream)
     // 尝试进入全屏。这里是 await 之后，已不在用户手势上下文里，浏览器多半会拒绝
     // ——拒绝了就静默降级，界面上另有「进入全屏」按钮让考生自己点。
     void requestFullscreen()
   } catch (err) {
     if (err instanceof ApiError && err.code === 33004) {
       // 已提交（含超时自动提交）：直接进入查看成绩
-      notice.value = err.message
+      toast.success(err.message)
       phase.value = 'submitted'
       await loadResult()
     } else {
-      error.value = err instanceof Error ? err.message : '无法开始考试'
+      toast.error(err instanceof Error ? err.message : '无法开始考试')
     }
   } finally {
     busy.value = false
@@ -300,16 +306,16 @@ function sendAnswer(
         user_answer: value,
         time_spent_sec: seconds,
       })
-      notice.value = `已保存${label}`
+      toast.success(`已保存${label}`)
     } catch (err) {
       if (err instanceof ApiError && err.code === 33004) {
-        notice.value = err.message
+        toast.success(err.message)
         stopCountdown()
         phase.value = 'submitted'
         await loadResult()
         return
       }
-      error.value = err instanceof Error ? err.message : '保存失败'
+      toast.error(err instanceof Error ? err.message : '保存失败')
     } finally {
       saving.value = false
     }
@@ -383,7 +389,7 @@ async function doSubmit(auto = false): Promise<void> {
   await stopProctor()
   try {
     await submitExam(props.token, sessionData.submission_token)
-    notice.value = auto ? '已超时，系统自动提交了答卷' : '答卷已提交'
+    toast.success(auto ? '已超时，系统自动提交了答卷' : '答卷已提交')
     phase.value = 'submitted'
     await loadResult()
   } catch (err) {
@@ -391,7 +397,7 @@ async function doSubmit(auto = false): Promise<void> {
       phase.value = 'submitted'
       await loadResult()
     } else {
-      error.value = err instanceof Error ? err.message : '提交失败'
+      toast.error(err instanceof Error ? err.message : '提交失败')
     }
   } finally {
     busy.value = false
@@ -411,7 +417,7 @@ async function loadResult(): Promise<void> {
       // 尚未提交，暂无成绩
       result.value = null
     } else {
-      error.value = err instanceof Error ? err.message : '成绩查询失败'
+      toast.error(err instanceof Error ? err.message : '成绩查询失败')
     }
   }
 }
@@ -443,7 +449,6 @@ watch(index, () => {
 <template>
   <div class="exam">
     <p v-if="error" class="alert">{{ error }}</p>
-    <p v-else-if="notice" class="ok">{{ notice }}</p>
 
     <!-- 入口 -->
     <section v-if="phase === 'entry'" class="card">
@@ -457,7 +462,11 @@ watch(index, () => {
         <p class="consent__title">知情同意</p>
         <ol class="consent__list">
           <li>本次考试将记录页面切换、窗口失焦等行为。</li>
-          <li>可能请求屏幕共享权限，按随机间隔截取屏幕内容用于监考。</li>
+          <li>
+            点击「开始答题」后会<strong>立即</strong>请求屏幕共享权限，由你自己选择共享哪个
+            屏幕 / 窗口 / 标签页；随后按随机间隔截取屏幕内容用于监考。拒绝授权仍可答题，
+            但会记录为异常。
+          </li>
           <li>将采集 IP、浏览器、操作系统等环境信息。</li>
           <li>截屏仅用于本次考试监考，考试结束后按策略自动删除。</li>
         </ol>

@@ -23,8 +23,10 @@ import ContentPage from '../../components/ContentPage.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
+import { useToast } from '../../composables/useToast'
 
 const route = useRoute()
+const toast = useToast()
 const router = useRouter()
 const examId = computed(() => Number(route.params.id))
 
@@ -40,7 +42,6 @@ const loading = ref(true)
 const busy = ref(false)
 const settling = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 const filter = ref<Filter>('all')
 
 const detail = ref<SubmissionDetail | null>(null)
@@ -90,13 +91,14 @@ async function load(): Promise<void> {
 async function onSettleExpired(): Promise<void> {
   settling.value = true
   error.value = null
-  notice.value = null
   try {
     const result = await settleExpiredSubmissions(examId.value)
     await load()
-    notice.value = result.settled
-      ? `已结算 ${result.settled} 份超时答卷`
-      : '没有需要结算的超时答卷'
+    toast.success(
+      result.settled
+        ? `已结算 ${result.settled} 份超时答卷`
+        : '没有需要结算的超时答卷',
+    )
   } catch (err) {
     error.value = err instanceof Error ? err.message : '结算失败'
   } finally {
@@ -139,10 +141,9 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
   }
   busy.value = true
   error.value = null
-  notice.value = null
   try {
     await scoreAnswer(answer.id, value, draft.comment.trim() || null)
-    notice.value = `第 ${answer.order_no} 题已评分`
+    toast.success(`第 ${answer.order_no} 题已评分`)
     await load()
     if (detail.value) {
       const refreshed = await fetchSubmissionDetail(detail.value.submission_id)
@@ -223,7 +224,6 @@ watch(() => route.query, load)
     </div>
 
     <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
     <p v-if="loading" class="hint">加载中…</p>
     <p v-else-if="!rows.length" class="hint">没有符合条件的答卷。</p>
 

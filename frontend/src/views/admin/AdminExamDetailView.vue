@@ -22,8 +22,10 @@ import FileUploader from '../../components/FileUploader.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath, areaUrl } from '../../utils/nav'
+import { useToast } from '../../composables/useToast'
 
 const route = useRoute()
+const toast = useToast()
 
 const dialog = useDialog()
 
@@ -34,7 +36,6 @@ const questions = ref<ExamQuestion[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 const jsonText = ref('')
 const replaceOnImport = ref(false)
 const copied = ref(false)
@@ -72,7 +73,7 @@ async function toggleStatus(): Promise<void> {
         ? EXAM_STATUS.FINISHED
         : EXAM_STATUS.RUNNING
     exam.value = await updateExam(exam.value.id, { status: next })
-    notice.value = next === EXAM_STATUS.RUNNING ? '已开放' : '已结束'
+    toast.success(next === EXAM_STATUS.RUNNING ? '已开放' : '已结束')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '操作失败'
   } finally {
@@ -92,7 +93,7 @@ async function renameExam(): Promise<void> {
   busy.value = true
   try {
     exam.value = await updateExam(exam.value.id, { title: title.trim() })
-    notice.value = '已更新'
+    toast.success('已更新')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '更新失败'
   } finally {
@@ -104,7 +105,6 @@ async function importFromText(): Promise<void> {
   if (!jsonText.value.trim()) return
   busy.value = true
   error.value = null
-  notice.value = null
 
   let parsed: unknown
   try {
@@ -126,7 +126,7 @@ async function importFromText(): Promise<void> {
 
   try {
     const result = await importQuestions(examId.value, list, replaceOnImport.value)
-    notice.value = `已导入 ${result.imported} 题，当前共 ${result.total} 题`
+    toast.success(`已导入 ${result.imported} 题，当前共 ${result.total} 题`)
     jsonText.value = ''
     await load()
   } catch (err) {
@@ -142,10 +142,9 @@ async function importFromFile(files: File[]): Promise<void> {
 
   busy.value = true
   error.value = null
-  notice.value = null
   try {
     const result = await importQuestionsFile(examId.value, file, replaceOnImport.value)
-    notice.value = `已导入 ${result.imported} 题，当前共 ${result.total} 题`
+    toast.success(`已导入 ${result.imported} 题，当前共 ${result.total} 题`)
     await load()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '导入失败'
@@ -287,7 +286,6 @@ onMounted(() => {
       </section>
 
       <p v-if="error" class="hint hint--error">{{ error }}</p>
-      <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
 
       <!-- 导入题目 -->
       <section class="block">

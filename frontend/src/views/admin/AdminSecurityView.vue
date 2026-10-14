@@ -21,6 +21,7 @@ import {
 } from '../../api/auth'
 import { createPasskey, describePasskeyError } from '../../composables/usePasskey'
 import { useDialog } from '../../composables/useDialog'
+import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useAuthStore } from '../../stores/auth'
 import { areaPath } from '../../utils/nav'
@@ -34,6 +35,7 @@ import { describeDevice } from '../../utils/device'
 const router = useRouter()
 
 const dialog = useDialog()
+const toast = useToast()
 const auth = useAuthStore()
 
 const passkeys = ref<PasskeyCredential[]>([])
@@ -44,7 +46,6 @@ const hasUnidentified = computed(() => sessions.value.some((item) => !item.user_
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 const newDeviceName = ref('')
 const showTotpBind = ref(false)
 const freshRecoveryCodes = ref<string[]>([])
@@ -92,8 +93,6 @@ function resetPasswordForm(): void {
 
 async function submitPasswordChange(): Promise<void> {
   busy.value = true
-  error.value = null
-  notice.value = null
   try {
     const result = await changePassword({
       new_password: newPassword.value,
@@ -102,11 +101,13 @@ async function submitPasswordChange(): Promise<void> {
     })
     resetPasswordForm()
     await auth.refreshUser()
-    notice.value = result.sessions_revoked
-      ? `密码已更新，同时下线了 ${result.sessions_revoked} 个其它会话`
-      : '密码已更新'
+    toast.success(
+      result.sessions_revoked
+        ? `密码已更新，同时下线了 ${result.sessions_revoked} 个其它会话`
+        : '密码已更新',
+    )
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '修改密码失败'
+    toast.error(err instanceof Error ? err.message : '修改密码失败')
   } finally {
     busy.value = false
   }
@@ -114,7 +115,6 @@ async function submitPasswordChange(): Promise<void> {
 
 async function load(): Promise<void> {
   loading.value = true
-  error.value = null
   try {
     // 两个都拉：Passkey 是「能用来登录的凭据」，会话是「已经登录的设备」，
     // 用户在安全页上需要同时看到这两件事。
@@ -154,14 +154,12 @@ async function revokeDevice(session: LoginSession): Promise<void> {
   if (!confirmed) return
 
   busy.value = true
-  notice.value = null
-  error.value = null
   try {
     await revokeSession(session.id)
     sessions.value = sessions.value.filter((item) => item.id !== session.id)
-    notice.value = `已撤销「${label}」的登录`
+    toast.success(`已撤销「${label}」的登录`)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '撤销失败'
+    toast.error(err instanceof Error ? err.message : '撤销失败')
   } finally {
     busy.value = false
   }
@@ -169,8 +167,6 @@ async function revokeDevice(session: LoginSession): Promise<void> {
 
 async function addPasskey(): Promise<void> {
   busy.value = true
-  error.value = null
-  notice.value = null
   try {
     const { publicKey, state } = await beginPasskeyRegistration()
     const credential = await createPasskey(publicKey)
@@ -180,10 +176,10 @@ async function addPasskey(): Promise<void> {
       device_name: newDeviceName.value.trim() || '新设备',
     })
     newDeviceName.value = ''
-    notice.value = '新 Passkey 已注册'
+    toast.success('新 Passkey 已注册')
     await Promise.all([load(), auth.refreshUser()])
   } catch (err) {
-    error.value = describePasskeyError(err)
+    toast.error(describePasskeyError(err))
   } finally {
     busy.value = false
   }
@@ -203,7 +199,7 @@ async function rename(item: PasskeyCredential): Promise<void> {
     await renamePasskey(item.credential_id, name.trim())
     await load()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '重命名失败'
+    toast.error(err instanceof Error ? err.message : '重命名失败')
   } finally {
     busy.value = false
   }
@@ -220,14 +216,13 @@ async function remove(item: PasskeyCredential): Promise<void> {
     )
       return
   busy.value = true
-  error.value = null
   try {
     await deletePasskey(item.credential_id)
-    notice.value = '已删除该 Passkey'
+    toast.success('已删除该 Passkey')
     await load()
   } catch (err) {
     // 后端会拒绝删除最后一枚，此处直接展示其提示
-    error.value = err instanceof Error ? err.message : '删除失败'
+    toast.error(err instanceof Error ? err.message : '删除失败')
   } finally {
     busy.value = false
   }
@@ -246,10 +241,10 @@ async function turnOffTotp(): Promise<void> {
   busy.value = true
   try {
     await disableTotp()
-    notice.value = 'TOTP 已解绑'
+    toast.success('TOTP 已解绑')
     await auth.refreshUser()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '解绑失败'
+    toast.error(err instanceof Error ? err.message : '解绑失败')
   } finally {
     busy.value = false
   }
@@ -271,7 +266,7 @@ async function regenerate(): Promise<void> {
     freshRecoveryCodes.value = data.recovery_codes
     await auth.refreshUser()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '生成失败'
+    toast.error(err instanceof Error ? err.message : '生成失败')
   } finally {
     busy.value = false
   }
@@ -280,9 +275,9 @@ async function regenerate(): Promise<void> {
 async function copyCodes(): Promise<void> {
   try {
     await navigator.clipboard.writeText(freshRecoveryCodes.value.join('\n'))
-    notice.value = '已复制到剪贴板'
+    toast.success('已复制到剪贴板')
   } catch {
-    error.value = '复制失败，请手动记录'
+    toast.error('复制失败，请手动记录')
   }
 }
 
@@ -304,7 +299,6 @@ onMounted(() => {
     <h1 class="title">安全设置</h1>
 
     <p v-if="error" class="alert">{{ error }}</p>
-    <p v-else-if="notice" class="ok">{{ notice }}</p>
 
     <!-- Passkey -->
     <section class="block">

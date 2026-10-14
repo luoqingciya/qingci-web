@@ -3,6 +3,7 @@ import { onMounted } from 'vue'
 
 import AppBackground from './components/AppBackground.vue'
 import DialogHost from './components/DialogHost.vue'
+import ToastHost from './components/ToastHost.vue'
 import { useSiteStore } from './stores/site'
 
 // 站点配置全站共用，在应用挂载时拉取一次
@@ -32,4 +33,6 @@ onMounted(() => {
   </RouterView>
   <!-- 全局对话框宿主：全站唯一，替代 window.confirm / prompt / alert -->
   <DialogHost />
+  <!-- 全局浮层提示：操作结果不挤动页面布局 -->
+  <ToastHost />
 </template>

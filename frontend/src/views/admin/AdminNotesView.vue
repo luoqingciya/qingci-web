@@ -15,6 +15,7 @@ import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
@@ -31,6 +32,8 @@ const total = ref(0)
 const loading = ref(true)
 const saving = ref(false)
 const error = ref<string | null>(null)
+const toast = useToast()
+// 自动保存的提示保留内联：它出现得很频繁，用浮层会一直弹
 const status = ref<string | null>(null)
 
 const editingId = ref<number | null>(null)
@@ -93,7 +96,7 @@ function syncSelection(): void {
 function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
   if (payload.mode === 'summary') {
     draft.value = [`> ${payload.text}`, draft.value].join('\n\n').trim()
-    status.value = '已插入摘要'
+    toast.success('已插入摘要')
     return
   }
   const el = draftEl.value
@@ -104,7 +107,7 @@ function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
     draft.value = payload.text
   }
   selectedText.value = ''
-  status.value = '已应用改写'
+  toast.success('已应用改写')
 }
 
 let autosaveTimer: number | undefined

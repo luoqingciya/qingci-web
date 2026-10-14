@@ -20,14 +20,15 @@ import FileUploader from '../../components/FileUploader.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
 import { applyThemeVars, buildThemePatch, buildThemeVars } from '../../utils/theme'
+import { useToast } from '../../composables/useToast'
 
 const site = useSiteStore()
+const toast = useToast()
 
 const loading = ref(true)
 const saving = ref(false)
 const uploading = ref(false)
 const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
 
 const form = reactive({
   site_name: '',
@@ -108,7 +109,7 @@ async function onUpload(files: File[]): Promise<void> {
     theme.background_image = result.url
     mark('theme')
     applyPreview()
-    notice.value = '背景图已上传，记得保存'
+    toast.success('背景图已上传，记得保存')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '上传失败'
   } finally {
@@ -128,7 +129,7 @@ async function onPoliceIconUpload(files: File[]): Promise<void> {
     police.icon = result.url
     iconError.value = false
     mark('police')
-    notice.value = '图标已上传，记得保存'
+    toast.success('图标已上传，记得保存')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '图标上传失败'
   } finally {
@@ -147,7 +148,7 @@ async function onFaviconUpload(files: File[]): Promise<void> {
     const result = await uploadFile(file, 'site_icon')
     form.favicon = result.url
     mark('favicon')
-    notice.value = '图标已上传，记得保存'
+    toast.success('图标已上传，记得保存')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '图标上传失败'
   } finally {
@@ -163,7 +164,7 @@ function clearFavicon(): void {
 async function save(): Promise<void> {
   const fields = dirty.value
   if (!fields.size) {
-    notice.value = '没有需要保存的改动'
+    toast.success('没有需要保存的改动')
     return
   }
 
@@ -198,12 +199,11 @@ async function save(): Promise<void> {
 
   saving.value = true
   error.value = null
-  notice.value = null
   try {
     const next: SiteConfig = await updateSiteConfig(payload)
     site.setConfig(next)
     fill(next)
-    notice.value = '已保存'
+    toast.success('已保存')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '保存失败'
   } finally {
@@ -271,7 +271,6 @@ onUnmounted(() => {
     </div>
 
     <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="notice" class="hint hint--ok">{{ notice }}</p>
     <p v-if="loading" class="hint">加载中…</p>
 
     <template v-else>

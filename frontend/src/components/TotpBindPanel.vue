@@ -9,6 +9,9 @@ import QRCode from 'qrcode'
 import { onMounted, ref } from 'vue'
 
 import { beginTotpSetup, confirmTotp } from '../api/auth'
+import { useToast } from '../composables/useToast'
+
+const toast = useToast()
 
 const emit = defineEmits<{ bound: [codes: string[]] }>()
 
@@ -16,11 +19,9 @@ const secret = ref('')
 const qrDataUrl = ref('')
 const code = ref('')
 const busy = ref(false)
-const error = ref<string | null>(null)
 
 async function start(): Promise<void> {
   busy.value = true
-  error.value = null
   try {
     const data = await beginTotpSetup()
     secret.value = data.secret
@@ -29,7 +30,7 @@ async function start(): Promise<void> {
       width: 220,
     })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'TOTP 初始化失败'
+    toast.error(err instanceof Error ? err.message : 'TOTP 初始化失败')
   } finally {
     busy.value = false
   }
@@ -37,12 +38,11 @@ async function start(): Promise<void> {
 
 async function submit(): Promise<void> {
   busy.value = true
-  error.value = null
   try {
     const data = await confirmTotp(code.value.trim())
     emit('bound', data.recovery_codes)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '验证码校验失败'
+    toast.error(err instanceof Error ? err.message : '验证码校验失败')
   } finally {
     busy.value = false
   }
@@ -58,7 +58,6 @@ onMounted(start)
       或手动输入下方密钥。
     </p>
 
-    <p v-if="error" class="alert">{{ error }}</p>
 
     <div class="body">
       <img v-if="qrDataUrl" class="qr" :src="qrDataUrl" alt="TOTP 二维码" />
