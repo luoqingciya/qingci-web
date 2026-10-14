@@ -17,6 +17,9 @@ python-multipart>=0.0.12
 # ---------- 日志与缓存 ----------
 loguru>=0.7.2
 cachetools>=5.5
+# 日志时间要按 LOG_TIMEZONE 显示（见 core/logging.py）。Linux 容器有系统时区库，
+# 但 Windows 上没有，缺了会抛 ZoneInfoNotFoundError，所以显式依赖。
+tzdata>=2024.1
 
 # ---------- 认证（P1） ----------
 # fastapi-passkeys 会带入 webauthn(py_webauthn)、cbor2、pyOpenSSL、pyasn1

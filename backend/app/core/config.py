@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     APP_NAME: str = "清辞"
     SECRET_KEY: str = Field(..., min_length=16, description="会话签名密钥")
     LOG_LEVEL: str = "INFO"
+
+    # 日志时间的显示时区（IANA 名）。
+    #
+    # ⚠️ **只影响日志显示**：容器默认是 UTC，日志时间会比北京时间少 8 小时，排查时
+    # 很容易看错。业务时间**一律存 UTC**（见 `core.utils.utc_now_naive`），与这项无关。
+    LOG_TIMEZONE: str = "Asia/Shanghai"
     #: 错误响应是否包含 detail（规划书 3.1：生产环境可关闭）。
     #: 留空则跟随环境：开发开、生产关；需要时用环境变量显式覆盖。
     EXPOSE_ERROR_DETAIL: bool | None = None
