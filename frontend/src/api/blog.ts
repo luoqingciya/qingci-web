@@ -1,6 +1,7 @@
 /** 博客 API（规划书第八章）。公开接口与后台接口都在这里。 */
 import { http } from './client'
 import type {
+  ArchiveGroup,
   ArchiveYear,
   Category,
   ListQuery,
@@ -41,6 +42,11 @@ export function fetchTags(): Promise<Tag[]> {
 
 export function fetchArchive(): Promise<ArchiveYear[]> {
   return http.get<ArchiveYear[]>('/blog/archive')
+}
+
+/** 归档页用：一次拿到按年份分组的全部文章（避免逐年发请求）。 */
+export function fetchArchiveGrouped(): Promise<ArchiveGroup[]> {
+  return http.get<ArchiveGroup[]>('/blog/archive/all')
 }
 
 export function fetchArchiveYear(year: number): Promise<PostBrief[]> {

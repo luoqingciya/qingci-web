@@ -80,6 +80,13 @@ async def list_archive(db: DbSession) -> dict[str, Any]:
     return ok(await service.list_archive(db))
 
 
+# ⚠️ 必须注册在 `/archive/{year}` **之前**：FastAPI 按注册顺序匹配，反过来的话
+# `/archive/all` 会先被 `/archive/{year}` 捕获，`"all"` 解析成 int 失败 → 422。
+@router.get("/archive/all", summary="归档（按年份分组，一次给出全部文章）")
+async def list_archive_grouped(db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_archive_grouped(db))
+
+
 @router.get("/archive/{year}", summary="某年份的文章")
 async def list_archive_year(year: int, db: DbSession) -> dict[str, Any]:
     return ok(await service.list_posts_in_year(db, year))

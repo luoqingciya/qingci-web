@@ -642,6 +642,35 @@ async def list_archive(db: AsyncSession) -> list[dict[str, int]]:
     return [{"year": year, "total": total} for year, total in rows]
 
 
+async def list_archive_grouped(db: AsyncSession) -> list[dict[str, Any]]:
+    """归档页用：按年份分组的全部已发布文章。
+
+    为什么单独做一个接口，而不是让前端逐年调 ``/archive/{year}``：归档页现在**默认
+    全部展开**，逐年取会变成「有几年就发几次请求」，首屏要等最慢的那个。
+
+    每篇只带 ``slug``/``title``/``published_at``——归档页不显示摘要、封面、分类标签，
+    复用 ``_brief`` 会让响应体大好几倍（那些字段占了绝大部分体积）。
+    """
+    posts = await repo.list_published_entries(db)
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for post in posts:
+        if post.published_at is None:
+            # 查询条件已排除 NULL，这里只是给类型收窄
+            continue
+        grouped.setdefault(post.published_at.year, []).append(
+            {
+                "slug": post.slug,
+                "title": post.title,
+                "published_at": to_iso8601(post.published_at),
+            }
+        )
+    # 年份倒序（最近的在最前），与列表页一致；年内顺序继承查询的 published_at desc
+    return [
+        {"year": year, "total": len(items), "posts": items}
+        for year, items in sorted(grouped.items(), reverse=True)
+    ]
+
+
 async def list_posts_in_year(db: AsyncSession, year: int) -> list[dict[str, Any]]:
     posts = await repo.list_published_in_year(db, year)
     categories, tags_by_post = await repo.load_taxonomy(db, posts)

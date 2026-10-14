@@ -217,6 +217,50 @@ async def test_archive_year_lists_posts(client: TestClient, db: AsyncSession) ->
     assert client.get("/api/blog/archive/1999").json()["data"] == []
 
 
+async def test_archive_grouped_returns_all_years(client: TestClient, db: AsyncSession) -> None:
+    """一次拿到全部年份的文章——归档页默认全部展开，不能逐年发请求。"""
+    setup_account(client)
+    _publish(client, _create_post(client, slug="new", title="今年的")["id"])
+    _publish(client, _create_post(client, slug="old", title="前年的")["id"])
+
+    rows = (await db.execute(select(Post).order_by(Post.id))).scalars().all()
+    this_year = utc_now_naive().year
+    rows[1].published_at = datetime(this_year - 2, 5, 20)
+    await db.commit()
+
+    body = client.get("/api/blog/archive/all").json()
+
+    assert body["code"] == 0
+    assert [item["year"] for item in body["data"]] == [this_year, this_year - 2]
+    assert [item["total"] for item in body["data"]] == [1, 1]
+    # 每篇只带这三个字段：归档页不显示摘要/封面/分类标签，多带会让响应大好几倍
+    assert set(body["data"][0]["posts"][0]) == {"slug", "title", "published_at"}
+
+
+def test_archive_grouped_excludes_drafts(client: TestClient) -> None:
+    setup_account(client)
+    _create_post(client, slug="draft", title="草稿")  # 建了但不发布
+    _publish(client, _create_post(client, slug="live", title="已发布")["id"])
+
+    body = client.get("/api/blog/archive/all").json()
+
+    titles = [post["title"] for item in body["data"] for post in item["posts"]]
+    assert titles == ["已发布"]
+
+
+def test_archive_all_is_not_shadowed_by_year_route(client: TestClient) -> None:
+    """`/archive/all` 必须注册在 `/archive/{year}` 之前。
+
+    反过来的话 FastAPI 会先命中 `/archive/{year}`，把 `"all"` 当 int 解析失败 → 422。
+    """
+    setup_account(client)
+
+    response = client.get("/api/blog/archive/all")
+
+    assert response.status_code == 200
+    assert response.json()["code"] == 0
+
+
 # ---------------- 同名创建是幂等的 ----------------
 
 

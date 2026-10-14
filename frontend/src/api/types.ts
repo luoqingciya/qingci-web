@@ -118,6 +118,18 @@ export interface ArchiveYear {
   total: number
 }
 
+/** 归档分组里的一篇文章。只带归档页用得到的字段（不含摘要/封面/分类标签）。 */
+export interface ArchivePost {
+  slug: string
+  title: string
+  published_at: string
+}
+
+/** 归档页用：某一年及其全部文章（`/archive/all` 一次返回所有年份）。 */
+export interface ArchiveGroup extends ArchiveYear {
+  posts: ArchivePost[]
+}
+
 /** 后端统一的分页响应体。 */
 export interface Paged<T> {
   items: T[]
