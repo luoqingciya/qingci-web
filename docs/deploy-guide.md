@@ -710,13 +710,19 @@ docker exec qingci-web python -m app.cli purge-snapshots --days 30
 每次首访都要多传 2~3 倍的数据 —— 而**第二次打开快是因为浏览器缓存生效**，
 很容易误判成「后端慢」。
 
-**检查**（在服务器上执行，看响应头有没有 `content-encoding: gzip`）：
+**检查**（在服务器上执行）。⚠️ **不要测首页** —— `index.html` 只有 0.7KB，低于
+`gzip_min_length 1k`，**本来就不会被压缩**，测它会得到「没开 gzip」的错误结论。
+要测 JS / CSS 这类大资源：
 
 ```bash
-curl -sI -H 'Accept-Encoding: gzip' https://admin.luoqingciya.cn/ | grep -i content-encoding
+# 从首页里取出一个 JS 资源名，再单独请求它
+JS=$(curl -s https://admin.luoqingciya.cn/ | grep -o 'assets/[^"]*\.js' | head -1)
+echo "测试资源：$JS"
+curl -sI -H 'Accept-Encoding: gzip' "https://admin.luoqingciya.cn/$JS" \
+  | grep -iE 'content-encoding|content-length'
 ```
 
-有输出 = 已开；没有 = 没开。
+有 `content-encoding: gzip` = 已生效；没有 = 没开。
 
 **开启**：gzip 是 http / server 级指令，**不能写进 `qingci-locations.conf`**（那个片段
 只能放 location / if）。在 1Panel「网站 → 网站设置 → 配置文件」里，于生成的

@@ -10,7 +10,10 @@ import { useSiteStore } from './stores/site'
 const site = useSiteStore()
 
 onMounted(() => {
-  void site.load()
+  // 先用本地缓存把外观渲染出来（同步、不等待网络），避免站点名 / 图标 / 背景
+  // 从默认值「跳」成实际值；随后再拉一次最新的覆盖掉。
+  site.hydrateFromCache()
+  void site.load(true)
 })
 </script>
 

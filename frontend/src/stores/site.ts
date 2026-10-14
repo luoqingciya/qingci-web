@@ -13,6 +13,33 @@ export const useSiteStore = defineStore('site', () => {
   const error = ref<string | null>(null)
 
   /**
+   * 站点配置的本地缓存。
+   *
+   * 站点配置要等接口回来才生效（首次约 136ms），在那之前页面是「没穿主题的」——
+   * 会看到站点名、图标、背景从默认值跳成实际值，这就是「首次加载闪一下」的来源。
+   * 缓存下来后，**后续访问**可以同步拿到并立刻应用，不再有这段空窗。
+   */
+  const CACHE_KEY = 'qingci:site-config'
+
+  function readCache(): SiteConfig | null {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY)
+      return raw ? (JSON.parse(raw) as SiteConfig) : null
+    } catch {
+      // 隐私模式 / 数据损坏：当作没有缓存
+      return null
+    }
+  }
+
+  function writeCache(next: SiteConfig): void {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(next))
+    } catch {
+      // 隐私模式 / 配额满：忽略，只是下次仍要等接口
+    }
+  }
+
+  /**
    * 把外观设置写进根元素的 CSS 变量。
    *
    * 放在 store 里而不是组件里：主题是全站的，任何组件都可能先挂载；
@@ -42,6 +69,20 @@ export const useSiteStore = defineStore('site', () => {
     link.href = url
   }
 
+  /**
+   * 用本地缓存先把外观渲染出来（同步，不等待网络）。
+   * 返回是否存在缓存，供调用方决定要不要立刻再拉一次最新。
+   */
+  function hydrateFromCache(): boolean {
+    const cached = readCache()
+    if (!cached) return false
+    config.value = cached
+    if (cached.site_name) document.title = cached.site_name
+    applyTheme(cached)
+    applyFavicon(cached.favicon)
+    return true
+  }
+
   /** 加载站点配置；已有数据时直接复用，force 为 true 则强制刷新。 */
   async function load(force = false): Promise<SiteConfig | null> {
     if (config.value && !force) return config.value
@@ -51,6 +92,7 @@ export const useSiteStore = defineStore('site', () => {
     try {
       const data = await fetchSiteConfig()
       config.value = data
+      writeCache(data)
       if (data.site_name) document.title = data.site_name
       applyTheme(data)
       applyFavicon(data.favicon)
@@ -71,5 +113,5 @@ export const useSiteStore = defineStore('site', () => {
     applyFavicon(next.favicon)
   }
 
-  return { config, loading, error, load, setConfig }
+  return { config, loading, error, load, hydrateFromCache, setConfig }
 })
