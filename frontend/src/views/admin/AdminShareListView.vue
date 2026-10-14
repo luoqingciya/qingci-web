@@ -170,21 +170,6 @@ watch(() => route.query.page, load)
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .head__actions {
   display: flex;
   flex-wrap: wrap;
@@ -210,10 +195,6 @@ watch(() => route.query.page, load)
   border-radius: var(--radius-sm);
   font-size: 0.8125rem;
   color: var(--color-accent);
-}
-
-.hint {
-  color: var(--color-text-muted);
 }
 
 .list {
@@ -268,45 +249,9 @@ watch(() => route.query.page, load)
   white-space: nowrap;
 }
 
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
 .link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.link:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.link--danger {
-  color: var(--color-danger);
-}
-
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1rem;
-  margin-top: 2rem;
-}
-
-.pager__button {
-  padding: 0.35rem 0.9rem;
-  font-size: 0.8125rem;
-}
-
-.pager__info {
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
 }
 
 .alert {

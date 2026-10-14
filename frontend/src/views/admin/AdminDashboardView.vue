@@ -159,20 +159,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.title {
-  margin: 0 0 1.25rem;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
-.hint {
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
-}
-
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));

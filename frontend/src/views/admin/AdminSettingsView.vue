@@ -592,21 +592,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .head__actions {
   display: flex;
   align-items: center;
@@ -769,18 +754,6 @@ onUnmounted(() => {
   margin-bottom: 0.7rem;
   font-size: 0.875rem;
   color: var(--color-text-muted);
-}
-
-.hint {
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
-}
-
-.hint--ok {
-  color: var(--color-ok);
 }
 
 .button {

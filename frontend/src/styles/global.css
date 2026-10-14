@@ -485,6 +485,91 @@ button {
   color: var(--color-accent);
 }
 
+/* ---------- 页面级排版（后台各视图共用） ---------- */
+/*
+ * 这些类原先在 18 个后台视图里各写一份（合计约 700 行），而且取值并不一致：
+ * `.title` 的下间距有 6 种、`.pager__button` 的内边距有 2 种、`.head` 的
+ * 下间距有 2 种。放到基础组件层后改一次全站生效，视觉也随之统一。
+ *
+ * 公开页（博客 / 分享 / 考试 / 认证）也用到同名类，但它们有自己的 scoped 定义，
+ * **优先级高于全局** —— 因此不受影响，不需要跟着改。
+ */
+
+.title {
+  margin: 0 0 1.25rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+/* 页头里的标题不自己带下间距，统一由 `.head` 提供 */
+.head .title {
+  margin: 0;
+}
+
+/* 页头：标题 + 右侧操作 */
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+/* 次要说明文字 */
+.hint {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.8;
+  color: var(--color-text-muted);
+}
+
+.hint--error {
+  color: var(--color-danger);
+}
+
+.hint--ok {
+  color: var(--color-ok);
+}
+
+/* 文字按钮：无边框无底色的行内操作 */
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 0.8125rem;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.link--danger {
+  color: var(--color-danger);
+}
+
+/* 分页 */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.pager__button {
+  padding: 0.3rem 0.85rem;
+  font-size: 0.8125rem;
+}
+
+.pager__info {
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
 /* ---------- 提示条：错误 / 警告 ---------- */
 .alert,
 .notice {

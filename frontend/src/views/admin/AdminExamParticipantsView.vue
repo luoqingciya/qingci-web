@@ -217,38 +217,8 @@ watch(() => route.query, load)
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .block {
   margin-bottom: 1.5rem;
-}
-
-.hint {
-  margin: 0 0 0.75rem;
-  font-size: 0.8125rem;
-  line-height: 1.8;
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
-}
-
-.hint--ok {
-  color: var(--color-ok);
 }
 
 .actions {
@@ -294,24 +264,6 @@ watch(() => route.query, load)
   font-size: 0.8125rem;
 }
 
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
-.link:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.link--danger {
-  color: var(--color-danger);
-}
-
 .total {
   margin-top: 1rem;
   font-size: 0.8125rem;
@@ -319,21 +271,4 @@ watch(() => route.query, load)
 }
 
 /* 分页：与考试列表同一套外观（`.pager__button` 的视觉由全局基础组件层提供） */
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1rem;
-  margin-top: 1rem;
-}
-
-.pager__button {
-  padding: 0.3rem 0.85rem;
-  font-size: 0.8125rem;
-}
-
-.pager__info {
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
-}
 </style>

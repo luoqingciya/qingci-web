@@ -145,21 +145,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0 0 0.3rem;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .sub {
   margin: 0;
   font-size: 0.75rem;
@@ -244,14 +229,6 @@ onMounted(() => {
   font-size: 0.6875rem;
   line-height: 1.7;
   color: var(--color-text-muted);
-}
-
-.hint {
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
 }
 
 .button {

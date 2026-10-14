@@ -209,20 +209,6 @@ watch(() => route.query.status, load)
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .head__actions {
   display: flex;
   align-items: center;
@@ -262,14 +248,6 @@ watch(() => route.query.status, load)
 .chip {
   padding: 0.3rem 0.8rem;
   font-size: 0.8125rem;
-}
-
-.hint {
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
 }
 
 .table {
@@ -320,27 +298,9 @@ watch(() => route.query.status, load)
   font-size: 0.75rem;
 }
 
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
 .link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.link:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.link--danger {
-  color: var(--color-danger);
 }
 
 .total {

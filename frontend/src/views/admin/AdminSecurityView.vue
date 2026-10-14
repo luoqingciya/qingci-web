@@ -458,12 +458,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.title {
-  margin: 0 0 1.5rem;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .block {
   margin-bottom: 2.5rem;
   padding-bottom: 2rem;
@@ -569,24 +563,6 @@ onMounted(() => {
 .button {
   padding: 0.45rem 1rem;
   font-size: 0.8125rem;
-}
-
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
-.link:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.link--danger {
-  color: var(--color-danger);
 }
 
 .codes {

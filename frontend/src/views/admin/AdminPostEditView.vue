@@ -579,21 +579,6 @@ watch(form, () => {
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .head__actions {
   display: flex;
   flex-wrap: wrap;
@@ -627,20 +612,6 @@ watch(form, () => {
 .button {
   padding: 0.35rem 0.9rem;
   font-size: 0.8125rem;
-}
-
-.hint {
-  margin: 0 0 1rem;
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
-}
-
-.hint--ok {
-  color: var(--color-ok);
 }
 
 .restore {
@@ -734,22 +705,9 @@ watch(form, () => {
   border-radius: var(--radius-sm);
 }
 
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
 .link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.link--danger {
-  color: var(--color-danger);
 }
 
 </style>

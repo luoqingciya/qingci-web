@@ -84,10 +84,14 @@ _TEMPLATE_SAMPLE_ROWS: list[list[Any]] = [
 
 
 # ---------------- 模板 ----------------
+#
+# 模板是**后台功能**的附属资源（导入题目/名单时下载参照），因此同样要求登录。
+# 此前这三个端点漏了 `CurrentUser`，任何人都能直接下载——注意 `include_in_schema=False`
+# 只是「不进 API 文档」，**不是访问控制**，两者容易混为一谈。
 
 
 @router.get("/questions/template.json", include_in_schema=False)
-async def download_json_template() -> Response:
+async def download_json_template(user: CurrentUser) -> Response:
     """JSON 题目模板，供作者参照格式。"""
     sample = {
         "questions": [
@@ -113,7 +117,7 @@ async def download_json_template() -> Response:
 
 
 @router.get("/questions/template.xlsx", include_in_schema=False)
-async def download_excel_template() -> Response:
+async def download_excel_template(user: CurrentUser) -> Response:
     """Excel 题目模板，含表头与示例行。"""
     workbook = Workbook()
     sheet = workbook.active
@@ -132,7 +136,7 @@ async def download_excel_template() -> Response:
 
 
 @router.get("/participants/template.xlsx", include_in_schema=False)
-async def download_participant_template() -> Response:
+async def download_participant_template(user: CurrentUser) -> Response:
     """考生名单模板（中文表头，与导入解析的别名一致）。"""
     workbook = Workbook()
     sheet = workbook.active

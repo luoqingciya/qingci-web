@@ -67,7 +67,7 @@ def _xlsx_bytes(rows: list[list[object]]) -> bytes:
 def test_exam_admin_endpoints_require_authentication(client: TestClient) -> None:
     assert client.get(EXAMS).status_code == 401
     assert client.post(EXAMS, json={"title": "x"}).status_code == 401
-    assert client.get("/api/exam/questions/template.json").status_code == 200
+    # 模板端点原先被**刻意放开**（这一行曾断言 200）；现已归入下面的模板鉴权测试
 
 
 # ---------------- 创建与 token ----------------
@@ -489,7 +489,39 @@ def test_import_to_missing_exam_returns_404(client: TestClient) -> None:
 
 
 def test_excel_template_download(client: TestClient) -> None:
+    setup_account(client)
     response = client.get("/api/exam/questions/template.xlsx")
 
     assert response.status_code == 200
     assert response.content[:2] == b"PK"  # xlsx 是 zip
+
+
+TEMPLATE_URLS = (
+    "/api/exam/questions/template.json",
+    "/api/exam/questions/template.xlsx",
+    "/api/exam/participants/template.xlsx",
+)
+
+
+def test_all_templates_require_authentication(client: TestClient) -> None:
+    """三个模板端点都要求登录。
+
+    它们此前全部放开（`include_in_schema=False` 只是不进 API 文档，**不是访问控制**），
+    但模板属于后台功能的附属资源，没有理由公开。
+    """
+    for url in TEMPLATE_URLS:
+        assert client.get(url).status_code == 401, url
+
+
+def test_all_templates_download_when_logged_in(client: TestClient) -> None:
+    """登录后必须仍能下载。
+
+    前端是**裸 `<a href>` 直链**（不经过 axios），而鉴权走 cookie——所以加 `CurrentUser`
+    不会弄坏下载。这条测试就是防这个回归的。
+    """
+    setup_account(client)
+
+    for url in TEMPLATE_URLS:
+        response = client.get(url)
+        assert response.status_code == 200, url
+        assert len(response.content) > 0, url

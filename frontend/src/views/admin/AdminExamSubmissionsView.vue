@@ -332,15 +332,6 @@ watch(() => route.query, load)
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
 /* 右侧动作区：不加这层的话，space-between 会把标题、按钮、返回链接
    三者等距摊开，按钮跑到页面中间 */
 .head__actions {
@@ -348,12 +339,6 @@ watch(() => route.query, load)
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
 }
 
 .filters {
@@ -365,18 +350,6 @@ watch(() => route.query, load)
 .chip {
   padding: 0.28rem 0.75rem;
   font-size: 0.8125rem;
-}
-
-.hint {
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
-}
-
-.hint--ok {
-  color: var(--color-ok);
 }
 
 .list {
@@ -518,31 +491,5 @@ watch(() => route.query, load)
   font-size: 0.8125rem;
 }
 
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
 /* 分页：与考试列表同一套外观（`.pager__button` 的视觉由全局基础组件层提供） */
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1rem;
-  margin-top: 1.5rem;
-}
-
-.pager__button {
-  padding: 0.3rem 0.85rem;
-  font-size: 0.8125rem;
-}
-
-.pager__info {
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
-}
 </style>

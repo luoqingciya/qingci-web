@@ -380,21 +380,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.5rem;
-}
-
-.title {
-  margin: 0 0 0.5rem;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .meta {
   display: flex;
   flex-wrap: wrap;
@@ -419,21 +404,6 @@ onMounted(() => {
   margin: 0 0 0.6rem;
   font-size: 1rem;
   font-weight: 600;
-}
-
-.hint {
-  margin: 0 0 0.75rem;
-  font-size: 0.8125rem;
-  line-height: 1.7;
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
-}
-
-.hint--ok {
-  color: var(--color-ok);
 }
 
 .share {
@@ -558,19 +528,6 @@ onMounted(() => {
 .button {
   padding: 0.4rem 0.95rem;
   font-size: 0.8125rem;
-}
-
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
-.link--danger {
-  color: var(--color-danger);
 }
 
 </style>

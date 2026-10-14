@@ -374,36 +374,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
-.hint {
-  margin: 0 0 0.75rem;
-  font-size: 0.8125rem;
-  line-height: 1.8;
-  color: var(--color-text-muted);
-}
-
-.hint--error {
-  color: var(--color-danger);
-}
-
-.hint--ok {
-  color: var(--color-ok);
-}
-
 .block {
   margin-bottom: 1.75rem;
 }
@@ -479,21 +449,4 @@ onMounted(() => {
   font-size: 0.8125rem;
 }
 
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
-.link:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.link--danger {
-  color: var(--color-danger);
-}
 </style>

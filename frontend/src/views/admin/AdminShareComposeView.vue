@@ -239,21 +239,6 @@ watch(form, () => {
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
 .head__actions {
   display: flex;
   flex-wrap: wrap;
@@ -365,15 +350,6 @@ watch(form, () => {
 .button {
   padding: 0.45rem 1rem;
   font-size: 0.8125rem;
-}
-
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
 }
 
 .link:hover {
