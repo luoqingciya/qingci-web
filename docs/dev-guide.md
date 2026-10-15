@@ -1551,3 +1551,55 @@ MySQL InnoDB 默认 **REPEATABLE READ**：同一个事务里的第二次查询�
 读不到——表现成 `failed_login_count` 还是 5、会话条数还是 2，看起来像功能有 bug。
 
 修法：每次跨会话读取前 `await db.rollback()` 结束事务（测试里的 `_fresh_read` 助手）。
+
+## 三十、已登录设备列表与 UA 解析（附录 A D53 / D54）实现要点
+
+安全页的「已登录设备」是「这个账号此刻在哪些设备上还登着」的唯一视图，用途只有两个：
+认出不认识的设备、把它踢掉。**设备名读错，这个功能就等于没有**——所以本节重点在解析。
+
+### 服务端：三个字段 + 一条禁令
+
+`sessions` 表加 `user_agent` / `ip_address` / `last_seen_at`（迁移 `e41d6201aeb1`），
+三者**都可空**，以兼容加字段之前已存在的会话行（前端把它们显示成
+「本功能上线前登录的设备」而不是笼统的「未知设备」——用户看到就知道「重新登录一次」即可）。
+
+- `last_seen_at` 的写入做 **5 分钟节流**：否则每个请求都要 UPDATE 一次。
+- IP 取自反代写入的 `X-Real-IP`（后端在容器里，`request.client.host` 只会是反代自己），
+  **只用于展示、不参与任何鉴权判断**。
+- **禁止撤销当前会话**：当前设备要走「退出登录」，否则用户点一下就把自己踢下线，
+  而且再也回不来。
+  ⚠️ 已有的 `revoke_session` 是按 token 撤销（登出用），按 id 撤销的是 `revoke_session_by_id`
+  ——**加函数前先 grep 同名**，否则会静默覆盖。
+
+### 前端：UA 解析的判据是「品牌优先于内核」
+
+`frontend/src/utils/device.ts` 输出「浏览器 · 系统」。**不引 UA 解析库**——
+只需要这一层信息，而那类库的规则表动辄几百 KB。
+
+核心认识：**`Chrome/`、`Safari/` 是内核标识，不是品牌。** 华为、QQ、360、夸克都基于
+Chromium，UA 里一律带 `Chrome/`；iOS 上的 Edge / Opera 连 `Chrome/` 都没有、只带 `Safari/`。
+只判内核，「华为浏览器」就会显示成「Chrome」——用户没法据此判断「这台设备是不是我的」。
+
+所以判据顺序必须是**最具体 → 最泛**，五档：
+
+| 档 | 判据 | 命中示例 |
+| --- | --- | --- |
+| 1 | 浏览器**品牌**标识（20 余个，含 iOS 上换名的 `EdgiOS/` `OPiOS/` `FxiOS/` `CriOS/`） | `HuaweiBrowser/` → 华为浏览器 |
+| 2 | 应用内浏览器（`MicroMessenger` / `QQ/8.9` / `DingTalk` / `AlipayClient` / `Weibo` / `Lark/`） | 微信内置浏览器 |
+| 3 | `; wv)` —— 安卓 / 鸿蒙 WebView 的通用标记 | 应用内浏览器 |
+| 4 | `ArkWeb/` / `HarmonyOS` / `OpenHarmony`（鸿蒙自带、无品牌标识） | 鸿蒙浏览器 |
+| 5 | 到这一步还没命中品牌的，才是真 `Chrome/` / `Safari/` | Chrome |
+
+⚠️ 第 1 档漏一个品牌标识，它就会被第 5 档兜底成内核名（iOS 上的 Edge 曾被判成 Safari）。
+规格是 `device.test.ts`，其中一条表驱动用例专门断言
+「带 `Chrome/` 的国产浏览器一条都不许显示成 Chrome」。
+
+系统识别另有一处**同类**顺序陷阱：`HarmonyOS` 必须判在 `Android` 之前——
+兼容 Android 的鸿蒙设备 UA 里同时含两者（见 `cd3db53`）。
+
+### 验证方式
+
+- 单测：`npm run test`（`device.test.ts` 13 例，纯函数、不引 DOM）。
+- 端到端：`_smoke/probe_sessions.mjs` —— 生产构建 + `npm run preview`，
+  用 **`admin.localhost:4173`**（生产按 hostname 分发路由，普通 `localhost` 打不到后台页），
+  mock 会话接口后读回真实渲染出的设备名，并点一次「撤销登录」核对确认框里的名字。

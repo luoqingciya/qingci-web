@@ -5,12 +5,72 @@
  * 而且那些库的规则表动辄几百 KB。这里的判据只有两条：够用、可测。
  */
 
+/**
+ * 浏览器**品牌**标识，顺序从最具体到最泛。
+ *
+ * ⚠️ 关键认识：`Chrome/`、`Safari/`、`AppleWebKit/` 是**内核**标识，不是品牌。
+ * 华为 / QQ / 360 / 夸克这些浏览器都基于 Chromium，UA 里一律带 `Chrome/`；所有
+ * WebKit 系（含 iOS 上的 Chrome、Edge、Opera）都带 `Safari/`。只判内核会把
+ * 「华为浏览器」显示成「Chrome」——而用户想知道的是**用什么浏览器**。
+ * 所以品牌必须全部判完，内核只能留到最后兜底。
+ *
+ * 同一品牌在 iOS 上常换一个标识（`EdgiOS/`、`OPiOS/`、`FxiOS/`、`CriOS/`），
+ * 只写桌面端标识会漏判，然后被兜底成 Safari。
+ */
+const BROWSER_BRANDS: Array<[RegExp, string]> = [
+  [/Edg[A-Z]?\/|EdgiOS\//, 'Edge'],
+  [/OPR\/|OPiOS\/|Opera/, 'Opera'],
+  [/Vivaldi\//, 'Vivaldi'],
+  [/YaBrowser\//, 'Yandex'],
+  [/Brave\//, 'Brave'],
+  [/SamsungBrowser\//, '三星浏览器'],
+  [/HuaweiBrowser\//, '华为浏览器'],
+  [/QQBrowser/, 'QQ 浏览器'],
+  [/Quark\//, '夸克浏览器'],
+  [/UCBrowser\/|UBrowser|UCWEB/, 'UC 浏览器'],
+  [/MiuiBrowser\//, '小米浏览器'],
+  [/VivoBrowser\//, 'vivo 浏览器'],
+  [/HeyTapBrowser|OppoBrowser/, 'OPPO 浏览器'],
+  [/QihooBrowser|360SE|360EE/, '360 浏览器'],
+  [/MetaSr|SogouMobileBrowser/, '搜狗浏览器'],
+  [/BIDUBrowser|BaiduBrowser/, '百度浏览器'],
+  [/2345Explorer/, '2345 浏览器'],
+  [/LieBao|LBBROWSER/, '猎豹浏览器'],
+  [/Maxthon/, '傲游浏览器'],
+  [/TheWorld/, '世界之窗'],
+  [/Firefox\/|FxiOS/, 'Firefox'],
+]
+
+/**
+ * 应用内浏览器（WebView）。
+ *
+ * 这些 UA 同样带 `Chrome/`，但用户是在某个 App 里打开的网页 —— 说成「Chrome」
+ * 会让人以为自己在用浏览器。放在品牌之后：真浏览器标识优先。
+ */
+const IN_APP_BROWSERS: Array<[RegExp, string]> = [
+  [/MicroMessenger/i, '微信内置浏览器'],
+  [/\bQQ\/\d/i, 'QQ 内置浏览器'],
+  [/DingTalk/i, '钉钉内置浏览器'],
+  [/AlipayClient/i, '支付宝内置浏览器'],
+  [/Weibo/i, '微博内置浏览器'],
+  [/Lark\//i, '飞书内置浏览器'],
+]
+
 function detectBrowser(ua: string): string {
-  // 顺序要紧：Edge / Opera / Chrome 的 UA 里都含 "Safari"，
-  // Chrome 的 UA 里还含 "Edg"，所以必须从最具体的往最泛的判。
-  if (/Edg[A-Z]?\//.test(ua)) return 'Edge'
-  if (/OPR\/|Opera/.test(ua)) return 'Opera'
-  if (/Firefox\//.test(ua)) return 'Firefox'
+  for (const [pattern, name] of BROWSER_BRANDS) {
+    if (pattern.test(ua)) return name
+  }
+  for (const [pattern, name] of IN_APP_BROWSERS) {
+    if (pattern.test(ua)) return name
+  }
+
+  // 安卓 / 鸿蒙 WebView 的通用标记：平台串里带 `; wv)`。带它的都不是浏览器本身。
+  if (/;\s*wv\)/.test(ua)) return '应用内浏览器'
+
+  // 鸿蒙自带的浏览器与 WebView：UA 里没有品牌标识，但绝不能因此显示成 Chrome。
+  if (/ArkWeb\/|HarmonyOS|OpenHarmony/i.test(ua)) return '鸿蒙浏览器'
+
+  // 到这一步还没命中品牌，才是真的 Chrome / Safari（用内核名当名字）
   if (/Chrome\/|CriOS\//.test(ua)) return 'Chrome'
   if (/Safari\//.test(ua)) return 'Safari'
   return ''
