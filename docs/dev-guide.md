@@ -1584,16 +1584,28 @@ Chromium，UA 里一律带 `Chrome/`；iOS 上的 Edge / Opera 连 `Chrome/` 都
 
 | 档 | 判据 | 命中示例 |
 | --- | --- | --- |
-| 1 | 浏览器**品牌**标识（20 余个，含 iOS 上换名的 `EdgiOS/` `OPiOS/` `FxiOS/` `CriOS/`） | `HuaweiBrowser/` → 华为浏览器 |
+| 1 | 浏览器**品牌**标识（20 余个，一律加 `i`） | `HuaweiBrowser/` → 华为浏览器 |
 | 2 | 应用内浏览器（`MicroMessenger` / `QQ/8.9` / `DingTalk` / `AlipayClient` / `Weibo` / `Lark/`） | 微信内置浏览器 |
 | 3 | `; wv)` —— 安卓 / 鸿蒙 WebView 的通用标记 | 应用内浏览器 |
 | 4 | `ArkWeb/` / `HarmonyOS` / `OpenHarmony`（鸿蒙自带、无品牌标识） | 鸿蒙浏览器 |
 | 5 | 到这一步还没命中品牌的，才是真 `Chrome/` / `Safari/` | Chrome |
 
-⚠️ 第 1 档漏一个品牌标识，它就会被第 5 档兜底成内核名（iOS 上的 Edge 曾被判成 Safari）。
+⚠️ 第 1 档漏一个品牌标识，它就会被第 5 档兜底成内核名。**同一个品牌的标识在不同平台还可能不一样**，
+只写一个就会漏判——已经踩过两次：
+
+- iOS 上换名：`EdgiOS/`（Edge）、`OPiOS/`（Opera）、`FxiOS/`（Firefox）、`CriOS/`（Chrome）；
+- **PC 与移动端不同**：夸克移动版是 `Quark/`、**PC 版是 `QuarkPC/`**（用户实际报上来才发现，
+  线上一直显示成「Chrome」）。同一类还有 360 的 `QIHU 360SE` / `QIHU 360EE`、猎豹的 `LBBROWSER`。
+
+所以：**新品牌一律把已知变体都写上并加 `i`，宁可多写几个永不命中的变体，也不能漏**——
+多写一个错变体只是死代码，漏写一个真标识就是用户看到错的浏览器名。
 规格是 `device.test.ts`，其中一条表驱动用例专门断言
 「带 `Chrome/` 的国产浏览器一条都不许显示成 Chrome」。
 
+### 认不出时怎么拿到证据
+
+设备名悬停会显示**浏览器报上来的原始 UA**（`AdminSecurityView` 的 `title`）。
+用户反馈「某浏览器显示不对」时，让他把这一行贴过来即可精确修，不必靠猜标识。
 系统识别另有一处**同类**顺序陷阱：`HarmonyOS` 必须判在 `Android` 之前——
 兼容 Android 的鸿蒙设备 UA 里同时含两者（见 `cd3db53`）。
 

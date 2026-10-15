@@ -15,30 +15,33 @@
  * 所以品牌必须全部判完，内核只能留到最后兜底。
  *
  * 同一品牌在 iOS 上常换一个标识（`EdgiOS/`、`OPiOS/`、`FxiOS/`、`CriOS/`），
- * 只写桌面端标识会漏判，然后被兜底成 Safari。
+ * 同一品牌在 PC / 移动端也常换标识（夸克移动版是 `Quark/`、**PC 版是 `QuarkPC/`**），
+ * 只写其中一个会漏判，然后被兜底成内核名。故一律加 `i` 且把已知变体都写上。
  */
 const BROWSER_BRANDS: Array<[RegExp, string]> = [
-  [/Edg[A-Z]?\/|EdgiOS\//, 'Edge'],
-  [/OPR\/|OPiOS\/|Opera/, 'Opera'],
-  [/Vivaldi\//, 'Vivaldi'],
-  [/YaBrowser\//, 'Yandex'],
-  [/Brave\//, 'Brave'],
-  [/SamsungBrowser\//, '三星浏览器'],
-  [/HuaweiBrowser\//, '华为浏览器'],
-  [/QQBrowser/, 'QQ 浏览器'],
-  [/Quark\//, '夸克浏览器'],
-  [/UCBrowser\/|UBrowser|UCWEB/, 'UC 浏览器'],
-  [/MiuiBrowser\//, '小米浏览器'],
-  [/VivoBrowser\//, 'vivo 浏览器'],
-  [/HeyTapBrowser|OppoBrowser/, 'OPPO 浏览器'],
-  [/QihooBrowser|360SE|360EE/, '360 浏览器'],
-  [/MetaSr|SogouMobileBrowser/, '搜狗浏览器'],
-  [/BIDUBrowser|BaiduBrowser/, '百度浏览器'],
-  [/2345Explorer/, '2345 浏览器'],
-  [/LieBao|LBBROWSER/, '猎豹浏览器'],
-  [/Maxthon/, '傲游浏览器'],
-  [/TheWorld/, '世界之窗'],
-  [/Firefox\/|FxiOS/, 'Firefox'],
+  [/Edg[A-Z]?\/|EdgiOS\//i, 'Edge'],
+  [/OPR\/|OPiOS\/|Opera/i, 'Opera'],
+  [/Vivaldi\//i, 'Vivaldi'],
+  [/YaBrowser\//i, 'Yandex'],
+  [/Brave\//i, 'Brave'],
+  [/SamsungBrowser\//i, '三星浏览器'],
+  [/HuaweiBrowser\//i, '华为浏览器'],
+  [/HONORBrowser\//i, '荣耀浏览器'],
+  [/QQBrowser/i, 'QQ 浏览器'],
+  // 夸克：移动版 `Quark/`、PC 版 `QuarkPC/`
+  [/Quark(PC)?\//i, '夸克浏览器'],
+  [/UCBrowser\/|UBrowser|UCWEB/i, 'UC 浏览器'],
+  [/MiuiBrowser\//i, '小米浏览器'],
+  [/VivoBrowser\//i, 'vivo 浏览器'],
+  [/HeyTapBrowser|OppoBrowser/i, 'OPPO 浏览器'],
+  [/QihooBrowser|360SE|360EE|360Browser/i, '360 浏览器'],
+  [/MetaSr|SogouMobileBrowser|SogouExplorer/i, '搜狗浏览器'],
+  [/BIDUBrowser|BaiduBrowser|baidubrowser/i, '百度浏览器'],
+  [/2345Explorer|2345chrome/i, '2345 浏览器'],
+  [/LieBao|LBBROWSER/i, '猎豹浏览器'],
+  [/Maxthon/i, '傲游浏览器'],
+  [/TheWorld/i, '世界之窗'],
+  [/Firefox\/|FxiOS/i, 'Firefox'],
 ]
 
 /**

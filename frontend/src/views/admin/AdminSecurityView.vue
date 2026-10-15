@@ -502,13 +502,14 @@ onMounted(() => {
           标注「本功能上线前登录的设备」的那几条，是加设备记录之前创建的会话——
           重新登录一次就会显示成可辨认的设备。
         </template>
+        设备名解析不出来或认错了时，把鼠标停在名称上可以看到浏览器报上来的原始标识。
       </p>
 
       <p v-if="loading" class="muted">加载中…</p>
       <ul v-else-if="sessions.length" class="devices">
         <li v-for="item in sessions" :key="item.id" class="device">
           <div class="device__info">
-            <span class="device__name">
+            <span class="device__name" :title="item.user_agent || undefined">
               {{ deviceLabel(item) }}
               <span v-if="item.current" class="badge badge--on">当前设备</span>
             </span>

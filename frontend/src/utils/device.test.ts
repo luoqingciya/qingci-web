@@ -59,6 +59,24 @@ describe('describeDevice', () => {
         'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/100.0.4896.58 Mobile Safari/537.36 Quark/6.0.0.220',
         '夸克浏览器 · Android',
       ],
+      // 夸克 PC 版的标识是 QuarkPC/，与移动版的 Quark/ 不同。
+      // 这条是**用户实际报上来的 UA**（曾被显示成 Chrome）。
+      [
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 QuarkPC/7.4.0.1013',
+        '夸克浏览器 · Windows',
+      ],
+      [
+        'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/69.0.3497.100 Safari/537.36 QIHU 360EE',
+        '360 浏览器 · Windows',
+      ],
+      [
+        'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.87 Safari/537.36 MetaSr 1.0',
+        '搜狗浏览器 · Windows',
+      ],
+      [
+        'Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/535.11 (KHTML, like Gecko) Chrome/17.0.963.84 Safari/535.11 LBBROWSER',
+        '猎豹浏览器 · Windows',
+      ],
       [
         'Mozilla/5.0 (Linux; U; Android 13; zh-CN; V2183A Build/TP1A.220624.014) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/108.0.0.0 Mobile Safari/537.36 VivoBrowser/19.0.0.0',
         'vivo 浏览器 · Android',
