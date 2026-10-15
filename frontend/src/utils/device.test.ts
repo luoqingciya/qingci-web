@@ -65,6 +65,12 @@ describe('describeDevice', () => {
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 QuarkPC/7.4.0.1013',
         '夸克浏览器 · Windows',
       ],
+      // 夸克手机版（跑在鸿蒙上）：平台串里同时有 `Android 13` 与 `OpenHarmony 7.0`，
+      // 系统必须判成 HarmonyOS 而不是 Android；浏览器标识仍是 `Quark/`。
+      [
+        'Mozilla/5.0 (phone; Android 13; OpenHarmony 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile Quark/7.4.6.681',
+        '夸克浏览器 · HarmonyOS',
+      ],
       [
         'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/69.0.3497.100 Safari/537.36 QIHU 360EE',
         '360 浏览器 · Windows',
