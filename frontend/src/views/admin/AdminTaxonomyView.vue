@@ -373,8 +373,32 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 页面级说明：这是次要信息，不能和列表内容同级。
+   改版前它用的是全局 `.hint`，在纯黑底上偏亮，而且没有行宽限制——
+   一整段横跨 900px，读起来很累。 */
+.hint {
+  max-width: 52rem;
+  margin: 0 0 1.25rem;
+  font-size: var(--text-sm);
+  line-height: 1.8;
+  color: var(--color-text-dim);
+}
+
+/* 必须重新声明：scoped `.hint` 的特异性与全局 `.hint--error` 相同，
+   且组件样式后加载，会把错误态的红色盖掉。 */
+.hint--error {
+  color: var(--color-danger);
+}
+
+/* 每个分组一张卡：分类与标签是两个独立的管理对象，
+   改版前它们只有间距分隔，滚动时分不清「标签」从哪里开始。 */
 .block {
-  margin-bottom: 1.75rem;
+  margin-bottom: 1rem;
+  padding: 1.15rem 1.3rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .block__head {
@@ -383,12 +407,12 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.35rem;
 }
 
 .block__title {
   margin: 0;
-  font-size: 1.0625rem;
+  font-size: var(--text-base);
   font-weight: 600;
 }
 
@@ -404,8 +428,18 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.55rem 0.25rem;
+  padding: 0.6rem 0.5rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  transition: background 0.16s ease;
+}
+
+.item:last-child {
+  border-bottom: none;
+}
+
+.item:hover {
+  background: rgba(255, 255, 255, 0.025);
 }
 
 .item__main {
@@ -413,24 +447,30 @@ onMounted(() => {
   flex: 1;
   min-width: 10rem;
   align-items: baseline;
-  gap: 0.5rem;
+  gap: 0.55rem;
 }
 
 .item__name {
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
+  font-weight: 500;
 }
 
+/* slug 是会被写进链接的机器值，用等宽字 + 凹槽底与中文名区分 */
 .item__slug {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  padding: 0.05rem 0.35rem;
+  border-radius: 4px;
+  background: var(--color-input);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--color-text-dim);
 }
 
 .item__count {
   min-width: 3.5rem;
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 没被使用的项淡一些——它们通常是待清理的候选 */
@@ -440,12 +480,32 @@ onMounted(() => {
 
 .item__ops {
   display: flex;
-  gap: 0.75rem;
+  align-items: center;
+  gap: 0.1rem;
 }
 
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
+/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
+.item__ops .link {
+  padding: 0.3rem 0.45rem;
+  border-radius: var(--radius-sm);
 }
 
+.item__ops .link:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+@media (max-width: 48rem) {
+  .block {
+    padding: 1rem;
+  }
+
+  .item__count {
+    min-width: 0;
+  }
+
+  .item__ops {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
 </style>

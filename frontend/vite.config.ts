@@ -20,5 +20,26 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
     chunkSizeWarningLimit: 800,
+    // 手动分包：框架与重组件各自成块，改业务代码不再击穿 vendor 的长期缓存；
+    // 同时让「按子域名分发路由」的各入口只下载自己用得到的库。
+    rollupOptions: {
+      output: {
+        // 手动分包：框架与重组件各自成块，改业务代码不再击穿 vendor 的长期缓存
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('echarts') || id.includes('zrender')) return 'vendor-echarts'
+          if (
+            id.includes('markdown-it') ||
+            id.includes('highlight.js') ||
+            id.includes('dompurify')
+          ) {
+            return 'vendor-markdown'
+          }
+          if (id.includes('axios')) return 'vendor-http'
+          if (id.includes('vue') || id.includes('pinia')) return 'vendor-vue'
+          return undefined
+        },
+      },
+    },
   },
 })

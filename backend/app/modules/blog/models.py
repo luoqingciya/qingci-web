@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import IntEnum
 
-from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, String, Table
+from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Index, String, Table
 from sqlalchemy.dialects.mysql import LONGTEXT, TINYINT
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,6 +53,11 @@ class Post(Base):
     """
 
     __tablename__ = "posts"
+    __table_args__ = (
+        # 公开侧查询一律是 status=已发布 + published_at 条件/排序（列表、归档、
+        # 相邻文章、sitemap），复合索引让过滤与排序都走索引。
+        Index("ix_posts_status_published_at", "status", "published_at"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)

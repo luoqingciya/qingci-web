@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
 from datetime import datetime
@@ -34,6 +35,43 @@ from app.modules.upload.scenes import (
 WEBP_MIME = "image/webp"
 _CHUNK_SIZE = 64 * 1024
 _SVG_MARKERS = (b"<svg", b"<?xml")
+
+# SVG 是 XML 文本，浏览器会按 SVG 文档执行其中的脚本——直接以 image/svg+xml
+# 原样落盘 + 直服，等于给站点 origin 开了存储型 XSS。这里不引入 sanitizer 依赖，
+# 用四条正则把已知的脚本载体剥掉：<script>、<foreignObject>（可内嵌 HTML）、
+# on* 事件属性、javascript:/data: 危险 URL。配合 main.py 给 /uploads 响应
+# 加的 CSP（sandbox 禁脚本）形成双保险；上传面仅限登录管理员，此深度足够。
+_SVG_SCRIPT_RE = re.compile(r"<script\b[^>]*>.*?</script\s*>|<script\b[^>]*/>", re.IGNORECASE | re.DOTALL)
+_SVG_FOREIGN_RE = re.compile(r"<foreignobject\b[^>]*>.*?</foreignobject\s*>", re.IGNORECASE | re.DOTALL)
+_SVG_EVENT_RE = re.compile(r"\son[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE)
+_SVG_DANGEROUS_URL_RE = re.compile(
+    r"\b(?:xlink:)?href\s*=\s*(?:\"[^\"]*(?:javascript:|data:text/html)[^\"]*\""
+    r"|'[^']*(?:javascript:|data:text/html)[^']*')",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_svg(data: bytes) -> bytes:
+    """剥离 SVG 中的脚本载体，返回清洗后的字节。
+
+    单遍删除有「删完拼出新标签」的理论绕过（如 ``<scr<script>ipt>`` 一类嵌套），
+    因此循环清洗直到结果不再变化；上限 5 轮防构造出超长嵌套拖慢请求。
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        # 非 UTF-8 的「SVG」本就过不了 _valid_raw_content 的语义校验，
+        # 这里按 latin-1 兜底解码，正则照样能剥掉 ASCII 形态的脚本
+        text = data.decode("latin-1")
+    for _ in range(5):
+        cleaned = _SVG_SCRIPT_RE.sub("", text)
+        cleaned = _SVG_FOREIGN_RE.sub("", cleaned)
+        cleaned = _SVG_EVENT_RE.sub("", cleaned)
+        cleaned = _SVG_DANGEROUS_URL_RE.sub("", cleaned)
+        if cleaned == text:
+            break
+        text = cleaned
+    return text.encode("utf-8")
 
 
 def _extension(filename: str | None) -> str:
@@ -305,4 +343,6 @@ async def save_upload(
 
     if not _valid_raw_content(extension, data):
         raise BizError(ErrorCode.PARAM_INVALID, f"文件内容与 .{extension} 格式不符")
+    if extension == "svg":
+        data = _sanitize_svg(data)
     return _store_raw(directory, stem, extension, data)

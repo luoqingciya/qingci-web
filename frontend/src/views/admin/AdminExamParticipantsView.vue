@@ -13,6 +13,7 @@ import {
 import type { Exam, Participant } from '../../api/types'
 import { SUBMISSION_STATUS } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
+import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -124,7 +125,7 @@ watch(() => route.query, load)
 
     <div class="head">
       <h1 class="title">考生名单{{ exam ? ` · ${exam.title}` : '' }}</h1>
-      <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}`)">
+      <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
         返回考试
       </RouterLink>
     </div>
@@ -157,7 +158,8 @@ watch(() => route.query, load)
     <p v-if="loading" class="hint">加载中…</p>
     <p v-else-if="!participants.length" class="hint">还没有考生名单。</p>
 
-    <table v-else class="table">
+    <div v-else class="table-wrap">
+    <table class="table">
       <thead>
         <tr>
           <th>学号</th>
@@ -188,30 +190,17 @@ watch(() => route.query, load)
         </tr>
       </tbody>
     </table>
+    </div>
 
     <p v-if="!loading && total" class="total">
       共 {{ total }} 人
     </p>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page <= 1"
-        @click="router.push({ query: { ...route.query, page: page - 1 } })"
-      >
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="router.push({ query: { ...route.query, page: page + 1 } })"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="router.push({ query: { ...route.query, page: $event } })"
+    />
   </ContentPage>
 </template>
 
@@ -249,18 +238,9 @@ watch(() => route.query, load)
   padding: 0.6rem 0.5rem;
 }
 
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
 .badge {
   padding: 0.05rem 0.45rem;
   font-size: 0.6875rem;
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 .total {

@@ -481,7 +481,7 @@ docker exec -it 1Panel-openresty-xxxx nginx -s reload
 
 **确认做对了**：浏览器打开 `https://admin.<你的域名>` 能加载出页面（此时会跳 `/setup`）。
 
-## 第 14 步：检查三处漏了就出事的地方
+## 第 14 步：检查四处漏了就出事的地方
 
 ### ① 抓拍拒绝规则（**最严重**）
 
@@ -510,6 +510,11 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 少了这两行，**监考记录里的 IP 全是代理地址**（`127.0.0.1`），  
 同一 IP 多学号的异常检测就完全失效了。
 
+> XFF 语义注意：`X-Forwarded-For` 是**追加式**头，客户端可以自带伪造段。
+> 后端取的是**最后一段**（由你的 OpenResty 追加、不可伪造），而不是第一段。
+> 若有人在 OpenResty 前面再加一层不受你控制的代理，最后一段就不再可信——
+> 本项目按「OpenResty 是唯一入口」的标准拓扑设计，见 `docs/dev-guide.md` 的 IP 一节。
+
 ### ③ `index.html` 不缓存
 
 ```nginx
@@ -519,7 +524,32 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 带哈希的 `/assets/` 可以永久缓存，但 `index.html` 一旦被缓存，  
 发版后用户拿到的还是旧入口，会加载到已被删掉的旧 chunk，报错却看不出原因。
 
-**确认做对了**：这三条都已在每个站点的 server 块里。
+### ④ `/uploads` 静态响应带 CSP
+
+```nginx
+location /uploads/ {
+    alias /opt/qingci-web/backend/uploads/;
+    expires 30d;
+    add_header Cache-Control "public, immutable";
+    add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    access_log off;
+}
+```
+
+上传目录里可能有 SVG：浏览器把它当**文档**解析，内嵌脚本会在站点 origin 上执行
+（存储型 XSS）。上传侧已在后端 `_sanitize_svg` 剥掉脚本载体，这条 CSP（`sandbox`
+禁脚本）是第二道防线——漏了它，防线上只剩一层。应用侧中间件只覆盖
+「OpenResty 未配置直服」的场景；模板 `deploy/openresty/qingci-locations.conf` 已自带，
+老部署请对照补上。
+
+**验证**：
+
+```bash
+curl -sI https://admin.<域名>/uploads/beian/<某个uuid>.svg | grep -i content-security-policy
+# 期望输出 Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox
+```
+
+**确认做对了**：这四条都已在每个站点的 server 块里。
 
 ---
 
@@ -542,7 +572,7 @@ location = /index.html { add_header Cache-Control "no-cache, must-revalidate"; }
 
 按 `docs/launch-checklist.md` 逐项自检，重点包括：
 
-- 本文第 14 步的三条安全检查；
+- 本文第 14 步的四条安全检查；
 - `GET /api/health` 与 `GET /api/health/db` 均正常；
 - 五个域名都能打开；
 - 发布一条动态、一篇文章，前台能立即看到；
@@ -601,8 +631,9 @@ docker exec qingci-web python -m app.cli purge-snapshots --days 30
 
 ### 17.3 开启 gzip（首次加载慢多半是它）
 
-前端产物未压缩时入口 JS 有 **68KB**，gzip 后只有 **26KB**。OpenResty 若没开 gzip，  
-每次首访都要多传 2~3 倍的数据 —— 而**第二次打开快是因为浏览器缓存生效**，  
+2026-11 分包优化后，入口 JS（`index-*.js`）约 **25KB**、gzip 后约 **9KB**，
+vue / echarts / markdown 等 vendor chunk 各自独立缓存。OpenResty 若没开 gzip，
+每次首访仍要多传 2~3 倍的数据 —— 而**第二次打开快是因为浏览器缓存生效**，
 很容易误判成「后端慢」。
 
 **检查**（在服务器上执行，看响应头有没有 `content-encoding: gzip`）：

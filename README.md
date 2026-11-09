@@ -311,6 +311,10 @@ npm run build        # 类型检查 + 产出 dist/
 npm run preview      # 本地预览构建产物
 ```
 
+构建走手动分包：vue / markdown / echarts / axios 各自成 vendor chunk，
+入口 JS 约 25KB（gzip ~9KB），改业务代码不会击穿 vendor 的长期缓存；
+所有视图路由（含首页）均为动态 import，各子域名入口只下载自己用得到的代码。
+
 ### 端到端测试（认证 + 分享 + 工作台 + 考试、监考、统计、导出、搜索与 AI）
 
 `npm run test:e2e` 会用 CDP 给无头 Chrome 装一个**虚拟认证器**，真实走完 39 步：
@@ -386,6 +390,11 @@ scene：`blog_cover`(jpg/png/webp, 5MB)、`blog_image`(jpg/png/webp/gif, 10MB)�
 `site_background` 单独一档（长边 2560、质量 82、**不生成缩略图**）——它要铺满整屏，
 尺寸与文章配图不是一个量级，而缩略图对它没有意义。
 动图 GIF 转动图 WebP，转换失败则回退原样保存以免丢帧。
+
+**SVG 落盘前会清洗**：剥离 `<script>` / `<foreignObject>` / `on*` 事件属性 /
+`javascript:` 链接（浏览器把 SVG 按文档解析，原样直服有存储型 XSS 风险）；
+`/uploads` 静态响应另加 CSP（`sandbox`）兜底——应用侧中间件 + OpenResty 模板
+`deploy/openresty/qingci-locations.conf` 各一层，生产部署请确认该头在响应里。
 
 ### 状态字段
 
@@ -669,7 +678,7 @@ canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
 
 | 类别 | 字段 |
 |---|---|
-| 网络 | IP（取 `X-Forwarded-For` 第一段，其次 `X-Real-IP`） |
+| 网络 | IP（`X-Real-IP` 优先，其次 `X-Forwarded-For` **最后一段**——XFF 是追加式头，最后一段才不可伪造） |
 | 系统 | OS 名称、版本 |
 | 浏览器 | 名称、版本（前端 `ua-parser-js` 解析后上报） |
 | 设备 | 类型、屏幕分辨率、像素比 |
@@ -694,7 +703,8 @@ canvas 缩到 **640×360**、`toBlob('image/jpeg', 0.5)`；
 | 知识点掌握度 | 按题目 `knowledge_tags` 聚合；多标签题的满分在每个标签下完整计入 |
 
 **统计口径**：只统计**已交卷**的答卷；**待评判**的答卷计入但主观题没分，
-因此页面会显式提示「暂定值」。统计每次请求**实时计算**，重新评分后立刻反映。
+因此页面会显式提示「暂定值」。统计每次请求**实时计算**（结果带 60 秒进程内缓存，
+答卷提交 / 人工评分 / 名单与考试信息变更会主动失效），重新评分后立刻反映。
 
 ### 单考生报告（`/admin/exams/:id/report/:sid`）
 

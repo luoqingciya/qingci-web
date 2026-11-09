@@ -132,99 +132,123 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/*
+ * 通栏顶栏，不是悬浮胶囊。
+ *
+ * 改版前这里是「四周留白的玻璃胶囊」：与后台导航、按钮、筛选标签共用同一种
+ * 胶囊形状，全站因此只有一种形状语言，层级无从建立。现在导航退成一条
+ * **透明的通栏**，只在滚动后浮出一层玻璃底与细分割线——它是页面的边框，
+ * 不再是一个抢眼的组件。
+ */
 .site-header {
   position: sticky;
-  top: 0.85rem;
+  top: 0;
   z-index: 30;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  width: calc(100% - 2rem);
+  width: 100%;
   max-width: var(--content-max);
-  margin: 0.85rem auto 1.5rem;
-  padding: 0.7rem 1.1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-glass-nav);
-  box-shadow: var(--shadow-card);
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  margin: 0 auto;
+  padding: 1rem 0.25rem;
+  border-bottom: 1px solid transparent;
   transition:
-    background 0.25s ease,
-    box-shadow 0.25s ease;
+    background 0.2s ease,
+    border-color 0.2s ease;
 }
 
+/* 滚动后：玻璃底 + 分割线。只在这一刻使用 backdrop-filter——
+   它与内容重叠，需要透出下层的模糊；静止时没有重叠，不必付出这个开销。 */
 .site-header.is-scrolled {
-  background: var(--color-glass-nav-strong);
-  box-shadow: var(--shadow-float);
+  border-bottom-color: var(--color-border-soft);
+  background: var(--color-glass-nav);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
 }
 
 /* hero 首页场景：导航叠在全屏大图上，不做 sticky（否则会随 hero 一起滚走后又粘住） */
 .site-header--floating {
   position: absolute;
-  top: 0.85rem;
+  top: 0;
   left: 50%;
   transform: translateX(-50%);
   margin: 0;
+  padding: 1.15rem 0.25rem;
 }
 
 .site-header__brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  font-size: 1.125rem;
+  gap: 0.55rem;
+  font-size: 1.0625rem;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
 }
 
-/* 品牌点：主色渐变的小圆点，替代图标 */
+/* 品牌印：方形印章造型，替代原先无语义的圆点。
+   刻意**不放具体文字**：站点名可在后台配置，写死「清」字会在改名后自相矛盾。
+   圆角方块在小尺寸下比圆形更容易辨认，渐变与主按钮同源，不引入新颜色。 */
 .site-header__mark {
-  width: 0.6rem;
-  height: 0.6rem;
-  border-radius: 50%;
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 0.22rem;
   background: var(--gradient-accent);
-  box-shadow: var(--shadow-glow);
+  box-shadow: inset 0 0 0 1px var(--color-sheen);
 }
 
+/* 站名用实色，不再做渐变文字。
+   渐变文字在小字号下会因为笔画边缘的抗锯齿而发糊，且与主按钮抢注意力；
+   品牌色由左侧的印章承担，一个元素用一次就够。 */
 .site-header__name {
-  background: var(--gradient-accent);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--color-text);
 }
 
 .site-header__nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem;
-  font-size: 0.9375rem;
+  gap: 0.15rem;
+  font-size: var(--text-sm);
 }
 
 .site-header__link {
-  padding: 0.35rem 0.8rem;
-  border-radius: var(--radius-pill);
+  position: relative;
+  padding: 0.4rem 0.7rem;
+  border-radius: var(--radius-sm);
   color: var(--color-text-muted);
   transition:
-    color 0.2s ease,
-    background 0.2s ease;
+    color 0.16s ease,
+    background 0.16s ease;
 }
 
 .site-header__link:hover {
   color: var(--color-text);
-  background: var(--color-surface-soft);
+  background: rgba(255, 255, 255, 0.04);
 }
 
+/* 当前项：文字提亮 + 底部 2px 主色短线。
+   不用底色块——底色块会与按钮、标签的选中态混淆，且在小尺寸下像「按下的按钮」。 */
 .site-header__link.router-link-active {
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
+  color: var(--color-text);
 }
 
-/* 窄屏：导航横向滚动，避免换行把玻璃条撑成两行 */
+.site-header__link.router-link-active::after {
+  content: '';
+  position: absolute;
+  right: 0.7rem;
+  bottom: 0.05rem;
+  left: 0.7rem;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--gradient-accent);
+}
+
+/* 窄屏：导航横向滚动，避免换行把顶栏撑成两行 */
 @media (max-width: 34rem) {
   .site-header {
     justify-content: flex-start;
+    padding: 0.75rem 0.25rem;
   }
 
   .site-header__nav {

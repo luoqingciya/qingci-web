@@ -96,10 +96,14 @@ pk_<表名>                               主键
 
 | 表 | 说明 |
 |---|---|
-| `posts` | `slug` UNIQUE、`content` LONGTEXT(Markdown)、`status`(0草稿/1发布)、`published_at`、`category_id` |
+| `posts` | `slug` UNIQUE、`content` LONGTEXT(Markdown)、`status`(0草稿/1发布)、`published_at`、`category_id`；**索引 `ix_posts_status_published_at(status, published_at)`**（迁移 `a7c3f19d52b4`） |
 | `categories` | `name`、`slug` UNIQUE |
 | `tags` | `name`、`slug` UNIQUE |
 | `post_tags` | 关联表 `post_id` / `tag_id`（复合主键，`ON DELETE CASCADE`） |
+
+**`(status, published_at)` 复合索引的用途**：公开侧查询全部是
+「`status=已发布` + `published_at` 条件/排序」的组合（列表、归档、相邻文章、
+sitemap、RSS），单列索引覆盖不了这个形状。
 
 **对规划书 5.3 的补全：`posts.category_id`**
 
@@ -170,10 +174,15 @@ pk_<表名>                               主键
 | 表 | 说明 |
 |---|---|
 | `exam_client_info` | `submission_id` FK CASCADE；**UNIQUE(submission_id)**；IP、UA、OS / 浏览器名与版本、`device_type`、`screen`、`pixel_ratio` DECIMAL(3,2)、`language`、`timezone`、`fingerprint`、`created_at` |
-| `proctor_events` | `submission_id` FK CASCADE（索引）、`event_type` VARCHAR(32)（索引）、`payload` JSON、`occurred_at`（前端时间）、`server_at`（服务端时间） |
+| `proctor_events` | `submission_id` FK CASCADE（索引）、`event_type` VARCHAR(32)（索引）、`payload` JSON、`occurred_at`（前端时间）、`server_at`（服务端时间）；**复合索引 `ix_proctor_events_submission_event(submission_id, event_type)`**（迁移 `a7c3f19d52b4`） |
 | `proctor_snapshots` | `submission_id` FK CASCADE（索引）、`file_path` VARCHAR(255)、`file_size`、`captured_at`、`ip` |
 | `exam_stats` | `exam_id` FK CASCADE；**UNIQUE(exam_id)**；参考 / 提交人数、平均 / 中位 / 标准差 / 最高 / 最低分、及格率、`score_distribution` JSON、`computed_at` |
 | `question_stats` | `exam_id` FK、`question_id` FK、答题数、正确数、平均得分率、区分度；**UNIQUE(exam_id, question_id)** |
+
+**`proctor_events` 是全库增长最快的表**（心跳 15 秒一条，2 小时 × 50 人 ≈ 24 万行），
+监控面板的「取每人最新心跳 payload」「事件计数」「在线判定」都按
+「答卷 × 事件类型」切——复合索引让 `GROUP BY submission_id + MAX(id)` 走索引内扫描，
+而不是把整场考试的事件行拉出来排序。两列上的单列索引保留（外键与其余查询仍会用到）。
 
 **`exam_client_info` 按答卷覆盖而非追加**：考生刷新页面会重新上报，一份答卷只保留
 最后一次采集到的环境，否则监控面板会出现重复行。

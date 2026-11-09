@@ -22,6 +22,7 @@ import {
 } from '../../api/exam'
 import { EXAM_MODE, EXAM_STATUS, type Exam, type PurgePreview } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
+import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -54,6 +55,22 @@ const dialog = useDialog()
 
 const exams = ref<Exam[]>([])
 const total = ref(0)
+
+/**
+ * 归档 / 还原会跨分组（进行中 ↔ 已归档），乐观移除后若 API 失败要能插回原位。
+ * 记下移除时的下标，恢复时 splice 回去——顺序不保证与服务器一致，但足够近似。
+ */
+function removeLocally(exam: Exam): number {
+  const index = exams.value.findIndex((item) => item.id === exam.id)
+  if (index !== -1) exams.value.splice(index, 1)
+  total.value = Math.max(0, total.value - 1)
+  return index
+}
+
+function restoreLocally(exam: Exam, index: number): void {
+  exams.value.splice(Math.min(index, exams.value.length), 0, exam)
+  total.value += 1
+}
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -118,32 +135,28 @@ async function submit(): Promise<void> {
 }
 
 async function toggleStatus(exam: Exam): Promise<void> {
-  busy.value = true
-  error.value = null
+  const next =
+    exam.status === EXAM_STATUS.RUNNING ? EXAM_STATUS.FINISHED : EXAM_STATUS.RUNNING
+  // 状态翻转不跨分组，原地替换即可
+  const index = exams.value.findIndex((item) => item.id === exam.id)
+  if (index !== -1) exams.value.splice(index, 1, { ...exam, status: next })
   try {
-    const next =
-      exam.status === EXAM_STATUS.RUNNING ? EXAM_STATUS.FINISHED : EXAM_STATUS.RUNNING
     await updateExam(exam.id, { status: next })
     toast.success(next === EXAM_STATUS.RUNNING ? '已开放' : '已结束')
-    await load()
   } catch (err) {
+    if (index !== -1) exams.value.splice(index, 1, exam)
     error.value = err instanceof Error ? err.message : '操作失败'
-  } finally {
-    busy.value = false
   }
 }
 
 async function archive(exam: Exam): Promise<void> {
-  busy.value = true
-  error.value = null
+  const index = removeLocally(exam)
   try {
     await setExamArchived(exam.id, !exam.archived)
-    await load()
   } catch (err) {
-    // 进行中的考试禁止归档，后端会给出明确提示
+    // 进行中的考试禁止归档，后端会给出明确提示；恢复视图
+    if (index !== -1) restoreLocally(exam, index)
     error.value = err instanceof Error ? err.message : '操作失败'
-  } finally {
-    busy.value = false
   }
 }
 
@@ -156,12 +169,10 @@ async function remove(exam: Exam): Promise<void> {
       }))
     )
       return
-  busy.value = true
-  error.value = null
+  const index = removeLocally(exam)
   try {
     await deleteExam(exam.id)
     toast.success('已移入回收站')
-    await load()
   } catch (err) {
     // 33007：还有待评判的答卷，删掉就得先还原才能继续评卷，必须显式确认
     if (err instanceof ApiError && err.code === 33007) {
@@ -172,20 +183,21 @@ async function remove(exam: Exam): Promise<void> {
           tone: 'warn',
           confirmText: '继续',
         }))
-      )
+      ) {
+        if (index !== -1) restoreLocally(exam, index)
         return
+      }
       try {
         const data = await deleteExam(exam.id, true)
         toast.success(`已移入回收站（含 ${data.pending_reviews} 份待评判答卷）`)
-        await load()
       } catch (retryErr) {
+        if (index !== -1) restoreLocally(exam, index)
         error.value = retryErr instanceof Error ? retryErr.message : '删除失败'
       }
       return
     }
+    if (index !== -1) restoreLocally(exam, index)
     error.value = err instanceof Error ? err.message : '删除失败'
-  } finally {
-    busy.value = false
   }
 }
 
@@ -231,7 +243,8 @@ async function confirmPurge(): Promise<void> {
     const data = await purgeExam(exam.id, purgeTitle.value.trim())
     toast.success(`已彻底删除《${data.title}》，同时清理 ${data.removed_files} 个抓拍文件`)
     closePurge()
-    await load()
+    // 不可逆操作不提供撤销，本地移除即可——不重新拉列表
+    removeLocally(exam)
   } catch (err) {
     error.value = err instanceof Error ? err.message : '彻底删除失败'
   } finally {
@@ -240,14 +253,12 @@ async function confirmPurge(): Promise<void> {
 }
 
 async function restore(exam: Exam): Promise<void> {
-  busy.value = true
+  const index = removeLocally(exam)
   try {
     await restoreExam(exam.id)
-    await load()
   } catch (err) {
+    if (index !== -1) restoreLocally(exam, index)
     error.value = err instanceof Error ? err.message : '还原失败'
-  } finally {
-    busy.value = false
   }
 }
 
@@ -275,27 +286,32 @@ watch(() => route.query, load)
 
     <h1 class="title">考试</h1>
 
-    <!-- 创建 -->
-    <form class="composer" @submit.prevent="submit">
-      <input
-        v-model="form.title"
-        class="input composer__title"
-        type="text"
-        maxlength="255"
-        placeholder="考试名称，如「Python 基础练习」"
-      />
-      <SelectField v-model.number="form.mode" class="composer__field" :options="MODE_OPTIONS" />
-      <input
-        v-model="form.token"
-        class="input composer__field"
-        type="text"
-        maxlength="32"
-        placeholder="自定义 token（留空随机）"
-      />
-      <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
-        创建
-      </button>
-    </form>
+    <!-- 创建：收进一张卡片。
+         改版前四个控件直接铺在页面顶部，与下方列表没有任何分界，
+         看起来像「一排筛选器」而不是「新建表单」。 -->
+    <section class="composer">
+      <h2 class="composer__title">新建考试</h2>
+      <form class="composer__form" @submit.prevent="submit">
+        <input
+          v-model="form.title"
+          class="input composer__name"
+          type="text"
+          maxlength="255"
+          placeholder="考试名称，如「Python 基础练习」"
+        />
+        <SelectField v-model.number="form.mode" class="composer__mode" :options="MODE_OPTIONS" />
+        <input
+          v-model="form.token"
+          class="input composer__token"
+          type="text"
+          maxlength="32"
+          placeholder="自定义 token（留空随机）"
+        />
+        <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
+          创建
+        </button>
+      </form>
+    </section>
 
     <div class="filters">
       <button
@@ -317,34 +333,41 @@ watch(() => route.query, load)
     <ul v-else class="list">
       <li v-for="exam in exams" :key="exam.id" class="item">
         <div class="item__main">
-          <RouterLink class="item__title" :to="areaPath('admin', `/exams/${exam.id}`)">
-            {{ exam.title }}
-          </RouterLink>
-          <p class="item__meta">
+          <div class="item__head">
+            <RouterLink class="item__title" :to="areaPath('admin', `/exams/${exam.id}`)">
+              {{ exam.title }}
+            </RouterLink>
             <span class="badge" :class="`badge--${exam.mode}`">
               {{ exam.mode === EXAM_MODE.PRACTICE ? '刷题' : '考试' }}
             </span>
             <span class="badge" :class="{ 'badge--on': exam.status === EXAM_STATUS.RUNNING }">
               {{ statusLabel(exam) }}
             </span>
+          </div>
+          <p class="item__meta">
             <span>{{ exam.question_count ?? 0 }} 题</span>
-            <span>token：{{ exam.token }}</span>
+            <span class="item__sep" aria-hidden="true">·</span>
+            <code class="item__token">{{ exam.token }}</code>
+            <span class="item__sep" aria-hidden="true">·</span>
             <span>{{ formatDateTime(exam.created_at) }}</span>
           </p>
         </div>
+
+        <!-- 操作分三档：主操作（打开）、日常操作、危险操作。
+             改版前五个链接等距排成一串，删除与「复制链接」看起来同等重要。 -->
         <div class="item__actions">
-          <button class="link" type="button" :disabled="busy" @click="copyShare(exam)">
-            {{ copiedToken === exam.token ? '已复制' : '复制链接' }}
-          </button>
           <a
             v-if="exam.status === EXAM_STATUS.RUNNING"
-            class="link"
+            class="link link--strong"
             :href="shareLink(exam)"
             target="_blank"
             rel="noopener noreferrer"
           >
             打开
           </a>
+          <button class="link" type="button" :disabled="busy" @click="copyShare(exam)">
+            {{ copiedToken === exam.token ? '已复制' : '复制链接' }}
+          </button>
           <button class="link" type="button" :disabled="busy" @click="toggleStatus(exam)">
             {{ exam.status === EXAM_STATUS.RUNNING ? '结束' : '开放' }}
           </button>
@@ -360,6 +383,7 @@ watch(() => route.query, load)
           <button v-if="group === 'trash'" class="link" type="button" :disabled="busy" @click="restore(exam)">
             还原
           </button>
+          <span class="item__divider" aria-hidden="true"></span>
           <button
             v-if="group === 'trash'"
             class="link link--danger"
@@ -382,25 +406,11 @@ watch(() => route.query, load)
       </li>
     </ul>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page <= 1"
-        @click="router.push({ query: { ...route.query, page: page - 1 } })"
-      >
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="router.push({ query: { ...route.query, page: page + 1 } })"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="router.push({ query: { ...route.query, page: $event } })"
+    />
 
     <!-- 彻底删除确认：不可逆操作，先摆出代价，再要求逐字输入标题 -->
     <div v-if="purgeTarget" class="overlay" @click.self="closePurge">
@@ -455,27 +465,50 @@ watch(() => route.query, load)
 </template>
 
 <style scoped>
+/* ---------- 创建区 ---------- */
 .composer {
+  margin-bottom: 1.25rem;
+  padding: 1.1rem 1.25rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.composer__title {
+  margin: 0 0 0.85rem;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+/* 用 flex + 各自的基础宽度，而不是固定网格列：
+   名称框吃掉剩余宽度，模式与 token 保持自然宽度，窄屏时整块换行。
+   固定 4 列在 768–1024px 之间会把名称框压到 12rem 以下。 */
+.composer__form {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
-  margin-bottom: 1.25rem;
 }
 
-/* 输入框的**视觉**来自全局基础组件层的 `.input`（与 SelectField 的 trigger 一致），
-   这里只放布局。此前自带 border/padding，与组件 trigger 的边框叠成「双框」——
-   SelectField 的根元素（`.select`）是无边框 wrapper，外框会完整套在 trigger 外面。 */
-.composer__title {
-  flex: 1;
-  min-width: 12rem;
+.composer__name {
+  flex: 1 1 16rem;
+  min-width: 0;
 }
 
 /* SelectField 是自带完整视觉的原子控件，调用方只约束布局，
    不要再加 border / padding / background，否则会形成同心双框。 */
-.composer__field {
-  min-width: 9rem;
+.composer__mode {
+  flex: 0 0 9.5rem;
 }
 
+/* 用 `0 0`（不放大也不收缩）而不是 `0 1`：允许收缩时，名称框会把
+   token 框压到 9rem 以下，placeholder「自定义 token（留空随机）」被截成
+   「自定义 token（留空随…」。放不下就让整行换行。 */
+.composer__token {
+  flex: 0 0 12rem;
+}
+
+/* ---------- 分组筛选 ---------- */
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -485,32 +518,56 @@ watch(() => route.query, load)
 
 .chip {
   padding: 0.28rem 0.75rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
 }
 
+/* ---------- 列表 ---------- */
 .list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* 每条考试是一张卡，不是一个「带下划线的行」。
+   改版前所有考试共享一条连续的分隔线，标题与操作挤在同一行，
+   条目多了之后很难判断「哪几个链接属于哪一场考试」。 */
 .item {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 0.9rem 0;
-  border-bottom: 1px solid var(--color-border-soft);
+  gap: 0.75rem 1.5rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  transition: border-color 0.16s ease;
+}
+
+.item:hover {
+  border-color: var(--color-border-strong);
 }
 
 .item__main {
-  flex: 1;
-  min-width: 14rem;
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+.item__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .item__title {
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-text);
+  transition: color 0.16s ease;
 }
 
 .item__title:hover {
@@ -521,10 +578,59 @@ watch(() => route.query, load)
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
-  margin: 0.35rem 0 0;
-  font-size: 0.75rem;
+  gap: 0.45rem;
+  margin: 0.4rem 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* token 是会被复制、会出现在链接里的「机器值」，用等宽字 + 凹槽底
+   与周围的中文说明区分开；混在普通文字里时很容易看错字符。 */
+.item__token {
+  padding: 0.05rem 0.35rem;
+  border-radius: 4px;
+  background: var(--color-input);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
   color: var(--color-text-muted);
+}
+
+.item__sep {
+  opacity: 0.45;
+}
+
+.item__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.1rem;
+  flex-shrink: 0;
+}
+
+/* 操作链接加大点击区。全局 `.link` 只有 23px 高，五个链接排在一起时
+   手指几乎不可能点准（移动端尤其明显）。 */
+.item__actions .link {
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-sm);
+}
+
+.item__actions .link:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* 主操作「打开」用正文色，与其余次要链接拉开一档 */
+.link--strong {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+/* 危险操作前加一条竖线，避免「删除」与「归档」看起来是同一组 */
+.item__divider {
+  width: 1px;
+  height: 0.95rem;
+  margin: 0 0.35rem;
+  background: var(--color-border);
 }
 
 .badge {
@@ -534,18 +640,6 @@ watch(() => route.query, load)
 .badge--2 {
   border-color: var(--color-warn-soft);
   color: var(--color-warn);
-}
-
-.item__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.7rem;
-  white-space: nowrap;
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 .overlay {
@@ -614,12 +708,12 @@ watch(() => route.query, load)
 
 .dialog__input {
   width: 100%;
-  padding: 0.5rem 0.7rem;
+  padding: 0.55rem 0.7rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   color: var(--color-text);
-  font-size: 0.875rem;
+  font-size: var(--text-base);
 }
 
 .dialog__input:focus {

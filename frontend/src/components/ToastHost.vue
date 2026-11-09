@@ -20,10 +20,12 @@ const timers = new Map<number, number>()
 
 function schedule(item: ToastItem): void {
   if (timers.has(item.id)) return
+  // 条目自带 duration 优先（撤销类操作需要比默认更长的窗口）
+  const ms = item.duration ?? TOAST_DURATION[item.tone]
   const handle = window.setTimeout(() => {
     timers.delete(item.id)
     dismissToast(item.id)
-  }, TOAST_DURATION[item.tone])
+  }, ms)
   timers.set(item.id, handle)
 }
 
@@ -46,6 +48,17 @@ onUnmounted(() => {
   for (const handle of timers.values()) clearTimeout(handle)
   timers.clear()
 })
+
+/** 执行条目自带操作（撤销等），执行完即关闭——不管 handler 里做了什么。 */
+function runAction(item: ToastItem): void {
+  const handle = timers.get(item.id)
+  if (handle !== undefined) {
+    clearTimeout(handle)
+    timers.delete(item.id)
+  }
+  item.action?.handler()
+  dismissToast(item.id)
+}
 </script>
 
 <template>
@@ -58,6 +71,14 @@ onUnmounted(() => {
         :class="`toast--${item.tone}`"
       >
         <span class="toast__text">{{ item.message }}</span>
+        <button
+          v-if="item.action"
+          class="toast__action"
+          type="button"
+          @click="runAction(item)"
+        >
+          {{ item.action.label }}
+        </button>
         <button
           class="toast__close"
           type="button"
@@ -91,13 +112,13 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 0.5rem;
   padding: 0.6rem 0.5rem 0.6rem 0.75rem;
-  border-radius: var(--border-radius-md);
+  border-radius: var(--radius);
   /* 必须有确定底色：玻璃上的白色描边压在背景图亮处会失效（见 global.css 的说明） */
   background: var(--color-surface-strong);
   border: 1px solid var(--color-border);
   border-left-width: 3px;
   box-shadow: var(--shadow-card);
-  color: var(--color-text-primary);
+  color: var(--color-text);
   font-size: 0.875rem;
   line-height: 1.5;
   pointer-events: auto;
@@ -116,19 +137,38 @@ onUnmounted(() => {
   word-break: break-word;
 }
 
+/* 撤销等可点击操作。放在关闭按钮左侧，用主色提示「这是能点的」。 */
+.toast__action {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.toast__action:hover {
+  background: var(--color-accent-soft);
+}
+
 .toast__close {
   flex: 0 0 auto;
   padding: 0 0.35rem;
   background: none;
   border: none;
-  color: var(--color-text-secondary);
+  color: var(--color-text-dim);
   font-size: 1.1rem;
   line-height: 1.2;
   cursor: pointer;
 }
 
 .toast__close:hover {
-  color: var(--color-text-primary);
+  color: var(--color-text);
 }
 
 .toast-enter-active,

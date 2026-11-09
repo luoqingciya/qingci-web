@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { createNote, deleteNote, fetchNotes, updateNote } from '../../api/workspace'
 import type { Note } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
+import Pagination from '../../components/Pagination.vue'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -317,25 +318,11 @@ watch(() => [route.query.page, route.query.tag], load)
       </li>
     </ul>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page <= 1"
-        @click="router.push({ path: areaPath('admin', '/notes'), query: { ...route.query, page: page - 1 } })"
-      >
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="router.push({ path: areaPath('admin', '/notes'), query: { ...route.query, page: page + 1 } })"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="router.push({ path: areaPath('admin', '/notes'), query: { ...route.query, page: $event } })"
+    />
   </ContentPage>
 </template>
 
@@ -348,15 +335,19 @@ watch(() => [route.query.page, route.query.tag], load)
 }
 
 .head__hint {
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
+/* 编辑器是「当前正在写的东西」，用承载面把它和下方列表分开。
+   改版前只有一个透明边框，编辑框与列表项看起来属于同一层级。 */
 .editor {
   margin-bottom: 1.5rem;
-  padding: 0.9rem;
+  padding: 1rem 1.1rem 1.1rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .editor__head {
@@ -365,8 +356,8 @@ watch(() => [route.query.page, route.query.tag], load)
   align-items: center;
   gap: 0.75rem;
   margin-bottom: 0.6rem;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
 .editor__dirty {
@@ -375,36 +366,36 @@ watch(() => [route.query.page, route.query.tag], load)
 
 .editor__input {
   width: 100%;
-  padding: 0.7rem;
+  padding: 0.75rem 0.85rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.875rem;
-  line-height: 1.7;
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+  line-height: 1.75;
   resize: vertical;
 }
 
 .editor__input:focus {
   outline: none;
-  border-color: var(--color-accent);
+  border-color: var(--color-accent-border);
 }
 
 /* 预览态：与编辑框同宽同内边距的容器，正文排版交给全局 `.markdown` */
 .editor__preview {
   min-height: 12rem;
-  padding: 0.7rem;
+  padding: 0.75rem 0.85rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   overflow-x: auto;
 }
 
 .editor__hint {
-  margin: 0.5rem 0 0;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  margin: 0.6rem 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
 /* 当前标签筛选：显示正在看什么，并给一个清除入口 */
@@ -414,7 +405,7 @@ watch(() => [route.query.page, route.query.tag], load)
   align-items: center;
   gap: 0.75rem;
   margin: 0 0 0.75rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
 }
 
@@ -423,6 +414,7 @@ watch(() => [route.query.page, route.query.tag], load)
   color: var(--color-accent);
 }
 
+/* 笔记是清单，不是卡片：靠分隔线与 hover 定位当前行 */
 .list {
   margin: 0;
   padding: 0;
@@ -434,8 +426,18 @@ watch(() => [route.query.page, route.query.tag], load)
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.8rem 0;
+  padding: 0.8rem 0.6rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  transition: background 0.16s ease;
+}
+
+.item:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.item:last-child {
+  border-bottom: none;
 }
 
 .item__main {
@@ -443,12 +445,16 @@ watch(() => [route.query.page, route.query.tag], load)
   min-width: 0;
 }
 
+/* 两行截断而不是一行：笔记的首行常常只是标题或半句话，
+   单行省略会把大部分内容藏掉，读者必须点进去才知道写了什么。 */
 .item__text {
+  display: -webkit-box;
   margin: 0;
-  font-size: 0.9375rem;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--text-base);
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .item__meta {
@@ -456,9 +462,9 @@ watch(() => [route.query.page, route.query.tag], load)
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  margin: 0.3rem 0 0;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  margin: 0.4rem 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
 /* 标签现在是按钮（点了按它筛选）。底色与字体都交给全局的 `.tag`——
@@ -467,14 +473,14 @@ watch(() => [route.query.page, route.query.tag], load)
   font: inherit;
   cursor: pointer;
   transition:
-    color 0.2s ease,
-    border-color 0.2s ease,
-    background 0.2s ease;
+    color 0.16s ease,
+    border-color 0.16s ease,
+    background 0.16s ease;
 }
 
 .tag:hover {
   color: var(--color-text);
-  background: var(--color-surface);
+  background: var(--color-surface-soft);
 }
 
 .tag.is-active {
@@ -485,13 +491,30 @@ watch(() => [route.query.page, route.query.tag], load)
 
 .item__actions {
   display: flex;
-  gap: 0.7rem;
+  align-items: center;
+  gap: 0.1rem;
   white-space: nowrap;
 }
 
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
+/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
+.item__actions .link {
+  padding: 0.3rem 0.45rem;
+  border-radius: var(--radius-sm);
+}
+
+.item__actions .link:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+@media (max-width: 48rem) {
+  .item {
+    flex-wrap: wrap;
+  }
+
+  .item__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 
 </style>

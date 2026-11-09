@@ -1,25 +1,35 @@
 <script setup lang="ts">
 /** 博客详情（规划书 8.3：详情页 + SEO meta / Open Graph）。 */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { fetchPost } from '../../api/blog'
 import type { PostDetail } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import CoverImage from '../../components/CoverImage.vue'
+import PageState from '../../components/PageState.vue'
 import PostToc from '../../components/PostToc.vue'
 import {
   markdownToPlainText,
   renderMarkdownWithHeadings,
 } from '../../composables/useMarkdown'
 import { resetPageMeta, setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
 import { formatDate } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
+const router = useRouter()
 
 const post = ref<PostDetail | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
+/**
+ * 错误是否属于「这篇不存在」。
+ * 404 时给「重试」没有意义——同一个 slug 再请求一次还是 404。
+ * 后端对不存在的文章返回的业务信息里含「不存在」，据此区分。
+ */
+const notFound = ref(false)
 
 const slug = computed(() => String(route.params.slug ?? ''))
 // 渲染结果已通过 markdown-it(html:false) 与 DOMPurify 双层消毒，
@@ -47,9 +57,76 @@ function onScroll(): void {
   progress.value = Math.min(1, Math.max(0, -rect.top / scrollable))
 }
 
+// ---------------- 代码块：语言标识 + 复制 ----------------
+//
+// 正文走 `v-html`，无法在模板里给每个代码块挂组件，因此在渲染完成后
+// 用 DOM 操作把 `<pre>` 包进 `.code-block` 并追加工具栏。
+// 工具栏放在滚动容器**外面**：否则代码横向滚动时按钮会跟着跑掉。
+// `html` 变化时 Vue 会整体替换容器内容，包装元素随之回收，不需要手动清理。
+
+const toast = useToast()
+
+async function copyCode(pre: HTMLElement, button: HTMLButtonElement): Promise<void> {
+  const text = pre.textContent ?? ''
+  try {
+    if (!navigator.clipboard) throw new Error('clipboard unavailable')
+    await navigator.clipboard.writeText(text)
+    toast.success('代码已复制')
+    button.textContent = '已复制'
+    window.setTimeout(() => {
+      button.textContent = '复制'
+    }, 1600)
+  } catch {
+    toast.error('复制失败，请手动选中代码')
+  }
+}
+
+async function decorateCodeBlocks(): Promise<void> {
+  await nextTick()
+  const root = articleRef.value
+  if (!root) return
+  for (const pre of Array.from(root.querySelectorAll<HTMLElement>('.markdown pre'))) {
+    // 已经包装过就跳过（重复装饰会产生嵌套工具栏）
+    if (pre.parentElement?.classList.contains('code-block')) continue
+
+    const wrapper = document.createElement('div')
+    wrapper.className = 'code-block'
+    pre.replaceWith(wrapper)
+    wrapper.appendChild(pre)
+
+    const bar = document.createElement('div')
+    bar.className = 'code-block__bar'
+
+    const label = document.createElement('span')
+    label.className = 'code-block__lang'
+    label.textContent = pre.getAttribute('data-language') || '代码'
+
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'code-block__copy'
+    button.textContent = '复制'
+    button.setAttribute('aria-label', '复制这段代码')
+    button.addEventListener('click', () => {
+      void copyCode(pre, button)
+    })
+
+    bar.append(label, button)
+    // **插到 pre 之前**，不能 appendChild：
+    // `.code-block__bar` 的样式是「上圆角 + 无下边框」，`.code-block pre` 是
+    // 「下圆角」，两者都假定工具栏在上。追加到末尾会让工具栏出现在代码下方，
+    // 圆角方向与边框也全部反向（实测过）。
+    wrapper.prepend(bar)
+  }
+}
+
 onMounted(() => {
   window.addEventListener('scroll', onScroll, { passive: true })
   void load()
+})
+
+// 正文变化后重新装饰（首次加载也走这里：html 从空串变为内容）
+watch(html, () => {
+  void decorateCodeBlocks()
 })
 
 onUnmounted(() => {
@@ -59,6 +136,7 @@ onUnmounted(() => {
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
+  notFound.value = false
   resetPageMeta()
   try {
     const data = await fetchPost(slug.value)
@@ -73,12 +151,19 @@ async function load(): Promise<void> {
   } catch (err) {
     post.value = null
     error.value = err instanceof Error ? err.message : '文章加载失败'
+    notFound.value = /不存在/.test(error.value)
     setPageMeta({ title: '文章不存在' })
   } finally {
     loading.value = false
     // 正文换了一篇，进度归零（高度也变了）
     void Promise.resolve().then(onScroll)
   }
+}
+
+/** 错误态的唯一动作：不存在就回列表，其它错误重试。 */
+function handleErrorAction(): void {
+  if (notFound.value) void router.push(areaPath('blog', '/'))
+  else void load()
 }
 
 watch(slug, load)
@@ -94,8 +179,15 @@ watch(slug, load)
       aria-hidden="true"
     />
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="error" class="hint hint--error">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载文章" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      :title="notFound ? '文章不存在' : '无法加载这篇文章'"
+      :description="notFound ? '这个链接可能已经失效，或者文章已被删除。' : error"
+      :action-label="notFound ? '返回文章列表' : '重试'"
+      @action="handleErrorAction"
+    />
 
     <article v-else-if="post" ref="articleRef" class="post">
       <header class="post__header">
@@ -107,11 +199,13 @@ watch(slug, load)
         </p>
       </header>
 
-      <img
+      <CoverImage
         v-if="post.cover"
         class="post__cover"
         :src="post.cover"
         :alt="post.title"
+        sizes="(max-width: 72rem) 100vw, 68rem"
+        eager
       />
 
       <PostToc :headings="headings" />
@@ -169,34 +263,44 @@ watch(slug, load)
   color: var(--color-danger);
 }
 
+/* 封面保留展示宽度；标题、目录、正文和阅读尾部共用阅读轴线。 */
+.post > :not(.post__cover) {
+  width: 100%;
+  max-width: var(--content-read);
+  margin-inline: auto;
+}
+
 .post__header {
   margin-bottom: 1.5rem;
 }
 
 .post__title {
-  margin: 0 0 0.75rem;
-  font-size: 1.75rem;
+  margin: 0 0 0.85rem;
+  /* 详情页标题是整站最大的一档文字：读者点进来就是为了读它。
+     改版前 1.75rem 与列表页标题（1.5rem）差距太小，进详情页缺少「进入」感。 */
+  font-size: clamp(1.75rem, 3.2vw, 2.25rem);
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
 }
 
 .post__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.45rem;
   margin: 0;
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
+/* 保留宽幅展示；宽高比与圆角由 CoverImage 承担。 */
 .post__cover {
   width: 100%;
-  border-radius: var(--radius);
   margin-bottom: 1.5rem;
 }
 
 .post__back {
-  display: inline-block;
+  display: block;
   margin-top: 3rem;
   font-size: 0.875rem;
   color: var(--color-accent);

@@ -493,7 +493,7 @@ watch(index, () => {
 
       <div class="actions">
         <button
-          class="button button--primary"
+          class="button button--sm button--primary"
           type="button"
           :disabled="busy || !consent || !name.trim() || !studentNo.trim()"
           @click="begin"
@@ -583,11 +583,11 @@ watch(index, () => {
         />
 
         <div class="actions">
-          <button class="button" type="button" :disabled="index === 0" @click="go(-1)">
+          <button class="button button--sm button--sm" type="button" :disabled="index === 0" @click="go(-1)">
             上一题
           </button>
           <button
-            class="button"
+            class="button button--sm button--sm"
             type="button"
             :disabled="index >= questions.length - 1"
             @click="go(1)"
@@ -595,7 +595,7 @@ watch(index, () => {
             下一题
           </button>
           <button
-            class="button button--primary"
+            class="button button--sm button--primary"
             type="button"
             :disabled="busy"
             @click="doSubmit(false)"
@@ -830,11 +830,6 @@ watch(index, () => {
   flex-wrap: wrap;
   gap: 0.6rem;
   margin-top: 1.25rem;
-}
-
-.button {
-  padding: 0.45rem 1rem;
-  font-size: 0.8125rem;
 }
 
 .link {

@@ -6,6 +6,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchCategories, fetchPosts, fetchTags } from '../../api/blog'
 import type { Category, PostBrief, Tag } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import Pagination from '../../components/Pagination.vue'
+import CoverImage from '../../components/CoverImage.vue'
+import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDate } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -122,19 +125,24 @@ watch(() => route.query, load)
       </button>
     </div>
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="!posts.length" class="hint">这里还没有文章。</p>
+    <PageState v-if="loading" kind="loading" title="正在加载文章" description="列表加载完成后会显示在这里。" />
+    <PageState v-else-if="error" kind="error" title="文章加载失败" :description="error" action-label="重试" @action="load" />
+    <PageState v-else-if="!posts.length" kind="empty"
+      :title="activeCategory || activeTag ? '没有符合筛选条件的文章' : '这里还没有文章'"
+      :description="activeCategory || activeTag ? '可以清除分类和标签，浏览全部文章。' : '新的文章发布后会显示在这里。'"
+      :action-label="activeCategory || activeTag ? '清除筛选' : ''"
+      @action="router.push({ query: {} })"
+    />
 
     <ul v-else class="list">
       <li v-for="post in posts" :key="post.id" class="item">
         <RouterLink class="item__link" :to="postPath(post.slug)">
-          <img
+          <CoverImage
             v-if="post.cover"
             class="item__cover"
             :src="post.cover"
             :alt="post.title"
-            loading="lazy"
+            sizes="(max-width: 34rem) 100vw, 7rem"
           />
           <div class="item__body">
             <h2 class="item__title">{{ post.title }}</h2>
@@ -149,25 +157,11 @@ watch(() => route.query, load)
       </li>
     </ul>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page <= 1"
-        @click="goToPage(page - 1)"
-      >
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="goToPage(page + 1)"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="goToPage"
+    />
   </ContentPage>
 </template>
 
@@ -182,21 +176,25 @@ watch(() => route.query, load)
 
 .head__links {
   display: flex;
-  gap: 0.9rem;
+  gap: 1rem;
 }
 
+/* 列表页是阅读入口，标题按全站统一的页标题尺度（--text-2xl）。
+   改版前这里 scoped 覆盖成 1.5rem，比正文只大 1.5 倍，页面没有视觉起点。 */
 .title {
   margin: 0 0 1.5rem;
-  font-size: 1.5rem;
+  font-size: var(--text-2xl);
   font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
 }
 
 .head .title {
-  margin-bottom: 1.5rem;
+  margin: 0;
 }
 
 .link {
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
 }
 
@@ -204,29 +202,64 @@ watch(() => route.query, load)
   color: var(--color-accent);
 }
 
+/* 分类用**下划线标签**，不用胶囊。
+   胶囊留给「可多选的标签集合」（下面那排 #tag），两种形态形成区分；
+   改版前分类和标签都是胶囊，扫读时分不清哪个是单选、哪个是多选。 */
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 1.5rem;
+  gap: 0 1.35rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--color-border-soft);
 }
 
 .filters--tags {
-  margin-top: -0.75rem;
+  gap: 0.5rem;
+  margin-top: -0.5rem;
+  margin-bottom: 1.75rem;
+  border-bottom: none;
 }
 
 .chip {
-  padding: 0.3rem 0.8rem;
-  font-size: 0.8125rem;
+  padding: 0.5rem 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  transition: color 0.16s ease, border-color 0.16s ease;
 }
 
 .chip:hover {
   color: var(--color-text);
+  background: transparent;
 }
 
-.chip--tag {
-  font-size: 0.75rem;
-  opacity: 0.85;
+.chip.is-active {
+  border-bottom-color: var(--color-accent);
+  background: transparent;
+  color: var(--color-text);
+}
+
+/* 标签是集合型筛选，保留胶囊——它们与分类不是同一类控件 */
+.filters--tags .chip {
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+}
+
+.filters--tags .chip:hover {
+  border-color: var(--color-border);
+  color: var(--color-text-muted);
+}
+
+.filters--tags .chip.is-active {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .hint {
@@ -243,32 +276,36 @@ watch(() => route.query, load)
   list-style: none;
 }
 
-.item + .item {
-  margin-top: 0.5rem;
-}
-
+/* 目录式列表：分隔线 + 无卡片底。
+   改版前每行是 1rem 内边距 + 圆角 hover 底，看起来像一堆卡片，
+   但列表里没有卡片该承载的独立信息块，只是「一行一条」。
+   改用分隔线后，一屏能多放 2–3 条，扫读效率明显更高。 */
 .item__link {
   display: flex;
-  gap: 1rem;
-  padding: 1rem;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  transition:
-    background 0.2s ease,
-    border-color 0.2s ease;
+  gap: 1.25rem;
+  align-items: flex-start;
+  padding: 1.15rem 0.5rem;
+  border-bottom: 1px solid var(--color-border-soft);
+  transition: background 0.16s ease;
+}
+
+.item:last-child .item__link {
+  border-bottom: none;
 }
 
 .item__link:hover {
-  border-color: var(--color-border);
-  background: var(--color-surface-soft);
+  background: rgba(255, 255, 255, 0.025);
 }
 
+/* 宽高比由 CoverImage 预留；这里只决定它在列表中的占位宽度。
+   `align-self: flex-start` 必须有：父级是 flex 行，默认 `stretch` 会把封面
+   拉到整行高度，宽高比失效（实测宽屏封面比例会变成 1.0 而不是 1.78）。 */
 .item__cover {
-  width: 7rem;
-  height: 4.5rem;
+  width: 7.5rem;
   flex-shrink: 0;
+  align-self: flex-start;
   border-radius: var(--radius-sm);
-  object-fit: cover;
+  overflow: hidden;
 }
 
 .item__body {
@@ -277,25 +314,33 @@ watch(() => route.query, load)
 
 .item__title {
   margin: 0 0 0.4rem;
-  font-size: 1.0625rem;
+  font-size: 1.125rem;
   font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
   color: var(--color-text);
+  transition: color 0.16s ease;
+}
+
+.item__link:hover .item__title {
+  color: var(--color-accent);
 }
 
 .item__summary {
-  margin: 0 0 0.5rem;
-  font-size: 0.875rem;
-  line-height: 1.7;
+  margin: 0 0 0.55rem;
+  font-size: var(--text-base);
+  line-height: 1.75;
   color: var(--color-text-muted);
 }
 
 .item__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.45rem;
   margin: 0;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .pager {
@@ -308,11 +353,24 @@ watch(() => route.query, load)
 
 .pager__button {
   padding: 0.35rem 0.9rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
 }
 
 .pager__info {
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 34rem) {
+  .item__link {
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem 0.25rem;
+  }
+
+  .item__cover {
+    width: 100%;
+  }
 }
 </style>

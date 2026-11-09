@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.crud import apply_patch, extract_patch
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
 from app.core.utils import utc_now_naive
@@ -35,6 +36,7 @@ from app.modules.exam.schemas import (
     question_payload,
     take_info_payload,
 )
+from app.modules.exam.stats_service import invalidate_exam_stats
 
 #: token 字符集：去掉易混淆的 0/o/1/l
 _TOKEN_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
@@ -118,19 +120,16 @@ async def create_exam(db: AsyncSession, payload: ExamCreate) -> dict[str, Any]:
 async def update_exam(db: AsyncSession, exam_id: int, payload: ExamUpdate) -> dict[str, Any]:
     exam = await _require_exam(db, exam_id)
 
-    values = payload.model_dump(exclude_unset=True)
-    if not values:
-        raise BizError(ErrorCode.PARAM_INVALID, "没有需要更新的字段")
+    values = extract_patch(payload, not_null_fields=("title",))
     if "title" in values:
-        if values["title"] is None:
-            raise BizError(ErrorCode.PARAM_INVALID, "title 不能为 null")
         values["title"] = values["title"].strip()
 
-    for field, value in values.items():
-        setattr(exam, field, value)
+    apply_patch(exam, values, touch_updated_at=False)
 
     await db.commit()
     await db.refresh(exam)
+    # pass_score / title / status 都会进统计返回体，改了就得重算
+    invalidate_exam_stats(exam_id)
     return exam_payload(exam, question_count=await repo.count_questions(db, exam_id))
 
 
@@ -167,6 +166,7 @@ async def soft_delete_exam(
 
     exam.deleted_at = utc_now_naive()
     await db.commit()
+    invalidate_exam_stats(exam_id)
     return {"deleted": True, "pending_reviews": pending}
 
 
@@ -200,7 +200,8 @@ async def purge_preview(db: AsyncSession, exam_id: int) -> dict[str, Any]:
 
     answers = await sub_repo.list_answers_by_exam(db, exam_id)
     events = await proctor_repo.count_events_grouped(db, exam_id)
-    snapshots = await proctor_repo.list_snapshots(db, exam_id)
+    # 预览只报数量，用 count 而不是把抓拍整行拉回来
+    snapshot_count = await proctor_repo.count_snapshots_by_exam(db, exam_id)
     root = settings.upload_path.resolve()
     directory = (root / "proctor" / str(exam_id)).resolve()
     files = (
@@ -216,7 +217,7 @@ async def purge_preview(db: AsyncSession, exam_id: int) -> dict[str, Any]:
         "answers": sum(len(items) for items in answers.values()),
         "questions": await repo.count_questions(db, exam_id),
         "proctor_events": sum(events.values()),
-        "proctor_snapshots": len(snapshots),
+        "proctor_snapshots": snapshot_count,
         "snapshot_files": files,
     }
 
@@ -246,6 +247,7 @@ async def purge_exam(db: AsyncSession, exam_id: int, *, title: str) -> dict[str,
     # 其余关联表由 ON DELETE CASCADE 连带清理（规划书 11.9）
     await db.delete(exam)
     await db.commit()
+    invalidate_exam_stats(exam_id)
 
     return {"purged": True, "removed_files": removed, **summary}
 
@@ -258,6 +260,7 @@ async def restore_exam(db: AsyncSession, exam_id: int) -> dict[str, Any]:
     exam.deleted_at = None
     await db.commit()
     await db.refresh(exam)
+    invalidate_exam_stats(exam_id)
     return exam_payload(exam, question_count=await repo.count_questions(db, exam_id))
 
 

@@ -125,10 +125,10 @@ onUnmounted(() => {
       <p v-else-if="status" class="dialog__status">{{ status }}</p>
 
       <div class="dialog__actions">
-        <button class="button" type="button" :disabled="saving" @click="save(false)">
+        <button class="button button--sm button--sm" type="button" :disabled="saving" @click="save(false)">
           {{ saving ? '保存中…' : '保存' }}
         </button>
-        <button class="button button--primary" type="button" :disabled="saving" @click="save(true)">
+        <button class="button button--sm button--primary" type="button" :disabled="saving" @click="save(true)">
           保存并关闭
         </button>
       </div>
@@ -213,11 +213,6 @@ onUnmounted(() => {
   justify-content: flex-end;
   gap: 0.6rem;
   margin-top: 0.9rem;
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 </style>

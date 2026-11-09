@@ -19,6 +19,7 @@ from app.modules.exam.proctor_models import (
     ExamClientInfo,
     ExamStats,
     ProctorEvent,
+    ProctorEventType,
     ProctorSnapshot,
     QuestionStats,
 )
@@ -115,22 +116,33 @@ async def last_server_at_grouped(
 
 
 async def latest_heartbeat_payloads(db: AsyncSession, exam_id: int) -> dict[int, dict[str, Any]]:
-    """各答卷最近一条心跳的 payload（面板用它显示「当前题号」）。"""
-    result = await db.execute(
-        select(ProctorEvent.submission_id, ProctorEvent.payload)
+    """各答卷最近一条心跳的 payload（面板用它显示「当前题号」）。
+
+    心跳每 15 秒一条（``HEARTBEAT_INTERVAL_SECONDS``），一场 2 小时的考试 × 50 人
+    就是约 24 万行。直接把全部心跳行拉进内存只为取每人最新一条，监控面板每 10 秒
+    轮询一次时是不可接受的。这里先用 ``GROUP BY + MAX(id)`` 求出每人最新心跳的
+    主键（``(submission_id, event_type)`` 复合索引让这一步是索引内的松散扫描），
+    再按主键回查 payload——返回行数从「全部心跳」降到「答卷数」。
+    """
+    latest_ids = (
+        select(func.max(ProctorEvent.id))
         .join(ExamSubmission, ExamSubmission.id == ProctorEvent.submission_id)
         .where(
             ExamSubmission.exam_id == exam_id,
-            ProctorEvent.event_type == "heartbeat",
+            ProctorEvent.event_type == ProctorEventType.HEARTBEAT,
         )
-        .order_by(ProctorEvent.submission_id, ProctorEvent.id)
+        .group_by(ProctorEvent.submission_id)
+    ).scalar_subquery()
+    result = await db.execute(
+        select(ProctorEvent.submission_id, ProctorEvent.payload).where(
+            ProctorEvent.id.in_(latest_ids)
+        )
     )
-    latest: dict[int, dict[str, Any]] = {}
-    # 按 id 升序扫描，后者覆盖前者即为最新
-    for submission_id, payload in result.all():
-        if isinstance(payload, dict):
-            latest[int(submission_id)] = payload
-    return latest
+    return {
+        int(submission_id): payload
+        for submission_id, payload in result.all()
+        if isinstance(payload, dict)
+    }
 
 
 # ---------------- 抓拍 ----------------
@@ -141,6 +153,17 @@ async def count_snapshots(db: AsyncSession, submission_id: int) -> int:
         select(func.count())
         .select_from(ProctorSnapshot)
         .where(ProctorSnapshot.submission_id == submission_id)
+    )
+    return int(result.scalar_one())
+
+
+async def count_snapshots_by_exam(db: AsyncSession, exam_id: int) -> int:
+    """一场考试的全部抓拍数（删除预览用，只要数量）。"""
+    result = await db.execute(
+        select(func.count())
+        .select_from(ProctorSnapshot)
+        .join(ExamSubmission, ExamSubmission.id == ProctorSnapshot.submission_id)
+        .where(ExamSubmission.exam_id == exam_id)
     )
     return int(result.scalar_one())
 
@@ -179,6 +202,20 @@ async def list_snapshots(db: AsyncSession, exam_id: int) -> list[ProctorSnapshot
         .order_by(ProctorSnapshot.id)
     )
     return list(result.scalars().all())
+
+
+async def snapshot_ids_grouped(db: AsyncSession, exam_id: int) -> dict[int, list[int]]:
+    """各答卷的抓拍 id 列表（统计页与导出只要 id，不必把整行拖回内存）。"""
+    result = await db.execute(
+        select(ProctorSnapshot.submission_id, ProctorSnapshot.id)
+        .join(ExamSubmission, ExamSubmission.id == ProctorSnapshot.submission_id)
+        .where(ExamSubmission.exam_id == exam_id)
+        .order_by(ProctorSnapshot.id)
+    )
+    grouped: dict[int, list[int]] = {}
+    for submission_id, snapshot_id in result.all():
+        grouped.setdefault(int(submission_id), []).append(int(snapshot_id))
+    return grouped
 
 
 async def list_snapshots_for_submission(

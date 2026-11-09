@@ -365,7 +365,8 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 
 .dt__day.is-selected {
   background: var(--color-accent);
-  color: #2a1420;
+  /* 与主按钮的深字同源（#2a2418）：金色底上必须用深暖棕，白字对比度不足 */
+  color: #2a2418;
   font-weight: 600;
 }
 

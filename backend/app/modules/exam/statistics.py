@@ -202,6 +202,15 @@ def _answer_map(submission: SubmissionInfo) -> dict[int, AnswerInfo]:
     return {item.question_id: item for item in submission.answers}
 
 
+def _answer_maps(submissions: list[SubmissionInfo]) -> dict[int, dict[int, AnswerInfo]]:
+    """一次性把所有答卷的作答建成查找表。
+
+    逐题统计是「题 × 卷」的双重循环，若在循环内反复调用 ``_answer_map``，
+    100 题 × 50 卷会把同一份答卷的 dict 重建 100 次。这里每份卷只建一次。
+    """
+    return {item.submission_id: _answer_map(item) for item in submissions}
+
+
 def build_exam_statistics(
     questions: list[QuestionInfo],
     submissions: list[SubmissionInfo],
@@ -260,6 +269,7 @@ def _build_question_statistics(
     high_group = order[:group_size]
     low_group = order[total - group_size :] if group_size else []
 
+    answer_maps = _answer_maps(submissions)
     rows: list[dict[str, Any]] = []
     for question in questions:
         full = _as_decimal(question.score)
@@ -267,7 +277,7 @@ def _build_question_statistics(
         correct = 0
         earned = Decimal("0")
         for submission in submissions:
-            answer = _answer_map(submission).get(question.id)
+            answer = answer_maps[submission.submission_id].get(question.id)
             if answer is None:
                 continue
             if answer.answered:
@@ -291,7 +301,7 @@ def _build_question_statistics(
                 "avg_score": _opt_float(earned / total if total else None),
                 "avg_score_rate": _opt_float(rate(earned, full * total) if total else None),
                 "discrimination": _opt_float(
-                    _discrimination(question, submissions, high_group, low_group, full)
+                    _discrimination(question, submissions, high_group, low_group, full, answer_maps)
                 ),
             }
         )
@@ -304,6 +314,7 @@ def _discrimination(
     high_group: list[int],
     low_group: list[int],
     full: Decimal,
+    answer_maps: dict[int, dict[int, AnswerInfo]],
 ) -> Decimal | None:
     """区分度 = 高分组得分率 − 低分组得分率（规划书 11.7）。
 
@@ -315,7 +326,7 @@ def _discrimination(
     def group_rate(indices: list[int]) -> Decimal:
         earned = Decimal("0")
         for index in indices:
-            answer = _answer_map(submissions[index]).get(question.id)
+            answer = answer_maps[submissions[index].submission_id].get(question.id)
             if answer is not None:
                 earned += _as_decimal(answer.score)
         return earned / (full * len(indices))
@@ -333,12 +344,13 @@ def knowledge_mastery(
     """
     total = len(submissions)
     buckets: dict[str, dict[str, Any]] = {}
+    answer_maps = _answer_maps(submissions)
     for question in questions:
         full = _as_decimal(question.score)
         earned = Decimal("0")
         answered = 0
         for submission in submissions:
-            answer = _answer_map(submission).get(question.id)
+            answer = answer_maps[submission.submission_id].get(question.id)
             if answer is None:
                 continue
             earned += _as_decimal(answer.score)

@@ -22,6 +22,7 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -65,6 +66,12 @@ class ProctorEvent(Base):
     """监考事件流（切屏、失焦、心跳、抓拍、屏幕共享降级）。"""
 
     __tablename__ = "proctor_events"
+    __table_args__ = (
+        # 心跳取最新 / 事件计数 / 在线判定都按「答卷 × 事件类型」切，
+        # 复合索引让 GROUP BY submission_id + MAX(id) 走索引内扫描，
+        # 而不是把一场考试的全部事件行拉出来排序。
+        Index("ix_proctor_events_submission_event", "submission_id", "event_type"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     submission_id: Mapped[int] = mapped_column(

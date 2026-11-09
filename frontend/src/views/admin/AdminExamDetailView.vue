@@ -198,7 +198,7 @@ onMounted(() => {
 
     <template v-else>
       <div class="head">
-        <div>
+        <div class="head__main">
           <h1 class="title">{{ exam.title }}</h1>
           <p class="meta">
             <span class="badge" :class="`badge--${exam.mode}`">
@@ -217,41 +217,6 @@ onMounted(() => {
           </p>
         </div>
         <div class="head__actions">
-          <RouterLink
-            v-if="!isPractice"
-            class="button"
-            :to="areaPath('admin', `/exams/${examId}/participants`)"
-          >
-            考生名单
-          </RouterLink>
-          <RouterLink
-            v-if="!isPractice"
-            class="button"
-            :to="areaPath('admin', `/exams/${examId}/submissions`)"
-          >
-            成绩与评判
-          </RouterLink>
-          <RouterLink
-            v-if="!isPractice"
-            class="button"
-            :to="areaPath('admin', `/exams/${examId}/monitor`)"
-          >
-            实时监控
-          </RouterLink>
-          <RouterLink
-            v-if="!isPractice"
-            class="button"
-            :to="areaPath('admin', `/exams/${examId}/stats`)"
-          >
-            统计分析
-          </RouterLink>
-          <RouterLink
-            v-if="!isPractice"
-            class="button"
-            :to="areaPath('admin', `/exams/${examId}/export`)"
-          >
-            导出
-          </RouterLink>
           <button class="button" type="button" :disabled="busy" @click="renameExam">
             改名称
           </button>
@@ -262,10 +227,33 @@ onMounted(() => {
         </div>
       </div>
 
+      <!-- 子页面导航。
+           改版前「考生名单 / 成绩与评判 / 实时监控 / 统计分析 / 导出」五个入口
+           和「改名称 / 结束 / 返回列表」挤在同一排，八个按钮视觉权重相同——
+           但它们中五个是**页面跳转**，三个是**动作**。 -->
+      <nav v-if="!isPractice" class="subnav">
+        <span class="subnav__item is-active">题目</span>
+        <RouterLink class="subnav__item" :to="areaPath('admin', `/exams/${examId}/participants`)">
+          考生名单
+        </RouterLink>
+        <RouterLink class="subnav__item" :to="areaPath('admin', `/exams/${examId}/submissions`)">
+          成绩与评判
+        </RouterLink>
+        <RouterLink class="subnav__item" :to="areaPath('admin', `/exams/${examId}/monitor`)">
+          实时监控
+        </RouterLink>
+        <RouterLink class="subnav__item" :to="areaPath('admin', `/exams/${examId}/stats`)">
+          统计分析
+        </RouterLink>
+        <RouterLink class="subnav__item" :to="areaPath('admin', `/exams/${examId}/export`)">
+          导出
+        </RouterLink>
+      </nav>
+
       <!-- 分享链接 -->
       <section class="block">
         <h2 class="block__title">分享链接</h2>
-        <p class="share">
+        <div class="share">
           <code class="share__url">{{ shareLink }}</code>
           <button class="link" type="button" @click="copyShare">
             {{ copied ? '已复制' : '复制' }}
@@ -279,7 +267,7 @@ onMounted(() => {
           >
             打开
           </a>
-        </p>
+        </div>
         <p class="hint">
           考生凭该链接访问，无需登录。未「开放」时链接不可用。
         </p>
@@ -335,7 +323,12 @@ onMounted(() => {
         <p v-if="!questions.length" class="hint">还没有题目，先导入一批。</p>
 
         <ol v-else class="questions">
-          <li v-for="question in questions" :key="question.id" class="question">
+          <li
+            v-for="question in questions"
+            :key="question.id"
+            class="question"
+            :class="{ 'is-open': expanded === question.id }"
+          >
             <div class="question__head">
               <span class="question__no">{{ question.order_no }}</span>
               <span class="badge">{{ question.type_label }}</span>
@@ -361,7 +354,8 @@ onMounted(() => {
             <div v-if="expanded === question.id" class="question__detail">
               <ul v-if="question.options.length" class="options">
                 <li v-for="option in question.options" :key="option.key">
-                  {{ option.key }}. {{ option.text }}
+                  <span class="options__key">{{ option.key }}</span>
+                  {{ option.text }}
                 </li>
               </ul>
               <p class="answer">标准答案：{{ question.answer ?? '（无）' }}</p>
@@ -378,29 +372,83 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.head__main {
+  min-width: 0;
+}
+
+.head .title {
+  margin: 0 0 0.5rem;
+}
+
 .meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
   margin: 0;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
 .head__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.6rem;
+  gap: 0.5rem;
+  flex-shrink: 0;
 }
 
+/* 子页面导航：下划线标签，与博客分类同一套语言。
+   五个入口是**同一对象的五个视图**，不是五个动作——用标签栏表达这个语义。 */
+.subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.35rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--color-border-soft);
+}
+
+.subnav__item {
+  padding: 0.5rem 0;
+  border-bottom: 2px solid transparent;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  transition:
+    color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.subnav__item:hover {
+  color: var(--color-text);
+}
+
+.subnav__item.is-active {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-text);
+}
+
+/* 每个区块是一张卡：详情页有三个独立任务（分享 / 导入 / 查看题目），
+   改版前三者只有 2rem 空白分隔，长页面滚动时很难判断段落边界。 */
 .block {
-  margin-bottom: 2rem;
+  margin-bottom: 1rem;
+  padding: 1.15rem 1.3rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .block__title {
-  margin: 0 0 0.6rem;
-  font-size: 1rem;
+  margin: 0 0 0.75rem;
+  font-size: var(--text-base);
   font-weight: 600;
 }
 
@@ -412,31 +460,36 @@ onMounted(() => {
   margin: 0 0 0.5rem;
 }
 
+/* 链接是会被复制、会贴进聊天窗口的「机器值」，用等宽字 + 凹槽底，
+   与周围中文说明区分开。 */
 .share__url {
-  padding: 0.35rem 0.6rem;
+  padding: 0.4rem 0.7rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  font-size: 0.8125rem;
+  background: var(--color-input);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
   word-break: break-all;
 }
 
 .import__input {
   width: 100%;
   margin-bottom: 0.75rem;
-  padding: 0.7rem;
+  padding: 0.75rem 0.85rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.8125rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   line-height: 1.7;
   resize: vertical;
 }
 
 .import__input:focus {
   outline: none;
-  border-color: var(--color-accent);
+  border-color: var(--color-accent-border);
 }
 
 .import__actions {
@@ -450,10 +503,12 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
+  cursor: pointer;
 }
 
+/* ---------- 题目列表 ---------- */
 .questions {
   margin: 0;
   padding: 0;
@@ -461,8 +516,23 @@ onMounted(() => {
 }
 
 .question {
-  padding: 0.7rem 0;
+  padding: 0.7rem 0.6rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  transition: background 0.16s ease;
+}
+
+.question:last-child {
+  border-bottom: none;
+}
+
+.question:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+/* 展开时给整行一点金底，明确「这几行属于同一题」 */
+.question.is-open {
+  background: rgba(211, 188, 142, 0.05);
 }
 
 .question__head {
@@ -470,43 +540,81 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  font-size: 0.875rem;
+  font-size: var(--text-base);
 }
 
+/* 题号做成圆形徽标：长列表里序号是最重要的定位信息，
+   纯数字缩进时很容易看串行。 */
 .question__no {
-  width: 1.5rem;
-  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--color-surface-soft);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
 }
 
 .question__stem {
   flex: 1;
   min-width: 10rem;
+  line-height: 1.6;
 }
 
 .question__score {
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  white-space: nowrap;
 }
 
 .question__detail {
-  margin: 0.6rem 0 0 2.1rem;
-  font-size: 0.8125rem;
+  margin: 0.7rem 0 0.2rem 2.2rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+  font-size: var(--text-sm);
+  line-height: 1.75;
   color: var(--color-text-muted);
 }
 
 .options {
-  margin: 0 0 0.5rem;
-  padding-left: 1rem;
+  margin: 0 0 0.6rem;
+  padding: 0;
+  list-style: none;
+}
+
+.options li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+}
+
+.options__key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  flex-shrink: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+  font-size: 0.6875rem;
+  color: var(--color-text-dim);
 }
 
 .answer {
-  margin: 0 0 0.3rem;
+  margin: 0 0 0.35rem;
   color: var(--color-ok);
 }
 
 .analysis {
-  margin: 0 0 0.3rem;
+  margin: 0 0 0.35rem;
 }
 
 .tags {
@@ -523,9 +631,31 @@ onMounted(() => {
   color: var(--color-warn);
 }
 
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
-}
+@media (max-width: 48rem) {
+  .head__actions {
+    width: 100%;
+  }
 
+  .subnav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .subnav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .subnav__item {
+    white-space: nowrap;
+  }
+
+  .block {
+    padding: 1rem;
+  }
+
+  .question__detail {
+    margin-left: 0;
+  }
+}
 </style>

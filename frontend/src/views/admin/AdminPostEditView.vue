@@ -464,13 +464,13 @@ watch(form, () => {
           class="head__schedule"
           placeholder="立即发布"
         />
-        <button class="button" type="button" :disabled="saving" @click="save(false)">
+        <button class="button button--sm button--sm" type="button" :disabled="saving" @click="save(false)">
           {{ saving ? '保存中…' : '保存' }}
         </button>
-        <button class="button button--primary" type="button" :disabled="saving" @click="togglePublish">
+        <button class="button button--sm button--primary" type="button" :disabled="saving" @click="togglePublish">
           {{ isPublished ? '转草稿' : '发布' }}
         </button>
-        <RouterLink class="button" :to="areaPath('admin', '/posts')">返回列表</RouterLink>
+        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', '/posts')">返回列表</RouterLink>
       </div>
     </div>
 
@@ -607,11 +607,6 @@ watch(form, () => {
 /* 预约时间：只约束宽度，视觉由 DateTimeField 自己承担 */
 .head__schedule {
   width: 12rem;
-}
-
-.button {
-  padding: 0.35rem 0.9rem;
-  font-size: 0.8125rem;
 }
 
 .restore {

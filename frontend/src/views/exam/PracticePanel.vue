@@ -257,7 +257,7 @@ watch(questions, syncForm)
             maxlength="100"
             placeholder="在本场题目里搜索关键词…"
           />
-          <button class="button" type="submit" :disabled="searching">
+          <button class="button button--sm button--sm" type="submit" :disabled="searching">
             {{ searching ? '搜索中…' : '搜索题目' }}
           </button>
         </form>
@@ -322,21 +322,21 @@ watch(questions, syncForm)
           </div>
 
           <div class="actions">
-            <button class="button" type="button" :disabled="index === 0" @click="go(-1)">
+            <button class="button button--sm button--sm" type="button" :disabled="index === 0" @click="go(-1)">
               上一题
             </button>
             <button
               v-if="!currentResult"
-              class="button button--primary"
+              class="button button--sm button--primary"
               type="button"
               :disabled="judging || !canSubmit"
               @click="submit"
             >
               {{ judging ? '判定中…' : '提交作答' }}
             </button>
-            <button v-else class="button" type="button" @click="retry">重做本题</button>
+            <button v-else class="button button--sm button--sm" type="button" @click="retry">重做本题</button>
             <button
-              class="button"
+              class="button button--sm button--sm"
               type="button"
               :disabled="index >= questions.length - 1"
               @click="go(1)"
@@ -522,11 +522,6 @@ watch(questions, syncForm)
   flex-wrap: wrap;
   gap: 0.6rem;
   margin-top: 1.25rem;
-}
-
-.button {
-  padding: 0.45rem 1rem;
-  font-size: 0.8125rem;
 }
 
 .link {

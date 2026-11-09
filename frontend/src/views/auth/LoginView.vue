@@ -174,7 +174,7 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
           当前浏览器不支持 WebAuthn。请改用「密码登录」，或换一个支持 Passkey 的浏览器。
         </p>
         <button
-          class="button button--primary"
+          class="button button--md button--primary"
           type="button"
           :disabled="busy || !webAuthnAvailable"
           @click="loginWithPasskey"
@@ -199,7 +199,7 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
           />
         </label>
         <button
-          class="button button--primary"
+          class="button button--md button--primary"
           type="button"
           :disabled="busy || password.length === 0"
           @click="submitPassword"
@@ -226,7 +226,7 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
         </label>
         <div class="actions">
           <button
-            class="button button--primary"
+            class="button button--md button--primary"
             type="button"
             :disabled="busy || code.trim().length < 4"
             @click="submitSecondFactor"
@@ -262,39 +262,48 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
 .login__panel {
   width: 100%;
   max-width: 26rem;
+  /* 画布：与全站内容页同一套承载面。
+     登录页此前是裸表单直接浮在渐变上，与其它页看起来不像同一个站点。 */
+  padding: 2rem 2rem 2.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-canvas);
+  box-shadow: var(--shadow-card);
 }
 
 .login__title {
   margin: 0 0 1.5rem;
-  font-size: 1.5rem;
+  font-size: var(--text-xl);
   font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
 }
 
-/* 两条登录路径的切换标签。做成胶囊 + 主色底纹，与全站导航同一套语言。 */
+/* 两条登录路径的切换：分段控件，不是胶囊。
+   改版前用胶囊 + 主色底纹，与导航、按钮撞形状；现在改成 6px 圆角的分段条，
+   选中态用「比槽更亮」的实色，语义上更接近「切换开关」而不是「一排按钮」。 */
 .tabs {
   display: flex;
   gap: 0.25rem;
   margin-bottom: 1.25rem;
   padding: 0.25rem;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
 }
 
 .tabs__item {
   flex: 1;
   padding: 0.4rem 0.9rem;
   border: none;
-  border-radius: var(--radius-pill);
+  border-radius: 0.25rem;
   background: none;
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
   cursor: pointer;
   transition:
-    color 0.2s ease,
-    background 0.2s ease;
+    color 0.16s ease,
+    background 0.16s ease;
 }
 
 .tabs__item:hover {
@@ -302,8 +311,8 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
 }
 
 .tabs__item.is-active {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
+  background: var(--color-surface-strong);
+  color: var(--color-text);
 }
 
 .section {
@@ -314,8 +323,8 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
 
 .section__hint {
   margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.7;
+  font-size: var(--text-sm);
+  line-height: 1.75;
   color: var(--color-text-muted);
 }
 
@@ -326,13 +335,7 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
 }
 
 .field__label {
-  font-size: 0.8125rem;
-}
-
-.field__input {
-  width: 100%;
-  padding: 0.5rem 0.7rem;
-  font-size: 0.9375rem;
+  font-size: var(--text-sm);
 }
 
 .actions {
@@ -340,11 +343,6 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
   flex-wrap: wrap;
   align-items: center;
   gap: 1rem;
-}
-
-.button {
-  padding: 0.5rem 1.1rem;
-  font-size: 0.875rem;
 }
 
 .link {

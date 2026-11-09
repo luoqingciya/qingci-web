@@ -211,14 +211,14 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
       <div class="dialog__actions">
         <button
           v-if="activeDialog?.kind !== 'alert'"
-          class="button"
+          class="button button--sm button--sm"
           type="button"
           @click="onCancel"
         >
           {{ options.cancelText ?? '取消' }}
         </button>
         <button
-          class="button button--primary"
+          class="button button--sm button--primary"
           :class="{ 'button--danger': isDanger }"
           type="button"
           :disabled="confirmDisabled"
@@ -335,14 +335,12 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
   gap: 0.6rem;
 }
 
-.button {
-  padding: 0.45rem 1.05rem;
-  font-size: 0.8125rem;
-}
-
+/* 危险按钮与主按钮同形（渐变实底 + 深字），色相用砖红。
+   此前是改版前樱粉体系的 #ff8fae→#ff7c9c，在黑金主题的确认对话框里
+   是全站唯一残留的高饱和粉色。 */
 .button--danger {
-  background: linear-gradient(120deg, #ff8fae 0%, #ff7c9c 100%);
-  color: #2a0b16;
+  background: linear-gradient(120deg, #c9686f 0%, #e08a8f 100%);
+  color: #2a1214;
 }
 
 .dialog__queue {

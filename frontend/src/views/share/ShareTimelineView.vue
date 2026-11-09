@@ -11,6 +11,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchShares } from '../../api/share'
 import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import Pagination from '../../components/Pagination.vue'
+import PageState from '../../components/PageState.vue'
 import ImageLightbox from '../../components/ImageLightbox.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
@@ -83,9 +85,9 @@ watch(() => route.query.page, load)
   <ContentPage area="share">
     <h1 class="title">生活分享</h1>
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="!shares.length" class="hint">还没有动态。</p>
+    <PageState v-if="loading" kind="loading" title="正在加载动态" />
+    <PageState v-else-if="error" kind="error" title="动态加载失败" :description="error" action-label="重试" @action="load" />
+    <PageState v-else-if="!shares.length" kind="empty" title="还没有动态" description="新的生活记录会显示在这里。" />
 
     <ol v-else class="timeline">
       <li v-for="share in shares" :key="share.id" class="entry">
@@ -126,25 +128,11 @@ watch(() => route.query.page, load)
       </li>
     </ol>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page <= 1"
-        @click="goToPage(page - 1)"
-      >
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="goToPage(page + 1)"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="goToPage"
+    />
 
     <ImageLightbox
       v-if="lightbox"
@@ -175,12 +163,14 @@ watch(() => route.query.page, load)
   margin: 0;
   padding: 0 0 0 1.5rem;
   list-style: none;
-  border-left: 1px solid var(--color-border-soft);
+  /* 竖线用主体描边色而不是 -soft：0.12 的金在纯黑上几乎不可见，
+     时间线会退化成「一串孤立的点」。 */
+  border-left: 1px solid var(--color-border);
 }
 
 .entry {
   position: relative;
-  padding-bottom: 2.25rem;
+  padding-bottom: 2rem;
 }
 
 .entry:last-child {
@@ -191,11 +181,13 @@ watch(() => route.query.page, load)
   position: absolute;
   top: 0.45rem;
   left: -1.5rem;
-  width: 0.5rem;
-  height: 0.5rem;
-  margin-left: -0.28rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-left: -0.3rem;
   border-radius: 50%;
   background: var(--color-accent);
+  /* 外圈让点与竖线之间有一层「晕」，避免看起来像线上的一个缺口 */
+  box-shadow: 0 0 0 3px rgba(211, 188, 142, 0.12);
 }
 
 .entry__meta {
@@ -204,8 +196,9 @@ watch(() => route.query.page, load)
   align-items: center;
   gap: 0.6rem;
   margin-bottom: 0.5rem;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .mood {

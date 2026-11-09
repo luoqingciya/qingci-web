@@ -69,7 +69,7 @@ const radarOption = computed<ChartOption>(() => ({
           name: '掌握度',
           lineStyle: { color: CHART_THEME.accent, width: 2 },
           itemStyle: { color: CHART_THEME.accent },
-          areaStyle: { color: 'rgba(255, 158, 199, 0.22)' },
+          areaStyle: { color: 'rgba(211, 188, 142, 0.2)' },
         },
       ],
     },
@@ -134,8 +134,8 @@ onMounted(() => {
         </p>
       </div>
       <div class="head__actions">
-        <a class="button button--primary" :href="reportPdfUrl">下载 PDF</a>
-        <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}/submissions`)">
+        <a class="button button--sm button--primary" :href="reportPdfUrl">下载 PDF</a>
+        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}/submissions`)">
           返回成绩与评判
         </RouterLink>
       </div>
@@ -425,11 +425,6 @@ onMounted(() => {
   color: var(--color-text-muted);
 }
 
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-variant-numeric: tabular-nums;
-}
-
 .tone--ok {
   color: var(--color-ok);
 }
@@ -453,8 +448,6 @@ onMounted(() => {
 }
 
 .button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
   white-space: nowrap;
 }
 

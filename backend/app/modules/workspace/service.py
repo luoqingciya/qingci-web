@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.crud import apply_patch, extract_patch
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
 from app.core.utils import client_day_bounds, to_iso8601, utc_now, utc_now_naive
@@ -125,17 +126,11 @@ async def create_todo(db: AsyncSession, payload: TodoCreate) -> dict[str, Any]:
 async def update_todo(db: AsyncSession, todo_id: int, payload: TodoUpdate) -> dict[str, Any]:
     todo = await _require_todo(db, todo_id)
 
-    values = payload.model_dump(exclude_unset=True)
-    if not values:
-        raise BizError(ErrorCode.PARAM_INVALID, "没有需要更新的字段")
-    if "title" in values and values["title"] is None:
-        raise BizError(ErrorCode.PARAM_INVALID, "title 不能为 null")
+    values = extract_patch(payload, not_null_fields=("title",))
     if "title" in values:
         values["title"] = values["title"].strip()
 
-    for field, value in values.items():
-        setattr(todo, field, value)
-    todo.updated_at = utc_now_naive()
+    apply_patch(todo, values)
 
     await db.commit()
     await db.refresh(todo)
@@ -198,13 +193,9 @@ async def update_note(db: AsyncSession, note_id: int, payload: NoteUpdate) -> di
     if note is None:
         raise BizError(ErrorCode.NOTE_NOT_FOUND)
 
-    values = payload.model_dump(exclude_unset=True)
-    if not values:
-        raise BizError(ErrorCode.PARAM_INVALID, "没有需要更新的字段")
+    values = extract_patch(payload, not_null_fields=("content",))
 
     content = values.get("content", note.content)
-    if "content" in values and values["content"] is None:
-        raise BizError(ErrorCode.PARAM_INVALID, "content 不能为 null")
     if "content" in values:
         note.content = values["content"]
     # 标签：显式传入优先；只改正文时按新正文重新提取，保持「自动归类」语义

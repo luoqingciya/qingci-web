@@ -69,19 +69,25 @@ def client_day_bounds(
 def resolve_client_ip(headers: Mapping[str, str], fallback: str | None = None) -> str | None:
     """取客户端真实 IP（规划书 11.6）。
 
-    生产环境前面有 1Panel OpenResty 反向代理，直连地址永远是代理自身，
-    因此优先读 ``X-Forwarded-For`` 的第一段（最靠近客户端的那个），
-    其次 ``X-Real-IP``，最后才用直连地址。
+    生产环境前面是 1Panel OpenResty 反向代理，直连地址永远是代理自身。
+    可信度从高到低：
 
-    只取第一段是刻意的：后续段由各级代理追加，可被伪造；
-    而第一段由最外层代理写入，相对可信。
+    1. ``X-Real-IP``——单值头，由 nginx 直接覆写，客户端伪造会被覆盖掉；
+    2. ``X-Forwarded-For`` 的**最后一段**——XFF 是追加式头：客户端可以自带
+       任意伪造段，但我们的代理会把「它直连看到的地址」追加在末尾，
+       因此只有最后一段是服务端写入的、不可伪造的（前提是 OpenResty 用
+       ``$proxy_add_x_forwarded_for``）；
+    3. 直连地址（本地无代理场景）。
+
+    取值只用于展示与「同 IP 多学号」标记，不参与鉴权判断；
+    且 OpenResty 应配置为覆写而非透传 XFF，具体见 docs/deploy-guide.md。
     """
-    forwarded = headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first[:64]
     real_ip = headers.get("x-real-ip")
     if real_ip and real_ip.strip():
         return real_ip.strip()[:64]
+    forwarded = headers.get("x-forwarded-for")
+    if forwarded:
+        last = forwarded.split(",")[-1].strip()
+        if last:
+            return last[:64]
     return fallback[:64] if fallback else None

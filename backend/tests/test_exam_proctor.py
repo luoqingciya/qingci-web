@@ -227,7 +227,9 @@ def test_client_info_is_recorded_and_visible_on_monitor(client: TestClient) -> N
     ).json()
 
     assert body["code"] == 0
-    assert body["data"]["ip"] == "203.0.113.7"
+    # XFF 是追加式头：客户端自带的 "203.0.113.7" 可伪造，
+    # 只有代理追加的最后一段可信，因此记录 10.0.0.1
+    assert body["data"]["ip"] == "10.0.0.1"
 
     row = _row(_monitor(client, exam["id"]), "20260001")
     client_info = row["client"]
@@ -237,7 +239,7 @@ def test_client_info_is_recorded_and_visible_on_monitor(client: TestClient) -> N
     assert client_info["pixel_ratio"] == 1.25
     assert client_info["timezone"] == "Asia/Shanghai"
     assert client_info["fingerprint"] == "fp-abc123"
-    assert client_info["ip"] == "203.0.113.7"
+    assert client_info["ip"] == "10.0.0.1"
     # UA 以请求头为准（TestClient 默认带 python-httpx 的 UA）
     assert client_info["user_agent"]
 
@@ -870,12 +872,16 @@ def test_anomaly_types_exclude_heartbeat_and_snapshot() -> None:
 @pytest.mark.parametrize(
     "header,expected",
     [
-        ("203.0.113.7, 10.0.0.1", "203.0.113.7"),
+        # XFF 是追加式头：客户端可自带任意伪造段，只有我们代理追加的
+        # 「最后一段」是服务端写入的、不可伪造的
+        ("203.0.113.7, 10.0.0.1", "10.0.0.1"),
         ("  203.0.113.7  ", "203.0.113.7"),
         ("", None),
     ],
 )
-def test_resolve_client_ip_prefers_forwarded_header(header: str, expected: str | None) -> None:
+def test_resolve_client_ip_takes_last_forwarded_segment(
+    header: str, expected: str | None
+) -> None:
     from app.core.utils import resolve_client_ip
 
     headers = {"x-forwarded-for": header} if header else {}
@@ -886,3 +892,14 @@ def test_resolve_client_ip_falls_back_to_real_ip() -> None:
     from app.core.utils import resolve_client_ip
 
     assert resolve_client_ip({"x-real-ip": "198.51.100.9"}, "127.0.0.1") == "198.51.100.9"
+
+
+def test_resolve_client_ip_prefers_real_ip_over_forgeable_forwarded() -> None:
+    """考生伪造 XFF 不能污染记录：X-Real-IP（nginx 覆写）优先。"""
+    from app.core.utils import resolve_client_ip
+
+    headers = {
+        "x-forwarded-for": "1.2.3.4, 5.6.7.8",
+        "x-real-ip": "198.51.100.9",
+    }
+    assert resolve_client_ip(headers, "127.0.0.1") == "198.51.100.9"

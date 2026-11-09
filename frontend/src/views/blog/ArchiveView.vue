@@ -17,6 +17,7 @@ import { useRoute } from 'vue-router'
 import { fetchArchiveGrouped } from '../../api/blog'
 import type { ArchiveGroup } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatMonthDay } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -25,6 +26,7 @@ const route = useRoute()
 
 const groups = ref<ArchiveGroup[]>([])
 const loading = ref(true)
+const error = ref<string | null>(null)
 const activeYear = ref<number | null>(null)
 
 const totalPosts = computed(() => groups.value.reduce((sum, group) => sum + group.total, 0))
@@ -45,8 +47,13 @@ function yearAnchor(year: number): string {
 
 // ---------------- 滚动高亮 ----------------
 
-/** 判定线：悬浮导航下沿再往下一点。顶部越过它的**最后一个**分组就是「当前」。 */
-const ACTIVE_LINE = 120
+/** 判定线与 CSS 锚点偏移一致，避免手机导航折行后跳转高亮退回上一年。 */
+function activeLine(): number {
+  const firstYear = groups.value[0]?.year
+  const element = firstYear === undefined ? null : document.getElementById(yearAnchor(firstYear))
+  if (!element) return 120
+  return Number.parseFloat(window.getComputedStyle(element).getPropertyValue('scroll-margin-top')) + 2
+}
 
 let rafId = 0
 
@@ -70,11 +77,12 @@ function pickActive(): void {
     return
   }
 
+  const line = activeLine()
   let current = groups.value[0]?.year ?? null
   for (const group of groups.value) {
     const element = document.getElementById(yearAnchor(group.year))
     if (!element) continue
-    if (element.getBoundingClientRect().top <= ACTIVE_LINE) current = group.year
+    if (element.getBoundingClientRect().top <= line) current = group.year
     else break
   }
   if (current !== null) activeYear.value = current
@@ -104,10 +112,12 @@ function scrollToYear(year: number): void {
 
 async function load(): Promise<void> {
   loading.value = true
+  error.value = null
   try {
     groups.value = await fetchArchiveGrouped()
     activeYear.value = groups.value[0]?.year ?? null
-  } catch {
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '归档加载失败'
     groups.value = []
   } finally {
     loading.value = false
@@ -145,8 +155,9 @@ onBeforeUnmount(() => {
       </p>
     </header>
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!groups.length" class="hint">还没有已发布的文章。</p>
+    <PageState v-if="loading" kind="loading" title="正在加载归档" />
+    <PageState v-else-if="error" kind="error" title="归档加载失败" :description="error" action-label="重试" @action="load" />
+    <PageState v-else-if="!groups.length" kind="empty" title="还没有已发布的文章" description="文章发布后会按年份整理在这里。" />
 
     <div v-else class="archive">
       <nav class="archive__nav" aria-label="年份导航">
@@ -324,11 +335,14 @@ onBeforeUnmount(() => {
     gap: 1.25rem;
   }
 
+  /* 窄屏仅主导航吸顶，年份条留在内容流，避免两个导航占同一位置。 */
   .archive__nav {
-    top: 0.85rem;
-    z-index: 10;
+    position: static;
     flex-direction: row;
-    width: 100%;
+    /* `fit-content` 而不是 `100%`：只有一两个年份时，满宽容器会在右侧留出
+       一大片空白，看起来像一个空的输入框。年份多时仍靠 max-width 触发横向滚动。 */
+    width: fit-content;
+    max-width: 100%;
     overflow-x: auto;
     padding: 0.25rem;
     border: 1px solid var(--color-border);
@@ -338,6 +352,11 @@ onBeforeUnmount(() => {
     backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
     scrollbar-width: none;
+  }
+
+  .group {
+    /* 手机导航可能折成两行，为年份标题预留完整空间。 */
+    scroll-margin-top: 8rem;
   }
 
   .archive__nav::-webkit-scrollbar {
@@ -351,8 +370,5 @@ onBeforeUnmount(() => {
     white-space: nowrap;
   }
 
-  .group {
-    scroll-margin-top: 4.5rem;
-  }
 }
 </style>

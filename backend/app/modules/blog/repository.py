@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 
 from app.core.utils import utc_now_naive
@@ -21,6 +23,17 @@ POST_SORT_FIELDS: dict[str, InstrumentedAttribute[Any]] = {
     "id": Post.id,
 }
 DEFAULT_POST_SORT = "created_at"
+
+
+def _defer_content(stmt: Select) -> Select[Any]:
+    """把 LONGTEXT 正文列从查询里推迟。
+
+    列表、归档、相邻文章、sitemap/RSS 这些场景只序列化摘要级字段，
+    却要把可能几百 KB 的正文逐篇从 MySQL 拉回来再丢弃。``defer`` 让正文
+    不进 SELECT；这些路径下若误访问 ``post.content`` 会立即抛
+    ``MissingGreenlet`` 而不是悄悄回查，开发期就能暴露误用。
+    """
+    return stmt.options(defer(Post.content))
 
 
 # ---------------- posts ----------------
@@ -70,11 +83,15 @@ def build_post_query(
     tag_id: int | None = None,
     keyword: str | None = None,
     visible_only: bool = False,
+    with_content: bool = True,
 ) -> Select[Any]:
     """构造文章查询（过滤条件全部为可选）。
 
     ``visible_only=True`` 时只返回**此刻对外可见**的文章（含定时发布的判定），
     公开端点必须传；后台管理端点不传，草稿与预约中的都要能看到。
+
+    ``with_content=False`` 用于列表类查询：反正序列化时会把正文丢掉
+    （``_brief`` 不含 content），没必要为每页 20 篇文章多拉几百 KB。
     """
     stmt = select(Post)
     if statuses is not None:
@@ -90,6 +107,8 @@ def build_post_query(
     if keyword:
         pattern = f"%{keyword}%"
         stmt = stmt.where(Post.title.like(pattern) | Post.summary.like(pattern))
+    if not with_content:
+        stmt = _defer_content(stmt)
     return stmt
 
 
@@ -99,39 +118,55 @@ async def count_posts(db: AsyncSession, **filters: object) -> int:
 
 
 async def count_published_by_year(db: AsyncSession) -> list[tuple[int, int]]:
-    """按年份统计已发布文章数量，用于归档页。"""
-    year = func.year(Post.published_at)
-    stmt = (
-        select(year.label("year"), func.count().label("total"))
-        .where(*published_conditions())
-        .group_by(year)
-        .order_by(year.desc())
-    )
-    rows = await db.execute(stmt)
-    return [(int(row.year), int(row.total)) for row in rows.all()]
+    """按年份统计已发布文章数量，用于归档页。
+
+    不用 ``GROUP BY YEAR(published_at)``：对列包函数会让
+    ``(status, published_at)`` 复合索引失效。文章量是个人站规模，
+    把这一列拉回 Python 分组即可——WHERE 条件（status + published_at）
+    恰好能被该索引**完全覆盖**，连回表都省了。
+    """
+    rows = await db.execute(select(Post.published_at).where(*published_conditions()))
+    counts: dict[int, int] = {}
+    for (stamp,) in rows.all():
+        if stamp is not None:  # published_conditions 已排除 NULL，这里只为类型收窄
+            counts[stamp.year] = counts.get(stamp.year, 0) + 1
+    return sorted(counts.items(), reverse=True)
 
 
 async def list_published_in_year(db: AsyncSession, year: int) -> list[Post]:
-    stmt = (
-        select(Post)
-        .where(
+    # 范围条件而不是 YEAR(published_at) == year：后者无法使用索引
+    start = datetime(year, 1, 1)
+    end = datetime(year + 1, 1, 1)
+    stmt = _defer_content(
+        select(Post).where(
             *published_conditions(),
-            func.year(Post.published_at) == year,
+            Post.published_at >= start,
+            Post.published_at < end,
         )
+    ).order_by(
         # id 次级键：MySQL DATETIME 默认不留微秒，同一秒内发布的文章主键相同，
         # 只按 published_at 排序结果随机（见 MEMORY.md 的「DATETIME 精度陷阱」）
-        .order_by(Post.published_at.desc(), Post.id.desc())
+        Post.published_at.desc(),
+        Post.id.desc(),
     )
     return list((await db.execute(stmt)).scalars().all())
 
 
-async def list_published_entries(db: AsyncSession, *, limit: int | None = None) -> list[Post]:
-    """按发布时间倒序取已发布文章，供 sitemap 与 RSS 使用。"""
-    stmt = (
-        select(Post)
-        .where(*published_conditions())
+async def list_published_entries(
+    db: AsyncSession, *, limit: int | None = None, with_content: bool = True
+) -> list[Post]:
+    """按发布时间倒序取已发布文章，供归档页、sitemap、RSS 与搜索重建使用。
+
+    ``with_content=False`` 给只取 slug/title/时间的调用方（归档、sitemap、RSS）；
+    搜索重建要索引正文，必须保持 ``True``。
+    """
+    stmt = select(Post).where(*published_conditions())
+    if not with_content:
+        stmt = _defer_content(stmt)
+    stmt = stmt.order_by(
         # 同上：同一秒发布的多篇必须有稳定的先后
-        .order_by(Post.published_at.desc(), Post.id.desc())
+        Post.published_at.desc(),
+        Post.id.desc(),
     )
     if limit is not None:
         stmt = stmt.limit(limit)
@@ -159,8 +194,13 @@ async def get_neighbor_posts(db: AsyncSession, post: Post) -> tuple[Post | None,
     )
 
     async def pick(condition: Any, *order: Any) -> Post | None:
+        # 相邻文章只取 slug/title 做跳转，正文不必加载
         result = await db.execute(
-            select(Post).where(*published, Post.id != post.id, condition).order_by(*order).limit(1)
+            _defer_content(
+                select(Post).where(*published, Post.id != post.id, condition)
+            )
+            .order_by(*order)
+            .limit(1)
         )
         return result.scalar_one_or_none()
 
@@ -283,12 +323,14 @@ async def list_related_posts(
 
     shared = func.count(post_tags.c.tag_id).label("shared")
     stmt = (
-        select(Post, shared)
-        .join(post_tags, post_tags.c.post_id == Post.id)
-        .where(
-            *published_conditions(),
-            Post.id != post.id,
-            post_tags.c.tag_id.in_(list(tag_ids)),
+        _defer_content(
+            select(Post, shared)
+            .join(post_tags, post_tags.c.post_id == Post.id)
+            .where(
+                *published_conditions(),
+                Post.id != post.id,
+                post_tags.c.tag_id.in_(list(tag_ids)),
+            )
         )
         # GROUP BY 主键时 MySQL 允许选择同表其它列（函数依赖），不必把列全列出来
         .group_by(Post.id)

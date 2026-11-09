@@ -95,7 +95,7 @@ onMounted(() => {
         <h1 class="title">导出{{ data ? ` · ${data.exam.title}` : '' }}</h1>
         <p v-if="summaryLine" class="sub">{{ summaryLine }}</p>
       </div>
-      <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}`)">
+      <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
         返回考试
       </RouterLink>
     </div>
@@ -118,7 +118,7 @@ onMounted(() => {
             <p class="option__contents">{{ option.contents }}</p>
             <p class="option__purpose">用途：{{ option.purpose }}</p>
           </div>
-          <a class="button button--primary" :href="exportUrl(option.key)">下载</a>
+          <a class="button button--sm button--primary" :href="exportUrl(option.key)">下载</a>
         </li>
       </ul>
 
@@ -129,7 +129,7 @@ onMounted(() => {
           在「成绩与评判」页点开某位考生后即可导出，也可在此按需下载。
         </p>
         <RouterLink
-          class="button"
+          class="button button--sm button--sm"
           :to="areaPath('admin', `/exams/${examId}/submissions`)"
         >
           去成绩与评判页导出
@@ -232,8 +232,6 @@ onMounted(() => {
 }
 
 .button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
   white-space: nowrap;
 }
 

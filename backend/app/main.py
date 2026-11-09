@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from starlette.datastructures import MutableHeaders
 
 from app import __version__
 from app.core.config import settings
@@ -31,6 +32,40 @@ from app.modules import ROOT_ROUTERS, ROUTERS
 from app.modules.search.provider import close_provider as close_search_provider
 
 API_PREFIX = "/api"
+
+UPLOADS_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+UPLOADS_NOSNIFF = "nosniff"
+
+
+class UploadsStaticHeadersMiddleware:
+    """给 ``/uploads`` 静态响应附加 CSP 与 nosniff 头。
+
+    上传目录里可能有 SVG（浏览器按文档解析，内嵌脚本会在站点 origin 上执行）。
+    上传侧已在 :func:`app.modules.upload.service._sanitize_svg` 剥掉脚本载体，
+    这里再加两层兜底：``sandbox`` 指令让静态目录内的任何文档都无法执行脚本；
+    ``X-Content-Type-Options: nosniff`` 禁止浏览器对响应做 MIME 嗅探
+    （防止把上传内容猜成 HTML/脚本执行）。
+    生产环境 OpenResty 直服 /uploads 时不会经过本中间件，需在 nginx 配置里
+    对 ``location /uploads/`` 加同款响应头（模板已自带）。
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith("/uploads"):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                message.setdefault("headers", [])
+                headers = MutableHeaders(scope=message)
+                headers["Content-Security-Policy"] = UPLOADS_CSP
+                headers["X-Content-Type-Options"] = UPLOADS_NOSNIFF
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 @asynccontextmanager
@@ -75,6 +110,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(UploadsStaticHeadersMiddleware)
 
     register_exception_handlers(app)
 

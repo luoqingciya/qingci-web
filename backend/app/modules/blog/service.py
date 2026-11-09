@@ -19,6 +19,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.crud import apply_patch, extract_patch
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
 from app.core.utils import to_iso8601, utc_now_naive
@@ -414,14 +415,8 @@ async def update_post(db: AsyncSession, post_id: int, payload: PostUpdate) -> di
     if post is None:
         raise BizError(ErrorCode.POST_NOT_FOUND)
 
-    values = payload.model_dump(exclude_unset=True)
+    values = extract_patch(payload, require_non_empty=False, not_null_fields=("title", "content"))
     tag_ids = values.pop("tag_ids", None)
-
-    # NOT NULL 列不接受显式 null：`exclude_unset` 已能区分「未传」与「传了 null」，
-    # 因此这里只需拒绝后者，避免写入时抛 IntegrityError。
-    for field in ("title", "content"):
-        if field in values and values[field] is None:
-            raise BizError(ErrorCode.PARAM_INVALID, f"{field} 不能为 null")
 
     if "slug" in values:
         if values["slug"] is None:
@@ -437,14 +432,12 @@ async def update_post(db: AsyncSession, post_id: int, payload: PostUpdate) -> di
     if tag_ids is not None:
         await _validate_taxonomy_refs(db, category_id=None, tag_ids=tag_ids)
 
-    for field, value in values.items():
-        setattr(post, field, value)
+    apply_patch(post, values)
 
     # 正文变更且摘要为空时自动补一个，避免列表页出现空白摘要
     if "content" in values and not post.summary:
         post.summary = derive_summary(post.content) or None
 
-    post.updated_at = utc_now_naive()
     if tag_ids is not None:
         await repo.replace_post_tags(db, post_id, tag_ids)
 
@@ -587,6 +580,8 @@ async def list_posts(
         tag_id=tag_id,
         keyword=params.keyword,
         visible_only=visible_only,
+        # 列表只出 _brief，正文不进 SELECT（每页 20 篇 × 几百 KB 不值得拉）
+        with_content=False,
     )
 
     field, order = params.resolve_sort(repo.POST_SORT_FIELDS, default_sort)
@@ -660,7 +655,7 @@ async def list_archive_grouped(db: AsyncSession) -> list[dict[str, Any]]:
     每篇只带 ``slug``/``title``/``published_at``——归档页不显示摘要、封面、分类标签，
     复用 ``_brief`` 会让响应体大好几倍（那些字段占了绝大部分体积）。
     """
-    posts = await repo.list_published_entries(db)
+    posts = await repo.list_published_entries(db, with_content=False)
     grouped: dict[int, list[dict[str, Any]]] = {}
     for post in posts:
         if post.published_at is None:
@@ -691,8 +686,8 @@ async def list_posts_in_year(db: AsyncSession, year: int) -> list[dict[str, Any]
 
 async def list_feed_entries(db: AsyncSession, *, limit: int = 20) -> list[Post]:
     """RSS 与 sitemap 用的已发布文章列表。"""
-    return await repo.list_published_entries(db, limit=limit)
+    return await repo.list_published_entries(db, limit=limit, with_content=False)
 
 
 async def list_sitemap_entries(db: AsyncSession) -> list[Post]:
-    return await repo.list_published_entries(db)
+    return await repo.list_published_entries(db, with_content=False)

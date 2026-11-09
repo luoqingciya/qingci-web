@@ -1,14 +1,16 @@
 <script setup lang="ts">
 /** 后台文章列表：含草稿，可发布/转草稿/删除。 */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { deletePost, fetchAdminPosts, setPostStatus } from '../../api/blog'
 import { ApiError } from '../../api/client'
 import { POST_STATUS, type PostBrief } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import Pagination from '../../components/Pagination.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
+import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -18,17 +20,48 @@ const router = useRouter()
 
 const dialog = useDialog()
 
+// 删除走「延迟提交 + 撤销」，load() 需用 isPending 过滤（见 composable 说明）
+const { isPending, scheduleDelete } = useDelayedDelete(deletePost)
+
+const searchInput = ref<HTMLInputElement | null>(null)
+
+/** 非输入场景下按 / 直接聚焦搜索框——高频动线上唯一缺的键盘入口。 */
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.key !== '/') return
+  const target = event.target as HTMLElement | null
+  if (
+    target &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+  ) {
+    return
+  }
+  event.preventDefault()
+  searchInput.value?.focus()
+}
+
+onMounted(() => window.addEventListener('keydown', onGlobalKeydown))
+onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
+
 const posts = ref<PostBrief[]>([])
 const total = ref(0)
 const loading = ref(true)
 const error = ref<string | null>(null)
 const unauthenticated = ref(false)
-const busyId = ref<number | null>(null)
+
+/** 每页条数：原先固定 50 且没有分页，第 51 篇之后在列表里**无法到达**。 */
+const PAGE_SIZE = 20
 
 const statusFilter = computed(() => {
   const raw = route.query.status
   return raw === undefined || raw === '' ? null : Number(raw)
 })
+
+const page = computed(() => Number(route.query.page ?? 1) || 1)
+const keywordQuery = computed(() => String(route.query.keyword ?? '').trim())
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+
+/** 搜索框本地值：提交后才写入 URL，避免每敲一个字都请求一次。 */
+const keyword = ref(keywordQuery.value)
 
 function editPath(id: number): string {
   return areaPath('admin', `/posts/${id}`)
@@ -44,8 +77,15 @@ async function load(): Promise<void> {
   unauthenticated.value = false
   try {
     const query = statusFilter.value === null ? {} : { status: statusFilter.value }
-    const data = await fetchAdminPosts({ ...query, page_size: 50, sort_by: 'updated_at' })
-    posts.value = data.items
+    const data = await fetchAdminPosts({
+      ...query,
+      page: page.value,
+      page_size: PAGE_SIZE,
+      sort_by: 'updated_at',
+      // 后端 PageDep 支持 keyword，走的是文章标题/正文模糊匹配
+      ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
+    })
+    posts.value = data.items.filter((item) => !isPending(item.id))
     total.value = data.total
   } catch (err) {
     if (err instanceof ApiError && err.code === 20000) {
@@ -59,20 +99,57 @@ async function load(): Promise<void> {
 }
 
 function setFilter(status: number | null): void {
-  void router.push({ query: status === null ? {} : { status } })
+  // 换筛选条件时回到第 1 页：否则会停在一个新条件下不存在的页码上，显示空白
+  void router.push({
+    query: {
+      ...(status === null ? {} : { status }),
+      ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
+    },
+  })
+}
+
+function search(): void {
+  const text = keyword.value.trim()
+  void router.push({
+    query: {
+      ...(statusFilter.value === null ? {} : { status: statusFilter.value }),
+      ...(text ? { keyword: text } : {}),
+    },
+  })
+}
+
+function goToPage(next: number): void {
+  void router.push({
+    query: {
+      ...(statusFilter.value === null ? {} : { status: statusFilter.value }),
+      ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
+      page: next,
+    },
+  })
+}
+
+/** 状态变化后的本地同步：仍匹配当前筛选则原地替换，否则移出视图。 */
+function applyStatusLocally(next: PostBrief): void {
+  const index = posts.value.findIndex((item) => item.id === next.id)
+  if (index === -1) return
+  if (statusFilter.value === null || statusFilter.value === next.status) {
+    posts.value.splice(index, 1, next)
+  } else {
+    posts.value.splice(index, 1)
+    total.value = Math.max(0, total.value - 1)
+  }
 }
 
 async function toggleStatus(post: PostBrief): Promise<void> {
-  busyId.value = post.id
+  const next =
+    post.status === POST_STATUS.PUBLISHED ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
+  // 乐观更新：发布/转草稿是单个字段的状态翻转，不需要等一次列表请求
+  applyStatusLocally({ ...post, status: next })
   try {
-    const next =
-      post.status === POST_STATUS.PUBLISHED ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
     await setPostStatus(post.id, next)
-    await load()
   } catch (err) {
+    applyStatusLocally(post)
     error.value = err instanceof Error ? err.message : '操作失败'
-  } finally {
-    busyId.value = null
   }
 }
 
@@ -80,21 +157,28 @@ async function remove(post: PostBrief): Promise<void> {
   if (
       !(await dialog.confirm({
         title: `确定删除《${post.title}》？`,
-        message: '该操作不可撤销。',
+        message: '删除后 6 秒内可以撤销。',
         tone: 'danger',
         confirmText: '删除',
       }))
     )
       return
-  busyId.value = post.id
-  try {
-    await deletePost(post.id)
-    await load()
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '删除失败'
-  } finally {
-    busyId.value = null
-  }
+  const index = posts.value.findIndex((item) => item.id === post.id)
+  if (index === -1) return
+  posts.value.splice(index, 1)
+  total.value = Math.max(0, total.value - 1)
+
+  scheduleDelete(post.id, {
+    label: `已删除《${post.title}》`,
+    onUndo: () => {
+      total.value += 1
+      void load()
+    },
+    onFail: () => {
+      total.value += 1
+      void load()
+    },
+  })
 }
 
 onMounted(() => {
@@ -102,7 +186,11 @@ onMounted(() => {
   void load()
 })
 
-watch(() => route.query.status, load)
+// 筛选、搜索、翻页都体现在 URL 上，前进/后退与刷新都能还原
+watch(() => route.query, () => {
+  keyword.value = keywordQuery.value
+  void load()
+})
 </script>
 
 <template>
@@ -111,36 +199,57 @@ watch(() => route.query.status, load)
 
     <div class="head">
       <h1 class="title">文章管理</h1>
-      <RouterLink class="primary" :to="areaPath('admin', '/posts/new')">
+      <RouterLink class="button button--primary" :to="areaPath('admin', '/posts/new')">
         写文章
       </RouterLink>
     </div>
 
-    <div class="filters">
-      <button
-        class="chip"
-        :class="{ 'is-active': statusFilter === null }"
-        type="button"
-        @click="setFilter(null)"
-      >
-        全部
-      </button>
-      <button
-        class="chip"
-        :class="{ 'is-active': statusFilter === POST_STATUS.DRAFT }"
-        type="button"
-        @click="setFilter(POST_STATUS.DRAFT)"
-      >
-        草稿
-      </button>
-      <button
-        class="chip"
-        :class="{ 'is-active': statusFilter === POST_STATUS.PUBLISHED }"
-        type="button"
-        @click="setFilter(POST_STATUS.PUBLISHED)"
-      >
-        已发布
-      </button>
+    <!-- 搜索、筛选、计数合并成一条工具条。
+         改版前三者各占一行（搜索一行、筛选一行、计数在页尾），
+         页面顶部 160px 全是控件，真正的列表被压到折叠线以下。 -->
+    <div class="toolbar">
+      <form class="search" @submit.prevent="search">
+        <input
+          ref="searchInput"
+          v-model="keyword"
+          class="input"
+          type="search"
+          maxlength="100"
+          placeholder="按标题或正文搜索…（按 / 快速聚焦）"
+        />
+        <button class="button" type="submit">搜索</button>
+      </form>
+
+      <div class="filters">
+        <button
+          class="chip"
+          :class="{ 'is-active': statusFilter === null }"
+          type="button"
+          @click="setFilter(null)"
+        >
+          全部
+        </button>
+        <button
+          class="chip"
+          :class="{ 'is-active': statusFilter === POST_STATUS.DRAFT }"
+          type="button"
+          @click="setFilter(POST_STATUS.DRAFT)"
+        >
+          草稿
+        </button>
+        <button
+          class="chip"
+          :class="{ 'is-active': statusFilter === POST_STATUS.PUBLISHED }"
+          type="button"
+          @click="setFilter(POST_STATUS.PUBLISHED)"
+        >
+          已发布
+        </button>
+      </div>
+
+      <span v-if="!loading && posts.length" class="total">
+        共 {{ total }} 篇
+      </span>
     </div>
 
     <p v-if="loading" class="hint">加载中…</p>
@@ -148,125 +257,164 @@ watch(() => route.query.status, load)
       未登录或会话已过期，请先登录后台。
     </p>
     <p v-else-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="!posts.length" class="hint">还没有文章，点右上角开始写。</p>
 
-    <table v-else class="table">
-      <thead>
-        <tr>
-          <th>标题</th>
-          <th>状态</th>
-          <th>更新时间</th>
-          <th>操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="post in posts" :key="post.id">
-          <td>
-            <RouterLink class="table__title" :to="editPath(post.id)">
-              {{ post.title }}
-            </RouterLink>
-            <span class="table__slug">{{ post.slug }}</span>
-          </td>
-          <td>
-            <span class="badge" :class="post.status === POST_STATUS.PUBLISHED ? 'badge--on' : ''">
-              {{ post.status === POST_STATUS.PUBLISHED ? '已发布' : '草稿' }}
-            </span>
-          </td>
-          <td class="table__time">{{ formatDateTime(post.updated_at) }}</td>
-          <td class="table__actions">
-            <button
-              class="link"
-              type="button"
-              :disabled="busyId === post.id"
-              @click="toggleStatus(post)"
-            >
-              {{ post.status === POST_STATUS.PUBLISHED ? '转草稿' : '发布' }}
-            </button>
-            <a
-              v-if="post.status === POST_STATUS.PUBLISHED"
-              class="link"
-              :href="publicPath(post.slug)"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              查看
-            </a>
-            <button
-              class="link link--danger"
-              type="button"
-              :disabled="busyId === post.id"
-              @click="remove(post)"
-            >
-              删除
-            </button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-else-if="posts.length" class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>标题</th>
+            <th class="col-status">状态</th>
+            <th class="col-time">更新时间</th>
+            <th class="col-actions">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="post in posts" :key="post.id">
+            <td>
+              <RouterLink class="table__title" :to="editPath(post.id)">
+                {{ post.title }}
+              </RouterLink>
+              <span class="table__slug">{{ post.slug }}</span>
+            </td>
+            <td class="col-status">
+              <span class="badge" :class="post.status === POST_STATUS.PUBLISHED ? 'badge--on' : ''">
+                {{ post.status === POST_STATUS.PUBLISHED ? '已发布' : '草稿' }}
+              </span>
+            </td>
+            <td class="col-time table__time">{{ formatDateTime(post.updated_at) }}</td>
+            <td class="col-actions table__actions">
+              <button
+                class="link"
+                type="button"
+                
+                @click="toggleStatus(post)"
+              >
+                {{ post.status === POST_STATUS.PUBLISHED ? '转草稿' : '发布' }}
+              </button>
+              <a
+                v-if="post.status === POST_STATUS.PUBLISHED"
+                class="link"
+                :href="publicPath(post.slug)"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                查看
+              </a>
+              <button
+                class="link link--danger"
+                type="button"
+                
+                @click="remove(post)"
+              >
+                删除
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
-    <p v-if="!loading && posts.length" class="total">共 {{ total }} 篇</p>
+    <p v-if="!loading && !error && !posts.length" class="hint">
+      {{ keywordQuery ? `没有匹配「${keywordQuery}」的文章。` : '还没有文章，点右上角开始写。' }}
+    </p>
+
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="goToPage"
+    />
   </ContentPage>
 </template>
 
 <style scoped>
-.head__actions {
+/* 工具条：搜索框吃掉剩余宽度，筛选与计数靠右，三者只占一行 */
+.toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1rem;
 }
 
-.ghost {
-  padding: 0.4rem 0.9rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font-size: 0.875rem;
-  color: var(--color-text-muted);
+.search {
+  display: flex;
+  gap: 0.6rem;
+  flex: 1 1 20rem;
+  min-width: 0;
 }
 
-.ghost:hover {
-  color: var(--color-text);
-}
-
-.primary {
-  padding: 0.4rem 1rem;
-  border: 1px solid var(--color-accent);
-  border-radius: var(--radius-sm);
-  font-size: 0.875rem;
-  color: var(--color-accent);
-}
-
-.primary:hover {
-  background: var(--color-accent-soft);
+.search .input {
+  flex: 1;
+  min-width: 0;
 }
 
 .filters {
   display: flex;
-  gap: 0.5rem;
-  margin-bottom: 1.25rem;
+  gap: 0.4rem;
+  flex-shrink: 0;
 }
 
 .chip {
   padding: 0.3rem 0.8rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
 }
 
+.total {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 表格的卡片容器与内边距由全局基础组件层的 `.table-wrap` 提供（多个后台页共用）；
+   这里只保留本页特有的列宽与单元格排布。 */
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem;
+  font-size: var(--text-base);
+  background: transparent;
 }
 
 .table th {
-  padding: 0.5rem 0.5rem;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--color-text-dim);
 }
 
 .table td {
-  padding: 0.75rem 0.5rem;
-  vertical-align: top;
+  padding: 0.65rem 0.9rem;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--color-border-soft);
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.col-status {
+  width: 6rem;
+}
+
+.col-time {
+  width: 11rem;
+}
+
+.col-actions {
+  width: 12rem;
+  text-align: right;
 }
 
 .table__title {
   color: var(--color-text);
+  font-weight: 500;
 }
 
 .table__title:hover {
@@ -275,13 +423,15 @@ watch(() => route.query.status, load)
 
 .table__slug {
   display: block;
-  margin-top: 0.2rem;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  margin-top: 0.15rem;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--color-text-dim);
 }
 
 .table__time {
   white-space: nowrap;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -296,22 +446,82 @@ watch(() => route.query.status, load)
 }
 
 .table__actions > * + * {
-  margin-left: 0.6rem;
+  margin-left: 0.5rem;
+}
+
+.table__actions .link {
+  padding: 0.3rem 0.35rem;
+  border-radius: 4px;
+}
+
+.table__actions .link:hover {
+  background: rgba(255, 255, 255, 0.05);
+  text-decoration: none;
 }
 
 .badge {
   padding: 0.1rem 0.5rem;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
 }
 
-.link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
+@media (max-width: 48rem) {
+  /* 表格在手机上无法保持可读：4 列挤进 390px 后标题列只剩 60px，
+     每行只能放两三个字，操作列还会被容器裁掉。
+     这里把表格**重排成卡片列表**：thead 隐藏，每行变成一张卡，
+     单元格依次堆叠。表格语义与键盘顺序都不变，只改呈现。 */
+  .table-wrap {
+    border: none;
+    background: transparent;
+    overflow: visible;
+  }
 
-.total {
-  margin-top: 1rem;
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
+  .table thead {
+    display: none;
+  }
+
+  .table,
+  .table tbody,
+  .table tr,
+  .table td {
+    display: block;
+    width: auto;
+  }
+
+  .table tr {
+    margin-bottom: 0.6rem;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-surface);
+  }
+
+  .table td {
+    padding: 0;
+    border: none;
+  }
+
+  .table td + td {
+    margin-top: 0.5rem;
+  }
+
+  /* 更新时间在手机上价值最低，直接省掉。
+     ⚠️ 必须写成 `.table td.col-time`：上面 `.table td { display: block }` 的
+     特异性（0,1,1）高于 `.col-time`（0,1,0），只写类名会被它盖掉。 */
+  .table td.col-time {
+    display: none;
+  }
+
+  .col-actions {
+    text-align: left;
+  }
+
+  /* 卡片布局下操作链接独占一行，可以给足触控高度 */
+  .table__actions .link {
+    padding: 0.45rem 0.5rem;
+  }
+
+  .total {
+    margin-left: 0;
+  }
 }
 </style>

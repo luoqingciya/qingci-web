@@ -344,7 +344,7 @@ onMounted(() => {
           type="text"
           placeholder="新设备别名，如 MacBook"
         />
-        <button class="button" type="button" :disabled="busy" @click="addPasskey">
+        <button class="button button--sm button--sm" type="button" :disabled="busy" @click="addPasskey">
           {{ busy ? '等待设备确认…' : '注册新设备' }}
         </button>
       </div>
@@ -370,7 +370,7 @@ onMounted(() => {
 
       <button
         v-if="!showPasswordForm"
-        class="button"
+        class="button button--sm button--sm"
         type="button"
         :disabled="busy"
         @click="showPasswordForm = true"
@@ -423,7 +423,7 @@ onMounted(() => {
         </p>
         <div class="inline">
           <button
-            class="button button--primary"
+            class="button button--sm button--primary"
             type="button"
             :disabled="busy || !canSubmitPassword"
             @click="submitPasswordChange"
@@ -453,7 +453,7 @@ onMounted(() => {
       </p>
 
       <div v-if="totpEnabled" class="inline">
-        <button class="button" type="button" :disabled="busy" @click="regenerate">
+        <button class="button button--sm button--sm" type="button" :disabled="busy" @click="regenerate">
           重新生成恢复码
         </button>
         <button class="link link--danger" type="button" :disabled="busy" @click="turnOffTotp">
@@ -464,7 +464,7 @@ onMounted(() => {
       <div v-else>
         <button
           v-if="!showTotpBind"
-          class="button"
+          class="button button--sm button--sm"
           type="button"
           @click="showTotpBind = true"
         >
@@ -489,7 +489,7 @@ onMounted(() => {
         <ul class="codes__list">
           <li v-for="code in freshRecoveryCodes" :key="code">{{ code }}</li>
         </ul>
-        <button class="button" type="button" @click="copyCodes">复制全部</button>
+        <button class="button button--sm button--sm" type="button" @click="copyCodes">复制全部</button>
       </div>
     </section>
 
@@ -538,26 +538,33 @@ onMounted(() => {
       <p v-else class="muted">没有其它已登录的设备。</p>
 
       <div class="inline">
-        <button class="button" type="button" @click="doLogout">退出登录</button>
+        <button class="button button--sm button--sm" type="button" @click="doLogout">退出登录</button>
       </div>
     </section>
   </ContentPage>
 </template>
 
 <style scoped>
+/* 安全页的四个分区（Passkey / 密码 / 两步验证 / 已登录设备）是**四件独立的事**：
+   改密码不会影响 Passkey，解绑 TOTP 也不会影响设备列表。
+   改版前它们只靠一条分隔线区分，滚到中间时分不清「当前在配哪一项」。
+   现在各自成卡，边界与「这一块操作完就结束」的语义一致。 */
 .block {
-  margin-bottom: 2.5rem;
-  padding-bottom: 2rem;
-  border-bottom: 1px solid var(--color-border-soft);
+  margin-bottom: 1rem;
+  padding: 1.15rem 1.3rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .block:last-child {
-  border-bottom: none;
+  margin-bottom: 0;
 }
 
 .block__title {
   margin: 0 0 0.6rem;
-  font-size: 1.0625rem;
+  font-size: var(--text-base);
   font-weight: 600;
 }
 
@@ -645,11 +652,6 @@ onMounted(() => {
   min-width: 12rem;
   padding: 0.45rem 0.7rem;
   font-size: 0.875rem;
-}
-
-.button {
-  padding: 0.45rem 1rem;
-  font-size: 0.8125rem;
 }
 
 .codes {

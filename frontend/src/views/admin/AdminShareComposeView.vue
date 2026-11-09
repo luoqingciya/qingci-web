@@ -178,10 +178,10 @@ watch(form, () => {
       <h1 class="title">{{ heading }}</h1>
       <div class="head__actions">
         <span v-if="dirty" class="head__dirty">未保存</span>
-        <button class="button button--primary" type="button" :disabled="saving" @click="save">
+        <button class="button button--sm button--primary" type="button" :disabled="saving" @click="save">
           {{ saving ? '保存中…' : isNew ? '发布' : '保存' }}
         </button>
-        <RouterLink class="button" :to="areaPath('admin', '/shares')">返回列表</RouterLink>
+        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', '/shares')">返回列表</RouterLink>
       </div>
     </div>
 
@@ -344,11 +344,6 @@ watch(form, () => {
   font-size: 0.875rem;
   line-height: 1;
   cursor: pointer;
-}
-
-.button {
-  padding: 0.45rem 1rem;
-  font-size: 0.8125rem;
 }
 
 .link:hover {

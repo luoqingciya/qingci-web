@@ -182,7 +182,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
           常见弱口令、与用户名相同、以及纯顺序或重复字符。
         </p>
         <button
-          class="button button--primary"
+          class="button button--md button--primary"
           type="button"
           :disabled="busy || !canCreateAccount"
           @click="submitAccount"
@@ -208,7 +208,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
         <p v-if="passkeyCount" class="ok">已注册 {{ passkeyCount }} 枚 Passkey</p>
         <div class="actions">
           <button
-            class="button button--primary"
+            class="button button--md button--primary"
             type="button"
             :disabled="busy || !webAuthnAvailable"
             @click="registerPasskey"
@@ -216,7 +216,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
             {{ busy ? '等待设备确认…' : passkeyCount ? '再注册一枚' : '注册 Passkey' }}
           </button>
           <button
-            class="button"
+            class="button button--md button--md"
             type="button"
             :disabled="busy || passkeyCount === 0"
             @click="goToTotpStep"
@@ -234,7 +234,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
         </p>
         <TotpBindPanel @bound="onTotpBound" />
         <div class="actions">
-          <button class="button" type="button" :disabled="busy" @click="skipTotp">
+          <button class="button button--md button--md" type="button" :disabled="busy" @click="skipTotp">
             暂时跳过，直接进入后台
           </button>
         </div>
@@ -250,14 +250,14 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
           <li v-for="code in recoveryCodes" :key="code">{{ code }}</li>
         </ul>
         <div class="actions">
-          <button class="button" type="button" @click="copyRecoveryCodes">复制全部</button>
+          <button class="button button--md button--md" type="button" @click="copyRecoveryCodes">复制全部</button>
         </div>
         <label class="confirm">
           <input v-model="savedConfirmed" type="checkbox" />
           <span>我已妥善保存这些恢复码</span>
         </label>
         <button
-          class="button button--primary"
+          class="button button--md button--primary"
           type="button"
           :disabled="!savedConfirmed"
           @click="finish"
@@ -337,11 +337,6 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-}
-
-.button {
-  padding: 0.5rem 1.1rem;
-  font-size: 0.875rem;
 }
 
 .alert {

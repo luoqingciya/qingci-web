@@ -38,6 +38,7 @@ from app.modules.exam.schemas import (
     SubmitExamRequest,
     question_payload,
 )
+from app.modules.exam.stats_service import invalidate_exam_stats
 from app.modules.exam.submission_models import (
     SUBMISSION_STATUS_LABELS,
     ExamParticipant,
@@ -131,6 +132,8 @@ async def import_participants_from_file(
 
     await sub_repo.add_participants(db, to_add)
     await db.commit()
+    # 参考率的分母变了，统计缓存必须失效
+    invalidate_exam_stats(exam_id)
     total = len(await sub_repo.list_participants(db, exam_id))
     return {"imported": len(to_add), "skipped": skipped, "total": total}
 
@@ -176,6 +179,7 @@ async def delete_participant(db: AsyncSession, exam_id: int, participant_id: int
         raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "该考生已有答卷记录，不能删除名单")
     await db.delete(participant)
     await db.commit()
+    invalidate_exam_stats(exam_id)
 
 
 # ---------------- 考生端 ----------------
@@ -367,6 +371,9 @@ async def _finalize_submission(db: AsyncSession, exam: Exam, submission: ExamSub
     if claimed.rowcount == 0:
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "答卷已提交")
     await db.flush()
+    # 分数与提交状态变了，统计缓存必须失效（调用方随后 commit；
+    # 若事务回滚，这里只是白白触发一次重算，无副作用）
+    invalidate_exam_stats(exam.id)
 
 
 def _submission_result_payload(submission: ExamSubmission) -> dict[str, Any]:
@@ -381,6 +388,43 @@ def _submission_result_payload(submission: ExamSubmission) -> dict[str, Any]:
 
 
 # ---------------- 成绩查询（规划书 11.12） ----------------
+
+
+def _answer_row(
+    answer: Any,
+    questions: dict[int, Any],
+    *,
+    include_reference: bool = False,
+) -> dict[str, Any]:
+    """逐题明细行，考生端成绩与后台评判详情共用。
+
+    ``include_reference=False``（考生端）不带参考答案与作答原文——考完就把答案
+    传出去不合适；只给 ``answered`` 布尔。``True``（后台评判）则带上 id、参考答案、
+    作答原文、自动判分标记与耗时，评判页要用全量。
+    """
+    question = questions.get(answer.question_id)
+    row: dict[str, Any] = {
+        "question_id": answer.question_id,
+        "order_no": question.order_no if question else 0,
+        "type": int(question.type) if question else 0,
+        "type_label": (
+            QUESTION_TYPE_LABELS.get(int(question.type), "未知") if question else "未知"
+        ),
+        "stem": question.stem if question else "",
+        "max_question_score": float(question.score or 0) if question else 0.0,
+        "score": float(answer.score or 0),
+        "needs_manual_review": bool(answer.needs_manual_review),
+        "reviewer_comment": answer.reviewer_comment,
+    }
+    if include_reference:
+        row["id"] = answer.id
+        row["reference_answer"] = question.answer if question else None
+        row["user_answer"] = answer.user_answer
+        row["auto_scored"] = bool(answer.auto_scored)
+        row["time_spent_sec"] = answer.time_spent_sec
+    else:
+        row["answered"] = bool((answer.user_answer or "").strip())
+    return row
 
 
 async def get_result(db: AsyncSession, token: str, student_no: str) -> dict[str, Any]:
@@ -410,41 +454,7 @@ async def get_result(db: AsyncSession, token: str, student_no: str) -> dict[str,
             "name": participant.name,
             "student_no": participant.student_no,
             "max_score": float(max_score),
-            "answers": [
-                {
-                    "question_id": answer.question_id,
-                    "order_no": (
-                        questions[answer.question_id].order_no
-                        if answer.question_id in questions
-                        else 0
-                    ),
-                    "type": (
-                        int(questions[answer.question_id].type)
-                        if answer.question_id in questions
-                        else 0
-                    ),
-                    "type_label": (
-                        QUESTION_TYPE_LABELS.get(int(questions[answer.question_id].type), "未知")
-                        if answer.question_id in questions
-                        else "未知"
-                    ),
-                    "stem": (
-                        questions[answer.question_id].stem
-                        if answer.question_id in questions
-                        else ""
-                    ),
-                    "max_question_score": (
-                        float(questions[answer.question_id].score or 0)
-                        if answer.question_id in questions
-                        else 0.0
-                    ),
-                    "score": float(answer.score or 0),
-                    "answered": bool((answer.user_answer or "").strip()),
-                    "needs_manual_review": bool(answer.needs_manual_review),
-                    "reviewer_comment": answer.reviewer_comment,
-                }
-                for answer in answers
-            ],
+            "answers": [_answer_row(answer, questions) for answer in answers],
         }
     )
     return payload
@@ -521,47 +531,7 @@ async def get_submission_detail(db: AsyncSession, submission_id: int) -> dict[st
             "name": participant.name if participant else "",
             "student_no": participant.student_no if participant else "",
             "answers": [
-                {
-                    "id": answer.id,
-                    "question_id": answer.question_id,
-                    "order_no": (
-                        questions[answer.question_id].order_no
-                        if answer.question_id in questions
-                        else 0
-                    ),
-                    "type": (
-                        int(questions[answer.question_id].type)
-                        if answer.question_id in questions
-                        else 0
-                    ),
-                    "type_label": (
-                        QUESTION_TYPE_LABELS.get(int(questions[answer.question_id].type), "未知")
-                        if answer.question_id in questions
-                        else "未知"
-                    ),
-                    "stem": (
-                        questions[answer.question_id].stem
-                        if answer.question_id in questions
-                        else ""
-                    ),
-                    "reference_answer": (
-                        questions[answer.question_id].answer
-                        if answer.question_id in questions
-                        else None
-                    ),
-                    "max_question_score": (
-                        float(questions[answer.question_id].score or 0)
-                        if answer.question_id in questions
-                        else 0.0
-                    ),
-                    "user_answer": answer.user_answer,
-                    "score": float(answer.score or 0),
-                    "auto_scored": bool(answer.auto_scored),
-                    "needs_manual_review": bool(answer.needs_manual_review),
-                    "reviewer_comment": answer.reviewer_comment,
-                    "time_spent_sec": answer.time_spent_sec,
-                }
-                for answer in answers
+                _answer_row(answer, questions, include_reference=True) for answer in answers
             ],
         }
     )
@@ -602,6 +572,7 @@ async def score_answer(
 
     await db.commit()
     await db.refresh(submission)
+    invalidate_exam_stats(submission.exam_id)
     return _submission_result_payload(submission)
 
 

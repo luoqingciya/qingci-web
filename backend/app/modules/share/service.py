@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.crud import apply_patch, extract_patch
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
 from app.core.utils import to_iso8601
@@ -75,17 +76,14 @@ async def update_share(db: AsyncSession, share_id: int, payload: ShareUpdate) ->
     if share is None:
         raise BizError(ErrorCode.SHARE_NOT_FOUND)
 
-    values = payload.model_dump(exclude_unset=True)
-    if not values:
-        raise BizError(ErrorCode.PARAM_INVALID, "没有需要更新的字段")
+    values = extract_patch(payload)
 
     if "content" in values and values["content"] is not None:
         values["content"] = values["content"].strip()
     if "mood" in values and values["mood"] is not None:
         values["mood"] = values["mood"].strip() or None
 
-    for field, value in values.items():
-        setattr(share, field, value)
+    apply_patch(share, values, touch_updated_at=False)
 
     # 更新后仍须满足「内容与图片至少其一」
     if not share.content.strip() and not (share.images or []):

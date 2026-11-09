@@ -99,6 +99,10 @@ docker exec qingci-web alembic check     # 应输出 No new upgrade operations d
       （否则监考记录的 IP 全是代理地址，见规划书 11.6）
 - [ ] **`location ^~ /uploads/proctor/ { return 404; }` 已配置**
       —— 漏了这条，考生的屏幕截图就是公开可下载的
+- [ ] **`/uploads/` 响应带 `Content-Security-Policy`**
+      —— 上传目录里可能有 SVG，CSP 的 `sandbox` 让静态目录内的文档无法执行脚本
+      （模板 `deploy/openresty/qingci-locations.conf` 已自带；验证：
+      `curl -sI https://<域名>/uploads/<某文件>.svg | grep -i content-security-policy`）
 - [ ] `index.html` 的 `Cache-Control` 是 `no-cache`（否则发版后用户仍拿旧入口）
 - [ ] `/uploads/` 的 `alias` 指向 `/opt/qingci-web/backend/uploads/`（发布包不带 uploads）
 

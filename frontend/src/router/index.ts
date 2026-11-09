@@ -11,7 +11,9 @@
 
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
-import HomeView from '../views/home/HomeView.vue'
+// 与其它视图一致走动态 import：生产模式按子域名只挂一组路由，
+// 若静态导入，admin/blog/exam 用户的 entry chunk 会白白背上整个首页组件。
+const HomeView = () => import('../views/home/HomeView.vue')
 import { useAuthStore } from '../stores/auth'
 import { resolveArea } from '../utils/nav'
 

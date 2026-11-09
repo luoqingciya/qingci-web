@@ -206,8 +206,8 @@ onMounted(() => {
         <p class="sub">统计口径：已交卷的答卷；仍在作答的不计入。</p>
       </div>
       <div class="head__actions">
-        <button class="button" type="button" :disabled="loading" @click="load">重新计算</button>
-        <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}`)">
+        <button class="button button--sm button--sm" type="button" :disabled="loading" @click="load">重新计算</button>
+        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
           返回考试
         </RouterLink>
       </div>
@@ -447,11 +447,6 @@ onMounted(() => {
   padding: 0.42rem 0.5rem;
 }
 
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-variant-numeric: tabular-nums;
-}
-
 .tone--ok {
   color: var(--color-ok);
 }
@@ -496,11 +491,6 @@ onMounted(() => {
 .flags__fp {
   font-size: 0.6875rem;
   color: var(--color-text-muted);
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 </style>

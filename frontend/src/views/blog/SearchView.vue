@@ -16,6 +16,7 @@ import DOMPurify from 'dompurify'
 import { search } from '../../api/search'
 import type { SearchHit, SearchResult } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDate } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -23,12 +24,24 @@ import { areaPath } from '../../utils/nav'
 const route = useRoute()
 const router = useRouter()
 
+/** 搜索页的主语是搜索框本身：进入页面即聚焦，不用先点一下输入框。 */
+const searchInput = ref<HTMLInputElement | null>(null)
+
 const keyword = ref('')
 const result = ref<SearchResult | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
+/** 单次检索的返回上限（后端 MAX_LIMIT 为 50）。 */
+const SEARCH_LIMIT = 20
+
 const query = computed(() => String(route.query.q ?? '').trim())
+
+/**
+ * 请求序号：连续改关键词时旧请求可能后到，直接写入会让**旧结果覆盖新结果**。
+ * 每次发起自增，回来时序号不等就丢弃。
+ */
+let requestId = 0
 
 const posts = computed<SearchHit[]>(() => {
   const group = result.value?.groups.find((item) => item.type === 'post')
@@ -47,18 +60,25 @@ function hitPath(hit: SearchHit): string {
 async function run(): Promise<void> {
   const text = query.value
   if (!text) {
+    requestId += 1
     result.value = null
+    error.value = null
+    loading.value = false
     return
   }
+  const current = ++requestId
   loading.value = true
   error.value = null
   try {
-    result.value = await search({ q: text, type: 'post', limit: 20 })
+    const data = await search({ q: text, type: 'post', limit: SEARCH_LIMIT })
+    if (current !== requestId) return
+    result.value = data
   } catch (err) {
+    if (current !== requestId) return
     error.value = err instanceof Error ? err.message : '搜索失败'
     result.value = null
   } finally {
-    loading.value = false
+    if (current === requestId) loading.value = false
   }
 }
 
@@ -71,6 +91,8 @@ function submit(): void {
 onMounted(() => {
   setPageMeta({ title: '搜索' })
   keyword.value = query.value
+  // SPA 里原生 autofocus 属性只在首次整页加载时生效，路由进入时要手动聚焦
+  searchInput.value?.focus()
   void run()
 })
 
@@ -86,27 +108,28 @@ watch(query, (value) => {
       <h1 class="title">搜索</h1>
       <form class="form" @submit.prevent="submit">
         <input
+          ref="searchInput"
           v-model="keyword"
           class="input"
           type="search"
           maxlength="100"
           placeholder="搜索文章标题与正文…"
         />
-        <button class="button button--primary" type="submit">搜索</button>
+        <button class="button button--lg button--primary" type="submit">搜索</button>
       </form>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="loading" class="hint">搜索中…</p>
+    <PageState v-if="loading" kind="loading" title="正在搜索文章" />
+    <PageState v-else-if="error" kind="error" title="搜索失败" :description="error" action-label="重试" @action="run" />
 
     <template v-else-if="result">
       <p class="count">
-        关键词「{{ result.query }}」共找到 <strong>{{ result.total }}</strong> 条结果
+        关键词「{{ result.query }}」共找到 <strong>{{ result.total }}</strong> 条结果<template
+          v-if="result.total > posts.length"
+        >，当前显示前 {{ posts.length }} 条，可用更精确的关键词缩小范围</template>
       </p>
 
-      <p v-if="!posts.length" class="hint">
-        没有匹配的文章。试试更短的关键词，或者检查错别字。
-      </p>
+      <PageState v-if="!posts.length" kind="empty" title="没有匹配的文章" description="试试更短的关键词，或者检查错别字。" action-label="清除关键词" @action="router.push({ query: {} })" />
 
       <ul v-else class="list">
         <li v-for="hit in posts" :key="hit.id" class="item">
@@ -126,32 +149,40 @@ watch(query, (value) => {
 </template>
 
 <style scoped>
+/* 搜索页的主语是「搜索框」，不是标题。
+   全局 `.head` 是 `display: flex; justify-content: space-between`，直接把
+   标题与表单排成一行，搜索框被挤到右上角只有 150px 宽——这是 scoped 覆盖
+   `display` 的原因，不只是补间距。 */
 .head {
-  margin-bottom: 1.5rem;
+  display: block;
+  margin-bottom: 1.75rem;
 }
 
 .title {
-  margin: 0 0 0.9rem;
-  font-size: 1.5rem;
+  margin: 0 0 1rem;
+  font-size: var(--text-2xl);
   font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
 }
 
 .form {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
+  max-width: 44rem;
 }
 
 .input {
   flex: 1;
   min-width: 12rem;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.9375rem;
+  padding: 0.65rem 0.9rem;
+  font-size: 1rem;
 }
 
 .count {
   margin: 0 0 1rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
 }
 
@@ -162,13 +193,18 @@ watch(query, (value) => {
 }
 
 .item {
-  padding: 1rem 0;
+  padding: 1.1rem 0;
   border-bottom: 1px solid var(--color-border-soft);
 }
 
+.item:last-child {
+  border-bottom: none;
+}
+
 .item__title {
-  font-size: 1.0625rem;
-  font-weight: 500;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .item__title:hover {
@@ -183,8 +219,8 @@ watch(query, (value) => {
 }
 
 .item__snippet {
-  margin: 0.4rem 0 0;
-  font-size: 0.875rem;
+  margin: 0.45rem 0 0;
+  font-size: var(--text-base);
   line-height: 1.75;
   color: var(--color-text-muted);
   word-break: break-word;
@@ -195,9 +231,9 @@ watch(query, (value) => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  margin: 0.5rem 0 0;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  margin: 0.55rem 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
 .tag {
@@ -210,11 +246,6 @@ watch(query, (value) => {
 
 .hint--error {
   color: var(--color-danger);
-}
-
-.button {
-  padding: 0.5rem 1.1rem;
-  font-size: 0.875rem;
 }
 
 </style>

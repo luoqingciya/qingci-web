@@ -7,7 +7,7 @@
  *
  * 大图用**原图**（网格里用的是缩略图）：点开放大时再看缩略图就没有意义了。
  */
-import { onBeforeUnmount, onMounted } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const props = defineProps<{
   /** 原图 URL 列表 */
@@ -21,7 +21,10 @@ const emit = defineEmits<{
   navigate: [index: number]
 }>()
 
+const rootRef = ref<HTMLElement | null>(null)
 let previousOverflow = ''
+/** 打开灯箱前的焦点位置，关闭后归还给它。 */
+let restoreFocus: HTMLElement | null = null
 
 function go(delta: number): void {
   const count = props.images.length
@@ -29,28 +32,67 @@ function go(delta: number): void {
   emit('navigate', (props.index + delta + count) % count)
 }
 
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') emit('close')
-  else if (event.key === 'ArrowLeft') go(-1)
-  else if (event.key === 'ArrowRight') go(1)
+function focusables(): HTMLElement[] {
+  const root = rootRef.value
+  if (!root) return []
+  return Array.from(root.querySelectorAll<HTMLElement>('button:not([disabled])'))
 }
 
-onMounted(() => {
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    emit('close')
+    return
+  }
+  if (event.key === 'ArrowLeft') {
+    go(-1)
+    return
+  }
+  if (event.key === 'ArrowRight') {
+    go(1)
+    return
+  }
+  if (event.key !== 'Tab') return
+
+  // 焦点陷阱：Tab 只在灯箱内部循环，不跑到被遮住的背景页面上
+  const list = focusables()
+  if (!list.length) return
+  const first = list[0]
+  const last = list[list.length - 1]
+  const active = document.activeElement
+  const inside = active instanceof HTMLElement && rootRef.value?.contains(active)
+  if (event.shiftKey && (!inside || active === first)) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (!inside || active === last)) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+onMounted(async () => {
+  restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   window.addEventListener('keydown', onKeydown)
   // 锁住背景滚动：否则滚轮会穿透到时间线上，关掉后位置也乱了
   previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
+  await nextTick()
+  // 打开后把焦点移进灯箱，否则键盘用户仍停在背景内容上
+  focusables()[0]?.focus()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   document.body.style.overflow = previousOverflow
+  // 关闭后把焦点还给触发的那张图，连续浏览时不会掉回页面顶部
+  restoreFocus?.focus()
 })
 </script>
 
 <template>
   <Teleport to="body">
     <div
+      ref="rootRef"
       class="lightbox"
       role="dialog"
       aria-modal="true"

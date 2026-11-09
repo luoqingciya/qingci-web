@@ -7,8 +7,10 @@ import { createPostFromShare } from '../../api/blog'
 import { deleteShare, fetchShares } from '../../api/share'
 import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import Pagination from '../../components/Pagination.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
+import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
@@ -28,6 +30,9 @@ const loading = ref(true)
 const busyId = ref<number | null>(null)
 const error = ref<string | null>(null)
 
+// 删除走「延迟提交 + 撤销」，load() 需用 isPending 过滤（见 composable 说明）
+const { isPending, scheduleDelete } = useDelayedDelete(deleteShare)
+
 const page = computed(() => Number(route.query.page ?? 1) || 1)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
@@ -36,7 +41,7 @@ async function load(): Promise<void> {
   error.value = null
   try {
     const data = await fetchShares({ page: page.value, page_size: PAGE_SIZE })
-    shares.value = data.items
+    shares.value = data.items.filter((item) => !isPending(item.id))
     total.value = data.total
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
@@ -53,22 +58,28 @@ async function remove(share: Share): Promise<void> {
   if (
       !(await dialog.confirm({
         title: '删除这条动态？',
-        message: '该操作不可撤销。',
+        message: '删除后 6 秒内可以撤销。',
         tone: 'danger',
         confirmText: '删除',
       }))
     )
       return
-  busyId.value = share.id
-  error.value = null
-  try {
-    await deleteShare(share.id)
-    await load()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败')
-  } finally {
-    busyId.value = null
-  }
+  const index = shares.value.findIndex((item) => item.id === share.id)
+  if (index === -1) return
+  shares.value.splice(index, 1)
+  total.value = Math.max(0, total.value - 1)
+
+  scheduleDelete(share.id, {
+    label: '已删除这条动态',
+    onUndo: () => {
+      total.value += 1
+      void load()
+    },
+    onFail: () => {
+      total.value += 1
+      void load()
+    },
+  })
 }
 
 /** 转为博客草稿：补一个标题即可，分类与标签可在编辑器里再补。 */
@@ -109,7 +120,7 @@ watch(() => route.query.page, load)
 
     <div class="head">
       <h1 class="title">动态管理</h1>
-      <RouterLink class="primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
+      <RouterLink class="button button--primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
     </div>
 
     <p v-if="error" class="alert">{{ error }}</p>
@@ -151,51 +162,15 @@ watch(() => route.query.page, load)
       </li>
     </ul>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button class="pager__button" type="button" :disabled="page <= 1" @click="goToPage(page - 1)">
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="goToPage(page + 1)"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="goToPage"
+    />
   </ContentPage>
 </template>
 
 <style scoped>
-.head__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.ghost {
-  padding: 0.4rem 0.9rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
-}
-
-.ghost:hover {
-  color: var(--color-text);
-}
-
-.primary {
-  padding: 0.4rem 1rem;
-  border: 1px solid var(--color-accent);
-  border-radius: var(--radius-sm);
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-}
-
 .list {
   margin: 0;
   padding: 0;
@@ -208,8 +183,18 @@ watch(() => route.query.page, load)
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
-  padding: 1rem 0;
+  padding: 1rem 0.6rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  transition: background 0.16s ease;
+}
+
+.item:last-child {
+  border-bottom: none;
+}
+
+.item:hover {
+  background: rgba(255, 255, 255, 0.025);
 }
 
 .item__main {
@@ -222,21 +207,23 @@ watch(() => route.query.page, load)
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  margin: 0 0 0.4rem;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  margin: 0 0 0.45rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .mood {
   padding: 0.1rem 0.5rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
 }
 
 .item__text {
   margin: 0;
-  font-size: 0.9375rem;
-  line-height: 1.75;
+  font-size: var(--text-base);
+  line-height: 1.8;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -244,24 +231,37 @@ watch(() => route.query.page, load)
 .item__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.8rem;
+  align-items: center;
+  gap: 0.1rem;
   white-space: nowrap;
 }
 
-.link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
+.item__actions .link {
+  padding: 0.3rem 0.45rem;
+  border-radius: var(--radius-sm);
+}
+
+.item__actions .link:hover {
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .alert {
   margin: 0 0 1rem;
   padding: 0.6rem 0.8rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
 }
 
 .ok {
   margin: 0 0 1rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   color: var(--color-ok);
+}
+
+@media (max-width: 48rem) {
+  .item__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 </style>

@@ -8,16 +8,32 @@
  * 与 `useDialog` 的分工：
  * - `useDialog`：需要用户**做决定**的（确认/输入），阻断式；
  * - `useToast`：只是**告知结果**的（已保存/失败了），不阻断、自动消失。
+ *
+ * ## 撤销（2026-11 交互改造新增）
+ *
+ * `success()` 可以携带一个 `action`（目前只有「撤销」在用）：
+ * 删除类操作先在**本地**移除、Toast 给一个撤销按钮，倒计时结束才真正调 API。
+ * 这把「删错了」的代价从「找后端恢复」降为「点一下按钮」。
+ * 撤销类 Toast 用 6 秒——2600ms 的默认时长不够读完「已删除」再反应过来。
  */
 
 import { readonly, ref } from 'vue'
 
 export type ToastTone = 'success' | 'error'
 
+export interface ToastAction {
+  label: string
+  /** 点击后执行；执行完 Toast 自行关闭，不需要调用方再管。 */
+  handler: () => void
+}
+
 export interface ToastItem {
   id: number
   tone: ToastTone
   message: string
+  action?: ToastAction
+  /** 覆盖默认停留时长（毫秒）。撤销类操作必须给更长的窗口。 */
+  duration?: number
 }
 
 /** 同时最多显示几条 —— 再多会把屏幕糊住，旧的自然被挤掉。 */
@@ -40,17 +56,27 @@ export function dismissToast(id: number): void {
   items.value = items.value.filter((item) => item.id !== id)
 }
 
-function push(tone: ToastTone, message: string): number {
+function push(
+  tone: ToastTone,
+  message: string,
+  options?: { action?: ToastAction; duration?: number },
+): number {
   const id = nextId++
-  const next = [...items.value, { id, tone, message }]
+  const next = [
+    ...items.value,
+    { id, tone, message, action: options?.action, duration: options?.duration },
+  ]
   items.value = next.length > MAX_VISIBLE ? next.slice(-MAX_VISIBLE) : next
   return id
 }
 
 export function useToast() {
   return {
-    /** 操作成功。 */
-    success: (message: string): number => push('success', message),
+    /** 操作成功。携带 `action` 时用于「删除撤销」这类可反悔的操作。 */
+    success: (
+      message: string,
+      options?: { action?: ToastAction; duration?: number },
+    ): number => push('success', message, options),
     /** 操作失败。 */
     error: (message: string): number => push('error', message),
   }

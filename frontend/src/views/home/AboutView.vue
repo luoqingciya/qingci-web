@@ -42,13 +42,20 @@ onMounted(async () => {
     <SiteHeader area="home" />
 
     <main class="about__main">
-      <h1 class="about__title">关于</h1>
+      <!-- 画布：与其它内容页同一套承载面。关于页是纯阅读页，画布比列表页窄
+           （--content-read + 内边距），宽度本身就在提示「这里读，不用扫」。 -->
+      <div class="about__canvas">
+        <h1 class="about__title">关于</h1>
 
-      <p v-if="loading" class="about__hint">加载中…</p>
-      <p v-else-if="error" class="about__hint about__hint--error">{{ error }}</p>
-      <div v-else class="markdown" v-html="html" />
+        <p v-if="loading" class="about__hint">加载中…</p>
+        <p v-else-if="error" class="about__hint about__hint--error">{{ error }}</p>
+        <p v-else-if="!content.trim()" class="about__hint">
+          还没有填写关于页的内容。可以在后台「站点设置」里补充。
+        </p>
+        <div v-else class="markdown" v-html="html" />
 
-      <RouterLink class="about__back" to="/">← 返回首页</RouterLink>
+        <RouterLink class="about__back" to="/">← 返回首页</RouterLink>
+      </div>
     </main>
 
     <SiteFooter :config="site.config" />
@@ -59,26 +66,39 @@ onMounted(async () => {
 .about {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   min-height: 100vh;
+  padding: 0 1rem;
 }
 
+/* 阅读型页面：画布宽度按最佳阅读行宽（--content-read）给，而不是列表页的 68rem。
+   用列表页宽度会让正文贴左、右侧空出一大片，看起来像没写完。 */
 .about__main {
+  flex: 1;
   width: 100%;
-  /* 阅读宽度（比列表页的 --content-max 窄）：关于页是阅读型页面，
-     用列表页的 68rem 会让正文贴左、右侧留出大片空白。 */
-  max-width: var(--content-read);
-  margin: 0 auto;
-  padding: 0 1.5rem 2rem;
+  max-width: calc(var(--content-read) + 4.5rem);
+  margin: 1.25rem auto 2.5rem;
+}
+
+.about__canvas {
+  padding: 2rem 2.25rem 2.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-canvas);
+  box-shadow: var(--shadow-card);
 }
 
 .about__title {
-  margin: 0 0 1.5rem;
-  font-size: 1.875rem;
+  margin: 0 0 1.75rem;
+  font-size: var(--text-2xl);
   font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
 }
 
 .about__hint {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: 1.8;
   color: var(--color-text-muted);
 }
 
@@ -88,13 +108,26 @@ onMounted(async () => {
 
 .about__back {
   display: inline-block;
-  margin-top: 3rem;
-  font-size: 0.875rem;
-  color: var(--color-accent);
+  margin-top: 2.5rem;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
 }
 
 .about__back:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  color: var(--color-accent);
+}
+
+@media (max-width: 48rem) {
+  .about {
+    padding: 0 0.5rem;
+  }
+
+  .about__main {
+    margin: 0.75rem auto 1.5rem;
+  }
+
+  .about__canvas {
+    padding: 1.25rem 1.25rem 2rem;
+  }
 }
 </style>

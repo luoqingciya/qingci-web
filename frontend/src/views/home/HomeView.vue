@@ -1,18 +1,32 @@
 <script setup lang="ts">
 /**
- * 首页（规划书 7.1 / 7.2）：全屏大图轮播 + 站点名/签名 + 导航 + 页脚。
+ * 首页（规划书 7.1 / 7.2）：全屏大图轮播 + 站点名/签名 + 导航 + **最近文章**。
  *
- * 导航用全站统一的 `SiteHeader`（首页 / 文章 / 动态 / 归档 / 关于），
- * 与内页保持一致；它浮在 hero 大图上方，不占内容流。
+ * ## 改版要点（2026-11）
+ *
+ * 改版前首页是一整屏居中的站名，占 100vh，下方什么都没有——作为「门面」
+ * 它只完成了自我介绍，没有给访客任何下一步。现在分两段：
+ * 1. **hero**：品牌展示，但补上两个明确出口（读文章 / 关于我）；
+ * 2. **最近写下**：一张画布，列出最近 5 篇文章，让访客能直接开始读。
+ *
+ * hero 高度从 100vh 收到 88vh：留出下沿的一截内容区，暗示「下面还有」，
+ * 而不是让人以为页面到此为止。
+ *
+ * 文章列表失败时**静默降级**——首页不因博客接口不可用而白屏。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
+import { fetchPosts } from '../../api/blog'
+import type { PostBrief } from '../../api/types'
 import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
+import { formatDate } from '../../utils/format'
+import { areaUrl, homeUrl } from '../../utils/nav'
 
 // 规划书 7.2：轮播间隔 5–8 秒，取 6 秒
 const ROTATE_INTERVAL_MS = 6000
+const LATEST_COUNT = 5
 
 const site = useSiteStore()
 const activeIndex = ref(0)
@@ -21,6 +35,13 @@ const heroImages = computed(() => site.config?.hero_images ?? [])
 const siteName = computed(() => site.config?.site_name ?? '清辞')
 const tagline = computed(() => site.config?.tagline ?? '')
 
+const latest = ref<PostBrief[]>([])
+const blogHome = areaUrl('blog', '/')
+
+const manuallyPaused = ref(false)
+const reducedMotion = ref(false)
+let mounted = false
+let motionPreference: MediaQueryList | undefined
 let rotateTimer: number | undefined
 
 function stopRotation(): void {
@@ -32,15 +53,60 @@ function stopRotation(): void {
 
 function startRotation(): void {
   stopRotation()
-  if (heroImages.value.length < 2) return
+  if (!mounted || heroImages.value.length < 2 || manuallyPaused.value ||
+      reducedMotion.value || document.hidden) return
   rotateTimer = window.setInterval(() => {
     activeIndex.value = (activeIndex.value + 1) % heroImages.value.length
   }, ROTATE_INTERVAL_MS)
 }
 
+function selectImage(index: number): void {
+  activeIndex.value = index
+  // 手动选中的画面保持不动，除非用户明确继续轮播。
+  manuallyPaused.value = true
+}
+
+function onMotionChange(event: MediaQueryListEvent): void {
+  reducedMotion.value = event.matches
+}
+
+function postUrl(slug: string): string {
+  return areaUrl('blog', `/${slug}`)
+}
+
+/** hero 背景图按需挂载：只给当前张与前后相邻张返回 url。
+ *
+ * 背景图不受 loading="lazy" 控制，若所有图层都绑 url，
+ * 浏览器会在首屏并发拉取全部大图，带宽与 LCP 都受影响。
+ * 相邻张提前挂上是为了交叉淡入前就绪，轮播切换不闪白。
+ */
+function heroBackgroundUrl(index: number): string {
+  const images = heroImages.value
+  const count = images.length
+  if (!count) return ''
+  const distance = (index - activeIndex.value + count) % count
+  if (distance === 0 || distance === 1 || distance === count - 1) {
+    return `url(${images[index]})`
+  }
+  return ''
+}
+
 onMounted(async () => {
-  await site.load()
-  startRotation()
+  mounted = true
+  motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
+  reducedMotion.value = motionPreference.matches
+  motionPreference.addEventListener('change', onMotionChange)
+  document.addEventListener('visibilitychange', startRotation)
+
+  // 两条请求互不阻塞：站点配置决定外观，文章列表只是内容。
+  void site.load().then(startRotation)
+  try {
+    const data = await fetchPosts({ page: 1, page_size: LATEST_COUNT })
+    latest.value = data.items
+  } catch {
+    // 首页不因博客接口不可用而报错，静默隐藏该区块
+    latest.value = []
+  }
 })
 
 // 配置异步到达或图片数量变化时，重置轮播
@@ -48,8 +114,14 @@ watch(heroImages, () => {
   activeIndex.value = 0
   startRotation()
 })
+watch([manuallyPaused, reducedMotion], startRotation, { flush: 'sync' })
 
-onUnmounted(stopRotation)
+onUnmounted(() => {
+  mounted = false
+  stopRotation()
+  motionPreference?.removeEventListener('change', onMotionChange)
+  document.removeEventListener('visibilitychange', startRotation)
+})
 </script>
 
 <template>
@@ -61,7 +133,7 @@ onUnmounted(stopRotation)
         :key="image"
         class="hero__bg"
         :class="{ 'is-active': index === activeIndex }"
-        :style="{ backgroundImage: `url(${image})` }"
+        :style="{ backgroundImage: heroBackgroundUrl(index) }"
       />
       <div v-if="!heroImages.length" class="hero__bg hero__bg--fallback is-active" />
       <div class="hero__overlay" />
@@ -74,35 +146,89 @@ onUnmounted(stopRotation)
         <h1 class="hero__title">{{ siteName }}</h1>
         <p v-if="tagline" class="hero__tagline">{{ tagline }}</p>
 
-        <div v-if="heroImages.length > 1" class="hero__dots">
+        <!-- 两个出口：改版前首页没有任何可点的下一步 -->
+        <div class="hero__actions">
+          <a class="button button--primary" :href="blogHome">阅读文章</a>
+          <a class="button" :href="homeUrl('/about')">关于我</a>
+        </div>
+
+        <div v-if="heroImages.length > 1" class="hero__controls">
+          <div class="hero__dots" role="group" aria-label="背景图选择">
+            <button
+              v-for="(image, index) in heroImages"
+              :key="image"
+              class="hero__dot"
+              :class="{ 'is-active': index === activeIndex }"
+              type="button"
+              :aria-label="`切换到第 ${index + 1} 张背景图`"
+              :aria-pressed="index === activeIndex"
+              @click="selectImage(index)"
+            >
+              <span class="hero__dot-mark" aria-hidden="true" />
+            </button>
+          </div>
           <button
-            v-for="(image, index) in heroImages"
-            :key="image"
-            class="hero__dot"
-            :class="{ 'is-active': index === activeIndex }"
+            class="button hero__pause"
             type="button"
-            :aria-label="`切换到第 ${index + 1} 张背景图`"
-            @click="activeIndex = index"
-          />
+            :disabled="reducedMotion"
+            :aria-pressed="manuallyPaused"
+            @click="manuallyPaused = !manuallyPaused"
+          >
+            {{ reducedMotion ? '自动轮播已关闭' : manuallyPaused ? '继续轮播' : '暂停轮播' }}
+          </button>
         </div>
       </div>
-
-      <SiteFooter class="hero__footer" :config="site.config" />
     </section>
+
+    <!-- 最近文章：让访客不必先点进「文章」就能开始读 -->
+    <section v-if="latest.length" class="latest">
+      <div class="latest__inner">
+        <div class="latest__head">
+          <h2 class="latest__title">最近写下</h2>
+          <a class="latest__more" :href="blogHome">全部文章 →</a>
+        </div>
+        <ul class="latest__list">
+          <li v-for="post in latest" :key="post.id" class="post-row">
+            <a class="post-row__link" :href="postUrl(post.slug)">
+              <time class="post-row__date" :datetime="post.published_at ?? ''">
+                {{ formatDate(post.published_at) }}
+              </time>
+              <span class="post-row__title">{{ post.title }}</span>
+              <span v-if="post.category" class="post-row__category">{{ post.category.name }}</span>
+            </a>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <SiteFooter :config="site.config" />
   </div>
 </template>
 
 <style scoped>
 .home {
+  display: flex;
+  flex-direction: column;
   min-height: 100vh;
 }
 
+/* min-height 的 flex 容器不会自动把最后一个子元素推到底：
+   「最近写下」为空（还没发文章）时，内容只有 hero + 页脚，
+   不足 100vh 的部分会全部留在页脚下方，页脚看起来悬在半空。
+   margin-top: auto 把剩余空间让到页脚之上，无文章时它贴住视口底部；
+   有文章时页面超过 100vh，这条规则不产生任何视觉差异。 */
+.home > :deep(.footer) {
+  margin-top: auto;
+}
+
+/* hero 从 100vh 收到 78vh：下沿露出内容区的一截，暗示「下面还有」。
+   88vh 在 900px 高的屏幕上仍会把「最近写下」压到折叠线以下，等于白做。 */
 .hero {
   position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  min-height: 100vh;
+  justify-content: center;
+  min-height: 78vh;
   overflow: hidden;
 }
 
@@ -141,10 +267,24 @@ onUnmounted(stopRotation)
 .hero:not(.hero--plain) .hero__overlay {
   background: linear-gradient(
     180deg,
-    rgba(13, 11, 24, 0.55) 0%,
-    rgba(13, 11, 24, 0.35) 45%,
-    rgba(13, 11, 24, 0.85) 100%
+    rgba(10, 8, 18, 0.55) 0%,
+    rgba(10, 8, 18, 0.35) 45%,
+    rgba(10, 8, 18, 0.92) 100%
   );
+}
+
+/* 有照片时底部渐隐，避免照片下沿出现一条生硬的分界线。
+   无照片时不加：夜空背景本身已经是连续的，再压一层只会在 hero 与
+   内容区之间留下一条比背景更黑的横带（实测观感很突兀）。 */
+.hero:not(.hero--plain)::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 8rem;
+  background: linear-gradient(180deg, transparent, rgba(10, 8, 18, 0.75));
+  pointer-events: none;
 }
 
 .hero__content {
@@ -156,35 +296,55 @@ onUnmounted(stopRotation)
   align-items: center;
   justify-content: center;
   /* 顶部多留一点，避免标题撞上悬浮导航（导航是 absolute，不占流） */
-  padding: 6rem 1.5rem 2rem;
+  padding: 7rem 1.5rem 6rem;
   text-align: center;
 }
 
 .hero__title {
   margin: 0;
-  font-size: clamp(2.25rem, 6vw, 4rem);
+  font-size: clamp(2.5rem, 7vw, 4.75rem);
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
   /* 主色渐变文字；照片模式下退回白色，避免叠在照片上看不清 */
   background: var(--gradient-accent);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter: drop-shadow(0 4px 24px rgba(255, 158, 199, 0.35));
 }
 
 .hero:not(.hero--plain) .hero__title {
   background: none;
   color: #fff;
   -webkit-text-fill-color: #fff;
-  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.5);
+  text-shadow: 0 2px 28px rgba(0, 0, 0, 0.45);
 }
 
 .hero__tagline {
-  margin: 1rem 0 0;
-  font-size: clamp(0.95rem, 2vw, 1.125rem);
-  color: var(--color-text);
-  letter-spacing: 0.08em;
+  margin: 1.25rem 0 0;
+  max-width: 34rem;
+  font-size: clamp(0.9375rem, 1.6vw, 1.0625rem);
+  line-height: 1.8;
+  color: var(--color-text-muted);
+  letter-spacing: 0.06em;
+}
+
+/* 照片模式下 tagline 压在照片上，需要提亮 */
+.hero:not(.hero--plain) .hero__tagline {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 2.25rem;
+}
+
+.hero__actions .button {
+  padding: 0.6rem 1.5rem;
+  font-size: var(--text-base);
 }
 
 /* 首页导航：SiteHeader 以 floating 模式绝对定位在 hero 顶部 */
@@ -192,32 +352,150 @@ onUnmounted(stopRotation)
   z-index: 2;
 }
 
-.hero__dots {
+.hero__controls {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 0.5rem;
   margin-top: 2.5rem;
+  max-width: 100%;
+}
+
+.hero__dots {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
 }
 
 .hero__dot {
-  width: 0.5rem;
-  height: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
   padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: var(--color-text-muted);
-  cursor: pointer;
-  transition:
-    background 0.25s ease,
-    transform 0.25s ease;
+  flex-shrink: 0;
 }
 
-.hero__dot.is-active {
-  background: #fff;
-  transform: scale(1.25);
+.hero__dot-mark {
+  width: 0.45rem;
+  height: 0.45rem;
 }
 
-.hero__footer {
-  position: relative;
-  z-index: 1;
+.hero__pause {
+  min-height: 2.5rem;
+  font-size: var(--text-xs);
+}
+
+/* ---------- 最近文章 ---------- */
+.latest {
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 1.25rem auto 3rem;
+  padding: 0 1rem;
+}
+
+.latest__inner {
+  padding: 1.75rem 2.25rem 2rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-lg);
+  background: var(--color-canvas);
+  box-shadow: var(--shadow-card);
+}
+
+.latest__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.latest__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.latest__more {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.latest__more:hover {
+  color: var(--color-accent);
+}
+
+.latest__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.post-row + .post-row {
+  border-top: 1px solid var(--color-border-soft);
+}
+
+.post-row__link {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.8rem 0;
+}
+
+.post-row__date {
+  flex-shrink: 0;
+  width: 5.25rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.post-row__title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-base);
+  color: var(--color-text);
+  transition: color 0.16s ease;
+}
+
+.post-row__link:hover .post-row__title {
+  color: var(--color-accent);
+}
+
+.post-row__category {
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+}
+
+@media (max-width: 48rem) {
+  .hero {
+    min-height: 72vh;
+  }
+
+  .latest {
+    padding: 0 0.5rem;
+  }
+
+  .latest__inner {
+    padding: 1.25rem 1.25rem 1.5rem;
+  }
+
+  .post-row__category {
+    display: none;
+  }
+}
+
+@media (max-width: 34rem) {
+  .post-row__date {
+    width: 4.5rem;
+  }
+
+  .post-row__link {
+    gap: 0.75rem;
+  }
 }
 </style>

@@ -224,6 +224,13 @@ Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_tok
   后台（P5 起）按规划书可用 Element Plus。
 - 全局变量在 `src/styles/global.css`，并已通过媒体查询尊重
   `prefers-reduced-motion`。
+- **按钮尺寸用全局变体类**（2026-11）：`.button--sm` / `--md` / `--lg` 与
+  `--primary` / `--danger` 一样挂在 `.button` 后使用（`class="button button--sm"`），
+  组件 scoped 里**不要再写 padding / font-size 覆盖**——此前 16 个视图各复制一份，
+  已收敛；等宽数字用全局 `.mono`（`--font-mono` + `tabular-nums`）。
+- **分页用 `components/Pagination.vue`**：props `page` / `totalPages` / `info`，
+  emit `change`；视觉来自全局 `.pager` 系列类。不要再手写「上一页 / 下一页」结构
+  （此前 9 处，已替换）。
 
 ### 待办：Markdown 渲染
 
@@ -240,6 +247,13 @@ Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_tok
   文章列表的分类与标签由 `repository.load_taxonomy()` 批量加载（两条查询覆盖整页），
   避免逐篇查询造成 N+1。
 - 排序字段必须走 `POST_SORT_FIELDS` 白名单，非白名单回退默认值，禁止把用户输入拼进 `order_by`。
+- **列表类查询不加载正文**（2026-11）：`posts.content` 是 LONGTEXT，列表 / 归档 /
+  相邻文章 / sitemap / RSS 这些场景只序列化摘要级字段，却要把可能几百 KB 的正文
+  逐篇拉回来再丢弃。`repository._defer_content`（`defer(Post.content)`）让正文不进
+  SELECT；这些路径误访问 `post.content` 会抛 `MissingGreenlet` 而不是悄悄回查，
+  开发期就能暴露。**例外**：`list_published_entries` 默认仍带正文——搜索重建
+  （`search/service.rebuild`）要索引它，调用时传 `with_content=False` 的只有
+  归档 / sitemap / RSS 三处。
 - 后台路径统一加 `/admin` 前缀：公开详情按 `slug`、后台按 `id`，
   否则 `/posts/{x}` 会产生路由歧义。
 
@@ -287,6 +301,11 @@ Passkey 通过后若已绑定 TOTP，不签发会话，而是下发 `pending_tok
 - 大小上限取「场景上限」与全局 `UPLOAD_MAX_SIZE_MB` 的较小值。
 - 图片统一转 WebP（长边取 `IMAGE_MAX_EDGE`、质量取 `IMAGE_QUALITY`）并生成 400px 缩略图；
   `beian_icon` 属 `RAW` 类型，原样保存（官方标识转 WebP 会改变其用途）。
+- **SVG 落盘前必须清洗**（`_sanitize_svg`，2026-11）：剥离 `<script>`、`<foreignObject>`、
+  `on*` 事件属性与 `javascript:` / `data:text/html` 链接。SVG 是 XML 文本，浏览器按
+  **文档**解析它，原样落盘 + `image/svg+xml` 直服等于给站点 origin 开存储型 XSS。
+  第二道防线是 `/uploads` 响应的 CSP（`sandbox`，应用侧中间件 + OpenResty 模板各一层，
+  两边都别删）。不引入 sanitizer 依赖：上传面仅限登录管理员，正则剥离足够。
 - 动图 GIF 尝试转动图 WebP（保留帧与循环），**失败则回退原样保存**，避免丢帧。
 - 文件名一律 UUID，落盘路径见规划书 3.4；开发环境由应用挂载 `/uploads` 静态目录，
   生产由 OpenResty 直服同名路径。
@@ -628,8 +647,12 @@ P6b 落地后接入真实待评判数。
 `ua-parser-js` 在**前端**跑，后端只做白名单与长度校验后落库，不重复解析。
 但 `user_agent` 字段以请求头为准——前端字段是解析结果，原始头更可信且前端可能漏报。
 
-`ip` 从 `X-Forwarded-For` 第一段取（最外层代理写入，相对可信），
-其次 `X-Real-IP`，最后直连地址；见 `core/utils.py` 的 `resolve_client_ip`。
+`ip` 由 `core/utils.py` 的 `resolve_client_ip` 统一解析，可信度从高到低：
+**`X-Real-IP`（单值、nginx 覆写）→ `X-Forwarded-For` 的最后一段 → 直连地址**。
+XFF 是追加式头，客户端可以自带任意伪造段，只有我们的 OpenResty 追加的
+「最后一段」是服务端写入、不可伪造的；取第一段意味着考生伪造什么就记什么，
+可以污染「同 IP 多学号」异常标记。auth 模块的 `extract_client_ip` 已合并到
+这一处实现（此前两处口径不一致）。注意它**只用于展示与异常标记，不参与鉴权**。
 
 `ip_region` **恒定写入 NULL**：需要外部 IP 地理库，当前未选供应商。
 写假值比留空更糟。
@@ -709,6 +732,21 @@ P6b 落地后接入真实待评判数。
 班级规模下一次全量读取的成本远低于这个复杂度。
 
 知识点掌握度**不落库**（表里没有对应列，也没有为它单独建表的必要），随每次计算返回。
+
+### 读路径有 60 秒进程内缓存（2026-11 补充）
+
+「实时计算」仍成立，但加了 `_STATS_CACHE`（`core/cache.py` 的 `SimpleCache`，TTL 60 秒）：
+统计页刷新、导出三连发不必每次都全量拉题目 + 名单 + 答卷 + 事件 + 抓拍。
+设计要点：
+
+- **命中时返回深拷贝**——导出会往返回体里追加字段（`question_bank` 等），
+  若返回共享对象会把缓存污染掉；
+- **写路径主动失效**（`invalidate_exam_stats`）：答卷提交 / 超时结算
+  （`_finalize_submission`）、人工评分、名单导入与删除、考试更新 / 软删 / 还原 /
+  彻底删除共九处。TTL 只是兜底，正常操作后下一次刷新就是新数据；
+- 命中时**跳过快照落库**——省一次 upsert 正是加缓存的目的之一；
+- 多 worker 下其它进程最多沿用旧值到 TTL 到期，与 `core/cache` 的既有取舍一致；
+  `conftest` 的 `clear_all_caches()` 会清掉它，测试互不污染。
 
 ### 区分度：必须定义分组边界行为
 
@@ -1615,3 +1653,54 @@ Chromium，UA 里一律带 `Chrome/`；iOS 上的 Edge / Opera 连 `Chrome/` 都
 - 端到端：`_smoke/probe_sessions.mjs` —— 生产构建 + `npm run preview`，
   用 **`admin.localhost:4173`**（生产按 hostname 分发路由，普通 `localhost` 打不到后台页），
   mock 会话接口后读回真实渲染出的设备名，并点一次「撤销登录」核对确认框里的名字。
+
+## 三十一、性能与安全收口（2026-11 优化批次）实现要点
+
+2026-11 做了两批全面优化（P10 后的性能 / 安全 / 质量批次），全部改动已被测试固化。
+本节记录各项「为什么这么做」，按改动面分组。
+
+### 热路径：监控与统计
+
+- **心跳取最新不再全量拉行**（`proctor_repository.latest_heartbeat_payloads`）：
+  心跳 15 秒一条，2 小时 × 50 人 ≈ 24 万行，而监控面板每 10 秒轮询一次。
+  改为 `GROUP BY submission_id + MAX(id)` 子查询后按主键回查 payload，
+  返回行数从「全部心跳」降到「答卷数」。配套加了
+  `proctor_events(submission_id, event_type)` 复合索引（迁移 `a7c3f19d52b4`），
+  让分组求最大值走索引内扫描。
+- **统计的重复装配合并**：`_load` 一次性返回原始名单 / 答卷，
+  `detect_shared_identities` 与 `_build_student_rows` 接受可选预载数据——
+  同一请求内名单、答卷、client_info 各只查一遍（此前各查两遍）。
+  逐生计数的 O(人 × 事件类型) 全量扫描改为 defaultdict 预分组；
+  统计纯计算层的 `_answer_maps` 预构建消掉了题 × 卷双重循环里的反复 dict 重建。
+- **公开博客读路径列裁剪**：见第十四节「列表类查询不加载正文」。
+- **索引**：`posts(status, published_at)` 复合索引覆盖公开侧查询的
+  「status=已发布 + published_at 条件/排序」组合（列表、归档、相邻文章、sitemap）。
+
+### 通用 patch 助手
+
+`core/crud.py` 的 `extract_patch` / `apply_patch` 收敛了四处 `update_*` 复制的
+「`model_dump(exclude_unset=True)` → 空值检查 → 拒绝显式 null → setattr 循环」模式。
+注意两个保留的例外：`workspace.update_note` 的 `tags` 是派生字段（非列），
+只能用 `extract_patch`；`Exam` / `Share` 没有 `updated_at` 列，
+`apply_patch` 要传 `touch_updated_at=False`。
+
+### 前端加载
+
+- **`HomeView` 改动态 import**：生产按子域名只挂一组路由，静态导入会让
+  admin/blog/exam 用户的 entry chunk 白白背上整个首页组件。
+- **`vite.config.ts` 手动分包**（`build.rollupOptions.output.manualChunks`，**函数形式**——
+  对象形式与项目的 Rollup 类型不兼容）：vendor-vue / vendor-markdown / vendor-echarts /
+  vendor-http 各自成块，改业务代码不再击穿 vendor 的长期缓存。入口 JS 从混装
+  ~150KB 降到 ~25KB。
+- **静态 `public/favicon.svg` + index.html 补静态 og / theme-color**：
+  SPA 无 SSR，不执行 JS 的爬虫与分享卡片只能读到 HTML 里的静态 meta；
+  favicon 之前全靠运行时注入，首访 `/favicon.ico` 404。robots.txt **不放 public**——
+  后端 `seo.py` 已动态提供（含 Sitemap 行），静态文件会遮蔽它。
+- **hero 轮播按需加载**：背景图不受 `loading="lazy"` 控制，全部图层绑 url 会让浏览器
+  首屏并发拉所有大图。只给当前张与环形相邻张挂 url，交叉淡入前相邻张已就绪。
+
+### 安全收口
+
+SVG 清洗与 `/uploads` CSP、XFF 语义修正，分别见第十四节与第二十一节；
+OpenResty 模板已同步加 CSP 头（部署侧验证见 `docs/deploy-guide.md` 第 14 步④、
+`docs/launch-checklist.md` 反向代理一节）。

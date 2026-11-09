@@ -29,19 +29,19 @@ export type ChartOption = EChartsCoreOption
  * 这是可接受的取舍：图表数量少，且主色改动不频繁）。
  */
 export const CHART_THEME = {
-  text: '#f1edff',
-  muted: '#aca4c8',
-  accent: '#ff9ec7',
-  accentSecondary: '#7fd7ff',
-  ok: '#8fe3b8',
-  warn: '#ffd08a',
-  danger: '#ff8fae',
-  border: 'rgba(255, 255, 255, 0.13)',
-  surface: '#12101f',
+  text: '#ece5d8',
+  muted: '#a49c8e',
+  accent: '#d3bc8e',
+  accentSecondary: '#f4ead0',
+  ok: '#9ed3a6',
+  warn: '#e3c07f',
+  danger: '#dd7f86',
+  border: 'rgba(211, 188, 142, 0.2)',
+  surface: '#0f1117',
 } as const
 
-/** 分数段配色：由低到高从粉红过渡到天青。 */
-export const BAND_COLORS = ['#ff8fae', '#ffd08a', '#b39dff', '#8fe3b8', '#7fd7ff'] as const
+/** 分数段配色：由低到高从红过渡到绿（语义色，不参与主色相）。 */
+export const BAND_COLORS = ['#dd7f86', '#e3a87f', '#e3c07f', '#c4c48a', '#9ed3a6'] as const
 
 /** 区分度阈值（教育测量学的常用经验值）。 */
 export const DISCRIMINATION_LEVELS = [

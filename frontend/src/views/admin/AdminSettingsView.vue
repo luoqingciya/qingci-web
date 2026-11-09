@@ -62,19 +62,24 @@ function mark(field: string): void {
   dirty.value = next
 }
 
-const DEFAULT_ACCENT = '#ff9ec7'
-const DEFAULT_ACCENT_SECONDARY = '#7fd7ff'
+const DEFAULT_ACCENT = '#d3bc8e'
+const DEFAULT_ACCENT_SECONDARY = '#f4ead0'
+/** 与 utils/theme.ts 的 GRADIENT_MID 保持一致（预览要与实际渲染同一公式） */
+const GRADIENT_MID = '#e8d8ae'
 const PRESET_ACCENTS: { label: string; accent: string; secondary: string }[] = [
+  { label: '原神金 · 浅金', accent: '#d3bc8e', secondary: '#f4ead0' },
+  { label: '暖橙 · 金', accent: '#ffb178', secondary: '#d3bc8e' },
   { label: '樱粉 · 天青', accent: '#ff9ec7', secondary: '#7fd7ff' },
-  { label: '紫罗兰 · 樱粉', accent: '#b39dff', secondary: '#ff9ec7' },
   { label: '薄荷 · 天青', accent: '#7ee7c7', secondary: '#7fd7ff' },
-  { label: '暖橙 · 樱粉', accent: '#ffb178', secondary: '#ff9ec7' },
 ]
 
-const accentPreview = computed(() =>
-  `linear-gradient(120deg, ${theme.accent || DEFAULT_ACCENT} 0%, ${
-    theme.accent_secondary || DEFAULT_ACCENT_SECONDARY
-  } 100%)`,
+/* 预览必须用与 `utils/theme.ts` 相同的三色公式。
+   此前这里只拼两端色，而实际渲染是三色——用户看到的预览和保存后的效果不一致。 */
+const accentPreview = computed(
+  () =>
+    `linear-gradient(120deg, ${theme.accent || DEFAULT_ACCENT} 0%, ${GRADIENT_MID} 48%, ${
+      theme.accent_secondary || DEFAULT_ACCENT_SECONDARY
+    } 100%)`,
 )
 
 function applyPreview(): void {
@@ -264,7 +269,7 @@ onUnmounted(() => {
       <h1 class="title">站点设置</h1>
       <div class="head__actions">
         <span v-if="dirty.size" class="head__dirty">{{ dirty.size }} 项未保存</span>
-        <button class="button button--primary" type="button" :disabled="saving" @click="save">
+        <button class="button button--sm button--primary" type="button" :disabled="saving" @click="save">
           {{ saving ? '保存中…' : '保存' }}
         </button>
       </div>
@@ -303,7 +308,7 @@ onUnmounted(() => {
             />
             <button
               v-if="theme.background_image"
-              class="button"
+              class="button button--sm button--sm"
               type="button"
               @click="clearBackground"
             >
@@ -447,7 +452,7 @@ onUnmounted(() => {
               class="icon-row__uploader"
               @select="onFaviconUpload"
             />
-            <button v-if="form.favicon" class="button" type="button" @click="clearFavicon">
+            <button v-if="form.favicon" class="button button--sm button--sm" type="button" @click="clearFavicon">
               清除
             </button>
           </div>
@@ -665,6 +670,19 @@ onUnmounted(() => {
   gap: 0.5rem;
 }
 
+/* 标签必须禁止收缩并禁止换行。
+   改版后输入框改为 flex:1 撑满剩余宽度，若标签可收缩，两字标签（「主色」）
+   会被压成每行一个字，看起来像竖排。 */
+.field--inline .field__label {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.field--inline .field__input {
+  flex: 1;
+  min-width: 0;
+}
+
 .field__label {
   font-size: 0.8125rem;
 }
@@ -729,12 +747,19 @@ onUnmounted(() => {
   gap: 1.25rem;
 }
 
+/* 主色 / 副色各占一半，空间不足时整行换行（而不是把内部元素压扁） */
+.colors > .field--inline {
+  flex: 1 1 16rem;
+}
+
+/* 渐变条只用于确认色相，不需要占满整行——占满时它比表单本身更抢眼 */
 .preview-bar {
+  max-width: 32rem;
   margin: 1rem 0 0;
-  padding: 0.5rem;
+  padding: 0.4rem;
   border-radius: var(--radius-sm);
-  font-size: 0.8125rem;
-  color: #1a1226;
+  font-size: 0.75rem;
+  color: #2a2418;
   text-align: center;
   font-weight: 600;
 }
@@ -753,11 +778,6 @@ onUnmounted(() => {
   margin-bottom: 0.7rem;
   font-size: 0.875rem;
   color: var(--color-text-muted);
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 </style>

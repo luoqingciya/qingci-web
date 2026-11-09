@@ -43,7 +43,7 @@ from app.core.security import (
     sign_payload,
     verify_payload,
 )
-from app.core.utils import to_iso8601, utc_now_naive
+from app.core.utils import resolve_client_ip, to_iso8601, utc_now_naive
 from app.modules.auth import repository as repo
 from app.modules.auth.models import Session, User
 from app.modules.auth.passkey_store import (
@@ -152,21 +152,19 @@ def extract_user_agent(request: Request | None) -> str | None:
 def extract_client_ip(request: Request | None) -> str | None:
     """取客户端 IP。
 
-    后端跑在容器里、前面是 OpenResty，`request.client.host` 只会是反代自己的地址，
-    所以优先读反代写入的头。`X-Real-IP` 是单值、由 nginx 覆写，比可被追加的
-    `X-Forwarded-For` 更可信，故优先。取不到时退回 TCP 来源（本地直连场景）。
+    统一走 :func:`app.core.utils.resolve_client_ip`（X-Real-IP 优先，
+    XFF 取最后一段，理由见该函数 docstring）。此前本模块与 core 各有
+    一套实现且口径不一致（core 取 XFF 第一段，可被考生伪造），已合并。
 
-    注意：这个值**只用于展示**，不参与任何鉴权判断。
+    取不到时退回 TCP 来源（本地直连场景）。这个值**只用于展示**，
+    不参与任何鉴权判断。
     """
     if request is None:
         return None
-    real = request.headers.get("x-real-ip")
-    if real:
-        return real.strip()[:64]
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
-    return request.client.host if request.client else None
+    return resolve_client_ip(
+        request.headers,
+        request.client.host if request.client else None,
+    )
 
 
 async def create_session(

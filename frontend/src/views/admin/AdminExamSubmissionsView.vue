@@ -19,6 +19,7 @@ import {
 import type { Exam, SubmissionAnswer, SubmissionDetail, SubmissionRow } from '../../api/types'
 import { SUBMISSION_STATUS } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
+import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
@@ -192,7 +193,7 @@ watch(() => route.query, load)
       <h1 class="title">成绩与评判{{ exam ? ` · ${exam.title}` : '' }}</h1>
       <div class="head__actions">
         <button
-          class="button"
+          class="button button--sm button--sm"
           type="button"
           :disabled="settling"
           title="把已超时但仍显示「进行中」的答卷结算掉——超时自动提交是惰性的，考生不再进来就不会触发"
@@ -200,7 +201,7 @@ watch(() => route.query, load)
         >
           {{ settling ? '结算中…' : '结算超时答卷' }}
         </button>
-        <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}`)">
+        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
           返回考试
         </RouterLink>
       </div>
@@ -231,17 +232,28 @@ watch(() => route.query, load)
 
     <ul v-else class="list">
       <li v-for="row in rows" :key="row.submission_id" class="item">
-        <div class="item__head">
-          <span class="mono">{{ row.student_no }}</span>
-          <span>{{ row.name }}</span>
-          <span class="badge" :class="{ 'badge--pending': row.status === SUBMISSION_STATUS.PENDING_REVIEW }">
-            {{ row.status_label }}
-          </span>
-          <span class="item__score">{{ row.total_score }} / {{ row.max_score }}</span>
-          <span v-if="row.pending_review_count" class="item__pending">
-            {{ row.pending_review_count }} 题待评
-          </span>
-          <span class="item__time">{{ formatDateTime(row.submitted_at) }}</span>
+        <!-- 两行结构：第一行「谁 + 什么状态」，第二行「多少分 + 何时交」。
+             改版前姓名、学号、状态、分数、待评数、时间、两个操作全挤在一行，
+             七段信息视觉权重相同，扫一眼读不出谁还没评。 -->
+        <div class="item__main">
+          <div class="item__head">
+            <span class="item__name">{{ row.name }}</span>
+            <span class="item__no">{{ row.student_no }}</span>
+            <span class="badge" :class="{ 'badge--pending': row.status === SUBMISSION_STATUS.PENDING_REVIEW }">
+              {{ row.status_label }}
+            </span>
+          </div>
+          <p class="item__meta">
+            <span class="item__score">
+              {{ row.total_score }}<span class="item__of"> / {{ row.max_score }}</span>
+            </span>
+            <span v-if="row.pending_review_count" class="item__pending">
+              {{ row.pending_review_count }} 题待评
+            </span>
+            <span class="item__time">{{ formatDateTime(row.submitted_at) }}</span>
+          </p>
+        </div>
+        <div class="item__actions">
           <RouterLink
             class="link"
             :to="areaPath('admin', `/exams/${examId}/report/${row.submission_id}`)"
@@ -295,7 +307,7 @@ watch(() => route.query, load)
                 placeholder="评语（可选）"
               />
               <button
-                class="button button--primary"
+                class="button button--sm button--primary"
                 type="button"
                 :disabled="busy"
                 @click="saveScore(answer)"
@@ -311,25 +323,12 @@ watch(() => route.query, load)
       </li>
     </ul>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page <= 1"
-        @click="router.push({ query: { ...route.query, page: page - 1 } })"
-      >
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }} · 共 {{ total }} 份</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="router.push({ query: { ...route.query, page: page + 1 } })"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="router.push({ query: { ...route.query, page: $event } })"
+      :info="`共 ${total} 份`"
+    />
   </ContentPage>
 </template>
 
@@ -361,34 +360,94 @@ watch(() => route.query, load)
 }
 
 .item {
-  padding: 0.8rem 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  padding: 0.85rem 0.6rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  transition: background 0.16s ease;
+}
+
+.item:last-child {
+  border-bottom: none;
+}
+
+.item:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.item__main {
+  flex: 1 1 22rem;
+  min-width: 0;
 }
 
 .item__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
-  font-size: 0.875rem;
+  gap: 0.55rem;
+  font-size: var(--text-base);
 }
 
-.item__score {
+.item__name {
+  font-weight: 600;
+}
+
+.item__no {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+}
+
+.item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin: 0.35rem 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
 }
 
+/* 分数是这一行的核心数据：给到 1.125rem 并与说明文字拉开一档 */
+.item__score {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.item__of {
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--color-text-dim);
+}
+
 .item__pending {
-  font-size: 0.75rem;
   color: var(--color-warn);
 }
 
 .item__time {
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  color: var(--color-text-dim);
 }
 
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+.item__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.1rem;
+  flex-shrink: 0;
+}
+
+.item__actions .link {
+  padding: 0.3rem 0.45rem;
+  border-radius: var(--radius-sm);
+}
+
+.item__actions .link:hover {
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .badge {
@@ -417,8 +476,11 @@ watch(() => route.query, load)
   border-bottom: none;
 }
 
+/* 待评分的题用极淡的暖黄底标出。
+   原先用的是 `--color-warn-soft`（0.42 不透明度的黄），会把整块铺成亮黄，
+   上面的米白文字几乎读不出来。 */
 .answer--pending {
-  background: var(--color-warn-soft);
+  background: rgba(227, 192, 127, 0.08);
 }
 
 .answer__head {
@@ -486,11 +548,6 @@ watch(() => route.query, load)
 .input--score {
   flex: 0 0 5.5rem;
   min-width: 0;
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 /* 分页：与考试列表同一套外观（`.pager__button` 的视觉由全局基础组件层提供） */

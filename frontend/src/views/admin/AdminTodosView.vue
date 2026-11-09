@@ -18,12 +18,15 @@ import {
 } from '../../api/workspace'
 import { TODO_STATUS, type Todo } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
+import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import DateTimeField from '../../components/DateTimeField.vue'
 import SelectField from '../../components/SelectField.vue'
 import { describeAIError, useAI } from '../../composables/useAI'
+import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
@@ -48,12 +51,17 @@ const route = useRoute()
 const router = useRouter()
 
 const dialog = useDialog()
+const toast = useToast()
 
 const todos = ref<Todo[]>([])
 const total = ref(0)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref<string | null>(null)
+
+// 删除走「延迟提交 + 撤销」：本地先移除，6 秒后才真正调 API。
+// load() 必须用 isPending 过滤——未提交期间服务器上数据还在。
+const { isPending, scheduleDelete } = useDelayedDelete(deleteTodo)
 
 const form = reactive({
   id: null as number | null,
@@ -119,7 +127,7 @@ async function load(): Promise<void> {
       status: statusFilter.value ?? undefined,
       due: dueFilter.value || undefined,
     })
-    todos.value = data.items
+    todos.value = data.items.filter((item) => !isPending(item.id))
     total.value = data.total
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
@@ -181,31 +189,49 @@ function toLocalInput(iso: string): string {
   )
 }
 
+/**
+ * 状态变化后的本地同步（乐观更新，不再全量重拉）。
+ * 更新后仍匹配当前筛选就原地替换；不匹配就移出视图并校正 total。
+ *
+ * 到期类筛选（今日 / 逾期）只对未完成的待办有意义——状态一变就不再匹配。
+ * 前端复刻后端的到期判断容易引入时区偏差，这里保守地直接移出视图：
+ * 换回「全部」筛选时它会重新出现。
+ */
+function applyStatusLocally(next: Todo): void {
+  const index = todos.value.findIndex((item) => item.id === next.id)
+  if (index === -1) return
+  const stillMatches =
+    (statusFilter.value === null || statusFilter.value === next.status) &&
+    dueFilter.value === ''
+  if (stillMatches) {
+    todos.value.splice(index, 1, next)
+  } else {
+    todos.value.splice(index, 1)
+    total.value = Math.max(0, total.value - 1)
+  }
+}
+
 async function toggleDone(todo: Todo): Promise<void> {
-  busy.value = true
+  const next = todo.status === TODO_STATUS.DONE ? TODO_STATUS.PENDING : TODO_STATUS.DONE
+  // 乐观更新：勾选是高频操作，不能每次都等一次列表请求
+  applyStatusLocally({ ...todo, status: next })
   try {
-    const next =
-      todo.status === TODO_STATUS.DONE ? TODO_STATUS.PENDING : TODO_STATUS.DONE
     await setTodoStatus(todo.id, next)
-    await load()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '操作失败'
-  } finally {
-    busy.value = false
+    applyStatusLocally(todo)
+    toast.error(err instanceof Error ? err.message : '操作失败')
   }
 }
 
 async function archive(todo: Todo): Promise<void> {
-  busy.value = true
+  const next =
+    todo.status === TODO_STATUS.ARCHIVED ? TODO_STATUS.PENDING : TODO_STATUS.ARCHIVED
+  applyStatusLocally({ ...todo, status: next })
   try {
-    const next =
-      todo.status === TODO_STATUS.ARCHIVED ? TODO_STATUS.PENDING : TODO_STATUS.ARCHIVED
     await setTodoStatus(todo.id, next)
-    await load()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '操作失败'
-  } finally {
-    busy.value = false
+    applyStatusLocally(todo)
+    toast.error(err instanceof Error ? err.message : '操作失败')
   }
 }
 
@@ -218,16 +244,24 @@ async function remove(todo: Todo): Promise<void> {
       }))
     )
       return
-  busy.value = true
-  try {
-    await deleteTodo(todo.id)
-    if (form.id === todo.id) resetForm()
-    await load()
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '删除失败'
-  } finally {
-    busy.value = false
-  }
+  const index = todos.value.findIndex((item) => item.id === todo.id)
+  if (index === -1) return
+  todos.value.splice(index, 1)
+  total.value = Math.max(0, total.value - 1)
+  if (form.id === todo.id) resetForm()
+
+  scheduleDelete(todo.id, {
+    label: `已删除「${todo.title}」`,
+    onUndo: () => {
+      total.value += 1
+      // 数据从未离开服务器，重新拉取即可恢复（包括被过滤掉的那条）
+      void load()
+    },
+    onFail: () => {
+      total.value += 1
+      void load()
+    },
+  })
 }
 
 onMounted(() => {
@@ -246,42 +280,46 @@ watch(() => route.query, load)
 
     <h1 class="title">待办</h1>
 
-    <!-- 自然语言解析（仅 AI 启用时出现） -->
-    <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
-      <input
-        v-model="nlText"
-        class="nl__input"
-        type="text"
-        maxlength="500"
-        placeholder="用一句话描述，如「明天下午三点前交周报，高优先级」"
-      />
-      <button class="button" type="submit" :disabled="parsing || !nlText.trim()">
-        {{ parsing ? '解析中…' : 'AI 解析' }}
-      </button>
-      <span class="nl__hint">解析后填入下方表单，确认无误再添加</span>
-    </form>
-    <p v-if="parseError" class="hint hint--error">{{ parseError }}</p>
+    <!-- 添加区收进一张卡片：AI 解析与手动填写是同一件事的两种入口，
+         改版前它们分成两块、各自带边框，视觉上像两个无关的控件。 -->
+    <section class="composer">
+      <!-- 自然语言解析（仅 AI 启用时出现） -->
+      <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
+        <input
+          v-model="nlText"
+          class="input nl__input"
+          type="text"
+          maxlength="500"
+          placeholder="用一句话描述，如「明天下午三点前交周报，高优先级」"
+        />
+        <button class="button" type="submit" :disabled="parsing || !nlText.trim()">
+          {{ parsing ? '解析中…' : 'AI 解析' }}
+        </button>
+        <span class="nl__hint">解析后填入下方表单，确认无误再添加</span>
+      </form>
 
-    <!-- 新建 / 编辑 -->
-    <form class="composer" @submit.prevent="submit">
-      <input
-        v-model="form.title"
-        class="input composer__title"
-        type="text"
-        maxlength="255"
-        placeholder="要做点什么？"
-      />
-      <SelectField
-        v-model.number="form.priority"
-        class="composer__field"
-        :options="PRIORITY_OPTIONS"
-      />
-      <DateTimeField v-model="form.dueLocal" class="composer__field" placeholder="截止时间（可选）" />
-      <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
-        {{ editing ? '保存' : '添加' }}
-      </button>
-      <button v-if="editing" class="button" type="button" @click="resetForm">取消</button>
-    </form>
+      <!-- 新建 / 编辑 -->
+      <form class="composer__form" @submit.prevent="submit">
+        <input
+          v-model="form.title"
+          class="input composer__title"
+          type="text"
+          maxlength="255"
+          placeholder="要做点什么？"
+        />
+        <SelectField
+          v-model.number="form.priority"
+          class="composer__field"
+          :options="PRIORITY_OPTIONS"
+        />
+        <DateTimeField v-model="form.dueLocal" class="composer__field" placeholder="截止时间（可选）" />
+        <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
+          {{ editing ? '保存' : '添加' }}
+        </button>
+        <button v-if="editing" class="button" type="button" @click="resetForm">取消</button>
+      </form>
+    </section>
+    <p v-if="parseError" class="hint hint--error">{{ parseError }}</p>
 
     <!-- 过滤 -->
     <div class="filters">
@@ -364,66 +402,51 @@ watch(() => route.query, load)
       </li>
     </ul>
 
-    <nav v-if="totalPages > 1" class="pager">
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page <= 1"
-        @click="router.push({ query: { ...route.query, page: page - 1 } })"
-      >
-        上一页
-      </button>
-      <span class="pager__info">{{ page }} / {{ totalPages }}</span>
-      <button
-        class="pager__button"
-        type="button"
-        :disabled="page >= totalPages"
-        @click="router.push({ query: { ...route.query, page: page + 1 } })"
-      >
-        下一页
-      </button>
-    </nav>
+    <Pagination
+      :page="page"
+      :total-pages="totalPages"
+      @change="router.push({ query: { ...route.query, page: $event } })"
+    />
   </ContentPage>
 </template>
 
 <style scoped>
+/* ---------- 添加区 ---------- */
+.composer {
+  margin-bottom: 1.25rem;
+  padding: 1.1rem 1.25rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+/* AI 解析与手动填写同属「新增」，用虚线与主表单分开，不再各套一个边框 */
 .nl {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  margin-bottom: 0.75rem;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--color-accent-soft);
-  border-radius: var(--radius);
+  margin-bottom: 0.9rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px dashed var(--color-border);
 }
 
+/* 视觉来自全局 `.input`，这里只放布局（自带 border/padding 会与其它输入框不一致） */
 .nl__input {
-  flex: 1;
-  min-width: 14rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  color: var(--color-text);
-  font-size: 0.875rem;
-}
-
-.nl__input:focus {
-  outline: none;
-  border-color: var(--color-accent);
+  flex: 1 1 18rem;
+  min-width: 0;
 }
 
 .nl__hint {
-  font-size: 0.6875rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
-.composer {
+.composer__form {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
-  margin-bottom: 1.25rem;
 }
 
 /* 输入框的**视觉**来自全局基础组件层的 `.input`（边框/底色/圆角/聚焦光晕/字号
@@ -431,15 +454,15 @@ watch(() => route.query, load)
    此前这里自带 `border` + `padding`，与组件 trigger 的边框叠成了「双框」——
    组件根元素（`.select` / `.dt`）是无边框 wrapper，外框会完整地套在 trigger 外面。 */
 .composer__title {
-  flex: 1;
-  min-width: 12rem;
+  flex: 1 1 16rem;
+  min-width: 0;
 }
 
 /* SelectField / DateTimeField 是**自带完整视觉**的原子控件（trigger 自带边框、
    内边距、聚焦光晕）。调用方只约束布局，**不要再加 border / padding / background**，
    否则会与组件内部的 trigger 形成同心双框。 */
 .composer__field {
-  min-width: 9rem;
+  flex: 0 0 11rem;
 }
 
 .filters {
@@ -447,7 +470,7 @@ watch(() => route.query, load)
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  margin-bottom: 1.25rem;
+  margin-bottom: 1rem;
 }
 
 .filters__gap {
@@ -456,7 +479,7 @@ watch(() => route.query, load)
 
 .chip {
   padding: 0.28rem 0.75rem;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
 }
 
 .chip--danger.is-active {
@@ -464,6 +487,9 @@ watch(() => route.query, load)
   color: var(--color-danger);
 }
 
+/* ---------- 清单 ---------- */
+/* 待办是**清单**不是卡片：每条之间靠分隔线区分，靠 hover 反馈定位当前行。
+   改成卡片会把一屏的条目数从 12 条压到 7 条，勾选效率反而下降。 */
 .list {
   margin: 0;
   padding: 0;
@@ -473,9 +499,19 @@ watch(() => route.query, load)
 .item {
   display: flex;
   align-items: flex-start;
-  gap: 0.75rem;
-  padding: 0.7rem 0;
+  gap: 0.85rem;
+  padding: 0.8rem 0.6rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  transition: background 0.16s ease;
+}
+
+.item:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.item:last-child {
+  border-bottom: none;
 }
 
 .item--done .item__title {
@@ -484,7 +520,8 @@ watch(() => route.query, load)
 }
 
 .item__check {
-  margin-top: 0.2rem;
+  margin-top: 0.25rem;
+  flex-shrink: 0;
 }
 
 .item__main {
@@ -494,7 +531,9 @@ watch(() => route.query, load)
 
 .item__title {
   display: block;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
+  font-weight: 500;
+  line-height: 1.55;
   word-break: break-word;
 }
 
@@ -503,9 +542,38 @@ watch(() => route.query, load)
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  margin-top: 0.25rem;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  margin-top: 0.3rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+}
+
+/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
+.item__actions .link {
+  padding: 0.3rem 0.45rem;
+  border-radius: var(--radius-sm);
+}
+
+.item__actions .link:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+@media (max-width: 48rem) {
+  .composer {
+    padding: 1rem;
+  }
+
+  .composer__field {
+    flex: 1 1 9rem;
+  }
+
+  .item {
+    flex-wrap: wrap;
+  }
+
+  .item__actions {
+    width: 100%;
+    padding-left: 1.85rem;
+  }
 }
 
 .is-overdue {
@@ -531,13 +599,9 @@ watch(() => route.query, load)
 .item__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.7rem;
+  align-items: center;
+  gap: 0.1rem;
   white-space: nowrap;
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 </style>

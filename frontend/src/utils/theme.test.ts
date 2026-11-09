@@ -5,6 +5,8 @@ import {
   DEFAULT_ACCENT,
   DEFAULT_ACCENT_SECONDARY,
   GRADIENT_MID,
+  MANAGED_THEME_VARS,
+  applyThemeVars,
   buildThemePatch,
   buildThemeVars,
   hexToRgba,
@@ -25,7 +27,7 @@ function theme(overrides: Partial<SiteTheme> = {}): SiteTheme {
 
 describe('hexToRgba', () => {
   it('把 #RRGGBB 转成 rgba', () => {
-    expect(hexToRgba('#ff9ec7', 0.15)).toBe('rgba(255, 158, 199, 0.15)')
+    expect(hexToRgba('#d3bc8e', 0.15)).toBe('rgba(211, 188, 142, 0.15)')
   })
 
   it('支持 #RGB 简写', () => {
@@ -34,7 +36,7 @@ describe('hexToRgba', () => {
   })
 
   it('忽略大小写与首尾空格', () => {
-    expect(hexToRgba('  #FF9EC7  ', 0.2)).toBe('rgba(255, 158, 199, 0.2)')
+    expect(hexToRgba('  #D3BC8E  ', 0.2)).toBe('rgba(211, 188, 142, 0.2)')
   })
 
   it('非法输入返回空串，交给调用方跳过', () => {
@@ -91,7 +93,10 @@ describe('buildThemeVars', () => {
     expect(vars['--color-accent']).toBe('#7ee7c7')
     expect(vars['--color-accent-2']).toBe('#7fd7ff')
     expect(vars['--color-accent-soft']).toBe('rgba(126, 231, 199, 0.15)')
+    expect(vars['--color-accent-border']).toBe('rgba(126, 231, 199, 0.55)')
     expect(vars['--shadow-glow']).toContain('rgba(126, 231, 199, 0.5)')
+    expect(vars['--shadow-primary']).toBe('0 8px 22px -10px rgba(126, 231, 199, 0.75)')
+    expect(vars['--shadow-primary-hover']).toBe('0 12px 28px -10px rgba(126, 231, 199, 0.9)')
     expect(vars['--gradient-accent']).toBe(
       `linear-gradient(120deg, #7ee7c7 0%, ${GRADIENT_MID} 52%, #7fd7ff 100%)`,
     )
@@ -120,8 +125,50 @@ describe('buildThemeVars', () => {
 
   it('默认常量与 global.css 保持一致', () => {
     // 这两个值同时写在 global.css 与这里，改一处必须改另一处
-    expect(DEFAULT_ACCENT).toBe('#ff9ec7')
-    expect(DEFAULT_ACCENT_SECONDARY).toBe('#7fd7ff')
+    expect(DEFAULT_ACCENT).toBe('#d3bc8e')
+    expect(DEFAULT_ACCENT_SECONDARY).toBe('#f4ead0')
+  })
+})
+
+describe('applyThemeVars', () => {
+  function mockRoot() {
+    const properties = new Map<string, string>([['--unrelated', 'kept']])
+    const root = {
+      style: {
+        setProperty: (name: string, value: string) => properties.set(name, value),
+        removeProperty: (name: string) => properties.delete(name),
+      },
+    } as unknown as HTMLElement
+    return { properties, root }
+  }
+
+  it('重复换肤覆盖描边与阴影，恢复默认清空全部受管变量', () => {
+    const { properties, root } = mockRoot()
+    const mint = buildThemeVars(theme({ accent: '#7ee7c7' }))
+    applyThemeVars(mint, root)
+    expect(properties.get('--color-accent-border')).toBe(mint['--color-accent-border'])
+    expect(properties.get('--shadow-primary')).toBe(mint['--shadow-primary'])
+    applyThemeVars(buildThemeVars(theme({ accent: '#ffb178' })), root)
+    expect(properties.get('--shadow-primary-hover')).toContain('255, 177, 120')
+    applyThemeVars(buildThemeVars(theme()), root)
+    expect(properties.has('--color-accent-border')).toBe(false)
+    expect(properties.has('--shadow-primary')).toBe(false)
+    expect(properties.has('--shadow-primary-hover')).toBe(false)
+    applyThemeVars({}, root)
+    for (const name of MANAGED_THEME_VARS) expect(properties.has(name)).toBe(false)
+    expect(properties.get('--unrelated')).toBe('kept')
+    applyThemeVars({}, root)
+    expect(properties.size).toBe(1)
+  })
+
+  it('仅设置副色不留下自定义主色的描边和阴影', () => {
+    const { properties, root } = mockRoot()
+    applyThemeVars(buildThemeVars(theme({ accent: '#7ee7c7' })), root)
+    applyThemeVars(buildThemeVars(theme({ accent_secondary: '#aaddff' })), root)
+    expect(properties.get('--color-accent-2')).toBe('#aaddff')
+    expect(properties.has('--color-accent-border')).toBe(false)
+    expect(properties.has('--shadow-primary')).toBe(false)
+    expect(properties.has('--shadow-primary-hover')).toBe(false)
   })
 })
 

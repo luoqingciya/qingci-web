@@ -14,6 +14,7 @@ import { fetchDashboard } from '../../api/workspace'
 import type { Dashboard } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDate, formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -46,20 +47,27 @@ onMounted(() => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <h1 class="title">仪表盘</h1>
+    <div class="head">
+      <h1 class="title">仪表盘</h1>
+      <!-- 统计口径是「本次打开时实时计算」，把时间放在标题右侧而不是页尾：
+           它修饰的是整页数字，放在最底部会被当成页脚信息忽略。 -->
+      <p v-if="data" class="head__meta">
+        统计截至 {{ formatDateTime(data.generated_at) }}
+      </p>
+    </div>
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="error" class="hint hint--error">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载仪表盘" />
+    <PageState v-else-if="error" kind="error" title="仪表盘加载失败" :description="error" action-label="重试" @action="load" />
 
     <template v-else-if="data">
       <!-- 统计 -->
       <section class="stats">
-        <RouterLink class="stat" :to="areaPath('admin', '/todos')">
+        <RouterLink class="card stat" :to="areaPath('admin', '/todos')">
           <span class="stat__value">{{ todoStats.pending }}</span>
           <span class="stat__label">待办中</span>
         </RouterLink>
         <RouterLink
-          class="stat"
+          class="card stat"
           :class="{ 'stat--warn': todoStats.due_today > 0 }"
           :to="areaPath('admin', '/todos')"
         >
@@ -67,185 +75,250 @@ onMounted(() => {
           <span class="stat__label">今日到期</span>
         </RouterLink>
         <RouterLink
-          class="stat"
+          class="card stat"
           :class="{ 'stat--danger': todoStats.overdue > 0 }"
           :to="areaPath('admin', '/todos')"
         >
           <span class="stat__value">{{ todoStats.overdue }}</span>
           <span class="stat__label">已逾期</span>
         </RouterLink>
-        <RouterLink class="stat" :to="areaPath('admin', '/notes')">
+        <RouterLink class="card stat" :to="areaPath('admin', '/notes')">
           <span class="stat__value">{{ data.notes_count }}</span>
           <span class="stat__label">笔记</span>
         </RouterLink>
       </section>
 
-      <!-- 快捷入口 -->
-      <section class="block">
-        <h2 class="block__title">快捷入口</h2>
-        <div class="actions">
-          <RouterLink class="action" :to="areaPath('admin', '/posts/new')">写文章</RouterLink>
-          <RouterLink class="action" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
-          <RouterLink class="action" :to="areaPath('admin', '/todos')">新建待办</RouterLink>
-          <RouterLink class="action" :to="areaPath('admin', '/notes')">记笔记</RouterLink>
+      <!-- 两栏：左侧是「读」，右侧是「做」。
+           改版前全部单列堆叠，1440px 屏上右侧空掉一半，且待评判入口
+           被挤到页面最底部——它恰恰是最需要被立刻看到的。 -->
+      <div class="grid">
+        <div class="grid__main">
+          <!-- 最近文章 -->
+          <section class="block">
+            <h2 class="block__title">
+              最近文章
+              <RouterLink class="block__more" :to="areaPath('admin', '/posts')">全部</RouterLink>
+            </h2>
+            <p v-if="!data.recent_posts.length" class="muted">还没有文章。</p>
+            <ul v-else class="list">
+              <li v-for="post in data.recent_posts" :key="post.id" class="row">
+                <RouterLink class="row__title" :to="areaPath('admin', `/posts/${post.id}`)">
+                  {{ post.title }}
+                </RouterLink>
+                <span class="badge" :class="{ 'badge--on': post.status === 1 }">
+                  {{ post.status === 1 ? '已发布' : '草稿' }}
+                </span>
+                <span class="row__meta">{{ formatDateTime(post.updated_at) }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <!-- 最近动态 -->
+          <section class="block">
+            <h2 class="block__title">
+              最近动态
+              <RouterLink class="block__more" :to="areaPath('admin', '/shares')">全部</RouterLink>
+            </h2>
+            <p v-if="!data.recent_shares.length" class="muted">还没有动态。</p>
+            <ul v-else class="list">
+              <li v-for="share in data.recent_shares" :key="share.id" class="row">
+                <RouterLink class="row__title" :to="areaPath('admin', `/shares/${share.id}`)">
+                  {{ share.content.split('\n')[0] || '（仅图片）' }}
+                </RouterLink>
+                <span class="row__meta">{{ formatDate(share.created_at) }}</span>
+              </li>
+            </ul>
+          </section>
         </div>
-      </section>
 
-      <!-- 最近文章 -->
-      <section class="block">
-        <h2 class="block__title">
-          最近文章
-          <RouterLink class="block__more" :to="areaPath('admin', '/posts')">全部</RouterLink>
-        </h2>
-        <p v-if="!data.recent_posts.length" class="muted">还没有文章。</p>
-        <ul v-else class="list">
-          <li v-for="post in data.recent_posts" :key="post.id" class="row">
-            <RouterLink class="row__title" :to="areaPath('admin', `/posts/${post.id}`)">
-              {{ post.title }}
+        <div class="grid__side">
+          <!-- 快捷入口：改版前是四个描边按钮，与「操作」语义不符——
+               它们是导航而不是动作。改成带箭头的链接列表，更像一张索引。 -->
+          <section class="block">
+            <h2 class="block__title">快捷入口</h2>
+            <ul class="quick">
+              <li>
+                <RouterLink class="quick__link" :to="areaPath('admin', '/posts/new')">
+                  写文章 <span class="quick__arrow" aria-hidden="true">→</span>
+                </RouterLink>
+              </li>
+              <li>
+                <RouterLink class="quick__link" :to="areaPath('admin', '/shares/new')">
+                  发动态 <span class="quick__arrow" aria-hidden="true">→</span>
+                </RouterLink>
+              </li>
+              <li>
+                <RouterLink class="quick__link" :to="areaPath('admin', '/todos')">
+                  新建待办 <span class="quick__arrow" aria-hidden="true">→</span>
+                </RouterLink>
+              </li>
+              <li>
+                <RouterLink class="quick__link" :to="areaPath('admin', '/notes')">
+                  记笔记 <span class="quick__arrow" aria-hidden="true">→</span>
+                </RouterLink>
+              </li>
+            </ul>
+          </section>
+
+          <!-- 待评判考试：有积压时给醒目入口，无积压时保持平静 -->
+          <section class="block">
+            <h2 class="block__title">
+              待评判考试
+              <RouterLink class="block__more" :to="areaPath('admin', '/exams')">考试管理</RouterLink>
+            </h2>
+            <RouterLink
+              v-if="data.pending_reviews > 0"
+              class="panel review review--pending"
+              :to="areaPath('admin', '/exams')"
+            >
+              <span class="review__dot" aria-hidden="true"></span>
+              <span class="review__count">{{ data.pending_reviews }}</span>
+              <span class="review__text">
+                份答卷等待人工评判，主观题尚未计分，统计结果为<strong>暂定值</strong>。
+              </span>
+              <span class="review__go">去评判 →</span>
             </RouterLink>
-            <span class="badge" :class="{ 'badge--on': post.status === 1 }">
-              {{ post.status === 1 ? '已发布' : '草稿' }}
-            </span>
-            <span class="row__meta">{{ formatDateTime(post.updated_at) }}</span>
-          </li>
-        </ul>
-      </section>
-
-      <!-- 最近动态 -->
-      <section class="block">
-        <h2 class="block__title">
-          最近动态
-          <RouterLink class="block__more" :to="areaPath('admin', '/shares')">全部</RouterLink>
-        </h2>
-        <p v-if="!data.recent_shares.length" class="muted">还没有动态。</p>
-        <ul v-else class="list">
-          <li v-for="share in data.recent_shares" :key="share.id" class="row">
-            <RouterLink class="row__title" :to="areaPath('admin', `/shares/${share.id}`)">
-              {{ share.content.split('\n')[0] || '（仅图片）' }}
-            </RouterLink>
-            <span class="row__meta">{{ formatDate(share.created_at) }}</span>
-          </li>
-        </ul>
-      </section>
-
-      <!-- 待评判考试：有积压时给醒目入口，无积压时保持平静 -->
-      <section class="block">
-        <h2 class="block__title">
-          待评判考试
-          <RouterLink class="block__more" :to="areaPath('admin', '/exams')">考试管理</RouterLink>
-        </h2>
-        <RouterLink
-          v-if="data.pending_reviews > 0"
-          class="review review--pending"
-          :to="areaPath('admin', '/exams')"
-        >
-          <span class="review__dot" aria-hidden="true"></span>
-          <span class="review__count">{{ data.pending_reviews }}</span>
-          <span class="review__text">
-            份答卷等待人工评判，主观题尚未计分，统计结果为<strong>暂定值</strong>。
-          </span>
-          <span class="review__go">去评判 →</span>
-        </RouterLink>
-        <p v-else class="muted">
-          <span class="review__ok">✓</span> 没有待评判的答卷。
-        </p>
-      </section>
-
-      <p class="generated">
-        统计截至 {{ formatDateTime(data.generated_at) }}（本次打开时实时重新计算）
-      </p>
+            <p v-else class="muted">
+              <span class="review__ok">✓</span> 没有待评判的答卷。
+            </p>
+          </section>
+        </div>
+      </div>
     </template>
   </ContentPage>
 </template>
 
 <style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.head .title {
+  margin: 0;
+}
+
+.head__meta {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
   gap: 0.75rem;
-  margin-bottom: 2rem;
+  margin-bottom: 1.25rem;
 }
 
 .stat {
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  transition: border-color 0.2s ease;
+  gap: 0.15rem;
+  padding: 1rem 1.15rem;
 }
 
-.stat:hover {
-  border-color: var(--color-border-strong);
-}
-
-.stat--warn {
-  border-color: var(--color-warn-soft);
-}
-
-.stat--danger {
-  border-color: var(--color-danger-soft);
-}
-
+/* 数字是仪表盘上唯一需要「一眼读到」的信息，给它 2rem；
+   改版前是 1.5rem，与页面标题同大，反而不突出。 */
 .stat__value {
-  font-size: 1.5rem;
+  font-size: 2rem;
   font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 
-.stat--warn .stat__value {
-  color: var(--color-warn);
-}
-
-.stat--danger .stat__value {
-  color: var(--color-danger);
-}
-
 .stat__label {
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
 }
 
+/* 两栏：左「读」右「做」 */
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.grid__main,
+.grid__side {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+/* 后台没有画布，每个区块自己是一块承载面。
+   改版前所有区块直接铺在渐变背景上，区块之间只有 2rem 空白，
+   长页面滚动时很难判断「这一段到哪里结束」。 */
 .block {
-  margin-bottom: 2rem;
+  padding: 1.15rem 1.3rem 1.2rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .block__title {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin: 0 0 0.75rem;
-  font-size: 1rem;
+  margin: 0 0 0.6rem;
+  font-size: var(--text-base);
   font-weight: 600;
 }
 
 .block__more {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   font-weight: 400;
-  color: var(--color-accent);
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
-
-.action {
-  padding: 0.45rem 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font-size: 0.8125rem;
   color: var(--color-text-muted);
-  transition:
-    color 0.2s ease,
-    border-color 0.2s ease;
 }
 
-.action:hover {
+.block__more:hover {
   color: var(--color-accent);
-  border-color: var(--color-accent);
+}
+
+/* 快捷入口：索引式链接列表 */
+.quick {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quick li + li {
+  border-top: 1px solid var(--color-border-soft);
+}
+
+.quick__link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.1rem;
+  font-size: var(--text-base);
+  color: var(--color-text-muted);
+  transition: color 0.16s ease;
+}
+
+.quick__link:hover {
+  color: var(--color-accent);
+}
+
+.quick__arrow {
+  color: var(--color-text-dim);
+  transition:
+    color 0.16s ease,
+    transform 0.16s ease;
+}
+
+.quick__link:hover .quick__arrow {
+  color: var(--color-accent);
+  transform: translateX(2px);
 }
 
 .list {
@@ -259,9 +332,14 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.5rem 0;
+  padding: 0.55rem 0;
   border-bottom: 1px solid var(--color-border-soft);
-  font-size: 0.875rem;
+  font-size: var(--text-base);
+}
+
+.row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
 }
 
 .row__title {
@@ -270,6 +348,7 @@ onMounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.16s ease;
 }
 
 .row__title:hover {
@@ -277,9 +356,10 @@ onMounted(() => {
 }
 
 .row__meta {
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .badge {
@@ -289,70 +369,60 @@ onMounted(() => {
 
 .muted {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
   line-height: 1.7;
   color: var(--color-text-muted);
 }
 
-.generated {
-  margin: 0;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
-}
-
-/* 待评判卡片：沿用面板玻璃底，左侧一条警示色 */
+/* 待评判面板嵌在 .block 里，不能再套一层卡片——改成带语义色的提示块。
+   右栏宽度约 270px，用 flex 横排时「数字 + 说明 + 入口」三者会互相挤压，
+   说明文字被压成两三个字一行。改为块级流动：数字与说明同行换行，
+   入口独占一行。 */
 .review {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.85rem 1rem;
-  font-size: 0.875rem;
-  transition: border-color 0.2s ease;
-}
-
-.review--pending {
-  border-color: var(--color-warn-soft);
-}
-
-.review--pending:hover {
-  border-color: var(--color-warn);
+  display: block;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--color-warn-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 208, 138, 0.06);
+  font-size: var(--text-sm);
+  line-height: 1.7;
 }
 
 .review__dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--color-danger);
-  box-shadow: 0 0 8px 1px var(--color-danger-soft);
-  flex-shrink: 0;
+  display: none;
 }
 
 .review__count {
-  font-size: 1.25rem;
+  display: inline-block;
+  margin-right: 0.3rem;
+  font-size: 1.6rem;
   font-weight: 600;
+  line-height: 1;
+  vertical-align: -0.08em;
   font-variant-numeric: tabular-nums;
-  color: var(--color-warn);
 }
 
 .review__text {
-  flex: 1;
-  min-width: 12rem;
-  color: var(--color-text-muted);
-  line-height: 1.6;
-}
-
-.review__text strong {
-  color: var(--color-text);
+  display: inline;
 }
 
 .review__go {
-  color: var(--color-accent);
+  display: block;
+  margin-top: 0.5rem;
   white-space: nowrap;
 }
 
 .review__ok {
   margin-right: 0.3rem;
-  color: var(--color-ok);
+}
+
+@media (max-width: 48rem) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .block {
+    padding: 1rem;
+  }
 }
 </style>

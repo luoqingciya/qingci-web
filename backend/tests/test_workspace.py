@@ -386,13 +386,18 @@ def test_dashboard_aggregates_across_modules(client: TestClient) -> None:
     client.post("/api/blog/admin/posts", json={"title": "草稿文章", "slug": "draft-a"})
     # 动态
     client.post("/api/share/admin/shares", json={"content": "一条动态"})
-    # 待办：一项今日到期（未来时刻，避免「正好此刻」被判成逾期）、一项已逾期、一项未来
+    # 待办：一项今日到期（尚未到期）、一项已逾期但仍落在今天、一项无到期时间
     now = utc_now_naive()
-    _, day_end = client_day_bounds(0, now=now)
-    # 夹在「今天之内」且「尚未到期」，跨零点运行时也稳定
-    due_later_today = min(now + timedelta(minutes=30), day_end - timedelta(minutes=1))
+    day_start, day_end = client_day_bounds(0, now=now)
+    # 取值全部相对「今天」窗口，任何时刻运行都成立——此前「逾期事项」写死
+    # now - 2h，在 UTC 零点后两小时内（北京时间上午 10 点前）跑门禁会跨到
+    # 昨天，due_today 断言必挂：
+    # - 今日事项 = 剩余时段的中点：必然晚于 now 且不超过 day_end；
+    # - 逾期事项 = 已过时段的中点：必然早于 now 且不早于 day_start。
+    due_later_today = now + (day_end - now) / 2
+    overdue_still_today = day_start + (now - day_start) / 2
     _create_todo(client, title="今日事项", due_at=due_later_today.isoformat() + "Z")
-    _create_todo(client, title="逾期事项", due_at=(now - timedelta(hours=2)).isoformat() + "Z")
+    _create_todo(client, title="逾期事项", due_at=overdue_still_today.isoformat() + "Z")
     _create_todo(client, title="未来事项")
     # 笔记
     _create_note(client, "笔记一条")

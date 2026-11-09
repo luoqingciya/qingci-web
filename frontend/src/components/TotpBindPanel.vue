@@ -80,7 +80,7 @@ onMounted(start)
     </label>
 
     <button
-      class="button"
+      class="button button--md button--md"
       type="button"
       :disabled="busy || code.trim().length < 6"
       @click="submit"
@@ -152,8 +152,6 @@ onMounted(start)
 
 .button {
   align-self: flex-start;
-  padding: 0.5rem 1.1rem;
-  font-size: 0.875rem;
 }
 
 .alert {

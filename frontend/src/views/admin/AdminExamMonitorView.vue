@@ -151,8 +151,8 @@ onUnmounted(() => {
         </p>
       </div>
       <div class="head__actions">
-        <button class="button" type="button" @click="load()">立即刷新</button>
-        <RouterLink class="button" :to="areaPath('admin', `/exams/${examId}`)">
+        <button class="button button--sm button--sm" type="button" @click="load()">立即刷新</button>
+        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
           返回考试
         </RouterLink>
       </div>
@@ -176,7 +176,8 @@ onUnmounted(() => {
 
       <p v-if="!rows.length" class="hint">还没有考生开始作答。</p>
 
-      <table v-else class="table">
+      <div v-else class="table-wrap">
+      <table class="table">
         <thead>
           <tr>
             <th>学号</th>
@@ -266,6 +267,7 @@ onUnmounted(() => {
           </template>
         </tbody>
       </table>
+      </div>
     </template>
   </ContentPage>
 </template>
@@ -343,11 +345,6 @@ onUnmounted(() => {
 
 .table tr.is-open td {
   background: var(--color-accent-soft);
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-variant-numeric: tabular-nums;
 }
 
 .cell--muted {
@@ -457,11 +454,6 @@ onUnmounted(() => {
   padding: 0.15rem 0.35rem;
   font-size: 0.625rem;
   color: var(--color-text-muted);
-}
-
-.button {
-  padding: 0.4rem 0.95rem;
-  font-size: 0.8125rem;
 }
 
 </style>

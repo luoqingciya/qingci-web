@@ -30,18 +30,20 @@ const md = new MarkdownIt({
   linkify: true,
   breaks: true,
   highlight(code, language) {
+    // 语言名写进 data 属性：详情页据此显示语言标识，不必再解析 class
+    const attr = language ? ` data-language="${escapeHtml(language)}"` : ''
     if (language && hljs.getLanguage(language)) {
       try {
         const result = hljs.highlight(code, {
           language,
           ignoreIllegals: true,
         })
-        return `<pre class="hljs"><code>${result.value}</code></pre>`
+        return `<pre class="hljs"${attr}><code>${result.value}</code></pre>`
       } catch {
         // 高亮失败时退回纯文本，不影响阅读
       }
     }
-    return `<pre class="hljs"><code>${escapeHtml(code)}</code></pre>`
+    return `<pre class="hljs"${attr}><code>${escapeHtml(code)}</code></pre>`
   },
 })
 

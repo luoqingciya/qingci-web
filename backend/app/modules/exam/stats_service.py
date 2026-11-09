@@ -15,11 +15,14 @@ ORM 对象转成它的输入 dataclass，再把结果落库到 ``exam_stats`` / 
 
 from __future__ import annotations
 
+import copy
+from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import SimpleCache
 from app.core.errors import BizError, ErrorCode
 from app.core.utils import to_iso8601, utc_now_naive
 from app.modules.exam import proctor_repository as proctor_repo
@@ -47,7 +50,7 @@ _SUBMITTED_STATUSES = (
 )
 
 
-async def _require_exam(db: AsyncSession, exam_id: int, *, allow_deleted: bool = False) -> Exam:
+async def _require_exam_for_stats(db: AsyncSession, exam_id: int, *, allow_deleted: bool = False) -> Exam:
     """取考试。
 
     ``allow_deleted`` 只给导出用：**回收站里的考试仍可导出**。
@@ -100,19 +103,27 @@ def _to_submission_info(
 
 async def _load(
     db: AsyncSession, exam_id: int, *, allow_deleted: bool = False
-) -> tuple[Exam, list[stats.QuestionInfo], list[stats.SubmissionInfo], int]:
-    """装配统计输入：题目、**已提交**的答卷、名单人数。"""
-    exam = await _require_exam(db, exam_id, allow_deleted=allow_deleted)
+) -> tuple[
+    Exam,
+    list[stats.QuestionInfo],
+    list[stats.SubmissionInfo],
+    int,
+    list[ExamSubmission],
+    list[ExamParticipant],
+]:
+    """装配统计输入：题目、**已提交**的答卷、名单人数。
+
+    后两项是原始 ORM 名单/答卷（含进行中的），供 ``detect_shared_identities``
+    等「需要全量名单」的装配步骤复用——同一请求内不要再查第二遍。
+    """
+    exam = await _require_exam_for_stats(db, exam_id, allow_deleted=allow_deleted)
     questions = await repo.list_questions(db, exam_id)
     participants = await sub_repo.list_participants(db, exam_id)
     participant_map = {item.id: item for item in participants}
     answers_map = await sub_repo.list_answers_by_exam(db, exam_id)
 
-    submissions = [
-        item
-        for item in await sub_repo.list_submissions(db, exam_id)
-        if int(item.status) in _SUBMITTED_STATUSES
-    ]
+    all_submissions = await sub_repo.list_submissions(db, exam_id)
+    submissions = [item for item in all_submissions if int(item.status) in _SUBMITTED_STATUSES]
     infos = [
         _to_submission_info(
             item, participant_map.get(item.participant_id), answers_map.get(item.id, [])
@@ -124,6 +135,8 @@ async def _load(
         [_to_question_info(item) for item in questions],
         infos,
         len(participants),
+        all_submissions,
+        participants,
     )
 
 
@@ -166,6 +179,21 @@ def _decimal_or_none(value: float | None) -> Decimal | None:
     return None if value is None else Decimal(str(value))
 
 
+#: 统计结果进程内缓存。统计页与导出都走全量重算 + 落快照，班级规模下一次
+#: 全量读取并不贵，但统计页刷新、导出三连发会把它放大好几倍；写路径主动
+#: 失效（见 ``invalidate_exam_stats``），TTL 只是兜底。
+_STATS_CACHE: SimpleCache[dict[str, Any]] = SimpleCache(ttl=60, maxsize=256)
+
+
+def invalidate_exam_stats(exam_id: int) -> None:
+    """答卷提交 / 人工评分 / 名单与考试信息变更后调用。
+
+    让统计页下一次刷新重新计算。多 worker 下其它进程最多沿用旧值到 TTL 到期，
+    与 ``core/cache`` 的既有取舍一致。
+    """
+    _STATS_CACHE.invalidate(exam_id)
+
+
 async def get_exam_statistics(
     db: AsyncSession, exam_id: int, *, allow_deleted: bool = False
 ) -> dict[str, Any]:
@@ -174,8 +202,17 @@ async def get_exam_statistics(
     返回体同时供三处使用：统计页展示、导出中心生成文件、单考生报告取排名。
     因此 ``students`` 里把排名、百分位、监考计数与设备信息一并装配好——
     三处各查一遍数据库既慢又容易口径漂移。
+
+    读路径带 60 秒缓存：命中时直接返回**深拷贝**（导出会往返回体里追加字段，
+    若返回共享对象会把缓存污染掉），且跳过快照落库——落库本身就是这份缓存
+    想省掉的开销之一。
     """
-    exam, questions, submissions, participant_count = await _load(
+    if not allow_deleted:
+        cached = _STATS_CACHE.get(exam_id)
+        if cached is not None:
+            return copy.deepcopy(cached)
+
+    exam, questions, submissions, participant_count, raw_submissions, participants = await _load(
         db, exam_id, allow_deleted=allow_deleted
     )
 
@@ -192,12 +229,25 @@ async def get_exam_statistics(
         "status": int(exam.status),
         "pass_score": float(exam.pass_score) if exam.pass_score is not None else None,
     }
-    shared = await detect_shared_identities(db, exam_id)
+    # client_info 是本请求的第三块共享输入：detect_shared_identities 与
+    # _build_student_rows 都要用，查一次传下去即可
+    client_infos = await proctor_repo.list_client_info(db, exam.id)
+    shared = await detect_shared_identities(
+        db,
+        exam_id,
+        client_infos=client_infos,
+        submissions=raw_submissions,
+        participants=participants,
+    )
     payload["shared_identities"] = shared
-    payload["students"] = await _build_student_rows(db, exam, questions, submissions, shared)
+    payload["students"] = await _build_student_rows(
+        db, exam, questions, submissions, shared, client_infos=client_infos
+    )
 
     await _persist_snapshot(db, exam_id, payload)
     await db.commit()
+    if not allow_deleted:
+        _STATS_CACHE.set(exam_id, payload)
     return payload
 
 
@@ -207,27 +257,29 @@ async def _build_student_rows(
     questions: list[stats.QuestionInfo],
     submissions: list[stats.SubmissionInfo],
     shared: dict[str, Any],
+    *,
+    client_infos: list | None = None,
 ) -> list[dict[str, Any]]:
     """逐生一行：分数与排名 + 监考计数 + 设备信息（导出 Sheet1/Sheet4 直接用）。"""
     ranking = stats.rank_submissions(submissions)
     max_score = float(sum((item.score for item in questions), Decimal("0")))
 
     event_counts = await proctor_repo.count_events_grouped(db, exam.id)
-    clients = {
-        item.submission_id: item for item in await proctor_repo.list_client_info(db, exam.id)
-    }
-    snapshot_ids: dict[int, list[int]] = {}
-    for snapshot in await proctor_repo.list_snapshots(db, exam.id):
-        snapshot_ids.setdefault(snapshot.submission_id, []).append(snapshot.id)
+    # 预按答卷分组：下面逐生取计数，若每次都全量扫 event_counts 是 O(人×事件)
+    counts_by_submission: dict[int, dict[str, int]] = defaultdict(dict)
+    for (submission_id, event_type), count in event_counts.items():
+        counts_by_submission[submission_id][event_type] = count
+
+    if client_infos is None:
+        client_infos = await proctor_repo.list_client_info(db, exam.id)
+    clients = {item.submission_id: item for item in client_infos}
+    # 统计页与导出只要抓拍 id（前端凭 id 走鉴权接口取图），不必拖整行
+    snapshot_ids = await proctor_repo.snapshot_ids_grouped(db, exam.id)
 
     flagged = set(shared.get("flagged_student_nos") or [])
     rows: list[dict[str, Any]] = []
     for item in submissions:
-        counts = {
-            event_type: count
-            for (submission_id, event_type), count in event_counts.items()
-            if submission_id == item.submission_id
-        }
+        counts = counts_by_submission.get(item.submission_id, {})
         client = clients.get(item.submission_id)
         placement = ranking.get(item.submission_id, {})
         rows.append(
@@ -282,7 +334,7 @@ async def get_full_export(db: AsyncSession, exam_id: int) -> dict[str, Any]:
     没有题库原文与逐题作答，拿到的人无法复核判分。
     """
     payload = await get_exam_statistics(db, exam_id, allow_deleted=True)
-    exam = await _require_exam(db, exam_id, allow_deleted=True)
+    exam = await _require_exam_for_stats(db, exam_id, allow_deleted=True)
 
     questions = await repo.list_questions(db, exam_id)
     payload["question_bank"] = [
@@ -330,7 +382,7 @@ async def get_full_export(db: AsyncSession, exam_id: int) -> dict[str, Any]:
 
 async def get_student_report(db: AsyncSession, exam_id: int, submission_id: int) -> dict[str, Any]:
     """单考生报告（规划书 11.7），合并监考数据。"""
-    exam, questions, submissions, participant_count = await _load(db, exam_id)
+    exam, questions, submissions, participant_count, _, _ = await _load(db, exam_id)
     submission = await sub_repo.get_submission(db, submission_id)
     if submission is None or submission.exam_id != exam.id:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷不存在")
@@ -411,28 +463,43 @@ def _type_label(question: ExamQuestion | None) -> str:
     return QUESTION_TYPE_LABELS.get(int(question.type), "未知")
 
 
-async def detect_shared_identities(db: AsyncSession, exam_id: int) -> dict[str, Any]:
+async def detect_shared_identities(
+    db: AsyncSession,
+    exam_id: int,
+    *,
+    client_infos: list | None = None,
+    submissions: list[ExamSubmission] | None = None,
+    participants: list[ExamParticipant] | None = None,
+) -> dict[str, Any]:
     """同一 IP / 同一指纹下出现多个学号（规划书 11.10 的「行为异常标记」）。
 
     只做**标记**不做判定：机房共用出口 IP 是常态，一个 IP 下几十个学号完全正常。
     真正可疑的是「同一 IP **且**同一指纹」下出现多个学号——那意味着同一台设备
     换了学号登录，因此额外给出 ``strong`` 组。
+
+    三个输入参数可选：调用方（``get_exam_statistics``）在装配阶段已经查过
+    同样的数据，传进来可以省掉三次重复查询；单独调用时各自现查。
     """
-    infos = await proctor_repo.list_client_info(db, exam_id)
-    submissions = {item.id: item for item in await sub_repo.list_submissions(db, exam_id)}
-    participants = {item.id: item for item in await sub_repo.list_participants(db, exam_id)}
+    if client_infos is None:
+        client_infos = await proctor_repo.list_client_info(db, exam_id)
+    if submissions is None:
+        submissions = await sub_repo.list_submissions(db, exam_id)
+    if participants is None:
+        participants = await sub_repo.list_participants(db, exam_id)
+    submissions_by_id = {item.id: item for item in submissions}
+    participants_by_id = {item.id: item for item in participants}
 
     def student_no_of(submission_id: int) -> str:
-        submission = submissions.get(submission_id)
+        submission = submissions_by_id.get(submission_id)
         if submission is None:
             return ""
-        participant = participants.get(submission.participant_id)
+        participant = participants_by_id.get(submission.participant_id)
         return participant.student_no if participant else ""
 
     by_ip: dict[str, set[str]] = {}
     by_fingerprint: dict[str, set[str]] = {}
     by_pair: dict[tuple[str, str], set[str]] = {}
-    for info in infos:
+    for info in client_infos:
         student_no = student_no_of(info.submission_id)
         if not student_no:
             continue

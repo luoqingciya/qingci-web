@@ -271,3 +271,53 @@ def test_filename_is_randomised(client: TestClient) -> None:
 
     assert first != second
     assert re.search(r"/[0-9a-f]{32}\.webp$", first)
+
+
+def test_svg_upload_is_sanitized(client: TestClient) -> None:
+    """SVG 里的脚本载体必须在落盘前剥掉（存储型 XSS 收口）。"""
+    setup_account(client)
+    svg = (
+        b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg">'
+        b"<script>alert(1)</script>"
+        b'<rect width="10" height="10" onload="alert(2)" />'
+        b'<a xlink:href="javascript:alert(3)"><text>x</text></a>'
+        b"</svg>"
+    )
+
+    body = _upload(client, scene="beian_icon", filename="evil.svg", data=svg).json()
+
+    assert body["code"] == 0
+    stored = _disk_path(body["data"]["url"]).read_bytes()
+    assert b"<script" not in stored
+    assert b"onload" not in stored
+    assert b"javascript:" not in stored
+    # 正常内容不受影响
+    assert b"<rect" in stored
+    assert b"<text>" in stored
+
+
+def test_uploads_responses_carry_csp(client: TestClient) -> None:
+    """/uploads 静态响应必须带 CSP：即便清洗有遗漏，sandbox 也禁掉脚本执行。"""
+    setup_account(client)
+    svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+    url = _upload(client, scene="beian_icon", filename="c.svg", data=svg).json()["data"]["url"]
+
+    response = client.get(url)
+
+    assert response.status_code == 200
+    assert response.headers["content-security-policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    )
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_svg_sanitizer_is_idempotent_against_nested_tags() -> None:
+    """剥掉一层标签后拼出来的「新标签」也要被剥掉。"""
+    from app.modules.upload.service import _sanitize_svg
+
+    payload = b"<scr<script>ipt>alert(1)</script><svg></svg>"
+    cleaned = _sanitize_svg(payload)
+
+    assert b"<script" not in cleaned
+    # 再清一遍结果不变（幂等），循环版清洗已收敛
+    assert _sanitize_svg(cleaned) == cleaned

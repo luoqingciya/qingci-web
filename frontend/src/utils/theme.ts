@@ -11,10 +11,12 @@
  */
 import type { SiteTheme } from '../api/types'
 
-export const DEFAULT_ACCENT = '#ff9ec7'
-export const DEFAULT_ACCENT_SECONDARY = '#7fd7ff'
-/** 渐变中间色。取主色与副色之间的紫，是这类配色的常见过渡。 */
-export const GRADIENT_MID = '#b39dff'
+export const DEFAULT_ACCENT = '#d3bc8e'
+export const DEFAULT_ACCENT_SECONDARY = '#f4ead0'
+/** 渐变中间色。默认配色（原神金）是**单色相**的三档金：
+ *  中金 → 浅金 → 最浅金。不要在这里引入第二个色相（早期用过紫），
+ *  否则主按钮与渐变预览上会出现一段与暖金体系冲突的冷色。 */
+export const GRADIENT_MID = '#e8d8ae'
 
 /** `#RRGGBB` / `#RGB` → `rgba(r, g, b, a)`。非法输入返回空串，由调用方跳过。 */
 export function hexToRgba(hex: string, alpha: number): string {
@@ -100,8 +102,14 @@ export function buildThemeVars(theme: SiteTheme | null | undefined): Record<stri
     vars['--color-accent'] = accent
     const soft = hexToRgba(accent, 0.15)
     if (soft) vars['--color-accent-soft'] = soft
+    const border = hexToRgba(accent, 0.55)
+    if (border) vars['--color-accent-border'] = border
     const glow = hexToRgba(accent, 0.5)
     if (glow) vars['--shadow-glow'] = `0 0 28px -8px ${glow}`
+    const primary = hexToRgba(accent, 0.75)
+    if (primary) vars['--shadow-primary'] = `0 8px 22px -10px ${primary}`
+    const primaryHover = hexToRgba(accent, 0.9)
+    if (primaryHover) vars['--shadow-primary-hover'] = `0 12px 28px -10px ${primaryHover}`
   }
   if (theme.accent_secondary) {
     vars['--color-accent-2'] = secondary
@@ -123,8 +131,11 @@ export const MANAGED_THEME_VARS = [
   '--color-accent',
   '--color-accent-2',
   '--color-accent-soft',
+  '--color-accent-border',
   '--gradient-accent',
   '--shadow-glow',
+  '--shadow-primary',
+  '--shadow-primary-hover',
 ] as const
 
 /** 把变量写到根元素上；先清空本模块管理的变量，未提供的项即回到样式表默认值。 */
