@@ -2,61 +2,155 @@
 /**
  * 错题本（`/exam/wrongbook`）。
  *
- * 刷题模式**无身份**，所以错题只存在**本机浏览器**里（见 `utils/wrongbook.ts`
- * 里对取舍的说明）。这个页面就是那些快照的展示与清理入口：
- * 题目与答案都是收录时的快照，不依赖服务端是否还留着那场考试。
+ * 数据在**服务端**（按 `learner_key` 归属，见 `utils/learner.ts`）：
+ * 清缓存 / 换设备不再丢错题，且复习由艾宾浩斯间隔（1/2/4/7/15 天）调度——
+ * 刷题答错进本，复习答对推进阶段，走完 5 档判「已掌握」。
+ *
+ * 复习作答的判卷与刷题同一原则：客观题服务端判卷，主观题（无法自动判卷）
+ * 由学习者对照解析自评。作答提交前不下发答案。
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
-import { useDialog } from '../../composables/useDialog'
+import {
+  fetchWrongBook,
+  removeWrongBookEntry,
+  submitWrongReview,
+} from '../../api/exam'
+import type { WrongBookItem, WrongBookData, WrongReviewResult } from '../../api/types'
+import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
+import { getLearnerKey } from '../../utils/learner'
 import { areaPath } from '../../utils/nav'
-import {
-  clearWrongQuestions,
-  loadWrongQuestions,
-  removeWrongQuestion,
-  type WrongQuestion,
-} from '../../utils/wrongbook'
 
-const dialog = useDialog()
+type Tab = 'due' | 'upcoming' | 'mastered'
 
-const items = ref<WrongQuestion[]>([])
-const expanded = ref<Set<string>>(new Set())
+const toast = useToast()
+/** 匿名学习者标识：本地随机 UUID（见 utils/learner.ts） */
+const learnerKey = getLearnerKey()
+
+const data = ref<WrongBookData | null>(null)
+const loading = ref(true)
+const error = ref<string | null>(null)
+const activeTab = ref<Tab>('due')
+
+/** 每题的作答与复习结果（question_id 为键） */
+const answers = ref<Record<number, string>>({})
+const results = ref<Record<number, WrongReviewResult>>({})
+const submitting = ref<Set<number>>(new Set())
 
 /** 刷题首页在 exam 板块的根路径；本地是 `/exam`，生产是 `exam.域名/` */
 const backPath = areaPath('exam')
 
-function refresh(): void {
-  items.value = loadWrongQuestions()
+const TABS: { key: Tab; label: (data: WrongBookData) => string }[] = [
+  { key: 'due', label: (d) => `今日待复习 ${d.counts.due}` },
+  { key: 'upcoming', label: (d) => `稍后复习 ${d.counts.upcoming}` },
+  { key: 'mastered', label: (d) => `已掌握 ${d.counts.mastered}` },
+]
+
+const currentItems = computed<WrongBookItem[]>(() => data.value?.[activeTab.value] ?? [])
+/** 客观题（单选/多选/判断）：服务端判卷；其余题型需自评 */
+function isObjective(item: WrongBookItem): boolean {
+  return [1, 2, 3].includes(item.type)
 }
 
-function toggle(key: string): void {
-  const next = new Set(expanded.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  expanded.value = next
+/** 判断题没有选项时提供「对 / 错」。 */
+function displayOptions(item: WrongBookItem): { key: string; text: string }[] {
+  if (item.type === 3 && !item.options.length) {
+    return [
+      { key: '对', text: '正确' },
+      { key: '错', text: '错误' },
+    ]
+  }
+  return item.options
 }
 
-function remove(key: string): void {
-  items.value = removeWrongQuestion(key)
+async function load(): Promise<void> {
+  loading.value = true
+  error.value = null
+  try {
+    data.value = await fetchWrongBook(learnerKey)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '加载失败'
+  } finally {
+    loading.value = false
+  }
 }
 
-async function clearAll(): Promise<void> {
-  const confirmed = await dialog.confirm({
-    title: '清空错题本',
-    message: `将删除全部 ${items.value.length} 道错题记录，且无法恢复。确定吗？`,
-    confirmText: '清空',
-    tone: 'danger',
-  })
-  if (!confirmed) return
-  clearWrongQuestions()
-  refresh()
+function pickOption(item: WrongBookItem, key: string): void {
+  if (results.value[item.question_id]) return
+  const current = answers.value[item.question_id] ?? ''
+  const picked =
+    item.type === 2
+      ? current.split(',').includes(key)
+        ? current.split(',').filter((k) => k !== key)
+        : [...current.split(',').filter(Boolean), key]
+      : [key]
+  answers.value = { ...answers.value, [item.question_id]: picked.join(',') }
+}
+
+function isPicked(item: WrongBookItem, key: string): boolean {
+  return (answers.value[item.question_id] ?? '').split(',').includes(key)
+}
+
+async function submitReview(item: WrongBookItem, passed?: boolean): Promise<void> {
+  const userAnswer = answers.value[item.question_id] ?? null
+  if (!userAnswer && passed === undefined) return
+  submitting.value = new Set(submitting.value).add(item.question_id)
+  try {
+    const result = await submitWrongReview({
+      learnerKey,
+      questionId: item.question_id,
+      userAnswer: userAnswer ?? undefined,
+      passed,
+    })
+    results.value = { ...results.value, [item.question_id]: result }
+    // 阶段推进后分组会变（可能毕业 / 回到待复习），重新拉取保持计数准确
+    void load()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '提交失败')
+  } finally {
+    const next = new Set(submitting.value)
+    next.delete(item.question_id)
+    submitting.value = next
+  }
+}
+
+/** 主观题自评：先拿到答案与解析再标记是否答对。 */
+async function submitSelfGrade(item: WrongBookItem, passed: boolean): Promise<void> {
+  const already = results.value[item.question_id]
+  if (!already) {
+    toast.error('先提交一次作答（可随意填写），再对照解析自评')
+    return
+  }
+  await submitReview(item, passed)
+}
+
+async function removeItem(item: WrongBookItem): Promise<void> {
+  try {
+    await removeWrongBookEntry(item.question_id, learnerKey)
+    await load()
+    toast.success('已移出错题本')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '移除失败')
+  }
+}
+
+function retry(item: WrongBookItem): void {
+  const next = { ...results.value }
+  delete next[item.question_id]
+  results.value = next
+  answers.value = { ...answers.value, [item.question_id]: '' }
+}
+
+function stageText(result: WrongReviewResult): string {
+  if (result.mastered) return '已掌握——这个知识点毕业了'
+  return `复习阶段 ${result.stage} / 5 · 下次复习：${result.next_review_at ? formatDateTime(result.next_review_at) : '—'}`
 }
 
 onMounted(() => {
   setPageMeta({ title: '错题本' })
-  refresh()
+  void load()
 })
 </script>
 
@@ -66,73 +160,138 @@ onMounted(() => {
       <div>
         <h1 class="head__title">错题本</h1>
         <p class="head__meta">
-          共 {{ items.length }} 道 ·
-          记录保存在本机浏览器，换设备或清理浏览数据后会丢失
+          刷题答错的题自动收录，按 1 / 2 / 4 / 7 / 15 天的间隔安排复习。
+          数据按本机随机标识归属服务端存储——换设备或清理浏览数据后无法找回。
         </p>
       </div>
-      <div class="head__actions">
-        <button v-if="items.length" class="button button--danger" type="button" @click="clearAll">
-          清空
-        </button>
-        <RouterLink class="button" :to="backPath">返回刷题</RouterLink>
-      </div>
+      <RouterLink class="button" :to="backPath">返回刷题</RouterLink>
     </header>
 
-    <p v-if="!items.length" class="state">
-      还没有错题。在刷题时答错的题会自动收录到这里。
-    </p>
+    <p v-if="loading" class="state">加载中…</p>
+    <p v-else-if="error" class="alert">{{ error }}</p>
 
-    <ul v-else class="list">
-      <li v-for="item in items" :key="item.key" class="card">
-        <div class="card__head">
-          <span class="badge">{{ item.typeLabel }}</span>
-          <span class="card__from">{{ item.examTitle }}</span>
-          <span class="card__time">{{ formatDateTime(item.wrongAt) }}</span>
-        </div>
+    <template v-else-if="data">
+      <nav class="tabs">
+        <button
+          v-for="tab in TABS"
+          :key="tab.key"
+          class="tab"
+          :class="{ 'is-active': activeTab === tab.key }"
+          type="button"
+          @click="activeTab = tab.key"
+        >
+          {{ tab.label(data) }}
+        </button>
+      </nav>
 
-        <p class="card__stem">{{ item.stem }}</p>
+      <p v-if="!currentItems.length" class="state">
+        {{ activeTab === 'due' ? '今天没有待复习的错题，去刷题页写两道吧。' : '这个分组还没有内容。' }}
+      </p>
 
-        <ul v-if="item.options.length" class="options">
-          <li
-            v-for="option in item.options"
-            :key="option.key"
-            class="option"
-            :class="{
-              'option--correct': option.key === item.correctAnswer,
-              'option--wrong':
-                option.key === item.userAnswer && option.key !== item.correctAnswer,
-            }"
+      <ul v-else class="list">
+        <li v-for="item in currentItems" :key="item.question_id" class="card">
+          <div class="card__head">
+            <span class="badge">{{ item.type_label }}</span>
+            <span class="card__from">{{ item.exam_title }}</span>
+            <span class="card__time">
+              答错 {{ item.wrong_count }} 次 · 最近 {{ formatDateTime(item.last_wrong_at) }}
+            </span>
+          </div>
+
+          <p class="card__stem">{{ item.stem }}</p>
+
+          <template v-if="!results[item.question_id]">
+            <div v-if="displayOptions(item).length" class="options">
+              <button
+                v-for="option in displayOptions(item)"
+                :key="option.key"
+                class="option"
+                :class="{ 'is-picked': isPicked(item, option.key) }"
+                type="button"
+                @click="pickOption(item, option.key)"
+              >
+                <span class="option__key">{{ option.key }}</span>
+                <span>{{ option.text }}</span>
+              </button>
+            </div>
+            <textarea
+              v-else
+              v-model.trim="answers[item.question_id]"
+              class="input"
+              rows="3"
+              placeholder="凭记忆作答，提交后对照答案与解析"
+            />
+
+            <!-- 客观题：服务端判卷；主观题：先提交任意作答拿到解析，再自评 -->
+            <div v-if="isObjective(item)" class="actions">
+              <button
+                class="button button--sm button--primary"
+                type="button"
+                :disabled="submitting.has(item.question_id) || !answers[item.question_id]"
+                @click="submitReview(item)"
+              >
+                {{ submitting.has(item.question_id) ? '提交中…' : '提交复习' }}
+              </button>
+            </div>
+            <div v-else class="actions">
+              <button
+                class="button button--sm"
+                type="button"
+                :disabled="submitting.has(item.question_id)"
+                @click="submitSelfGrade(item, true)"
+              >
+                对照解析自评：答对了
+              </button>
+              <button
+                class="button button--sm"
+                type="button"
+                :disabled="submitting.has(item.question_id)"
+                @click="submitSelfGrade(item, false)"
+              >
+                没答对
+              </button>
+            </div>
+          </template>
+
+          <!-- 复习结果 -->
+          <div
+            v-else
+            class="result"
+            :class="results[item.question_id].correct ? 'result--ok' : 'result--bad'"
           >
-            <span class="option__key">{{ option.key }}</span>
-            <span>{{ option.text }}</span>
-          </li>
-        </ul>
+            <p class="result__verdict">
+              {{ results[item.question_id].correct ? '复习通过' : '这次没答对' }}
+            </p>
+            <p v-if="results[item.question_id].answer" class="result__answer">
+              标准答案：{{ results[item.question_id].answer }}
+            </p>
+            <p v-if="results[item.question_id].analysis" class="result__analysis">
+              解析：{{ results[item.question_id].analysis }}
+            </p>
+            <p class="result__stage">{{ stageText(results[item.question_id]) }}</p>
+          </div>
 
-        <div class="answers">
-          <p class="answer answer--wrong">
-            <span class="answer__label">你的答案</span>
-            <span>{{ item.userAnswer ?? '未作答' }}</span>
-          </p>
-          <p class="answer answer--correct">
-            <span class="answer__label">正确答案</span>
-            <span>{{ item.correctAnswer ?? '—' }}</span>
-          </p>
-        </div>
-
-        <template v-if="item.analysis">
-          <button class="link" type="button" @click="toggle(item.key)">
-            {{ expanded.has(item.key) ? '收起解析' : '查看解析' }}
-          </button>
-          <p v-if="expanded.has(item.key)" class="analysis">{{ item.analysis }}</p>
-        </template>
-
-        <div class="card__foot">
-          <button class="link link--danger" type="button" @click="remove(item.key)">
-            移出错题本
-          </button>
-        </div>
-      </li>
-    </ul>
+          <div class="card__foot">
+            <button
+              v-if="results[item.question_id] && activeTab !== 'mastered'"
+              class="link"
+              type="button"
+              @click="retry(item)"
+            >
+              再做一次
+            </button>
+            <button
+              class="link link--danger"
+              type="button"
+              :disabled="submitting.has(item.question_id)"
+              @click="removeItem(item)"
+            >
+              移出错题本
+            </button>
+          </div>
+        </li>
+      </ul>
+    </template>
   </div>
 </template>
 
@@ -161,21 +320,37 @@ onMounted(() => {
 
 .head__meta {
   margin: 0;
+  max-width: 34rem;
   font-size: 0.8125rem;
   color: var(--color-text-muted);
-}
-
-.head__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
 }
 
 .state {
   padding: 3rem 0;
   text-align: center;
   color: var(--color-text-muted);
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1.1rem;
+}
+
+.tab {
+  padding: 0.35rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.tab.is-active {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
 }
 
 .list {
@@ -210,6 +385,7 @@ onMounted(() => {
 
 .card__time {
   margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .card__stem {
@@ -220,73 +396,103 @@ onMounted(() => {
 }
 
 .options {
-  margin: 0 0 0.75rem;
-  padding: 0;
-  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
 }
 
 .option {
   display: flex;
-  gap: 0.5rem;
-  padding: 0.25rem 0.5rem;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  font-size: 0.875rem;
-  line-height: 1.6;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 0.9375rem;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+
+.option.is-picked {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 
 .option__key {
   flex-shrink: 0;
+  min-width: 1.25rem;
   color: var(--color-text-muted);
 }
 
-.option--correct {
-  background: rgba(143, 227, 184, 0.12);
+.input {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  resize: vertical;
 }
 
-.option--wrong {
-  background: rgba(255, 143, 174, 0.12);
-}
-
-.answers {
+.actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 1.5rem;
-  margin-bottom: 0.6rem;
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+
+.result {
+  margin-top: 0.9rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
+  line-height: 1.7;
 }
 
-.answer {
-  display: flex;
-  gap: 0.5rem;
-  margin: 0;
+.result--ok {
+  border-color: var(--color-ok-soft);
 }
 
-.answer__label {
-  color: var(--color-text-muted);
+.result--bad {
+  border-color: var(--color-danger-soft);
 }
 
-.answer--wrong span:last-child {
-  color: var(--color-danger);
+.result__verdict {
+  margin: 0 0 0.4rem;
+  font-weight: 600;
 }
 
-.answer--correct span:last-child {
+.result--ok .result__verdict {
   color: var(--color-ok);
 }
 
-.analysis {
-  margin: 0.5rem 0 0;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  font-size: 0.875rem;
-  line-height: 1.7;
+.result--bad .result__verdict {
+  color: var(--color-danger);
+}
+
+.result__answer,
+.result__analysis,
+.result__stage {
+  margin: 0.2rem 0 0;
+  color: var(--color-text-muted);
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--color-text-muted);
+}
+
+.result__stage {
+  margin-top: 0.5rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
   margin-top: 0.6rem;
 }
 

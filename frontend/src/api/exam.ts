@@ -23,6 +23,8 @@ import type {
   SubmissionSnapshot,
   SubmissionSummary,
   TakeInfo,
+  WrongBookData,
+  WrongReviewResult,
 } from './types'
 
 function toParams(query: object): Record<string, unknown> {
@@ -237,10 +239,40 @@ export function checkAnswer(
   token: string,
   questionId: number,
   userAnswer: string,
+  learnerKey?: string,
 ): Promise<JudgeResult> {
   return http.post<JudgeResult>(`/exam/take/${encodeURIComponent(token)}/check`, {
     question_id: questionId,
     user_answer: userAnswer,
+    learner_key: learnerKey ?? null,
+  })
+}
+
+// ---------------- 错题本（learner_key 归属，跨考试聚合） ----------------
+
+export function fetchWrongBook(learnerKey: string): Promise<WrongBookData> {
+  return http.get<WrongBookData>('/exam/wrongbook', {
+    params: { learner_key: learnerKey },
+  })
+}
+
+export function submitWrongReview(payload: {
+  learnerKey: string
+  questionId: number
+  userAnswer?: string
+  passed?: boolean
+}): Promise<WrongReviewResult> {
+  return http.post<WrongReviewResult>('/exam/wrongbook/review', {
+    learner_key: payload.learnerKey,
+    question_id: payload.questionId,
+    user_answer: payload.userAnswer ?? null,
+    passed: payload.passed ?? null,
+  })
+}
+
+export function removeWrongBookEntry(questionId: number, learnerKey: string): Promise<null> {
+  return http.delete(`/exam/wrongbook/${questionId}`, {
+    params: { learner_key: learnerKey },
   })
 }
 

@@ -23,7 +23,13 @@ from openpyxl import Workbook
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
-from app.modules.exam import proctor_router, service, stats_router, submission_service
+from app.modules.exam import (
+    proctor_router,
+    service,
+    stats_router,
+    submission_service,
+    wrongbook_service,
+)
 from app.modules.exam import repository as repo
 from app.modules.exam.schemas import (
     ExamCreate,
@@ -35,7 +41,9 @@ from app.modules.exam.schemas import (
     ScoreAnswerRequest,
     StartExamRequest,
     SubmitExamRequest,
+    WrongBookReviewRequest,
 )
+from app.modules.notify import service as notify_service
 from app.modules.search import service as search_service
 
 router = APIRouter(prefix="/exam", tags=["exam"])
@@ -433,6 +441,43 @@ async def check_answer(token: str, body: JudgeRequest, db: DbSession) -> dict[st
     return ok(await service.judge_question(db, token, body))
 
 
+# ---------------- 错题本（刷题模式，按 learner_key 聚合，公开） ----------------
+#
+# 不挂在 /take/{token} 下：错题本跨考试聚合，复习也不要求考试仍开放——
+# 学习者标识本身就是访问凭证（随机 UUID，无身份信息），泄露最多丢错题记录。
+
+
+@router.get("/wrongbook", summary="错题本列表（待复习 / 稍后 / 已掌握，公开）")
+async def wrongbook_list(
+    learner_key: Annotated[str, Query(min_length=8, max_length=64)],
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await wrongbook_service.list_wrongbook(db, learner_key))
+
+
+@router.post("/wrongbook/review", summary="错题复习作答（客观题服务端判卷，推进艾宾浩斯阶段）")
+async def wrongbook_review(body: WrongBookReviewRequest, db: DbSession) -> dict[str, Any]:
+    return ok(
+        await wrongbook_service.review(
+            db,
+            learner_key=body.learner_key,
+            question_id=body.question_id,
+            user_answer=body.user_answer,
+            passed=body.passed,
+        )
+    )
+
+
+@router.delete("/wrongbook/{question_id}", summary="从错题本移除")
+async def wrongbook_remove(
+    question_id: int,
+    learner_key: Annotated[str, Query(min_length=8, max_length=64)],
+    db: DbSession,
+) -> dict[str, Any]:
+    await wrongbook_service.remove(db, learner_key=learner_key, question_id=question_id)
+    return ok(None)
+
+
 # ---------------- 考试模式（公开，凭 token） ----------------
 
 
@@ -447,8 +492,25 @@ async def save_answer(token: str, body: SaveAnswerRequest, db: DbSession) -> dic
 
 
 @router.post("/take/{token}/submit", summary="提交答卷并判分")
-async def submit_exam(token: str, body: SubmitExamRequest, db: DbSession) -> dict[str, Any]:
-    return ok(await submission_service.submit_exam(db, token, body))
+async def submit_exam(
+    token: str,
+    body: SubmitExamRequest,
+    background: BackgroundTasks,
+    db: DbSession,
+) -> dict[str, Any]:
+    data = await submission_service.submit_exam(db, token, body)
+    # 交卷通知（可选，NOTIFY_EXAM_SUBMIT 控制）放在后台任务里，不拖慢考生提交。
+    # 考试名此刻在会话内顺手取好，后台任务里就不用再开数据库会话。
+    exam = await repo.get_exam_by_token(db, token)
+    background.add_task(
+        notify_service.exam_submitted_task,
+        title=exam.title if exam else "",
+        name=str(data["name"]),
+        student_no=str(data["student_no"]),
+        total_score=float(data["total_score"]),
+        submitted_at=data["submitted_at"],
+    )
+    return ok(data)
 
 
 @router.get("/take/{token}/result", summary="查询本人成绩与评语（公开）")

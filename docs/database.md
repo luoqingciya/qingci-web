@@ -201,6 +201,24 @@ sitemap、RSS），单列索引覆盖不了这个形状。
 **抓拍落盘路径**：`uploads/proctor/{exam_id}/{submission_id}/{uuid}.webp`。
 该前缀**不可静态访问**，见 `docs/dev-guide.md` 的「抓拍访问」一节。
 
+### 错题本（扩展功能）✅ 已落地
+
+迁移：`alembic/versions/c4d8e21a97b3_create_wrong_questions.py`
+
+| 表 | 说明 |
+|---|---|
+| `wrong_questions` | `question_id` FK CASCADE（考试删除时条目连带清理）、`learner_key` VARCHAR(64)、`wrong_count`、`stage`、`next_review_at`（**空 = 已掌握**）、`last_wrong_at`、`last_correct_at`；**UNIQUE(question_id, learner_key)**、索引 `ix_wrong_questions_learner` |
+
+**归属是 `learner_key` 而不是考生**：刷题模式匿名（无名单无登录），错题按浏览器
+本地随机 UUID（设备身份）归属——清缓存/换设备错题不可找回，已在错题本页面
+说明；换来的是不收集任何个人信息，也绕开了「学号可伪造」的问题。
+
+**艾宾浩斯调度**：间隔 1/2/4/7/15 天，`stage` 是表序号——刷题答错进本（stage=0，
+next=明天），复习答对推进（next 依次拉长，走完 5 档 next 置空判「已掌握」），
+复习答错打回 stage=0。**仅刷题模式登记**（考试模式错题归属答卷与人工评判）；
+错题列表不下发答案，复习作答提交后才随判卷结果返回（客观题服务端判卷，
+主观题由学习者对照解析自评）。
+
 ### 彻底删除的连带清理（P7c）✅ 已落地
 
 规划书 11.9 要求「彻底删除时物理删除全部关联数据与磁盘文件」。实现方式：

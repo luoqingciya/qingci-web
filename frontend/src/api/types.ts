@@ -481,6 +481,51 @@ export interface JudgeResult {
   needs_manual_review: boolean
   answer: string | null
   analysis: string | null
+  /** 判题带 learner_key 时返回：错题本登记 / 阶段推进结果 */
+  wrongbook?: WrongBookState | null
+}
+
+// ---------------- 错题本（刷题模式，learner_key 归属） ----------------
+
+/** 判题 / 复习后的错题本状态块。 */
+export interface WrongBookState {
+  recorded: boolean
+  stage: number | null
+  wrong_count: number
+  next_review_at: string | null
+  mastered: boolean
+}
+
+/** 错题本条目：题目数据来自服务端（考试删除时条目随之 CASCADE）。 */
+export interface WrongBookItem {
+  question_id: number
+  exam_id: number
+  exam_title: string
+  type: number
+  type_label: string
+  stem: string
+  options: QuestionOption[]
+  score: number
+  wrong_count: number
+  stage: number
+  next_review_at: string | null
+  last_wrong_at: string
+}
+
+export interface WrongBookData {
+  counts: { due: number; upcoming: number; mastered: number }
+  due: WrongBookItem[]
+  upcoming: WrongBookItem[]
+  mastered: WrongBookItem[]
+}
+
+/** 复习作答结果：判卷信息 + 错题本状态推进。 */
+export interface WrongReviewResult extends WrongBookState {
+  question_id: number
+  correct: boolean
+  needs_manual_review: boolean
+  answer: string | null
+  analysis: string | null
 }
 
 export interface ExamListQuery extends ListQuery {

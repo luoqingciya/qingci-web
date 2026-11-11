@@ -140,6 +140,37 @@ class JudgeRequest(BaseModel):
 
     question_id: int
     user_answer: str | None = Field(default=None, max_length=20000)
+    #: 匿名学习者标识（浏览器本地随机 UUID），带它判题才登记错题本
+    learner_key: str | None = Field(default=None, max_length=64)
+
+    @field_validator("learner_key")
+    @classmethod
+    def _clean_learner_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        key = value.strip()
+        if not key:
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", key):
+            raise ValueError("learner_key 只能包含字母、数字与连字符，长度 8–64")
+        return key
+
+
+class WrongBookReviewRequest(BaseModel):
+    """错题复习作答：客观题服务端判卷；主观题（无法自动判卷）由学习者自评。"""
+
+    learner_key: str = Field(min_length=8, max_length=64)
+    question_id: int
+    user_answer: str | None = Field(default=None, max_length=20000)
+    #: 仅主观题需要：对照解析后的自评结果；客观题该字段被忽略
+    passed: bool | None = None
+
+    @field_validator("learner_key")
+    @classmethod
+    def _clean_learner_key(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", value):
+            raise ValueError("learner_key 只能包含字母、数字与连字符，长度 8–64")
+        return value
 
 
 # ---------------- 考试模式 ----------------

@@ -10,15 +10,11 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 
-import { checkAnswer, fetchTakeQuestions } from '../../api/exam'
+import { checkAnswer, fetchTakeQuestions, fetchWrongBook } from '../../api/exam'
 import { search } from '../../api/search'
 import { useToast } from '../../composables/useToast'
 import { areaPath } from '../../utils/nav'
-import {
-  addWrongQuestion,
-  buildWrongQuestion,
-  loadWrongQuestions,
-} from '../../utils/wrongbook'
+import { getLearnerKey } from '../../utils/learner'
 import type {
   ExamQuestion,
   JudgeResult,
@@ -36,10 +32,13 @@ const judging = ref(false)
 const toast = useToast()
 const error = ref<string | null>(null)
 
+/** 匿名学习者标识：本地随机 UUID，错题本按它归属（见 utils/learner.ts） */
+const learnerKey = getLearnerKey()
+
 const answers = ref<Record<number, string>>({})
 const results = ref<Record<number, JudgeResult>>({})
-/** 错题本当前条数，用于在界面上给个反馈（答错时 +1） */
-const wrongCount = ref(loadWrongQuestions().length)
+/** 错题本「今日待复习」数（服务端数据，答错/复习后刷新） */
+const wrongbookDue = ref<number | null>(null)
 
 /** 错题本在同板块内跳转：本地 `/exam/wrongbook`，生产 `exam.域名/wrongbook` */
 const wrongBookPath = areaPath('exam', '/wrongbook')
@@ -127,6 +126,15 @@ async function load(): Promise<void> {
   }
 }
 
+/** 拉取错题本计数（今日待复习数）。失败静默：错题本不该影响答题。 */
+async function refreshWrongbook(): Promise<void> {
+  try {
+    wrongbookDue.value = (await fetchWrongBook(learnerKey)).counts.due
+  } catch {
+    /* 保持原值或 null */
+  }
+}
+
 /** 切换题目时把该题已保存的作答与结果回填到表单。 */
 function syncForm(): void {
   const question = current.value
@@ -161,21 +169,12 @@ function submit(): void {
 
   judging.value = true
   error.value = null
-  checkAnswer(props.token, question.id, value)
+  checkAnswer(props.token, question.id, value, learnerKey)
     .then((result) => {
       results.value = { ...results.value, [question.id]: result }
-      // 答错就收进错题本。`correct === null` 表示转人工（填空/代码/简答），
-      // 那不是「错」，收进去会误导复习。
-      if (result.correct === false) {
-        wrongCount.value = addWrongQuestion(
-          buildWrongQuestion(question, result, {
-            token: props.token,
-            examTitle: props.info.title,
-            userAnswer: value,
-            wrongAt: new Date().toISOString(),
-          }),
-        ).length
-      }
+      // 错题登记在服务端完成（learner_key 归属，答错进本/答对推进阶段），
+      // 这里只刷新入口徽标数。correct === null 是转人工，不算错也不登记。
+      void refreshWrongbook()
     })
     .catch((err: unknown) => {
       toast.error(err instanceof Error ? err.message : '判题失败')
@@ -216,7 +215,10 @@ function resultClass(result: JudgeResult): string {
   return result.correct ? 'result--ok' : 'result--bad'
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void refreshWrongbook()
+})
 watch(index, syncForm)
 watch(questions, syncForm)
 </script>
@@ -240,10 +242,10 @@ watch(questions, syncForm)
         </p>
       </header>
 
-      <!-- 错题本：刷题模式没有身份，错题只能存在本机浏览器里，这里说明清楚 -->
-      <p v-if="wrongCount > 0" class="wrongbook">
-        错题本已收录 {{ wrongCount }} 道（保存在本机浏览器）
-        <RouterLink class="wrongbook__link" :to="wrongBookPath">查看错题本 →</RouterLink>
+      <!-- 错题本：刷题模式无身份，错题按本机随机标识归属，服务端持久化 -->
+      <p v-if="wrongbookDue !== null" class="wrongbook">
+        错题本 · 今日待复习 {{ wrongbookDue }} 道
+        <RouterLink class="wrongbook__link" :to="wrongBookPath">进入错题本 →</RouterLink>
       </p>
 
       <p v-if="!questions.length" class="state">这场刷题还没有题目。</p>

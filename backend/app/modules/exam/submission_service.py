@@ -312,7 +312,13 @@ async def submit_exam(db: AsyncSession, token: str, payload: SubmitExamRequest) 
     await _finalize_submission(db, exam, submission)
     await db.commit()
     await db.refresh(submission)
-    return _submission_result_payload(submission)
+    payload_out = _submission_result_payload(submission)
+    # 交卷通知（可选）需要考生信息；响应体带上也无妨——考生本人刚提交，信息透明
+    participant = await sub_repo.get_participant(db, submission.participant_id)
+    payload_out["exam_id"] = exam.id
+    payload_out["name"] = participant.name if participant else ""
+    payload_out["student_no"] = participant.student_no if participant else ""
+    return payload_out
 
 
 async def _finalize_submission(db: AsyncSession, exam: Exam, submission: ExamSubmission) -> None:

@@ -88,6 +88,31 @@ class Settings(BaseSettings):
     #: 「解析一句话待办」（几秒）和「摘要一篇长笔记」被迫共用同一个值。
     AI_TIMEOUT: float = 30.0
 
+    # ---------- 邮件通知（可选，SMTP） ----------
+    #: 四项 SMTP_* 全部配置且 NOTIFY_EMAIL 非空才启用（见 smtp_ready）。
+    #: QQ / 163 邮箱开「SMTP 授权码」即可；465 走隐式 SSL，其余端口 STARTTLS。
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 465
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    #: 发件人显示地址；留空取 SMTP_USER
+    SMTP_FROM: str = ""
+    #: 通知收件人（单账号站即站长本人邮箱）；留空 = 不启用邮件通知
+    NOTIFY_EMAIL: str = ""
+    #: 每次答卷提交都发一封。班级规模下容易扰民，默认关；待办摘要由
+    #: ``python -m app.cli notify-todo-due`` 每日计划任务触发，无独立开关
+    NOTIFY_EXAM_SUBMIT: bool = False
+
+    @property
+    def smtp_ready(self) -> bool:
+        return bool(
+            self.SMTP_HOST and self.SMTP_USER and self.SMTP_PASSWORD and self.NOTIFY_EMAIL
+        )
+
+    @property
+    def smtp_from(self) -> str:
+        return self.SMTP_FROM or self.SMTP_USER
+
     # ---------- 上传 ----------
     UPLOAD_DIR: str = "./uploads"
     UPLOAD_MAX_SIZE_MB: int = 10

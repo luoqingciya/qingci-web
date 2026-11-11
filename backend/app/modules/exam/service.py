@@ -23,9 +23,10 @@ from app.core.utils import utc_now_naive
 from app.modules.exam import proctor_repository as proctor_repo
 from app.modules.exam import repository as repo
 from app.modules.exam import submission_repository as sub_repo
+from app.modules.exam import wrongbook_service
 from app.modules.exam.grading import judge_answer
 from app.modules.exam.importers import parse_questions
-from app.modules.exam.models import Exam, ExamStatus
+from app.modules.exam.models import Exam, ExamMode, ExamStatus
 from app.modules.exam.schemas import (
     ExamCreate,
     ExamUpdate,
@@ -410,7 +411,19 @@ async def judge_question(db: AsyncSession, token: str, payload: JudgeRequest) ->
         score=question.score,
         user_answer=payload.user_answer,
     )
-    return {
+    # 刷题错题本（规划书十八章）：带 learner_key 的判题会登记/推进错题状态，
+    # 仅刷题模式参与（考试模式的错题归属答卷，走人工评判链路）；
+    # 需人工判卷的题型（correct 为 null）不算「错」，不收进错题本
+    wrongbook_state = None
+    if (
+        payload.learner_key
+        and int(exam.mode) == int(ExamMode.PRACTICE)
+        and result.auto_scored
+    ):
+        wrongbook_state = await wrongbook_service.record_judgement(
+            db, question=question, learner_key=payload.learner_key, correct=bool(result.correct)
+        )
+    out = {
         "question_id": question.id,
         "type": int(question.type),
         "auto_scored": result.auto_scored,
@@ -420,3 +433,6 @@ async def judge_question(db: AsyncSession, token: str, payload: JudgeRequest) ->
         "answer": result.answer,
         "analysis": result.analysis,
     }
+    if wrongbook_state is not None:
+        out["wrongbook"] = wrongbook_state
+    return out

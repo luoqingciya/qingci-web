@@ -599,12 +599,13 @@ curl -sI https://admin.<域名>/uploads/beian/<某个uuid>.svg | grep -i content
 
 ### 17.2 清理
 
-再建两条清理任务，命令都在**后端容器内**执行：
+再建三条清理任务，命令都在**后端容器内**执行：
 
 | 任务     | 频率   | 命令                                            |
 | ------ | ---- | --------------------------------------------- |
 | 抓拍保留期  | 每日一次 | `python -m app.cli purge-snapshots --days 30` |
 | 孤儿文件巡检 | 每周一次 | `python -m app.cli purge-orphans --force`     |
+| 待办到期提醒 | 每日 08:00 | `python -m app.cli notify-todo-due`           |
 
 在 1Panel「计划任务 → Shell 脚本」里，执行用户选 root，脚本内容形如：
 
@@ -612,13 +613,15 @@ curl -sI https://admin.<域名>/uploads/beian/<某个uuid>.svg | grep -i content
 docker exec qingci-web python -m app.cli purge-snapshots --days 30
 ```
 
-两条各自的作用：
+三条各自的作用：
 
 - **抓拍保留期**：兑现知情同意里对考生的承诺——「截屏考试结束后 30 天内自动删除」  
   （规划书 11.11）。考试抓拍**不受**孤儿巡检管辖，它只认这条保留期。
 - **孤儿文件巡检**：删掉 `uploads/` 下**没有任何地方引用**的图片（文章删了但图还留着、  
   上传后没用上的等，规划书 196 行）。文章与动态删除时会即时清掉自己独占的图，  
   这条是**兜底**，负责历史遗留与漏网。
+- **待办到期提醒**：把「今日到期 / 已逾期」的待办摘要发到站长邮箱  
+  （邮件 SMTP 配置见 `.env` 的 `SMTP_*` 与 `NOTIFY_EMAIL`，未配置时本命令静默跳过）。
 
 > ⚠️ `purge-orphans` **第一次先不加 `--force`**：默认只列出待删文件、不真删。  
 > 核对一遍列表（确认没有「其实还在用、只是没扫到」的图片）之后再加 `--force`，  
@@ -627,7 +630,7 @@ docker exec qingci-web python -m app.cli purge-snapshots --days 30
 > 它**刻意不碰 `proctor/`**（考试抓拍），因为那边有自己的保留期策略，两套混在一起会打架。
 
 
-**确认做对了**：计划任务列表里五条都在，且下一次执行时间正确。
+**确认做对了**：计划任务列表里四条都在，且下一次执行时间正确。
 
 ### 17.3 开启 gzip（首次加载慢多半是它）
 

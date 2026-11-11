@@ -37,6 +37,7 @@ from app.modules.auth.password import (
     validate_password_strength,
 )
 from app.modules.exam import proctor_service
+from app.modules.notify import service as notify_service
 from app.modules.upload import cleanup
 from app.modules.upload.scenes import format_size
 
@@ -165,6 +166,21 @@ async def cmd_purge_snapshots(db: AsyncSession, args: argparse.Namespace) -> int
     return 0
 
 
+async def cmd_notify_todo_due(db: AsyncSession, args: argparse.Namespace) -> int:
+    """发送今日到期 / 已逾期的待办摘要邮件（配合 1Panel 每日计划任务）。
+
+    项目无后台调度器（见 plan.md 附录 D18），到点提醒由外部的计划任务
+    每天早晨调用本命令实现——与 purge-snapshots 同一模式。
+    SMTP 未配置或今天没有到期项时静默结束（返回 0，不给计划任务报错）。
+    """
+    sent = await notify_service.send_todo_digest(db, tz_offset_minutes=int(args.tz_offset))
+    if not sent:
+        print("没有需要发送的待办摘要（无到期项或邮件通知未配置）")
+        return 0
+    print("待办摘要邮件已发送")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="app.cli", description="qingci-web 运维命令")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -207,6 +223,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="真正删除；不加时只列出待删文件，便于先核对",
     )
     orphans.set_defaults(handler=cmd_purge_orphans)
+
+    notify = sub.add_parser(
+        "notify-todo-due",
+        help="发送今日到期 / 已逾期的待办摘要邮件（配合每日计划任务）",
+    )
+    notify.add_argument(
+        "--tz-offset",
+        type=int,
+        default=-480,
+        help="客户端时区偏移（UTC 减本地的分钟数，东八区 -480）",
+    )
+    notify.set_defaults(handler=cmd_notify_todo_due)
     return parser
 
 
