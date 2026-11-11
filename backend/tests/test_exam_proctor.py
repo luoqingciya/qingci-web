@@ -903,3 +903,48 @@ def test_resolve_client_ip_prefers_real_ip_over_forgeable_forwarded() -> None:
         "x-real-ip": "198.51.100.9",
     }
     assert resolve_client_ip(headers, "127.0.0.1") == "198.51.100.9"
+
+
+def test_client_info_resolves_ip_region(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ip_region 由本地 ip2region 离线库解析（功能：归属地省份）。
+
+    数据文件在 backend/data/（不入库不入发布包）；本机/内网地址
+    （127.0.0.1 等）解析不出来时 ip_region 为空，属预期行为。
+    """
+    from pathlib import Path
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(
+        settings,
+        "IP2REGION_XDB",
+        str(Path(__file__).parent.parent / "data" / "ip2region_v4.xdb"),
+    )
+    setup_account(client)
+    exam = _setup_exam(client)
+    started = _started(client, exam)
+
+    body = client.post(
+        f"{TAKE}/{exam['token']}/client-info",
+        json={
+            "submission_token": started["submission_token"],
+            "os_name": "Windows",
+            "os_version": "10",
+            "browser_name": "Chrome",
+            "browser_version": "131.0.0.0",
+            "device_type": "desktop",
+            "screen": "1920x1080",
+            "pixel_ratio": 1.25,
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+            "fingerprint": "fp-region-test",
+        },
+        headers={"X-Real-IP": "114.114.114.114"},
+    ).json()
+    assert body["code"] == 0
+
+    # ip_region 在监控面板的环境信息里可见
+    row = _row(_monitor(client, exam["id"]), "20260001")
+    assert row["client"]["ip_region"] == "江苏省"

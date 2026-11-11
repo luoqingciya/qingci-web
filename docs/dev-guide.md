@@ -654,8 +654,10 @@ XFF 是追加式头，客户端可以自带任意伪造段，只有我们的 Ope
 可以污染「同 IP 多学号」异常标记。auth 模块的 `extract_client_ip` 已合并到
 这一处实现（此前两处口径不一致）。注意它**只用于展示与异常标记，不参与鉴权**。
 
-`ip_region` **恒定写入 NULL**：需要外部 IP 地理库，当前未选供应商。
-写假值比留空更糟。
+`ip_region` 由本地 **ip2region v4 离线库**解析（`app/modules/exam/ip_region.py`，
+官方绑定 vendored 到 `vendor/ip2region`）：把 `ip2region_v4.xdb`（~11MB）放到
+`backend/data/`（路径可用 `IP2REGION_XDB` 覆盖）即启用，文件缺失或内网 / 保留
+地址时恒为空并降级，不影响上报。数据文件不入库不入发布包。
 
 设备指纹（`utils/fingerprint.ts`）只用 canvas 渲染 + 字体探测两项，
 **不写 Cookie / localStorage**，仅用于同一场考试内识别「同一台设备多次登录」。

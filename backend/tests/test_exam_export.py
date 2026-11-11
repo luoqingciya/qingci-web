@@ -468,6 +468,26 @@ def test_pdf_draws_radar_when_three_knowledge_tags(client: TestClient) -> None:
     assert "知识点掌握度" in text
     for tag in ("Python", "工具", "基础"):
         assert tag in text, f"雷达图缺少维度 {tag}"
+
+
+def test_pdf_report_contains_charts(client: TestClient) -> None:
+    """图表版：得分段分布（本人分段高亮提示）与逐题得分率都要出现在报告里。
+
+    分段标签以统计页的 ``SCORE_BANDS`` 原样为准（en-dash + 百分号），
+    从 JSON 报告动态取本人分段，避免在测试里复制一份分段表。
+    图表轴标签是 canvas 绘制，pypdf 抽取不可靠——断言只依赖 Paragraph
+    文本（标题 + 本人分段提示），图表数据链路由此间接覆盖。
+    """
+    exam, submission_id = _exam_with_snapshot(client)
+    report = client.get(f"{EXAMS}/{exam['id']}/report/{submission_id}").json()["data"]
+    mine_label = next(item["segment"] for item in report["distribution"] if item["mine"])
+
+    content, _ = _get_file(client, f"{EXAMS}/{exam['id']}/report/{submission_id}/pdf")
+    text = _pdf_text(content)
+
+    assert "班级得分段分布" in text
+    assert "逐题得分率" in text
+    assert f"你的得分率位于「{mine_label}」档" in text
     # 雷达图是矢量图元，页面上不会出现「掌握度」列表文字，说明走了绘图分支
     assert content.count(b" re") >= 0  # 仅确保内容流可解析
 
@@ -763,3 +783,5 @@ def test_all_exports_are_available_for_a_trashed_exam(client: TestClient, suffix
     content, _ = _get_file(client, f"{EXPORT.format(exam_id=exam['id'])}/{suffix}")
 
     assert content
+
+

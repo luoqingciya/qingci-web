@@ -314,6 +314,26 @@ PY
         # 只判断「文件存在」是不够的：mysqldump 出错时也会留下半截文件
         grep -q "Dump completed" "$DUMP" || fail "备份文件不完整（缺少 Dump completed 标记）：$DUMP"
         echo "备份完成 $(wc -c < "$DUMP") 字节"
+
+        # 异地备份（可选）：在 backend/.env 里配 BACKUP_REMOTE=rclone远端
+        # （如 `BACKUP_REMOTE=myoss:qingci-backups`）且宿主机装有 rclone 时，
+        # 每次部署备份后自动推送。失败只警告不阻塞——本地备份仍是主备份。
+        BACKUP_REMOTE=""
+        [ -f "$BACKEND_DIR/.env" ] && \
+            BACKUP_REMOTE="$(grep -E '^BACKUP_REMOTE=' "$BACKEND_DIR/.env" | head -1 | cut -d= -f2- | tr -d '\r' | tr -d '\"')"
+        if [ -n "$BACKUP_REMOTE" ]; then
+            if command -v rclone >/dev/null 2>&1; then
+                echo "推送到异地备份：$BACKUP_REMOTE"
+                if rclone copy "$BACKUP_DIR" "$BACKUP_REMOTE" --include "${DB_NAME}_*.sql"; then
+                    echo "异地备份完成"
+                else
+                    echo "异地备份推送失败（部署继续；本地备份完好，请检查 rclone 配置）" >&2
+                fi
+            else
+                echo "设置了 BACKUP_REMOTE 但宿主机没有 rclone，跳过异地备份" >&2
+            fi
+        fi
+
         BACKUP_DONE=1
     fi
 else

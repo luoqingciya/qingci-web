@@ -105,6 +105,8 @@ export interface PostNeighbor {
 
 export interface PostDetail extends PostBrief {
   content: string
+  /** 阅读数：含本次访问（公开详情原子自增；草稿与后台预览不计数） */
+  views: number
   /** 列表里上面那篇（更新）；已是最新时为 null */
   prev: PostNeighbor | null
   /** 列表里下面那篇（更旧）；已是最旧时为 null */

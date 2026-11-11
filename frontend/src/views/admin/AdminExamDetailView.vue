@@ -13,6 +13,7 @@ import {
   fetchExamQuestions,
   importQuestions,
   importQuestionsFile,
+  regenerateExamToken,
   updateExam,
 } from '../../api/exam'
 import { EXAM_MODE, EXAM_STATUS, type Exam, type ExamQuestion } from '../../api/types'
@@ -39,12 +40,36 @@ const error = ref<string | null>(null)
 const jsonText = ref('')
 const replaceOnImport = ref(false)
 const copied = ref(false)
+const regenerating = ref(false)
 const expanded = ref<number | null>(null)
 
 const shareLink = computed(() =>
   exam.value ? areaUrl('exam', `/${exam.value.token}`) : '',
 )
 const isPractice = computed(() => exam.value?.mode === EXAM_MODE.PRACTICE)
+
+/** 重新生成考生入口 token：旧链接立即失效（存量短 token 换链 / 链接泄漏轮换用）。 */
+async function regenerate(): Promise<void> {
+  const confirmed = await dialog.confirm({
+    title: '重新生成链接',
+    message: '旧链接立即失效，之前分发给考生的链接将无法访问。确定重新生成吗？',
+    confirmText: '重新生成',
+    tone: 'danger',
+  })
+  if (!confirmed) return
+  regenerating.value = true
+  error.value = null
+  try {
+    const { token } = await regenerateExamToken(examId.value)
+    if (exam.value) exam.value = { ...exam.value, token }
+    copied.value = false
+    toast.success('已生成新链接，旧链接已失效')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '生成失败'
+  } finally {
+    regenerating.value = false
+  }
+}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -267,6 +292,14 @@ onMounted(() => {
           >
             打开
           </a>
+          <button
+            class="link link--danger"
+            type="button"
+            :disabled="regenerating"
+            @click="regenerate"
+          >
+            {{ regenerating ? '生成中…' : '重新生成链接' }}
+          </button>
         </div>
         <p class="hint">
           考生凭该链接访问，无需登录。未「开放」时链接不可用。

@@ -216,6 +216,15 @@ async def archive_exam(
     return ok(await service.set_archived(db, exam_id, bool(body.get("archived", True))))
 
 
+@router.post("/exams/{exam_id}/token/regenerate", summary="重新生成考生入口 token（旧链接立即失效）")
+async def regenerate_token(
+    exam_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await service.regenerate_token(db, exam_id))
+
+
 @router.post("/exams/{exam_id}/restore", summary="从回收站还原")
 async def restore_exam(
     exam_id: int,

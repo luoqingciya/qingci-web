@@ -62,6 +62,19 @@ async def _unique_token(db: AsyncSession, requested: str | None) -> str:
     raise BizError(ErrorCode.INTERNAL_ERROR, "无法生成唯一 token，请稍后重试")
 
 
+async def regenerate_token(db: AsyncSession, exam_id: int) -> dict[str, Any]:
+    """重新生成考生入口 token（长 token 政策后存量考试换链、链接泄漏轮换用）。
+
+    旧 token **立即失效**——已分发到考生手里的链接会作废，调用方（前端）
+    必须先经确认框。
+    """
+    exam = await _require_exam(db, exam_id)
+    exam.token = await _unique_token(db, None)
+    await db.commit()
+    await db.refresh(exam)
+    return {"token": exam.token}
+
+
 async def _require_exam(db: AsyncSession, exam_id: int) -> Exam:
     exam = await repo.get_exam(db, exam_id)
     if exam is None or exam.deleted_at is not None:

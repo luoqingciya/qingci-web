@@ -420,6 +420,9 @@ def build_student_report(
             }
         )
 
+    max_score = float(_max_score(questions))
+    distribution = _score_distribution(submissions, target, max_score)
+
     return {
         "submission_id": target.submission_id,
         "participant_id": target.participant_id,
@@ -427,7 +430,7 @@ def build_student_report(
         "name": target.name,
         "status": target.status,
         "total_score": float(_as_decimal(target.total_score)),
-        "max_score": float(_max_score(questions)),
+        "max_score": max_score,
         "rank": placement.get("rank", 1),
         "total_students": placement.get("total_students", len(submissions)),
         "percentile": placement.get("percentile"),
@@ -435,7 +438,33 @@ def build_student_report(
         "answers": details,
         "knowledge": _student_knowledge(questions, answers),
         "time_spent_sec": sum(item.time_spent_sec or 0 for item in target.answers),
+        # 班级得分段分布（报告 PDF 的图表版用）：mine 标记本人所在分段
+        "distribution": distribution,
     }
+
+
+def _score_distribution(
+    submissions: list[SubmissionInfo], target: SubmissionInfo, max_score: float
+) -> list[dict[str, Any]]:
+    """全班得分率分档计数（复用统计页的 ``score_distribution``）。
+
+    ``mine`` 标记考生本人所在档，报告 PDF 据此高亮并提示。
+    满分为 0（全部题目没配分）时分布无意义，返回空列表让报告跳过图表。
+    """
+    if max_score <= 0:
+        return []
+
+    target_decimal = _as_decimal(target.total_score)
+    mine_index = _band_index(target_decimal, _as_decimal(max_score))
+    bands = score_distribution(
+        [_as_decimal(item.total_score) for item in submissions],
+        _as_decimal(max_score),
+    )
+    return [
+        {"segment": band["label"], "count": band["count"], "mine": index == mine_index}
+        for index, band in enumerate(bands)
+        if band["count"] or index == mine_index
+    ]
 
 
 def rank_submissions(submissions: list[SubmissionInfo]) -> dict[int, dict[str, Any]]:

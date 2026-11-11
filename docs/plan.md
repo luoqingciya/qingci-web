@@ -1455,6 +1455,7 @@ HTTPS、gzip、HTTP/2 由 1Panel 托管。
 | D60 | 8.4 写作体验 | 未提预览 | 后台文章编辑器的正文区增加「预览 / 继续编辑」切换，渲染复用博客详情页同一套管线（`renderMarkdown`：markdown-it html:false + DOMPurify + highlight.js），排版直接用全局 `.markdown` 样式 | 「预览即所得」必须与详情页同源渲染，否则预览的排版与发布后不一致；管线与样式都是现成的，成本只有切换交互本身 |
 | D61 | 十八章 扩展方向「错题本与艾宾浩斯复习计划」 | 未定义归属与调度 | **新增 `wrong_questions` 表**（迁移 `c4d8e21a97b3`）：归属 `learner_key`（浏览器本地随机 UUID，设备身份）；间隔 1/2/4/7/15 天，答错进本/打回，复习答对推进、走完判掌握；**仅刷题模式登记**；复习判卷客观题走服务端、主观题自评；复习作答提交后才下发答案 | 刷题匿名，错题归属只能用本地随机标识（学号可伪造且把「谁错了哪些题」绑到人身上不合适）。列表不下发答案与「答案不下发」的刷题原则一致；考试删除时条目随题目 CASCADE，不留孤儿快照 |
 | D62 | 十八章 扩展方向「Webhook 通知」 | 未定义渠道 | 实现为**邮件 SMTP**（stdlib smtplib，无新依赖）：①答卷提交通知，`BackgroundTasks` 后台发送，`NOTIFY_EXAM_SUBMIT` 默认**关**（班级规模每人一封容易扰民）；②待办到期摘要，由 1Panel 每日计划任务调 `python -m app.cli notify-todo-due`（项目无调度器，见 D18）。SMTP 配置化（`SMTP_*` + `NOTIFY_EMAIL`，留空 = 不启用），发送失败只记日志、绝不影响主流程 | 邮件零第三方依赖、单账号站主本人就是唯一收件人；提交通知默认关是刻意的——50 人考试就是 50 封；待办「到点提醒」没有调度器做不了，退化为每日早晨的一次性摘要 |
+| D63 | 十八章 扩展方向 / 11.6 ip_region | 「网络类别含 ip_region」，D22 记录恒空待接入 | 接入 **ip2region v4 离线库**（官方 Python 绑定 vendored 到 `vendor/ip2region`，Apache-2.0）：数据文件 `data/ip2region_v4.xdb`（~11MB）不入库不入发布包，缺失时恒空降级；content-buffer 模式加载（一次读入、查询零 IO）；内网 / 保留地址返回空 | 离线库零调用成本、无外部请求；省份只到省级（考生归属地用于监考参考，非精确定位）。 vendored 而非 pip 依赖：官方包未发布到 PyPI，绑定仅三个小文件且 API 稳定 |
 
 以上偏差均已同步到 `README.md`、`docs/dev-guide.md`、`docs/database.md`、
 `docs/deploy-guide.md`、`docs/launch-checklist.md` 与 `deploy/openresty/qingci-locations.conf`。

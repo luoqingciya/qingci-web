@@ -113,6 +113,11 @@ class Settings(BaseSettings):
     def smtp_from(self) -> str:
         return self.SMTP_FROM or self.SMTP_USER
 
+    # ---------- IP 归属地（可选，ip2region） ----------
+    #: xdb 数据文件路径（相对 backend 运行目录）。文件不存在时 ip_region
+    #: 恒为空、上报不受影响；数据不入发布包与版本库，见 docs/dev-guide.md
+    IP2REGION_XDB: str = "./data/ip2region_v4.xdb"
+
     # ---------- 上传 ----------
     UPLOAD_DIR: str = "./uploads"
     UPLOAD_MAX_SIZE_MB: int = 10

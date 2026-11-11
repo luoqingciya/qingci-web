@@ -167,6 +167,32 @@ def test_published_detail_is_publicly_visible(client: TestClient) -> None:
     assert body["data"]["content"].startswith("# 标题")
 
 
+def test_views_increment_on_public_detail(client: TestClient) -> None:
+    """阅读数：公开详情每次访问 +1，响应返回含本次的新值。"""
+    setup_account(client)
+    post = _create(client, title="被阅读的文章")
+    _publish(client, post["id"])
+
+    first = client.get(f"/api/blog/posts/{post['slug']}").json()["data"]
+    assert first["views"] == 1
+
+    second = client.get(f"/api/blog/posts/{post['slug']}").json()["data"]
+    assert second["views"] == 2
+
+
+def test_views_not_counted_for_draft_and_admin_preview(client: TestClient) -> None:
+    """草稿公开访问 404 不计数；后台编辑预览（带会话按 id 取）也不计数。"""
+    setup_account(client)
+    post = _create(client, title="草稿不计数")
+
+    # 草稿对外 404
+    assert client.get(f"/api/blog/posts/{post['slug']}").status_code == 404
+
+    # 后台预览（按 id 取，携带会话）
+    admin_view = client.get(f"/api/blog/admin/posts/{post['id']}").json()["data"]
+    assert "views" not in admin_view
+
+
 def test_unpublishing_keeps_original_published_at(client: TestClient) -> None:
     setup_account(client)
     post = _create(client)

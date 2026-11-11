@@ -530,3 +530,42 @@ def test_all_templates_download_when_logged_in(client: TestClient) -> None:
         response = client.get(url)
         assert response.status_code == 200, url
         assert len(response.content) > 0, url
+
+
+def test_regenerate_token_rotates_link(client: TestClient) -> None:
+    """重新生成 token：新链接可用、旧链接立即失效（长 token 政策的存量换链）。"""
+    setup_account(client)
+    exam = _create_exam(client)  # 存量默认 6 位 token
+    client.patch(f"{EXAMS}/{exam['id']}", json={"status": 1})  # 发布，让新链接可访问
+    old = exam["token"]
+
+    response = client.post(f"{EXAMS}/{exam['id']}/token/regenerate")
+    assert response.json()["code"] == 0
+    new = response.json()["data"]["token"]
+
+    assert len(new) == 20
+    assert new != old
+
+    client.cookies.clear()
+    # 旧 token 立即失效
+    assert client.get(f"/api/exam/take/{old}").status_code == 404
+    # 新 token 可正常进入
+    assert client.get(f"/api/exam/take/{new}").json()["code"] == 0
+
+
+def test_regenerate_token_requires_authentication(client: TestClient) -> None:
+    setup_account(client)
+    exam = _create_exam(client)
+    client.cookies.clear()
+
+    response = client.post(f"{EXAMS}/{exam['id']}/token/regenerate")
+
+    assert response.status_code == 401
+
+
+def test_regenerate_token_unknown_exam_is_404(client: TestClient) -> None:
+    setup_account(client)
+
+    response = client.post(f"{EXAMS}/999/token/regenerate")
+
+    assert response.status_code == 404

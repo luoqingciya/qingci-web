@@ -61,6 +61,11 @@ export function restoreExam(id: number): Promise<Exam> {
   return http.post<Exam>(`/exam/exams/${id}/restore`)
 }
 
+/** 重新生成考生入口 token：旧链接立即失效，调用方必须先经确认框。 */
+export function regenerateExamToken(id: number): Promise<{ token: string }> {
+  return http.post<{ token: string }>(`/exam/exams/${id}/token/regenerate`)
+}
+
 export function deleteExam(id: number, confirm = false): Promise<{ deleted: boolean; pending_reviews: number }> {
   return http.delete(`/exam/exams/${id}${confirm ? '?confirm=true' : ''}`)
 }

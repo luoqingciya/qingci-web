@@ -56,6 +56,19 @@ async def slug_exists(db: AsyncSession, slug: str, *, exclude_id: int | None = N
     return int((await db.execute(stmt)).scalar_one()) > 0
 
 
+async def increment_views(db: AsyncSession, post_id: int) -> int:
+    """阅读数原子自增并返回新值。
+
+    ``UPDATE views = views + 1`` 保证并发下不丢计数；MySQL 的 UPDATE
+    不支持 RETURNING，所以同会话再 SELECT 一次取回新值。调用方在
+    **公开详情**里调用——草稿 404 不会走到这里，后台预览也不计数。
+    """
+    await db.execute(update(Post).where(Post.id == post_id).values(views=Post.views + 1))
+    await db.commit()
+    result = await db.execute(select(Post.views).where(Post.id == post_id))
+    return int(result.scalar_one())
+
+
 def published_conditions() -> tuple[Any, ...]:
     """「公开可见」的过滤条件。
 

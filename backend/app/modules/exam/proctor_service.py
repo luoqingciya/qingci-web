@@ -25,10 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import BizError, ErrorCode
 from app.core.utils import to_iso8601, utc_now_naive
+from app.modules.exam import ip_region, submission_service
 from app.modules.exam import proctor_repository as proctor_repo
 from app.modules.exam import repository as repo
 from app.modules.exam import submission_repository as sub_repo
-from app.modules.exam import submission_service
 from app.modules.exam.models import Exam
 from app.modules.exam.proctor_models import (
     OFFLINE_AFTER_SECONDS,
@@ -80,8 +80,9 @@ async def report_client_info(
     # UA 以请求头为准：前端字段是解析结果，原始 UA 头更可信且前端可能漏报
     fields["user_agent"] = user_agent or fields.get("user_agent") or None
     fields["ip"] = ip
-    # ip_region 需要外部 IP 库，本阶段不接入，保持为空（见 docs/dev-guide.md）
-    fields["ip_region"] = None
+    # ip_region 由本地 ip2region 离线库解析（见 app/modules/exam/ip_region.py）；
+    # 数据文件缺失或内网地址时为空，不影响上报
+    fields["ip_region"] = ip_region.resolve_region(ip) if ip else None
 
     info = await proctor_repo.upsert_client_info(db, submission.id, **fields)
     await proctor_repo.add_events(

@@ -625,7 +625,10 @@ async def get_post_detail(
         # 统一返回 404（不泄漏存在性）
         raise BizError(ErrorCode.POST_NOT_FOUND)
 
+    # 阅读数：公开详情原子自增，响应里返回含本次访问的新值。
+    # 走不到这里就（草稿 / 后台预览 / sitemap / RSS）不计数。
     payload = await _detail_payload(db, post)
+    payload["views"] = await repo.increment_views(db, post.id)
     # 相邻文章只在公开详情里带：后台编辑页用不上，白多两次查询。
     # `prev` 是**列表里上面那篇**（更新），`next` 是下面那篇（更旧）——
     # 与列表按 published_at DESC 的顺序一致，读者来回翻不会迷失方向。

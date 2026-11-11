@@ -194,6 +194,7 @@ watch(slug, load)
         <h1 class="post__title">{{ post.title }}</h1>
         <p class="post__meta">
           <span>{{ formatDate(post.published_at) }}</span>
+          <span>· 阅读 {{ post.views }}</span>
           <span v-if="post.category">· {{ post.category.name }}</span>
           <span v-for="tag in post.tags" :key="tag.id">· #{{ tag.name }}</span>
         </p>

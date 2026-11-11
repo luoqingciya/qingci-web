@@ -336,7 +336,12 @@ CORS_ORIGINS=https://www.<域名>,https://blog.<域名>,https://share.<域名>,h
 写 `KEY=`（等号后什么都不写）是**合法**的，等于不设置、回落到默认值。
 
 - 可空开关 `EXPOSE_ERROR_DETAIL` / `API_DOCS_ENABLED` 留空 = 「跟随环境」；
-- `AI_*` 与 `SITE_URL` 留空 = 「不启用」。
+- `AI_*` 与 `SITE_URL` 留空 = 「不启用」；
+- `SMTP_*` / `NOTIFY_EMAIL` 留空 = 邮件通知不启用；
+- `IP2REGION_XDB` 默认 `./data/ip2region_v4.xdb`——如需考试监控的
+  「考生归属地省份」，从 github.com/lionsoul2014/ip2region 下载该文件放到
+  `backend/data/`（容器方案下宿主机放好即可，目录随挂载进容器）；
+  不放则 `ip_region` 恒为空，上报不受影响。
 
 **必填项留空等同于没填**，会报 `missing`。
 

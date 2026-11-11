@@ -32,6 +32,8 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from reportlab.graphics.charts.barcharts import HorizontalBarChart
+from reportlab.graphics.shapes import Drawing
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -408,6 +410,43 @@ def _duration(seconds: int | None) -> str:
     return f"{minutes}分{rest}秒" if minutes else f"{rest}秒"
 
 
+def _bar_chart(
+    categories: list[str],
+    values: list[float],
+    *,
+    highlight: int | None = None,
+    max_value: float | None = None,
+) -> Drawing:
+    """横向条形图（班级得分段分布与逐题得分率共用）。
+
+    ``highlight`` 高亮第几个类目（本人所在分段）；``max_value`` 固定值轴
+    上限（得分率固定 100），不传则自动缩放。
+    """
+    height = max(50 * mm, 9 * mm * len(categories) + 22 * mm)
+    drawing = Drawing(160 * mm, height)
+    chart = HorizontalBarChart()
+    # 左侧留出类目标签宽度，下方留出值轴刻度
+    chart.x, chart.y = 26 * mm, 10 * mm
+    chart.width, chart.height = 126 * mm, height - 18 * mm
+    chart.data = [values]
+    chart.categoryAxis.categoryNames = categories
+    chart.categoryAxis.labels.fontName = CJK_FONT
+    chart.categoryAxis.labels.fontSize = 8
+    chart.valueAxis.valueMin = 0
+    if max_value is not None:
+        chart.valueAxis.valueMax = max_value
+    chart.valueAxis.labels.fontName = CJK_FONT
+    chart.valueAxis.labels.fontSize = 7
+    chart.valueAxis.strokeColor = colors.HexColor("#CCCCCC")
+    chart.categoryAxis.strokeColor = colors.HexColor("#BBBBBB")
+    chart.bars[0].fillColor = colors.HexColor("#7AA2F7")
+    chart.bars[0].strokeColor = None
+    if highlight is not None:
+        chart.bars[(0, highlight)].fillColor = colors.HexColor("#3D6FD6")
+    drawing.add(chart)
+    return drawing
+
+
 def build_report_pdf(report: dict[str, Any], *, site_url: str = "") -> bytes:
     """单人成绩报告 PDF（规划书 11.8）。"""
     _register_cjk_font()
@@ -483,6 +522,51 @@ def build_report_pdf(report: dict[str, Any], *, site_url: str = "") -> bytes:
     else:
         story.append(Paragraph("题目未标注知识点。", body_style))
     story.append(Spacer(1, 6 * mm))
+
+    # 图表版：班级得分段分布（本人分段高亮）与逐题得分率
+    distribution = report.get("distribution") or []
+    if distribution:
+        mine_index = next(
+            (index for index, item in enumerate(distribution) if item.get("mine")), None
+        )
+        mine_label = (
+            distribution[mine_index]["segment"] if mine_index is not None else None
+        )
+        story.append(Paragraph("班级得分段分布", heading_style))
+        story.append(
+            _bar_chart(
+                [str(item["segment"]) for item in distribution],
+                [float(item["count"]) for item in distribution],
+                highlight=mine_index,
+            )
+        )
+        if mine_label:
+            story.append(
+                Paragraph(f"你的得分率位于「{mine_label}」档。", body_style)
+            )
+        story.append(Spacer(1, 6 * mm))
+
+    objective = [
+        item
+        for item in (report.get("answers") or [])
+        if float(item.get("score") or 0) > 0
+    ]
+    if objective:
+        story.append(Paragraph("逐题得分率", heading_style))
+        story.append(
+            _bar_chart(
+                [f"第{item['order_no']}题" for item in objective],
+                [
+                    min(
+                        100.0,
+                        float(item.get("earned", 0)) / float(item["score"]) * 100,
+                    )
+                    for item in objective
+                ],
+                max_value=100.0,
+            )
+        )
+        story.append(Spacer(1, 6 * mm))
 
     proctor = report.get("proctor") or {}
     story.append(Paragraph("监考数据", heading_style))

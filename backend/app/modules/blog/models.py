@@ -70,6 +70,8 @@ class Post(Base):
     )
     status: Mapped[int] = mapped_column(TINYINT, nullable=False, default=PostStatus.DRAFT)
     published_at: Mapped[datetime | None] = mapped_column(DateTime)
+    #: 阅读数：公开详情每次访问原子自增（草稿与后台预览不计数）
+    views: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 

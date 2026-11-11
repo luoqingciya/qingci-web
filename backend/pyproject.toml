@@ -10,6 +10,8 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# vendored 第三方代码（ip2region 官方绑定）保持原样，不做 lint
+extend-exclude = ["app/modules/exam/vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "ASYNC", "RUF"]
