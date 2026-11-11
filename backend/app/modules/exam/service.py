@@ -40,7 +40,8 @@ from app.modules.exam.stats_service import invalidate_exam_stats
 
 #: token 字符集：去掉易混淆的 0/o/1/l
 _TOKEN_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
-_TOKEN_LENGTH = 6
+#: 20 位：31^20 ≈ 10^30，考生链接不可枚举（此前 6 位偏短，已统一加长）
+_TOKEN_LENGTH = 20
 _TOKEN_MAX_ATTEMPTS = 20
 
 

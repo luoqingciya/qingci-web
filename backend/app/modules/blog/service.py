@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from pypinyin import lazy_pinyin
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crud import apply_patch, extract_patch
@@ -39,8 +40,10 @@ from app.modules.blog.urls import post_url
 from app.modules.share import service as share_service
 from app.modules.upload import cleanup
 
-SLUG_MAX_LENGTH = 200
+SLUG_BASE_MAX_LENGTH = 190
 SUMMARY_LIMIT = 160
+#: slug 唯一化时随机 token 的重试上限（撞库概率 1/1600 万，实际到不了这里）
+_SLUG_TOKEN_ATTEMPTS = 20
 
 
 # ---------------- 序列化 ----------------
@@ -130,31 +133,42 @@ def derive_summary(content: str, limit: int = SUMMARY_LIMIT) -> str:
     return text[:limit]
 
 
-def _slugify(title: str) -> str:
-    """从标题提取 ASCII slug；中文标题会得到空串，由调用方兜底。"""
-    ascii_part = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    return ascii_part[:SLUG_MAX_LENGTH].strip("-")
+def _slugify(text: str) -> str:
+    """标题 → slug 基座：英文原样、中文逐字转拼音，其余字符折叠成连字符。
+
+    例：「青瓷与诗 2026」→ ``qing-ci-yu-shi-2026``；「Vue3 入门」→ ``vue3-ru-men``。
+    纯符号标题得到空串，由调用方用 ``post`` / ``kind`` 占位。
+    """
+    lowered = text.lower()
+    # lazy_pinyin 把中文按字转成无声调拼音，非中文片段原样保留；
+    # 多音字取最常用读音（如「重」→ zhong），对 URL 而言可接受
+    joined = "-".join(part for part in lazy_pinyin(lowered) if part.strip())
+    return re.sub(r"[^a-z0-9]+", "-", joined).strip("-")[:SLUG_BASE_MAX_LENGTH].strip("-")
+
+
+def _slug_token() -> str:
+    """slug 的短随机后缀（6 位十六进制）。"""
+    return secrets.token_hex(3)
 
 
 async def _generate_post_slug(db: AsyncSession, title: str) -> str:
-    base = _slugify(title)
-    if not base:
-        base = f"post-{utc_now_naive():%Y%m%d}-{secrets.token_hex(3)}"
-    slug = base
-    suffix = 1
-    while await repo.slug_exists(db, slug):
-        suffix += 1
-        slug = f"{base}-{suffix}"
-    return slug
+    """slug = 标题转换 + 短随机 token。
+
+    后缀用随机 token 而不是 ``-2`` 计数器：同标题文章的 URL 彼此无关，
+    也不向外泄漏「这是同类标题的第几篇」。
+    """
+    base = _slugify(title) or "post"
+    for _ in range(_SLUG_TOKEN_ATTEMPTS):
+        slug = f"{base}-{_slug_token()}"
+        if not await repo.slug_exists(db, slug):
+            return slug
+    raise BizError(ErrorCode.INTERNAL_ERROR, "无法生成唯一 slug，请稍后重试")
 
 
 async def _generate_taxonomy_slug(db: AsyncSession, name: str, kind: str) -> str:
-    base = _slugify(name)
-    if not base:
-        base = f"{kind}-{secrets.token_hex(3)}"
-    slug = base
-    suffix = 1
-    while True:
+    base = _slugify(name) or kind
+    for _ in range(_SLUG_TOKEN_ATTEMPTS):
+        slug = f"{base}-{_slug_token()}"
         existing = (
             await repo.get_category_by_slug(db, slug)
             if kind == "category"
@@ -162,8 +176,7 @@ async def _generate_taxonomy_slug(db: AsyncSession, name: str, kind: str) -> str
         )
         if existing is None:
             return slug
-        suffix += 1
-        slug = f"{base}-{suffix}"
+    raise BizError(ErrorCode.INTERNAL_ERROR, "无法生成唯一 slug，请稍后重试")
 
 
 # ---------------- 分类与标签 ----------------

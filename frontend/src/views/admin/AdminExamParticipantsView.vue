@@ -125,7 +125,7 @@ watch(() => route.query, load)
 
     <div class="head">
       <h1 class="title">考生名单{{ exam ? ` · ${exam.title}` : '' }}</h1>
-      <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
+      <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">
         返回考试
       </RouterLink>
     </div>

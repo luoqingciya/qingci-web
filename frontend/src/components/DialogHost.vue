@@ -211,7 +211,7 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
       <div class="dialog__actions">
         <button
           v-if="activeDialog?.kind !== 'alert'"
-          class="button button--sm button--sm"
+          class="button button--sm"
           type="button"
           @click="onCancel"
         >

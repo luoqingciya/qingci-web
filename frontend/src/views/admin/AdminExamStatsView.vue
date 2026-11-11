@@ -206,8 +206,8 @@ onMounted(() => {
         <p class="sub">统计口径：已交卷的答卷；仍在作答的不计入。</p>
       </div>
       <div class="head__actions">
-        <button class="button button--sm button--sm" type="button" :disabled="loading" @click="load">重新计算</button>
-        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
+        <button class="button button--sm" type="button" :disabled="loading" @click="load">重新计算</button>
+        <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">
           返回考试
         </RouterLink>
       </div>

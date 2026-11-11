@@ -95,7 +95,7 @@ onMounted(() => {
         <h1 class="title">导出{{ data ? ` · ${data.exam.title}` : '' }}</h1>
         <p v-if="summaryLine" class="sub">{{ summaryLine }}</p>
       </div>
-      <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
+      <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">
         返回考试
       </RouterLink>
     </div>
@@ -129,7 +129,7 @@ onMounted(() => {
           在「成绩与评判」页点开某位考生后即可导出，也可在此按需下载。
         </p>
         <RouterLink
-          class="button button--sm button--sm"
+          class="button button--sm"
           :to="areaPath('admin', `/exams/${examId}/submissions`)"
         >
           去成绩与评判页导出

@@ -135,7 +135,7 @@ onMounted(() => {
       </div>
       <div class="head__actions">
         <a class="button button--sm button--primary" :href="reportPdfUrl">下载 PDF</a>
-        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}/submissions`)">
+        <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}/submissions`)">
           返回成绩与评判
         </RouterLink>
       </div>

@@ -108,8 +108,8 @@ class ExamCreate(BaseModel):
         token = value.strip()
         if not token:
             return None
-        if not re.fullmatch(r"[A-Za-z0-9_-]{4,32}", token):
-            raise ValueError("token 只能包含字母、数字、下划线与连字符，长度 4–32")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,32}", token):
+            raise ValueError("token 只能包含字母、数字、下划线与连字符，长度 8–32")
         return token
 
     @field_validator("start_at", "end_at")

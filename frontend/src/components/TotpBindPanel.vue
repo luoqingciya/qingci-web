@@ -80,7 +80,7 @@ onMounted(start)
     </label>
 
     <button
-      class="button button--md button--md"
+      class="button button--md"
       type="button"
       :disabled="busy || code.trim().length < 6"
       @click="submit"

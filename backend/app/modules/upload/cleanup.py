@@ -71,7 +71,8 @@ async def collect_referenced(db: AsyncSession) -> set[str]:
     """全站被引用的上传文件（相对 ``uploads/`` 的路径集合）。
 
     扫描范围：文章封面与正文、动态配图、站点配置（图标 / 首屏图 / 备案图标 /
-    关于页正文）、题目（题干 / 选项 / 解析）。**考试抓拍不在此列**，它有独立策略。
+    **主题背景图** / 关于页正文）、题目（题干 / 选项 / 解析）。**考试抓拍不在此列**，
+    它有独立策略。
     """
     # 延迟导入：这些模块的业务层会反向依赖本模块（删除时调清理），
     # 放在函数内可彻底避免循环导入。
@@ -96,7 +97,9 @@ async def collect_referenced(db: AsyncSession) -> set[str]:
 
     config = (await db.execute(select(SiteConfig))).scalars().first()
     if config is not None:
-        absorb(config.favicon, config.hero_images, config.police_icon, config.about_content)
+        # theme 里的 background_image 是上传的背景图 URL——漏掉它，每周巡检会把
+        # 背景图当孤儿删掉（Ctrl+强刷绕过浏览器缓存后就是 404，「背景丢失」）
+        absorb(config.favicon, config.hero_images, config.police_icon, config.theme, config.about_content)
 
     for stem, options, analysis in (
         await db.execute(

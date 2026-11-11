@@ -216,7 +216,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
             {{ busy ? '等待设备确认…' : passkeyCount ? '再注册一枚' : '注册 Passkey' }}
           </button>
           <button
-            class="button button--md button--md"
+            class="button button--md"
             type="button"
             :disabled="busy || passkeyCount === 0"
             @click="goToTotpStep"
@@ -234,7 +234,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
         </p>
         <TotpBindPanel @bound="onTotpBound" />
         <div class="actions">
-          <button class="button button--md button--md" type="button" :disabled="busy" @click="skipTotp">
+          <button class="button button--md" type="button" :disabled="busy" @click="skipTotp">
             暂时跳过，直接进入后台
           </button>
         </div>
@@ -250,7 +250,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
           <li v-for="code in recoveryCodes" :key="code">{{ code }}</li>
         </ul>
         <div class="actions">
-          <button class="button button--md button--md" type="button" @click="copyRecoveryCodes">复制全部</button>
+          <button class="button button--md" type="button" @click="copyRecoveryCodes">复制全部</button>
         </div>
         <label class="confirm">
           <input v-model="savedConfirmed" type="checkbox" />

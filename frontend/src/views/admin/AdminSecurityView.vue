@@ -344,7 +344,7 @@ onMounted(() => {
           type="text"
           placeholder="新设备别名，如 MacBook"
         />
-        <button class="button button--sm button--sm" type="button" :disabled="busy" @click="addPasskey">
+        <button class="button button--sm" type="button" :disabled="busy" @click="addPasskey">
           {{ busy ? '等待设备确认…' : '注册新设备' }}
         </button>
       </div>
@@ -370,7 +370,7 @@ onMounted(() => {
 
       <button
         v-if="!showPasswordForm"
-        class="button button--sm button--sm"
+        class="button button--sm"
         type="button"
         :disabled="busy"
         @click="showPasswordForm = true"
@@ -453,7 +453,7 @@ onMounted(() => {
       </p>
 
       <div v-if="totpEnabled" class="inline">
-        <button class="button button--sm button--sm" type="button" :disabled="busy" @click="regenerate">
+        <button class="button button--sm" type="button" :disabled="busy" @click="regenerate">
           重新生成恢复码
         </button>
         <button class="link link--danger" type="button" :disabled="busy" @click="turnOffTotp">
@@ -464,7 +464,7 @@ onMounted(() => {
       <div v-else>
         <button
           v-if="!showTotpBind"
-          class="button button--sm button--sm"
+          class="button button--sm"
           type="button"
           @click="showTotpBind = true"
         >
@@ -489,7 +489,7 @@ onMounted(() => {
         <ul class="codes__list">
           <li v-for="code in freshRecoveryCodes" :key="code">{{ code }}</li>
         </ul>
-        <button class="button button--sm button--sm" type="button" @click="copyCodes">复制全部</button>
+        <button class="button button--sm" type="button" @click="copyCodes">复制全部</button>
       </div>
     </section>
 
@@ -538,7 +538,7 @@ onMounted(() => {
       <p v-else class="muted">没有其它已登录的设备。</p>
 
       <div class="inline">
-        <button class="button button--sm button--sm" type="button" @click="doLogout">退出登录</button>
+        <button class="button button--sm" type="button" @click="doLogout">退出登录</button>
       </div>
     </section>
   </ContentPage>

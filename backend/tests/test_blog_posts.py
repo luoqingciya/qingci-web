@@ -9,8 +9,6 @@ from fastapi.testclient import TestClient
 
 from tests.auth_helpers import setup_account
 
-CHINESE_SLUG_FALLBACK = re.compile(r"^post-\d{8}-[0-9a-f]{6}$")
-
 
 def _create(client: TestClient, **overrides: object) -> dict:
     payload: dict[str, object] = {
@@ -53,7 +51,8 @@ def test_new_post_is_created_as_draft(client: TestClient) -> None:
 
     assert post["status"] == 0
     assert post["published_at"] is None
-    assert post["slug"] == "hello-world"
+    # 标题转换（英文原样）+ 短随机 token
+    assert re.fullmatch(r"hello-world-[0-9a-f]{6}", post["slug"]), post["slug"]
     assert post["content"].startswith("# 标题")
 
 
@@ -62,8 +61,8 @@ def test_slug_is_generated_from_chinese_title(client: TestClient) -> None:
 
     post = _create(client, title="我的第一篇博客")
 
-    # 中文标题生成不出 ASCII slug，退化为日期 + 随机串
-    assert CHINESE_SLUG_FALLBACK.match(post["slug"]), post["slug"]
+    # 中文标题逐字转拼音，再接短随机 token
+    assert re.fullmatch(r"wo-de-di-yi-pian-bo-ke-[0-9a-f]{6}", post["slug"]), post["slug"]
 
 
 def test_explicit_slug_is_used(client: TestClient) -> None:

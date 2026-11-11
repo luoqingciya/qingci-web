@@ -217,8 +217,8 @@ def test_check_essay_needs_manual_review(client: TestClient) -> None:
 
 def test_check_question_from_another_exam_is_rejected(client: TestClient) -> None:
     setup_account(client)
-    first = _published_practice(client, token="first1")
-    second = _published_practice(client, token="second")
+    first = _published_practice(client, token="first-exam")
+    second = _published_practice(client, token="second-exam")
     _import(client, first["id"], [_question()])
     question_id = client.get(f"{EXAMS}/{first['id']}/questions").json()["data"][0]["id"]
     client.cookies.clear()

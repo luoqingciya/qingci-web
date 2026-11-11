@@ -193,7 +193,7 @@ watch(() => route.query, load)
       <h1 class="title">成绩与评判{{ exam ? ` · ${exam.title}` : '' }}</h1>
       <div class="head__actions">
         <button
-          class="button button--sm button--sm"
+          class="button button--sm"
           type="button"
           :disabled="settling"
           title="把已超时但仍显示「进行中」的答卷结算掉——超时自动提交是惰性的，考生不再进来就不会触发"
@@ -201,7 +201,7 @@ watch(() => route.query, load)
         >
           {{ settling ? '结算中…' : '结算超时答卷' }}
         </button>
-        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
+        <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">
           返回考试
         </RouterLink>
       </div>

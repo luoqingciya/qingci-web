@@ -1337,7 +1337,7 @@ HTTPS、gzip、HTTP/2 由 1Panel 托管。
 |---|---|
 | Passkey 是否强制两枚 | 不强制，引导页建议注册第二枚 |
 | 恢复码用完后 | 后台可重新生成，旧的作废 |
-| 考试 token 是否可自定义 | 支持，默认随机 6 位，需校验唯一 |
+| 考试 token 是否可自定义 | 支持，默认随机 **20** 位（8–32 可自定义），需校验唯一 |
 | 抓拍是否刷题模式启用 | 仅考试模式启用 |
 | 人工评判协作 | 单账号，不做协作 |
 | 成绩对考生可见性 | 考试结束后凭 token 可查本人成绩与评语 |
@@ -1451,6 +1451,8 @@ HTTPS、gzip、HTTP/2 由 1Panel 托管。
 | D56 | 11.6 环境信息 | 「`ip` 取 `X-Forwarded-For` 第一段（最外层代理写入，相对可信）」 | `resolve_client_ip` 改为：**`X-Real-IP` 优先（单值、nginx 覆写）→ XFF 的最后一段 → 直连地址**；auth 模块原本另一套口径的实现合并到 `core/utils` 一处 | 原文对 XFF 的语义理解是反的：XFF 是**追加式**头，第一段恰恰是客户端可伪造的部分——考生伪造头即可污染「同 IP 多学号」异常标记。只有我们的 OpenResty 追加的「最后一段」是服务端写入、不可伪造的（前提 `proxy_add_x_forwarded_for`）。两处实现口径不一致也是这次合并的动机 |
 | D57 | 11.7 统计时机 | 「每次查询实时计算并 upsert 快照」（D26） | 口径不变；读路径补 60 秒进程内缓存（`SimpleCache`），命中返回深拷贝且跳过快照落库；答卷提交/超时结算/人工评分/名单导入与删除/考试更新与删除共九处写路径调 `invalidate_exam_stats` 主动失效 | 统计页刷新与导出三连发会把全量装配（题目+名单+答卷+事件+抓拍）放大数倍；写路径失效保证「重新评分后立刻反映」的既有语义不破。深拷贝是因为导出会往返回体追加字段，共享对象会污染缓存。多 worker 下其它进程最多沿用旧值到 TTL，与既有缓存取舍一致 |
 | D58 | 3.2 / 5.3 / 5.6 / 13.3 查询与前端 | 未规定热路径索引与列裁剪；Vite 无分包配置 | ①复合索引 `proctor_events(submission_id, event_type)`、`posts(status, published_at)`（迁移 `a7c3f19d52b4`）；②博客列表/归档/sitemap/RSS/相邻文章不加载 LONGTEXT 正文（`defer(Post.content)`，搜索重建除外）；③心跳取最新改为 `GROUP BY + MAX(id)` 子查询；④前端手动分包（vendor-vue/markdown/echarts/http）、HomeView 懒加载、静态 favicon 与 og meta、hero 背景图按需加载；⑤新增 `core/crud.py` patch 助手与前端 `Pagination.vue` 收敛重复 | 心跳 2h×50 人 ≈ 24 万行而监控面板 10 秒轮询一次，是全站最大热点；博客列表把几百 KB 正文拉回来再丢弃；前者靠索引+改写解决，后者靠列裁剪解决。前端无分包导致 vendor 与业务混在同一 chunk。以上均为增量优化，口径与接口形状未变 |
+| D59 | 5.3 / 8.4 slug 生成 / 11.2 考试入口 | slug 由标题提取 ASCII（中文退化为日期+随机串）；冲突时加 `-2` 计数器；考试 token 默认随机 6 位（自定义 4–32） | ①引入 `pypinyin`，slug 统一为**标题转换（英文原样、中文逐字转拼音）+ 6 位十六进制短 token**，文章与分类/标签一致；②考试/刷题考生链接 token 统一**长 token**：默认随机 20 位（自定义 8–32），已建考试不回填 | ①中文标题此前得到 `post-20261110-xxxx` 之类的无意义 URL，拼音 slug 可读且对 SEO/分享友好；token 后缀取代 `-2` 计数器，同标题文章的 URL 彼此无关、不泄漏篇数。②考生链接是唯一的访问凭证，6 位（31^6≈9 亿）在脚本枚举面前偏弱；20 位（31^20≈10^30）不可枚举，自定义下限同步提到 8 位。已有考试的 token 不回填——改了会作废已分发到考生手里的链接 |
+| D60 | 8.4 写作体验 | 未提预览 | 后台文章编辑器的正文区增加「预览 / 继续编辑」切换，渲染复用博客详情页同一套管线（`renderMarkdown`：markdown-it html:false + DOMPurify + highlight.js），排版直接用全局 `.markdown` 样式 | 「预览即所得」必须与详情页同源渲染，否则预览的排版与发布后不一致；管线与样式都是现成的，成本只有切换交互本身 |
 
 以上偏差均已同步到 `README.md`、`docs/dev-guide.md`、`docs/database.md`、
 `docs/deploy-guide.md`、`docs/launch-checklist.md` 与 `deploy/openresty/qingci-locations.conf`。

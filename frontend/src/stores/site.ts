@@ -53,12 +53,20 @@ export const useSiteStore = defineStore('site', () => {
    * 把站点图标写进 `<head>` 的 `link[rel="icon"]`。
    *
    * 用 JS 而不是 `index.html` 里的静态标签：图标由后台配置、随站点数据一起到达，
-   * 静态标签只能写死一个文件路径。留空时移除该标签，回落到浏览器默认图标。
+   * 静态标签只能写死一个文件路径。配置未设图标时**指回静态兜底**
+   * （`public/favicon.svg`），不能移除标签——移除会让标签页图标在配置到达后
+   * 从「有」变「没有」，正是「图标丢失」的来源。
    */
   function applyFavicon(url: string | null | undefined): void {
     let link = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (!url) {
-      link?.remove()
+      // 回落到静态兜底；链接不存在（旧构建）就补一个，404 无害
+      if (!link) {
+        link = document.createElement('link')
+        link.rel = 'icon'
+        document.head.appendChild(link)
+      }
+      link.href = '/favicon.svg'
       return
     }
     if (!link) {

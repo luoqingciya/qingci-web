@@ -179,3 +179,54 @@ async def test_purge_orphans_never_touches_proctor(
 
     assert snapshot.is_file()
     assert "proctor/1/2/snap.webp" not in result["files"]
+
+
+# ---------------- 站点外观资源的引用判定 ----------------
+
+
+def _upload_svg(client: TestClient, scene: str, name: str) -> str:
+    response = _upload(
+        client,
+        scene=scene,
+        filename=name,
+        data=b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>',
+        content_type="image/svg+xml",
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["url"]
+
+
+async def test_purge_orphans_never_touches_site_appearance_files(
+    client: TestClient, db: AsyncSession
+) -> None:
+    """背景图 / 站点图标 / 备案图标被站点配置引用，巡检**不能**删。
+
+    背景图藏在 ``theme`` JSON 里——此前扫描漏了它，每周 ``purge-orphans --force``
+    会把背景图当孤儿删掉：平时浏览器缓存撑着看不出来，Ctrl+强刷一绕过缓存
+    就是 404，表现为「背景/图标丢失」。
+    """
+    setup_account(client)
+    background = _upload_image(client, "bg.jpg", scene="site_background")
+    favicon = _upload_svg(client, "site_icon", "favicon.svg")
+    police_icon = _upload_svg(client, "beian_icon", "police.svg")
+
+    response = client.put(
+        "/api/home/config",
+        json={
+            "theme": {"background_image": background},
+            "favicon": favicon,
+            "police_icon": police_icon,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert _disk_path(background).is_file()
+
+    # 跨会话：先结束本会话事务，否则读不到 HTTP 侧刚提交的数据
+    await db.rollback()
+    result = await cleanup.purge_orphans(db, dry_run=False)
+
+    assert _disk_path(background).is_file()
+    assert _disk_path(favicon).is_file()
+    assert _disk_path(police_icon).is_file()
+    for url in (background, favicon, police_icon):
+        assert url.removeprefix("/uploads/") not in result["files"]

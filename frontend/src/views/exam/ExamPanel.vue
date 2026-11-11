@@ -583,11 +583,11 @@ watch(index, () => {
         />
 
         <div class="actions">
-          <button class="button button--sm button--sm" type="button" :disabled="index === 0" @click="go(-1)">
+          <button class="button button--sm" type="button" :disabled="index === 0" @click="go(-1)">
             上一题
           </button>
           <button
-            class="button button--sm button--sm"
+            class="button button--sm"
             type="button"
             :disabled="index >= questions.length - 1"
             @click="go(1)"

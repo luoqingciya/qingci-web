@@ -13,8 +13,6 @@ from app.core.utils import utc_now_naive
 from app.modules.blog.models import Post
 from tests.auth_helpers import setup_account
 
-CHINESE_FALLBACK = re.compile(r"^(category|tag)-[0-9a-f]{6}$")
-
 
 def _create_post(client: TestClient, **overrides: object) -> dict:
     payload: dict[str, object] = {"title": "文章", "content": "正文"}
@@ -23,19 +21,15 @@ def _create_post(client: TestClient, **overrides: object) -> dict:
     assert response.status_code == 201, response.text
     return response.json()["data"]
 
-
 def _publish(client: TestClient, post_id: int) -> dict:
     return client.post(f"/api/blog/admin/posts/{post_id}/publish", json={"status": 1}).json()[
         "data"
     ]
 
-
 # ---------------- 分类 ----------------
-
 
 def test_create_category_requires_authentication(client: TestClient) -> None:
     assert client.post("/api/blog/admin/categories", json={"name": "随笔"}).status_code == 401
-
 
 def test_create_category_with_ascii_name_generates_slug(client: TestClient) -> None:
     setup_account(client)
@@ -43,16 +37,16 @@ def test_create_category_with_ascii_name_generates_slug(client: TestClient) -> N
     body = client.post("/api/blog/admin/categories", json={"name": "Tech Notes"}).json()
 
     assert body["code"] == 0
-    assert body["data"]["slug"] == "tech-notes"
-
+    # 名称转换 + 短随机 token
+    assert re.fullmatch(r"tech-notes-[0-9a-f]{6}", body["data"]["slug"]), body["data"]["slug"]
 
 def test_create_category_with_chinese_name_falls_back(client: TestClient) -> None:
     setup_account(client)
 
     body = client.post("/api/blog/admin/categories", json={"name": "随笔"}).json()
 
-    assert CHINESE_FALLBACK.match(body["data"]["slug"]), body["data"]["slug"]
-
+    # 中文名转拼音：sui-bi + 短随机 token
+    assert re.fullmatch(r"sui-bi-[0-9a-f]{6}", body["data"]["slug"]), body["data"]["slug"]
 
 def test_duplicate_category_slug_is_rejected(client: TestClient) -> None:
     setup_account(client)
@@ -63,7 +57,6 @@ def test_duplicate_category_slug_is_rejected(client: TestClient) -> None:
     assert response.status_code == 409
     assert response.json()["code"] == 30005
 
-
 def test_list_categories_is_public(client: TestClient) -> None:
     setup_account(client)
     client.post("/api/blog/admin/categories", json={"name": "Tech", "slug": "tech"})
@@ -73,9 +66,7 @@ def test_list_categories_is_public(client: TestClient) -> None:
     assert body["code"] == 0
     assert [item["slug"] for item in body["data"]] == ["tech"]
 
-
 # ---------------- 标签 ----------------
-
 
 def test_create_tag_and_list(client: TestClient) -> None:
     setup_account(client)
@@ -86,7 +77,6 @@ def test_create_tag_and_list(client: TestClient) -> None:
     body = client.get("/api/blog/tags").json()
     assert [item["slug"] for item in body["data"]] == ["python"]
 
-
 def test_duplicate_tag_slug_is_rejected(client: TestClient) -> None:
     setup_account(client)
     client.post("/api/blog/admin/tags", json={"name": "Python", "slug": "python"})
@@ -96,9 +86,7 @@ def test_duplicate_tag_slug_is_rejected(client: TestClient) -> None:
     assert response.status_code == 409
     assert response.json()["code"] == 30006
 
-
 # ---------------- 与文章的关联 ----------------
-
 
 def test_post_carries_category_and_tags(client: TestClient) -> None:
     setup_account(client)
@@ -114,7 +102,6 @@ def test_post_carries_category_and_tags(client: TestClient) -> None:
     assert post["category"]["slug"] == "tech"
     assert [item["slug"] for item in post["tags"]] == ["python"]
 
-
 def test_tags_can_be_replaced(client: TestClient) -> None:
     setup_account(client)
     first = client.post("/api/blog/admin/tags", json={"name": "A", "slug": "a"}).json()["data"]
@@ -127,7 +114,6 @@ def test_tags_can_be_replaced(client: TestClient) -> None:
 
     assert [item["slug"] for item in updated["tags"]] == ["b"]
 
-
 def test_tags_can_be_cleared(client: TestClient) -> None:
     setup_account(client)
     tag = client.post("/api/blog/admin/tags", json={"name": "A", "slug": "a"}).json()["data"]
@@ -138,7 +124,6 @@ def test_tags_can_be_cleared(client: TestClient) -> None:
     ]
 
     assert updated["tags"] == []
-
 
 def test_filter_by_category_slug(client: TestClient) -> None:
     setup_account(client)
@@ -156,7 +141,6 @@ def test_filter_by_category_slug(client: TestClient) -> None:
     assert body["total"] == 1
     assert body["items"][0]["slug"] == "a"
 
-
 def test_filter_by_unknown_category_returns_404(client: TestClient) -> None:
     setup_account(client)
 
@@ -164,7 +148,6 @@ def test_filter_by_unknown_category_returns_404(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["code"] == 30003
-
 
 def test_filter_by_tag_slug(client: TestClient) -> None:
     setup_account(client)
@@ -179,9 +162,7 @@ def test_filter_by_tag_slug(client: TestClient) -> None:
     assert body["total"] == 1
     assert body["items"][0]["slug"] == "a"
 
-
 # ---------------- 归档 ----------------
-
 
 async def test_archive_groups_by_year(client: TestClient, db: AsyncSession) -> None:
     setup_account(client)
@@ -200,7 +181,6 @@ async def test_archive_groups_by_year(client: TestClient, db: AsyncSession) -> N
     assert counts[last_year] == 1
     assert counts[utc_now_naive().year] == 1
 
-
 async def test_archive_year_lists_posts(client: TestClient, db: AsyncSession) -> None:
     setup_account(client)
     _publish(client, _create_post(client, slug="a", title="旧文章")["id"])
@@ -215,7 +195,6 @@ async def test_archive_year_lists_posts(client: TestClient, db: AsyncSession) ->
     assert body["code"] == 0
     assert [item["title"] for item in body["data"]] == ["旧文章"]
     assert client.get("/api/blog/archive/1999").json()["data"] == []
-
 
 async def test_archive_grouped_returns_all_years(client: TestClient, db: AsyncSession) -> None:
     """一次拿到全部年份的文章——归档页默认全部展开，不能逐年发请求。"""
@@ -236,7 +215,6 @@ async def test_archive_grouped_returns_all_years(client: TestClient, db: AsyncSe
     # 每篇只带这三个字段：归档页不显示摘要/封面/分类标签，多带会让响应大好几倍
     assert set(body["data"][0]["posts"][0]) == {"slug", "title", "published_at"}
 
-
 def test_archive_grouped_excludes_drafts(client: TestClient) -> None:
     setup_account(client)
     _create_post(client, slug="draft", title="草稿")  # 建了但不发布
@@ -246,7 +224,6 @@ def test_archive_grouped_excludes_drafts(client: TestClient) -> None:
 
     titles = [post["title"] for item in body["data"] for post in item["posts"]]
     assert titles == ["已发布"]
-
 
 def test_archive_all_is_not_shadowed_by_year_route(client: TestClient) -> None:
     """`/archive/all` 必须注册在 `/archive/{year}` 之前。
@@ -260,9 +237,7 @@ def test_archive_all_is_not_shadowed_by_year_route(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json()["code"] == 0
 
-
 # ---------------- 同名创建是幂等的 ----------------
-
 
 def test_duplicate_category_name_returns_existing(client: TestClient) -> None:
     """同名分类不新建，直接返回已有的那个。
@@ -279,7 +254,6 @@ def test_duplicate_category_name_returns_existing(client: TestClient) -> None:
     assert second["id"] == first["id"]
     assert len(client.get("/api/blog/categories").json()["data"]) == 1
 
-
 def test_duplicate_category_name_ignores_case_and_spaces(client: TestClient) -> None:
     setup_account(client)
     first = client.post("/api/blog/admin/categories", json={"name": "Tech"}).json()["data"]
@@ -288,7 +262,6 @@ def test_duplicate_category_name_ignores_case_and_spaces(client: TestClient) -> 
 
     assert second["id"] == first["id"]
     assert len(client.get("/api/blog/categories").json()["data"]) == 1
-
 
 def test_duplicate_tag_name_returns_existing(client: TestClient) -> None:
     setup_account(client)
@@ -299,9 +272,7 @@ def test_duplicate_tag_name_returns_existing(client: TestClient) -> None:
     assert second["id"] == first["id"]
     assert len(client.get("/api/blog/tags").json()["data"]) == 1
 
-
 # ---------------- 改名 ----------------
-
 
 def test_rename_tag_keeps_slug(client: TestClient) -> None:
     """改名**不动** slug：slug 在 URL 里，跟着改会让已发出的链接全部 404。"""
@@ -317,7 +288,6 @@ def test_rename_tag_keeps_slug(client: TestClient) -> None:
     assert updated["name"] == "Python 笔记"
     assert updated["slug"] == "python"
 
-
 def test_rename_tag_can_change_slug_explicitly(client: TestClient) -> None:
     setup_account(client)
     tag = client.post("/api/blog/admin/tags", json={"name": "Python", "slug": "python"}).json()[
@@ -328,7 +298,6 @@ def test_rename_tag_can_change_slug_explicitly(client: TestClient) -> None:
 
     assert updated["slug"] == "py"
     assert updated["name"] == "Python"
-
 
 def test_rename_tag_to_existing_name_is_rejected(client: TestClient) -> None:
     """撞已有名字报错，而不是静默合并——合并会牵动文章关联，必须用户显式确认。"""
@@ -341,7 +310,6 @@ def test_rename_tag_to_existing_name_is_rejected(client: TestClient) -> None:
     assert response.status_code == 409
     assert response.json()["code"] == 30010
 
-
 def test_rename_tag_to_own_name_is_allowed(client: TestClient) -> None:
     """改成自己原本的名字不算冲突（否则前端提交整份表单时会莫名其妙失败）。"""
     setup_account(client)
@@ -352,7 +320,6 @@ def test_rename_tag_to_own_name_is_allowed(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json()["code"] == 0
 
-
 def test_rename_without_fields_is_rejected(client: TestClient) -> None:
     setup_account(client)
     tag = client.post("/api/blog/admin/tags", json={"name": "Python"}).json()["data"]
@@ -362,7 +329,6 @@ def test_rename_without_fields_is_rejected(client: TestClient) -> None:
     assert response.status_code == 400
     assert response.json()["code"] == 10001
 
-
 def test_rename_unknown_tag_returns_404(client: TestClient) -> None:
     setup_account(client)
 
@@ -371,9 +337,7 @@ def test_rename_unknown_tag_returns_404(client: TestClient) -> None:
     assert response.status_code == 404
     assert response.json()["code"] == 30004
 
-
 # ---------------- 删除 ----------------
-
 
 def test_delete_unused_tag(client: TestClient) -> None:
     setup_account(client)
@@ -381,7 +345,6 @@ def test_delete_unused_tag(client: TestClient) -> None:
 
     assert client.delete(f"/api/blog/admin/tags/{tag['id']}").json()["code"] == 0
     assert client.get("/api/blog/tags").json()["data"] == []
-
 
 def test_delete_tag_in_use_requires_force(client: TestClient) -> None:
     """被文章使用时先 409 并带数量，带 force 才真删——避免误点一次清掉几十篇文章的标签。"""
@@ -399,7 +362,6 @@ def test_delete_tag_in_use_requires_force(client: TestClient) -> None:
     # 关联行由 post_tags 的外键 CASCADE 清理：文章的标签里不再有它
     detail = client.get(f"/api/blog/admin/posts/{post['id']}").json()["data"]
     assert detail["tags"] == []
-
 
 def test_delete_category_detaches_posts(client: TestClient) -> None:
     """删除分类后文章变「未分类」（外键 ON DELETE SET NULL），而不是级联删文章。"""
@@ -420,9 +382,7 @@ def test_delete_category_detaches_posts(client: TestClient) -> None:
     # 文章本身还在
     assert detail["title"] == "文章"
 
-
 # ---------------- 合并 ----------------
-
 
 def test_merge_tag_moves_posts_and_removes_source(client: TestClient) -> None:
     """合并要把关联整体转移，且「两边都打过」的文章不能留下重复关联。
@@ -451,7 +411,6 @@ def test_merge_tag_moves_posts_and_removes_source(client: TestClient) -> None:
         detail = client.get(f"/api/blog/admin/posts/{post['id']}").json()["data"]
         assert [tag["name"] for tag in detail["tags"]] == ["Vue"]
 
-
 def test_merge_tag_into_itself_is_rejected(client: TestClient) -> None:
     setup_account(client)
     tag = client.post("/api/blog/admin/tags", json={"name": "Vue"}).json()["data"]
@@ -460,7 +419,6 @@ def test_merge_tag_into_itself_is_rejected(client: TestClient) -> None:
 
     assert response.status_code == 400
     assert response.json()["code"] == 10001
-
 
 def test_merge_into_unknown_tag_returns_404(client: TestClient) -> None:
     setup_account(client)
@@ -471,9 +429,7 @@ def test_merge_into_unknown_tag_returns_404(client: TestClient) -> None:
     assert response.status_code == 404
     assert response.json()["code"] == 30004
 
-
 # ---------------- 管理列表 ----------------
-
 
 def test_admin_tag_list_includes_post_count(client: TestClient) -> None:
     """管理页要显示「被几篇文章使用」——一次聚合查询，不是逐行查。"""
@@ -490,7 +446,6 @@ def test_admin_tag_list_includes_post_count(client: TestClient) -> None:
         "未被使用": 0,
     }
 
-
 def test_admin_category_list_includes_post_count(client: TestClient) -> None:
     setup_account(client)
     category = client.post("/api/blog/admin/categories", json={"name": "随笔"}).json()["data"]
@@ -500,7 +455,6 @@ def test_admin_category_list_includes_post_count(client: TestClient) -> None:
     rows = client.get("/api/blog/admin/categories").json()["data"]
 
     assert {item["name"]: item["post_count"] for item in rows} == {"未使用": 0, "随笔": 1}
-
 
 def test_taxonomy_admin_endpoints_require_authentication(client: TestClient) -> None:
     assert client.get("/api/blog/admin/tags").status_code == 401

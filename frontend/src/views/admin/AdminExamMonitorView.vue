@@ -151,8 +151,8 @@ onUnmounted(() => {
         </p>
       </div>
       <div class="head__actions">
-        <button class="button button--sm button--sm" type="button" @click="load()">立即刷新</button>
-        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', `/exams/${examId}`)">
+        <button class="button button--sm" type="button" @click="load()">立即刷新</button>
+        <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">
           返回考试
         </RouterLink>
       </div>

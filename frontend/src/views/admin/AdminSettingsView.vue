@@ -308,7 +308,7 @@ onUnmounted(() => {
             />
             <button
               v-if="theme.background_image"
-              class="button button--sm button--sm"
+              class="button button--sm"
               type="button"
               @click="clearBackground"
             >
@@ -452,7 +452,7 @@ onUnmounted(() => {
               class="icon-row__uploader"
               @select="onFaviconUpload"
             />
-            <button v-if="form.favicon" class="button button--sm button--sm" type="button" @click="clearFavicon">
+            <button v-if="form.favicon" class="button button--sm" type="button" @click="clearFavicon">
               清除
             </button>
           </div>

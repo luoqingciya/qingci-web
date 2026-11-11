@@ -78,7 +78,7 @@ def test_create_exam_generates_random_token(client: TestClient) -> None:
 
     exam = _create_exam(client)
 
-    assert len(exam["token"]) == 6
+    assert len(exam["token"]) == 20
     assert exam["token"].isalnum()
     assert exam["mode"] == 1
     assert exam["status"] == 0
@@ -107,8 +107,13 @@ def test_duplicate_token_is_rejected(client: TestClient) -> None:
 def test_invalid_token_format_is_rejected(client: TestClient) -> None:
     setup_account(client)
 
+    # 带空格：字符集不允许
     response = client.post(EXAMS, json={"title": "x", "token": "有 空格"})
+    assert response.status_code == 400
+    assert response.json()["code"] == 10001
 
+    # 少于 8 位：考生链接统一为长 token，短 token 不可枚举性不够
+    response = client.post(EXAMS, json={"title": "x", "token": "short"})
     assert response.status_code == 400
     assert response.json()["code"] == 10001
 
@@ -118,9 +123,9 @@ def test_invalid_token_format_is_rejected(client: TestClient) -> None:
 
 def test_list_groups(client: TestClient) -> None:
     setup_account(client)
-    keep = _create_exam(client, title="保留", token="keep")
-    archived = _create_exam(client, title="归档", token="arch")
-    trashed = _create_exam(client, title="回收", token="trash")
+    keep = _create_exam(client, title="保留", token="keep-token")
+    archived = _create_exam(client, title="归档", token="archived-token")
+    trashed = _create_exam(client, title="回收", token="trash-token")
 
     client.post(f"{EXAMS}/{archived['id']}/archive", json={"archived": True})
     client.delete(f"{EXAMS}/{trashed['id']}")
@@ -463,8 +468,8 @@ def test_delete_question(client: TestClient) -> None:
 
 def test_delete_question_from_other_exam_is_rejected(client: TestClient) -> None:
     setup_account(client)
-    first = _create_exam(client, token="first")
-    second = _create_exam(client, token="second")
+    first = _create_exam(client, token="first-exam")
+    second = _create_exam(client, token="second-exam")
     client.post(f"{EXAMS}/{first['id']}/import/questions", json={"questions": [_question()]})
     question_id = client.get(f"{EXAMS}/{first['id']}/questions").json()["data"][0]["id"]
 

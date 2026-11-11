@@ -31,6 +31,7 @@ import FileUploader from '../../components/FileUploader.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useLocalDraft } from '../../composables/useLocalDraft'
+import { renderMarkdown } from '../../composables/useMarkdown'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { pickImageFiles } from '../../utils/clipboard'
@@ -79,6 +80,16 @@ const unauthenticated = ref(false)
 const lastSavedAt = ref<string | null>(null)
 
 const contentInput = ref<HTMLTextAreaElement | null>(null)
+
+/**
+ * 预览模式：正文区在 Markdown 源码与渲染结果之间切换。
+ *
+ * 渲染走 `renderMarkdown`——与博客详情页**同一套管线**（markdown-it html:false +
+ * DOMPurify），所见即所得才成立；代码高亮样式由该模块自带引入。
+ * 预览态下纯文本粘贴不会被吃掉：`onPaste` 只在源码态的 textarea 上监听。
+ */
+const previewMode = ref(false)
+const renderedPreview = computed(() => renderMarkdown(form.content))
 
 const selectedText = ref('')
 
@@ -464,13 +475,13 @@ watch(form, () => {
           class="head__schedule"
           placeholder="立即发布"
         />
-        <button class="button button--sm button--sm" type="button" :disabled="saving" @click="save(false)">
+        <button class="button button--sm" type="button" :disabled="saving" @click="save(false)">
           {{ saving ? '保存中…' : '保存' }}
         </button>
         <button class="button button--sm button--primary" type="button" :disabled="saving" @click="togglePublish">
           {{ isPublished ? '转草稿' : '发布' }}
         </button>
-        <RouterLink class="button button--sm button--sm" :to="areaPath('admin', '/posts')">返回列表</RouterLink>
+        <RouterLink class="button button--sm" :to="areaPath('admin', '/posts')">返回列表</RouterLink>
       </div>
     </div>
 
@@ -546,15 +557,27 @@ watch(form, () => {
       <div class="field">
         <div class="field__labelrow">
           <span class="field__label">正文（Markdown）</span>
-          <FileUploader
-            accept="image/jpeg,image/png,image/webp,image/gif"
-            label="插入图片"
-            compact
-            class="field__uploader"
-            @select="insertImage"
-          />
+          <div class="field__tools">
+            <button
+              class="link"
+              :class="{ 'link--active': previewMode }"
+              type="button"
+              @click="previewMode = !previewMode"
+            >
+              {{ previewMode ? '继续编辑' : '预览' }}
+            </button>
+            <FileUploader
+              v-if="!previewMode"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              label="插入图片"
+              compact
+              class="field__uploader"
+              @select="insertImage"
+            />
+          </div>
         </div>
         <textarea
+          v-if="!previewMode"
           ref="contentInput"
           v-model="form.content"
           class="field__textarea"
@@ -566,6 +589,8 @@ watch(form, () => {
           @keyup="syncSelection"
           @mouseup="syncSelection"
         />
+        <!-- 渲染结果已通过 markdown-it(html:false) 与 DOMPurify 双层消毒，v-html 安全 -->
+        <div v-else class="markdown editor-preview" v-html="renderedPreview" />
 
         <AiTextAssist
           :text="aiSource"
@@ -650,6 +675,12 @@ watch(form, () => {
   justify-content: space-between;
 }
 
+.field__tools {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
 .field__label {
   font-size: 0.8125rem;
 }
@@ -671,7 +702,22 @@ watch(form, () => {
 /* 输入框与文本域的视觉由全局基础组件层提供（`.field__input` / `.field__textarea`）。
    这里只覆盖一项：正文是 **Markdown 源码**编辑，等宽字体更易对齐。 */
 .field__textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
+}
+
+/* 预览容器：与源码编辑区同一块「画布」（同边框 / 同底色 / 近似高度），
+   切换时页面不跳；排版来自全局 `.markdown`，与博客详情页同一套。 */
+.editor-preview {
+  min-height: 38rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+}
+
+.link--active {
+  color: var(--color-accent, var(--color-text));
+  font-weight: 600;
 }
 
 .tags {

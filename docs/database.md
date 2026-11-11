@@ -151,7 +151,7 @@ sitemap、RSS），单列索引覆盖不了这个形状。
 
 | 表 | 说明 |
 |---|---|
-| `exams` | `title`、`token` UNIQUE（默认随机 6 位，可自定义）、`mode`(1刷题/2考试)、`duration_min`、`start_at`/`end_at`、`status`(0未发布/1进行中/2已结束)、`pass_score` DECIMAL(6,2) NULL（及格线，空则按满分 60%）、`archived`、`archived_at`、`deleted_at`（软删除）、`created_at` |
+| `exams` | `title`、`token` UNIQUE（默认随机 **20** 位，自定义需 8–32 位）、`mode`(1刷题/2考试)、`duration_min`、`start_at`/`end_at`、`status`(0未发布/1进行中/2已结束)、`pass_score` DECIMAL(6,2) NULL（及格线，空则按满分 60%）、`archived`、`archived_at`、`deleted_at`（软删除）、`created_at` |
 | `exam_questions` | `exam_id` FK CASCADE（索引）、`order_no`、`type`(1-6)、`stem`、`options` JSON、`answer`、`analysis`、`knowledge_tags` JSON、`score` DECIMAL(5,2)、`created_at` |
 | `exam_participants` | `exam_id` FK、`name`、`student_no`、`created_at`；**UNIQUE(exam_id, student_no)** |
 | `exam_submissions` | `exam_id` FK、`participant_id` FK、`started_at`、`submitted_at`、`total_score` DECIMAL(6,2)、`status`(0进行中/1待评判/2已完成)；**UNIQUE(exam_id, participant_id)** |

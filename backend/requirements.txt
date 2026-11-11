@@ -12,6 +12,7 @@ alembic>=1.14
 # ---------- 配置与校验 ----------
 pydantic>=2.9
 pydantic-settings>=2.6
+pypinyin>=0.55
 python-multipart>=0.0.12
 
 # ---------- 日志与缓存 ----------
