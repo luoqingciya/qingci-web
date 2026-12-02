@@ -20,6 +20,7 @@ from typing import Any
 from pypinyin import lazy_pinyin
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import accel
 from app.core.crud import apply_patch, extract_patch
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
@@ -132,11 +133,14 @@ def is_publicly_visible(post: Post) -> bool:
 
 def derive_summary(content: str, limit: int = SUMMARY_LIMIT) -> str:
     """从 Markdown 正文提取纯文本摘要。"""
+    rust_out = accel.derive_summary(content, limit)
+    if rust_out is not None:
+        return rust_out
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", content)  # 图片
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # 链接保留文字
     text = re.sub(r"```[\s\S]*?```", " ", text)  # 代码块
-    text = re.sub(r"[`*_>#~]+", "", text)  # 行内标记
     text = re.sub(r"<[^>]+>", "", text)  # 内联 HTML
+    text = re.sub(r"[`*_>#~]+", "", text)  # 行内标记
     text = re.sub(r"\s+", " ", text).strip()
     return text[:limit]
 

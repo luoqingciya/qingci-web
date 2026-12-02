@@ -51,7 +51,12 @@ router  →  service  →  repository  →  model
   - `alembic.ini` 注释必须保持**纯 ASCII**（避免 GBK locale 下 `configparser` 报 `UnicodeDecodeError`）。
   - `requirements.txt` 中的 `cryptography` 不可移除（`asyncmy` 连接 MySQL 8 `caching_sha2_password` 必需）。
   - `autogenerate` 生成的 `downgrade()` 会先 `drop_index` 再 `drop_table`，在 MySQL 上会因外键依赖索引报 `1553`。`downgrade()` 一律按外键依赖倒序直接写 `op.drop_table()`，写完必须实测 `alembic downgrade base && alembic upgrade head`。
-- **提交前门禁**：后端通过 `ruff check app tests alembic`、`black --check app tests`、`mypy app` 与 `pytest`；遵循 Conventional Commits（`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`）。
+- **提交前门禁**：Rust 扩展需通过 `cargo fmt --check`、`cargo test` 与 `cargo clippy --all-targets -- -D warnings`；后端需通过 `ruff check app tests alembic`、`black --check app tests`、`mypy app` 与 `pytest`；前端通过 `npm run type-check && npm test -- --run && npm run build`；遵循 Conventional Commits（`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`）。
+- **Rust 原生加速扩展（`backend/rust` → `qingci_accel` + `app/core/accel.py`）**：
+  - 使用 PyO3 + maturin（`abi3-py311`）编译原生扩展，在 `app/core/accel.py` 提供统一包装与纯 Python 等价回退；未安装 Rust 扩展时业务功能保持可用，但上传静态大图与高频文本/统计路径性能会回落到纯 Python。
+  - 当前覆盖 5 类热点：静态图片缩放/WebP 压缩与缩略图（`process_static_image`，保留动图与 `Image.MAX_IMAGE_PIXELS` 检测在 Python 层处理）、SVG 白名单消毒（`sanitize_svg`）、Markdown 摘要提取/检索高亮/片段截取（`derive_summary` / `highlight_html` / `extract_snippet`）、考试统计汇总（`compute_score_summary`）以及表格导出公式中和（`neutralize_formula`）。
+  - `GET /api/health` 返回体包含 `accel: {backend, rust_available, version}`，用于确认线上容器是否运行在 Rust 加速模式。
+  - 本机执行 `cargo test` / `cargo clippy` 时需显式指定 `PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python"`，避免绑定到系统无开发库的 Python 解释器；修改 `backend/rust/` 代码后需执行 `VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml` 刷新 `.venv` 内的扩展。
 
 ---
 
@@ -227,10 +232,13 @@ router  →  service  →  repository  →  model
 
 ---
 
-## 六、发布与运维脚本分工
+## 六、构建、CI/CD 与运维脚本分工
 
-| 脚本 | 运行位置 | 职责 | 详情 |
+| 产物 / 脚本 | 运行位置 | 职责 | 详情 |
 | --- | --- | --- | --- |
-| `release.sh` | 开发机（Linux） | 门禁 → 构建 `frontend/dist` → 打 `.tar.gz` + `.sha256`（排除 `.env`/`.env.dev`/`uploads`/`logs`/`.git`/`frontend/src`） | [`deploy-guide.md`](deploy-guide.md) |
-| `deploy.sh` | 服务器宿主 | 目录锁 → 预检 → 迁移前 `mysqldump` 校验与轮转 → 建运行目录 | [`deploy-guide.md`](deploy-guide.md) |
+| `.github/workflows/ci.yml` | GitHub Actions | 对 `main` 与 PR 运行 Rust / 前端 / 后端（含 MySQL 8.4 Alembic `upgrade`/`downgrade`/`check` 与 `pytest`）全量门禁 | [`deploy-guide.md`](deploy-guide.md) |
+| `.github/workflows/docker-publish.yml` | GitHub Actions | 校验 `docker-compose.yml`，多阶段构建 `api` / `web` 镜像并推送至 GHCR | [`deploy-guide.md`](deploy-guide.md) |
+| `docker-compose.yml` | 生产宿主 | 编排 `api`（FastAPI + `qingci_accel`）与 `web`（Nginx + `dist`），可选 `db` / `search` profile | [`deploy-guide.md`](deploy-guide.md) |
+| `backend/docker-entrypoint.sh` | `api` 容器内 | 按 `RUN_MIGRATIONS` 自动执行 `alembic upgrade head`，并启动 `uvicorn` | [`deploy-guide.md`](deploy-guide.md) |
 | `backend/manager.sh` | 仅本地开发 | 本地多 worker 启停、健康轮询、`logs/manager.log` 与 `logs/app.log` 分流 | — |
+| `release.sh` / `deploy.sh` | 兼容保留脚本 | 传统开发机 tar 包构建与宿主机升级前备份脚本 | [`deploy-guide.md`](deploy-guide.md) |

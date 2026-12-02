@@ -23,6 +23,7 @@ from fastapi import UploadFile
 from loguru import logger
 from PIL import Image, UnidentifiedImageError
 
+from app.core import accel
 from app.core.config import settings
 from app.core.errors import BizError, ErrorCode
 from app.core.utils import utc_now
@@ -156,6 +157,13 @@ def _prune(element: Any) -> None:
 
 def _sanitize_svg(data: bytes) -> bytes:
     """按白名单重建 SVG，返回清洗后的字节；无法解析则抛 400。"""
+    try:
+        rust_out = accel.sanitize_svg(data)
+        if rust_out is not None:
+            return rust_out
+    except ValueError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, str(exc)) from exc
+
     try:
         root = DefusedET.fromstring(data)
     except Exception as exc:  # 解析失败含 defusedxml 的安全异常
@@ -346,6 +354,14 @@ def _guess_mime(extension: str) -> str:
     }.get(extension, "application/octet-stream")
 
 
+def _might_be_animated(extension: str, data: bytes) -> bool:
+    return (
+        extension in {"gif", "webp"}
+        or data[:6] in (b"GIF87a", b"GIF89a")
+        or (data[:4] == b"RIFF" and b"ANIM" in data[:128])
+    )
+
+
 def _store_image(
     spec: SceneSpec,
     data: bytes,
@@ -355,57 +371,108 @@ def _store_image(
 ) -> dict[str, Any]:
     max_edge = spec.max_edge or settings.IMAGE_MAX_EDGE
     quality = spec.quality or settings.IMAGE_QUALITY
+    qualities = spec.quality_ladder or (quality,)
+    max_pixels = (
+        int(Image.MAX_IMAGE_PIXELS) if Image.MAX_IMAGE_PIXELS is not None else MAX_IMAGE_PIXELS
+    )
 
-    try:
-        with Image.open(BytesIO(data)) as image:
-            image.load()
-            frames = _frame_count(image)
-            if frames > MAX_ANIMATED_FRAMES:
-                raise BizError(
-                    ErrorCode.PARAM_INVALID,
-                    f"动图帧数过多（{frames} 帧），上限 {MAX_ANIMATED_FRAMES} 帧",
-                )
-            animated = bool(getattr(image, "is_animated", False)) and frames > 1
+    # 静态图优先走 Rust（SIMD Lanczos3 + libwebp，跳过 Pillow 编码开销）
+    encoded: bytes | None = None
+    thumb_bytes: bytes | None = None
+    used_quality = quality
 
-            if animated:
-                try:
-                    encoded, used_quality = _encode_with_ladder(
-                        lambda q: _encode_animated_webp(image, max_edge=max_edge, quality=q),
-                        spec=spec,
-                        base_quality=quality,
+    if not _might_be_animated(extension, data):
+        try:
+            rust_res = accel.process_static_image(
+                data,
+                max_edge=max_edge,
+                qualities=qualities,
+                max_output_bytes=spec.max_output_bytes,
+                thumb_max_edge=THUMBNAIL_MAX_EDGE if spec.thumbnail else None,
+                max_pixels=max_pixels,
+            )
+            if rust_res is not None:
+                encoded, thumb_bytes, used_quality = rust_res
+        except accel.AccelImageBombError as exc:
+            raise BizError(
+                ErrorCode.PARAM_INVALID, "图片像素过多（疑似解压炸弹），请缩小后再上传"
+            ) from exc
+        except accel.AccelInvalidImageError:
+            # 极少数特殊色彩配置文件回落 Pillow 再尝试一次（真损坏时 Pillow 也会拒收）
+            encoded = None
+
+    if encoded is None:
+        try:
+            with Image.open(BytesIO(data)) as image:
+                image.load()
+                frames = _frame_count(image)
+                if frames > MAX_ANIMATED_FRAMES:
+                    raise BizError(
+                        ErrorCode.PARAM_INVALID,
+                        f"动图帧数过多（{frames} 帧），上限 {MAX_ANIMATED_FRAMES} 帧",
                     )
-                except Exception:
-                    logger.warning("动图转 WebP 失败，回退为原格式存储")
-                    return _store_raw(directory, stem, extension, data)
-            else:
-                encoded, used_quality = _encode_with_ladder(
-                    lambda q: _encode_webp(
-                        _resize_to_edge(_normalize_mode(image), max_edge),
-                        q,
-                        method=spec.webp_method,
-                    ),
-                    spec=spec,
-                    base_quality=quality,
-                )
+                animated = bool(getattr(image, "is_animated", False)) and frames > 1
 
-            thumb_bytes: bytes | None = None
-            if spec.thumbnail:
-                thumb_source = _normalize_mode(image.copy())
                 if animated:
-                    # 缩略图取第一帧即可
-                    image.seek(0)
-                    thumb_source = _normalize_mode(image.copy())
-                thumb_bytes = _encode_webp(
-                    _resize_to_edge(thumb_source, THUMBNAIL_MAX_EDGE),
-                    used_quality,
-                    method=spec.webp_method,
-                )
-    except Image.DecompressionBombError as exc:
-        raise BizError(
-            ErrorCode.PARAM_INVALID, "图片像素过多（疑似解压炸弹），请缩小后再上传"
-        ) from exc
-    except (UnidentifiedImageError, OSError) as exc:
-        raise BizError(ErrorCode.PARAM_INVALID, "文件不是有效的图片或图片已损坏") from exc
+                    try:
+                        encoded, used_quality = _encode_with_ladder(
+                            lambda q: _encode_animated_webp(image, max_edge=max_edge, quality=q),
+                            spec=spec,
+                            base_quality=quality,
+                        )
+                    except Exception:
+                        logger.warning("动图转 WebP 失败，回退为原格式存储")
+                        return _store_raw(directory, stem, extension, data)
+                    if spec.thumbnail:
+                        image.seek(0)
+                        thumb_bytes = _encode_webp(
+                            _resize_to_edge(_normalize_mode(image.copy()), THUMBNAIL_MAX_EDGE),
+                            used_quality,
+                            method=spec.webp_method,
+                        )
+                else:
+                    # 非动图 WebP/GIF 若先经过头检查确认单帧，仍优先走 Rust 编码
+                    rust_res = None
+                    try:
+                        rust_res = accel.process_static_image(
+                            data,
+                            max_edge=max_edge,
+                            qualities=qualities,
+                            max_output_bytes=spec.max_output_bytes,
+                            thumb_max_edge=THUMBNAIL_MAX_EDGE if spec.thumbnail else None,
+                            max_pixels=max_pixels,
+                        )
+                    except accel.AccelImageBombError as exc:
+                        raise BizError(
+                            ErrorCode.PARAM_INVALID, "图片像素过多（疑似解压炸弹），请缩小后再上传"
+                        ) from exc
+                    except accel.AccelInvalidImageError:
+                        rust_res = None
+
+                    if rust_res is not None:
+                        encoded, thumb_bytes, used_quality = rust_res
+                    else:
+                        encoded, used_quality = _encode_with_ladder(
+                            lambda q: _encode_webp(
+                                _resize_to_edge(_normalize_mode(image), max_edge),
+                                q,
+                                method=spec.webp_method,
+                            ),
+                            spec=spec,
+                            base_quality=quality,
+                        )
+                        if spec.thumbnail:
+                            thumb_bytes = _encode_webp(
+                                _resize_to_edge(_normalize_mode(image.copy()), THUMBNAIL_MAX_EDGE),
+                                used_quality,
+                                method=spec.webp_method,
+                            )
+        except Image.DecompressionBombError as exc:
+            raise BizError(
+                ErrorCode.PARAM_INVALID, "图片像素过多（疑似解压炸弹），请缩小后再上传"
+            ) from exc
+        except (UnidentifiedImageError, OSError) as exc:
+            raise BizError(ErrorCode.PARAM_INVALID, "文件不是有效的图片或图片已损坏") from exc
 
     target = directory / f"{stem}.webp"
     target.write_bytes(encoded)

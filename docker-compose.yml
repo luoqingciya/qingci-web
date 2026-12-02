@@ -1,0 +1,87 @@
+# qingci-web Docker Compose 编排模板（不依赖 1Panel 运行环境）
+#
+# 快速启动：
+#   1. cp backend/.env.example backend/.env  # 填写 SECRET_KEY / FERNET_KEY / DATABASE_URL 等
+#   2. 可选：cp .env.docker.example .env      # 如需自定义端口、镜像版本或启用内嵌 db/search profile
+#   3. docker compose pull && docker compose up -d
+#   若使用内嵌 MySQL / Meilisearch：
+#      docker compose --profile db --profile search up -d
+
+services:
+  api:
+    image: ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG:-latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      - uploads_data:/app/uploads
+      - ./backend/data:/app/data:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    image: ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${HTTP_BIND:-127.0.0.1:8080}:80"
+    volumes:
+      - uploads_data:/data/uploads:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # 可选：内嵌 MySQL 8.4（仅在未复用宿主机/外部 MySQL 时启用：`docker compose --profile db up -d`）
+  mysql:
+    image: mysql:8.4
+    profiles: ["db"]
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-qingci_web}
+      MYSQL_USER: ${MYSQL_USER:-qingci_web}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change-me}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change-me-root}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  # 可选：内嵌 Meilisearch（启用 `MEILI_ENABLED=true` 且使用 `--profile search` 时开启）
+  meilisearch:
+    image: getmeili/meilisearch:v1.12
+    profiles: ["search"]
+    restart: unless-stopped
+    environment:
+      MEILI_ENV: production
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-change-me-meili-key}
+    volumes:
+      - meili_data:/meili_data
+
+volumes:
+  uploads_data:
+  mysql_data:
+  meili_data:

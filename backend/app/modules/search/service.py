@@ -31,6 +31,7 @@ from fastapi import BackgroundTasks
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import accel
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.errors import BizError, ErrorCode
@@ -556,6 +557,9 @@ def _highlight(text: str, keyword: str) -> str:
     前端只用 DOMPurify 放行 ``<em>``，所以必须**先转义再插入标记**——
     反过来就等于把正文里的脚本原样送回浏览器。
     """
+    rust_out = accel.highlight_html(text or "", keyword)
+    if rust_out is not None:
+        return rust_out
     escaped = html.escape(text or "")
     if not keyword:
         return escaped
@@ -565,6 +569,9 @@ def _highlight(text: str, keyword: str) -> str:
 
 def _snippet(content: str, keyword: str, *, width: int = 160) -> str:
     """取命中位置附近的一段纯文本（换行压成空格）。"""
+    rust_out = accel.extract_snippet(content or "", keyword, width=width)
+    if rust_out is not None:
+        return rust_out
     text = " ".join((content or "").split())
     if not text:
         return ""

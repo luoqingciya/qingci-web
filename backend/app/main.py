@@ -22,6 +22,7 @@ from loguru import logger
 from starlette.datastructures import MutableHeaders
 
 from app import __version__
+from app.core.accel import accel_info
 from app.core.config import settings
 from app.core.csrf import SameOriginWriteMiddleware
 from app.core.database import check_database, dispose_engine
@@ -190,6 +191,7 @@ def create_app() -> FastAPI:
                 "app": settings.APP_NAME,
                 "version": __version__,
                 "env": settings.APP_ENV,
+                "accel": accel_info(),
                 "time": to_iso8601(utc_now()),
             }
         )

@@ -681,6 +681,7 @@ def test_search_sql_fallback_escapes_html(
     post = _create(
         client,
         title="XSS 测试 Python",
+        summary="<img src=x onerror=alert(1)> Python 尾巴",
         content="<img src=x onerror=alert(1)> Python 尾巴",
     )
     _publish(client, post["id"])

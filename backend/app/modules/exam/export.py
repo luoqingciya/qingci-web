@@ -49,6 +49,8 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from app.core import accel
+
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSV_MIME = "text/csv; charset=utf-8"
 JSON_MIME = "application/json; charset=utf-8"
@@ -134,8 +136,6 @@ def _neutralize(value: Any) -> Any:
     """
     if not isinstance(value, str) or not value:
         return value
-    if value[0] not in _FORMULA_PREFIXES:
-        return value
     if value[0] in "+-":
         try:
             float(value)
@@ -143,6 +143,11 @@ def _neutralize(value: Any) -> Any:
             pass
         else:
             return value
+    rust_out = accel.neutralize_formula(value)
+    if rust_out is not None:
+        return rust_out
+    if value[0] not in _FORMULA_PREFIXES:
+        return value
     return "'" + value
 
 

@@ -1,0 +1,31 @@
+# Version control & docs noise
+.git
+.github
+docs/*.md
+
+# Python & Node caches / virtualenvs / artifacts
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/node_modules
+**/dist
+**/dist-ssr
+**/.vite
+
+# Rust build cache
+backend/rust/target
+
+# Runtime state & secrets (never bake into images)
+**/.env
+**/.env.*
+!backend/.env.example
+backend/uploads
+backend/logs
+backend/.pytest_uploads
+.backups
+release
+_smoke
+.deploy.lock

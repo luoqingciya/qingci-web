@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-check:
+    name: Rust Extension (fmt / clippy / test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: setup-python
+        with:
+          python-version: "3.14"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend/rust
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run tests & clippy
+        env:
+          PYO3_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+
+  frontend-check:
+    name: Frontend (type-check / vitest / build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run type-check
+      - run: npm test -- --run
+      - run: npm run build
+
+  backend-check:
+    name: Backend (ruff / black / mypy / alembic / pytest)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: qingci_web_test
+          MYSQL_USER: test
+          MYSQL_PASSWORD: test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -proot --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend/rust
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/requirements*.txt
+      - name: Install dependencies & build qingci_accel
+        run: |
+          uv venv .venv --python "$(which python)"
+          uv pip install --python .venv/bin/python -r requirements-dev.txt
+          VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml
+      - name: Static checks (ruff / black / mypy)
+        run: |
+          .venv/bin/ruff check app tests alembic
+          .venv/bin/black --check app tests
+          .venv/bin/mypy app
+      - name: Alembic migration check
+        env:
+          APP_ENV: development
+          SECRET_KEY: ci-test-secret-key-0123456789abcdef
+          FERNET_KEY: OwWohHO7AW8hfA0TK6RM8Z_SmJuXkTTjaT14RLqUzB4=
+          RP_ID: localhost
+          RP_ORIGIN: http://localhost:5173
+          SITE_DOMAIN: localhost:5173
+          MEILI_ENABLED: "false"
+          DATABASE_URL: mysql+asyncmy://test:test@127.0.0.1:3306/qingci_web_test
+        run: |
+          .venv/bin/python -m alembic upgrade head
+          .venv/bin/python -m alembic downgrade base
+          .venv/bin/python -m alembic upgrade head
+          .venv/bin/python -m alembic check
+      - name: Pytest suite
+        env:
+          TEST_DATABASE_URL: mysql+asyncmy://test:test@127.0.0.1:3306/qingci_web_test
+        run: .venv/bin/pytest

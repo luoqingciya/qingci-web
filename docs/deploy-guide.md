@@ -1,319 +1,232 @@
 # 部署指南
 
-本指南覆盖首次上线、常规发版、回滚与常见故障排查。上线核对清单见 [`launch-checklist.md`](launch-checklist.md)，灾备策略见 [`backup-restore.md`](backup-restore.md)。
+本指南覆盖基于 Docker Compose 与 GitHub Actions (GHCR) 的首次上线、常规发版、版本回滚与日常运维。不依赖 1Panel Python 运行环境；上线核对清单见 [`launch-checklist.md`](launch-checklist.md)，灾备策略见 [`backup-restore.md`](backup-restore.md)。
 
 ## 部署架构与前置约定
 
 ```text
-开发机 (Linux + Node 20+ + Python 3.11+)     服务器 (1Panel MySQL + Python 3.14 容器 + OpenResty)
-─────────────────────────────────────────     ──────────────────────────────────────────────────
-./release.sh                                  /opt/qingci-web/          ← 发布包解压目录
-  ├─ 后端测试 + 前端 type-check/test            ├─ backend/             ← 挂载为容器工作目录 /app
-  ├─ 构建 frontend/dist                         │   ├─ .env             ← 手工填写（不进发布包）
-  └─ 打 .tar.gz + .sha256                       │   └─ uploads/         ← 用户数据（升级需保留）
-                                                └─ frontend/dist/       ← OpenResty 只读挂载直服
-scp ────────────────────────────────────────▶ 第 6 步解包 → 第 7–8 步配 .env → 第 9–10 步起容器
-                                              → 第 11–12 步配 OpenResty → 第 13–14 步初始化与定时任务
+GitHub Actions (CI & Docker Publish)              生产服务器 (Docker Engine + Compose v2)
+──────────────────────────────────────            ───────────────────────────────────────────────
+push main / tag v*                                docker-compose.yml + backend/.env (+ 可选 .env)
+  ├─ ci.yml (Rust / 前端 / 后端+MySQL 8.4)          ├─ web (Nginx 1.27 + frontend/dist) ─▶ 127.0.0.1:8080
+  └─ docker-publish.yml                            ├─ api (Python 3.14 + qingci_accel)  ─▶ 内网 :8000
+       ├─ ghcr.io/luoqingciya/qingci-web-api       ├─ volume: uploads_data (/app/uploads ↔ /data/uploads)
+       └─ ghcr.io/luoqingciya/qingci-web-web       └─ 可选 profile: mysql (8.4) / meilisearch (v1.12)
+                                                              ▲
+                                                              │ HTTPS 反代 (Caddy / Nginx / 宿主机网关)
+                                                         公网 443 流量
 ```
 
-- **不可变发布包**：服务器不需要 Git、Node、Python 解释器或 `.venv`；前端在开发机构建，后端依赖与数据库迁移由 1Panel Python 容器启动命令完成。
-- **开发机前提**（仅打包机首次准备）：Node 20+（`cd frontend && npm ci`）、Python 3.11+（`requirements-dev.txt`，用于跑打包门禁）、`bash 4+` / `rsync` / `tar` / `sha256sum`（非 Linux 可用 WSL2）。
+- **镜像交付**：服务器不再安装 Node、Rust 工具链、Python 解释器或宿主机 `.venv`，也不依赖 1Panel 运行环境；镜像由 GitHub Actions 多阶段构建并推送至 GHCR，线上只需 `docker compose pull && docker compose up -d`。
+- **前后端职责划分**：
+  - `web` 容器内置 `deploy/docker/` 完整 Nginx 配置（入口 CSP、安全响应头、认证限流、屏蔽 `/uploads/proctor/` 直连、SPA 回退与静态资源缓存），对外默认仅绑定 `127.0.0.1:8080`。
+  - `api` 容器内置编译好的 Rust 原生扩展 `qingci_accel`，启动时由 `backend/docker-entrypoint.sh` 自动执行 `alembic upgrade head`（可通过 `RUN_MIGRATIONS=false` 关闭）并拉起 `uvicorn`（默认 `--workers 2`，开启 `--proxy-headers`）。
+- **数据库与搜索**：可复用宿主机 / 外部已有 MySQL 8.0+ 与 Meilisearch，也可直接通过 Compose profile（`--profile db`、`--profile search`）由 Compose 统一拉起。
 
 ---
 
-## 一、服务器准备（第 1–3 步）
+## 一、GitHub Actions 流水线与镜像发布
 
-### 第 1 步：安装基础组件
+仓库内置两套工作流：
 
-在 1Panel 应用商店安装 **MySQL 8.0+** 与 **OpenResty**（可选装 **Meilisearch**；不装则在 `.env` 设 `MEILI_ENABLED=false`）。确认 1Panel「容器」列表中 MySQL 与 OpenResty 均为 `Running`。
+1. **`.github/workflows/ci.yml`**（推送 `main` 与所有 PR 触发）：
+   - `rust-check`：`cargo fmt --check`、`cargo test`、`cargo clippy --all-targets -- -D warnings`。
+   - `frontend-check`：`npm ci`、`npm run type-check`、`npm test -- --run`、`npm run build`。
+   - `backend-check`：拉起 MySQL 8.4 服务，编译安装 `qingci_accel`，依次执行 `ruff check`、`black --check`、`mypy`、`alembic upgrade head -> downgrade base -> upgrade head -> check` 与 `pytest`。
+2. **`.github/workflows/docker-publish.yml`**（推送 `main`、`v*` 标签或手动 `workflow_dispatch` 触发）：
+   - 先用 `docker compose config -q` 校验编排配置。
+   - 多阶段矩阵构建 `api`（`backend/Dockerfile`）与 `web`（`frontend/Dockerfile`），并利用仓库内置 `GITHUB_TOKEN` 推送到 GHCR：
+     - `ghcr.io/luoqingciya/qingci-web-api:<tag>`
+     - `ghcr.io/luoqingciya/qingci-web-web:<tag>`
+   - 自动生成的标签包括 `latest`（默认分支）、语义化版本（如 `v1.2.0`、`1.2`）与提交短哈希 `sha-<commit>`（用于精确版本锁定与回滚）。
 
-### 第 2 步：建库并记录 MySQL 容器地址
-
-在 1Panel「数据库 → MySQL」新建数据库与专用用户（或进入 MySQL 终端执行建库）：
-
-```sql
-CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
-
-查询 MySQL 容器 IP（第 7 步写 `DATABASE_URL` 用；也可以直接使用同网络下的容器名，重建容器后名字不变）：
-
-```bash
-docker inspect 1Panel-mysql-xxxx --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'
-```
-
-> 后端运行在独立容器内，`127.0.0.1` 指向后端容器自身，`host.docker.internal` 在 Linux 1Panel 下无默认解析，因此主机位必须填 **MySQL 容器 IP 或容器名**。
-
-### 第 3 步：规划部署目录
-
-```bash
-mkdir -p /opt
-```
-
-部署完成后 `/opt` 下会保留 `/opt/qingci-web`（当前运行版本）与 `/opt/qingci-web-prev`（上一版，供秒级回滚）。
+> 若仓库设为私有，或需在服务器上拉取私有包，请在 GitHub 生成带 `read:packages` 权限的 PAT，并在服务器执行 `docker login ghcr.io -u <github_user>`；公开包无需登录即可直接拉取。
 
 ---
 
-## 二、打包与上传（第 4–6 步）
+## 二、服务器首次部署
 
-### 第 4 步：在开发机打包
+### 第 1 步：准备目录与编排文件
 
-```bash
-cd /path/to/qingci-web
-./release.sh                 # 跑门禁 → 构建 frontend/dist → 生成发布包
-# 常用参数：--no-frontend（未改前端时跳过构建） / --skip-checks / --out <目录>
-```
-
-产物输出到 `release/`：`qingci-web-<版本>-<时间>.tar.gz`、`.sha256` 校验文件以及同内容固定副本 `qingci-web-latest.tar.gz` 与 `qingci-web-latest.tar.gz.sha256`（`release.sh` 在跑门禁前自动执行 `npm ci` 确保锁依赖同步）。包内包含 `backend/app`、`backend/alembic`、`backend/requirements.lock`、`frontend/dist`、`deploy/` 与脚本；刻意排除 `.env`、`.env.dev`、`.venv/`、`node_modules/`、`frontend/src`、`uploads/`、`logs/`、`.backups/` 与 `.git/`。
-
-### 第 5 步：上传到服务器并校验
+在服务器（如 `/opt/qingci-web`）获取仓库配置或检出代码：
 
 ```bash
-scp release/qingci-web-latest.tar.gz{,.sha256} root@<服务器IP>:/tmp/
-ssh root@<服务器IP> "cd /tmp && sha256sum -c qingci-web-latest.tar.gz.sha256"
-# 确认输出：qingci-web-latest.tar.gz: OK
+mkdir -p /opt/qingci-web && cd /opt/qingci-web
+git clone https://github.com/luoqingciya/qingci-web.git .
 ```
 
-### 第 6 步：首次解包到 `/opt/qingci-web`
+> 宿主机只需保留 `docker-compose.yml`、`.env.docker.example`、`backend/.env` 及持久化目录；后续发版主要通过 `docker compose pull` 更新镜像，仅当 `docker-compose.yml` 本身调整时执行 `git pull --ff-only`。
+
+### 第 2 步：准备数据库与可选 Meilisearch
+
+按实际情况二选一：
+
+- **方式 A（推荐，使用 Compose 内嵌 MySQL / Meilisearch）**：无需提前手工建容器，复制根目录 `.env` 并在启动时附加 `--profile db`（如需搜索再加 `--profile search`）：
+  ```bash
+  cp .env.docker.example .env
+  ```
+  编辑 `.env`，填写强密码 `MYSQL_DATABASE=qingci_web`、`MYSQL_USER=qingci_web`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`；若启用 Meilisearch 则同时填写 `MEILI_MASTER_KEY`。
+- **方式 B（连接已有 / 外部 MySQL 8.0+）**：在已有 MySQL 中创建 UTF-8 库与专用账号：
+  ```sql
+  CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  ```
+  确保 `api` 容器可访问该 MySQL 主机（外部 IP、Docker 共享网络容器名或网关地址；**注意**：`127.0.0.1` 在容器内指向 `api` 自身）。
+
+### 第 3 步：配置后端环境变量（`backend/.env`）
 
 ```bash
-cd /opt
-tar -xzf /tmp/qingci-web-latest.tar.gz
-NEW=$(ls -dt qingci-web-* | grep -v '^qingci-web-prev$' | head -1)
-mv "$NEW" qingci-web
-cd qingci-web && chmod +x deploy.sh release.sh
-
-# 验证关键产物在位
-ls /opt/qingci-web/deploy.sh /opt/qingci-web/backend/requirements.lock /opt/qingci-web/frontend/dist/index.html
+cp backend/.env.example backend/.env
+chmod 600 backend/.env
 ```
 
-> 此步仅适用于**首次部署**；后续升级请按「[第 15 步：常规发版](#第-15-步常规发版)」保留旧目录与 `uploads/`。
+生成强随机密钥并填入 `backend/.env`：
+
+```bash
+python3 - <<'EOF'
+import secrets
+from cryptography.fernet import Fernet
+print("SECRET_KEY=" + secrets.token_urlsafe(48))
+print("FERNET_KEY=" + Fernet.generate_key().decode())
+print("MEILI_MASTER_KEY=" + secrets.token_urlsafe(32))
+EOF
+```
+
+关键配置项核对（全量注释见 [`backend/.env.example`](../backend/.env.example)）：
+
+- `APP_ENV=production`
+- `SECRET_KEY` / `FERNET_KEY`：必填新随机串；`FERNET_KEY` 加密 TOTP 密钥，需离线备份。
+- `DATABASE_URL`：格式 `mysql+asyncmy://<user>:<escaped_password>@<host>:3306/qingci_web`；若使用方式 A 内嵌 MySQL，主机填 `mysql`（如 `mysql+asyncmy://qingci_web:<pwd>@mysql:3306/qingci_web`）；密码特殊字符须百分号转义（`@` → `%40`、`#` → `%23`、`!` → `%21`）。
+- `RP_ID` / `RP_ORIGIN`：设为真实后台域名与完整 HTTPS Origin（如 `RP_ID=admin.example.com`、`RP_ORIGIN=https://admin.example.com`）。
+- `SITE_DOMAIN` / `SITE_URL`：设为真实主域名与地址（如 `www.example.com`、`https://www.example.com`）。
+- `MEILI_ENABLED`：未启用搜索设 `false` 并将 `MEILI_MASTER_KEY=` 留空；启用则设 `true`，内嵌 profile 下 `MEILI_URL=http://meilisearch:7700`，且 `MEILI_MASTER_KEY` 与根目录 `.env` 保持一致。
+- `CORS_ORIGINS=`、`API_DOCS_ENABLED=`、`EXPOSE_ERROR_DETAIL=`、`LOG_TO_FILE=`：生产全部**留空**（同域反代无需 CORS，日志输出到 stdout/stderr 由 Docker 收集）。
+- `SETUP_TOKEN`：首次初始化管理员账号时可临时设置引导口令，创建完成后从 `backend/.env` 删除并重启 `api`。
+
+### 第 4 步：拉取镜像并启动服务
+
+确认 CI / `Docker Publish` 工作流已在 GitHub Actions 成功推送最新镜像后：
+
+```bash
+cd /opt/qingci-web
+
+# 若仅使用外部 MySQL，且不启用 Meilisearch：
+docker compose pull
+docker compose up -d
+
+# 若使用 Compose 内嵌 MySQL 8.4（与可选 Meilisearch）：
+docker compose --profile db pull
+docker compose --profile db up -d
+# 若同时启用 Meilisearch，增加 `--profile search`
+```
+
+等待容器进入 `healthy` 状态并检查加速扩展状态：
+
+```bash
+docker compose ps
+docker compose logs --tail 80 api
+curl -sS http://127.0.0.1:8080/nginx-health
+curl -sS http://127.0.0.1:8080/api/health
+```
+
+`GET /api/health` 返回中应包含 `"accel": {"backend": "rust", "rust_available": true, ...}`，确认 Rust 原生扩展已正常启用。
 
 ---
 
-## 三、配置后端 `.env`（第 7–8 步）
+## 三、外层 HTTPS 反向代理接入
 
-### 第 7 步：生成并填写 `backend/.env`
+`web` 容器默认监听 `127.0.0.1:8080`，已内置安全头、CSP、gzip、前端路由回退与 `/uploads/proctor/` 404 隔离，宿主机反代只需完成 **TLS 终结 + 根域跳转 + 透传原始 `Host` / `X-Forwarded-Proto` / `X-Real-IP`** 即可。
 
-```bash
-cd /opt/qingci-web && ./deploy.sh --first-run
+### 站点域名规划
+
+- `example.com`：301 重定向至 `https://www.example.com$request_uri`
+- `www.example.com`、`blog.example.com`、`share.example.com`、`admin.example.com`、`exam.example.com`：全部反代至 `http://127.0.0.1:8080`
+
+以 Caddy（或宿主机 Nginx）为例：
+
+```caddyfile
+example.com {
+    redir https://www.example.com{uri} permanent
+}
+
+www.example.com, blog.example.com, share.example.com, admin.example.com, exam.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
 ```
 
-脚本会从 `.env.example` 生成权限为 `600` 的 `backend/.env` 后中止。编辑 `/opt/qingci-web/backend/.env` 填写核心字段：
+若外层使用 Nginx，务必透传协议头与客户端真实 IP，否则后台写接口的同源 CSRF 校验与监考 IP 记录会读取到 `http` 或反代自身 IP：
 
-```ini
-APP_ENV=production
-SECRET_KEY=<python3 -c "import secrets; print(secrets.token_urlsafe(48))">
-FERNET_KEY=<python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())">
-DATABASE_URL=mysql+asyncmy://qingci_web:<密码>@<MySQL容器IP或容器名>:3306/qingci_web
-RP_ID=admin.<你的域名>
-RP_ORIGIN=https://admin.<你的域名>
-SITE_DOMAIN=<你的域名>
-SETUP_TOKEN=<openssl rand -hex 16>
-MEILI_ENABLED=false
-MEILI_MASTER_KEY=<若启用搜索，请与 Meilisearch 启动参数一致且勿用 .env.dev 默认值>
-CORS_ORIGINS=
-LOG_TO_FILE=
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 20m;
+}
 ```
 
-填写要点：
-
-- **密码转义**：`DATABASE_URL` 密码中的 `@ : / ? #` 必须做百分号转义（如 `@` → `%40`）。
-- **禁止沿用开发密钥**：`APP_ENV=production` 下若 `SECRET_KEY`、`FERNET_KEY` 或（开启搜索时的）`MEILI_MASTER_KEY` 仍等于 `.env.dev` 默认值，应用会拒绝启动（`MEILI_ENABLED=false` 时 `MEILI_MASTER_KEY` 允许留空）。`FERNET_KEY` 变更会作废已绑定 TOTP，须离线备份。
-- **WebAuthn 精确匹配**：`RP_ID` 与 `RP_ORIGIN` 必须与实际访问域名逐字一致，否则浏览器报 `SecurityError`。
-- **引导保护与安全默认**：设置 `SETUP_TOKEN` 可防止未建账号前被他人抢先访问 `/setup`（建完账号后从 `.env` 删除即可）；`CORS_ORIGINS` 生产留空（`.env.example` 已默认留空，各子域经 OpenResty 同域反代 `/api/`，无需 CORS）；`UPLOAD_MAX_SIZE_MB` 默认 `12`、`LOG_TO_FILE` / `EXPOSE_ERROR_DETAIL` / `API_DOCS_ENABLED` 留空即跟随生产默认关闭；需要考生 IP 省份识别时，将离线 `ip2region_v4.xdb` 放到宿主机 `/opt/qingci-web/backend/data/`。
-
-### 第 8 步：只读预检
-
-```bash
-cd /opt/qingci-web && ./deploy.sh --check-only
-```
-
-确认无缺失目录、缺失前端产物或无效 `DATABASE_URL` 主机告警。
+> `deploy/docker/nginx.conf` 已通过 `map $http_x_forwarded_proto $forwarded_proto` 与 `$real_client_ip` 自动继承外层反代传来的协议与真实 IP。
 
 ---
 
-## 四、创建并启动后端容器（第 9–10 步）
+## 四、首次初始化与后台定时任务
 
-### 第 9 步：创建 1Panel Python 运行环境容器
-
-在 1Panel「运行环境 → Python → 创建运行环境」按下表填写：
-
-| 字段 | 填写内容 |
-| --- | --- |
-| 名称 / 容器名称 | `qingci-web` |
-| 项目目录 | `/opt/qingci-web/backend`（容器内自动挂载为 `/app`，日志出现 `/app/...` 属正常现象） |
-| 语言 / 版本 | Python `3.14`（`backend/requirements.lock` 按 3.14 精确锁定） |
-| 端口映射 | **`127.0.0.1:8000` → 容器 `8000`**（严禁绑定 `0.0.0.0:8000`，防止绕过 OpenResty 拦截规则） |
-| 环境变量 | 留空（统一由 `backend/.env` 读取） |
-| 启动命令 | 见下方三段 `&&` 串联命令 |
-
-```bash
-pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.lock \
-  && alembic upgrade head \
-  && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
-```
-
-> 生产务必使用 `requirements.lock`（变动依赖后在本地用 `uv pip compile requirements.txt --python-version 3.14 -o requirements.lock` 重新生成）；uvicorn 须监听 `0.0.0.0` 供宿主机端口转发，并开启容器开机自启。
-
-### 第 10 步：启动容器并验证健康检查
-
-```bash
-docker logs -f --tail 50 qingci-web       # 等待出现 Application startup complete
-curl -sS http://127.0.0.1:8000/api/health
-curl -sS http://127.0.0.1:8000/api/health/db
-```
-
-两项均返回 `code: 0`（且 `database: up`）说明后端与数据库链路正常。
-
----
-
-## 五、配置 OpenResty 反向代理（第 11–12 步）
-
-### 第 11 步：挂载目录、建站、替换 `root.conf` 与签发证书
-
-按以下顺序操作，完整对照示例见 [`deploy/openresty/qingci-web.conf.example`](../deploy/openresty/qingci-web.conf.example)：
-
-1. **挂载项目目录到 OpenResty 容器**（后端不提供前端页面，不挂载则全站 404）：
-   1Panel「容器 → `1Panel-openresty-xxxx` → 编辑 → 挂载」添加本机目录：宿主机 `/opt/qingci-web` → 容器 `/opt/qingci-web`（权限选 **只读**）。保存后验证：
+1. 打开 `https://admin.<域名>/setup` 完成单账号初始化（用户名 + ≥ 10 位密码 + 必绑首枚 Passkey + 可选 TOTP；如配置了 `SETUP_TOKEN` 需输入口令）。
+2. 初始化完成后，编辑 `backend/.env` 删除 `SETUP_TOKEN`，再执行 `docker compose up -d api` 使配置生效。
+3. 若启用了 Meilisearch，执行一次全量索引构建：
    ```bash
-   docker exec 1Panel-openresty-xxxx ls /opt/qingci-web/frontend/dist/index.html
+   docker compose exec api python -m app.cli rebuild-search
    ```
-2. **创建 6 个站点**：
-   - `example.com`：重定向 `301` → `https://www.example.com`；
-   - `www` / `blog` / `share` / `admin` / `exam` 五个子域名：类型均选「反向代理」，目标 `http://127.0.0.1:8000`（共用同一份 `frontend/dist`）。
-3. **整体替换默认 `proxy/root.conf`**：1Panel 默认 `root.conf` 含 `location ~ /` 正则，优先级高于 `/api/`、`/assets/`，**必须整体替换而非新增文件**（根域名 301 站点除外）：
-   ```bash
-   for sub in www blog share admin exam; do
-     SITE=/opt/1panel/www/sites/${sub}.<你的域名>
-     cp "$SITE/proxy/root.conf" "$SITE/proxy/root.conf.bak"
-     cp /opt/qingci-web/deploy/openresty/qingci-locations.conf "$SITE/proxy/root.conf"
-   done
-   docker exec 1Panel-openresty-xxxx nginx -t && docker exec 1Panel-openresty-xxxx nginx -s reload
+4. 在宿主机配置 `crontab` 定期调用容器内运维 CLI 与数据库备份（备份方案见 [`backup-restore.md`](backup-restore.md)）：
+   ```cron
+   0 3 * * * docker compose -f /opt/qingci-web/docker-compose.yml exec -T api python -m app.cli purge-sessions >/dev/null 2>&1
+   15 3 * * * docker compose -f /opt/qingci-web/docker-compose.yml exec -T api python -m app.cli purge-snapshots --days 30 >/dev/null 2>&1
+   0 9 * * * docker compose -f /opt/qingci-web/docker-compose.yml exec -T api python -m app.cli notify-todo-due --tz-offset -480 >/dev/null 2>&1
    ```
-4. **申请证书与强制 HTTPS**：各站点申请 Let's Encrypt 证书并开启「强制 HTTPS」（80 → 443 跳转），防止会话 Cookie 走明文。
-
-### 第 12 步：核对安全规则、限流与 gzip
-
-`qingci-locations.conf` 已内置前五项关键配置，上线前仍须逐项核对：
-
-1. **抓拍静态拒绝（最关键）**：`location ^~ /uploads/proctor/ { return 404; }` 必须位于 `/uploads/` 之前：
-   ```bash
-   curl -o /dev/null -w '%{http_code}\n' https://admin.<域名>/uploads/proctor/1/1/x.webp   # 必须为 404
-   ```
-2. **真实客户端 IP**：`/api/` 转发带 `X-Real-IP` 与 `X-Forwarded-For`（口径见 [`dev-guide.md`](dev-guide.md)「IP」一节）。
-3. **入口不缓存**：`location = /index.html` 配 `Cache-Control "no-cache, must-revalidate"`，避免发版后引用已删旧 hash 资源白屏。
-4. **`/uploads/` CSP 沙箱**：携带 `Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; sandbox"` 作为 SVG 第二道防线。
-5. **安全响应头**：Nginx `add_header` 不向下层继承，故各带 `add_header` 的 `location` 均已 `include` `qingci-security-headers.conf`（与 HTML 入口的 `qingci-csp.conf`）。
-6. **网关限流（建议启用）**：OpenResty 主配置 `http { }` 内加入 `include /opt/qingci-web/deploy/openresty/qingci-limits.conf;`，各站点 `server { }`（`qingci-locations.conf` 之后）加入 `include /opt/qingci-web/deploy/openresty/qingci-locations-limits.conf;`（仅限流 5 个凭据校验入口，避免误伤 `/api/auth/me` 与考场同 IP 考生），重载前跑 `nginx -t`。
-7. **开启 gzip**（首访性能关键，入口 JS 约 25KB 可压至 ~9KB；指令不能写进 location 片段）：在 OpenResty `http {}` 或各站点 `server {}` 块内添加：
-   ```nginx
-   gzip on;
-   gzip_min_length 1k;
-   gzip_comp_level 5;
-   gzip_types text/plain text/css application/javascript application/json image/svg+xml application/wasm;
-   gzip_vary on;
-   ```
-   验证：`curl -sI -H 'Accept-Encoding: gzip' https://admin.<域名>/ | grep -i content-encoding`。
 
 ---
 
-## 六、初始化与计划任务（第 13–14 步）
+## 五、常规发版与版本回滚
 
-### 第 13 步：首次账号初始化与验收
+### 常规升级
 
-1. 打开 `https://admin.<域名>` 自动跳转 `/setup`，填入 `SETUP_TOKEN`（若有）、设置密码、绑定首枚 Passkey、按需绑定 TOTP 并**离线保存一次性恢复码**；完成后从 `backend/.env` 删除 `SETUP_TOKEN` 并 `docker restart qingci-web`。
-2. 进后台「站点设置」完善站点信息；若启用 Meilisearch，执行一次全量索引：
+1. 本地提交并推送至 `main`（或打 `v*` 标签），在 GitHub Actions 等待 `CI` 与 `Docker Publish` 全部绿色完成。
+2. 升级前先备份数据库（见 [`backup-restore.md`](backup-restore.md)）。
+3. 在服务器拉取新镜像并平滑重建容器（`uploads_data` 卷自动保留）：
    ```bash
-   docker exec qingci-web python -m app.cli rebuild-search
+   cd /opt/qingci-web
+   # 若启用了内嵌 db / search，请携带对应 --profile 参数
+   docker compose pull
+   docker compose up -d
    ```
-3. 按 [`launch-checklist.md`](launch-checklist.md) 逐项验收（包含 HTTPS 下带 Cookie 的写接口验证）。
+4. 验证健康与迁移状态：
+   ```bash
+   docker compose exec api alembic current
+   docker compose exec api alembic check
+   curl -sS http://127.0.0.1:8080/api/health
+   ```
 
-### 第 14 步：配置备份、清理与时区说明
+### 秒级回滚
 
-- **备份任务**（详见 [`backup-restore.md`](backup-restore.md)）：在 1Panel「计划任务」配置每日 03:00 备份 MySQL `qingci_web`（保留 14 份）、每周备份 `backend/uploads/`（保留 4 份）、随库备份站点反代配置；`.env` 单独离线保管，Meilisearch 索引不备份。
-- **容器内清理与运维任务**（1Panel「计划任务 → Shell 脚本」，执行用户 `root`）：
+每次由 GitHub Actions 推送的镜像均附带 `sha-<7位提交哈希>` 与 `v*` 标签。回滚无需重新编译：
 
-| 任务 | 建议频率 | 命令 | 说明 |
-| --- | --- | --- | --- |
-| 抓拍保留期 | 每日一次 | `docker exec qingci-web python -m app.cli purge-snapshots --days 30` | 清理超 30 天考试抓拍 |
-| 过期会话与令牌 | 每日一次 | `docker exec qingci-web python -m app.cli purge-sessions` | 清理过期会话、Passkey 挑战与二步令牌 |
-| 孤儿上传巡检 | 每周一次 | `docker exec qingci-web python -m app.cli purge-orphans --force` | 首次请先不加 `--force` 核对列表；刻意不碰 `proctor/` |
-| 待办到期提醒 | 每日 08:00 | `docker exec qingci-web python -m app.cli notify-todo-due` | 未配完整 SMTP 时静默跳过 |
-| 搜索兜底重建 | 每日凌晨 | `docker exec qingci-web python -m app.cli rebuild-search` | 仅启用 Meilisearch 时需要 |
+1. 若涉及数据库破坏性迁移，先停 `api` 并按 [`backup-restore.md`](backup-restore.md) 恢复升级前库备份，或执行 `docker compose exec api alembic downgrade -1`。
+2. 在根目录 `.env`（由 `.env.docker.example` 复制）将 `IMAGE_TAG` 设为上一可用版本的 `sha-<commit>` 或 `vX.Y.Z`（或临时执行 `IMAGE_TAG=sha-xxxxxxx docker compose up -d`）：
+   ```bash
+   IMAGE_TAG=sha-xxxxxxx docker compose pull
+   IMAGE_TAG=sha-xxxxxxx docker compose up -d
+   ```
 
-- **容器时区说明**：容器默认为 UTC 不影响业务——业务时间一律由应用写入显式 UTC，日志时间由 `LOG_TIMEZONE`（默认 `Asia/Shanghai`）自行转换，无需强行修改容器 `TZ`。
+### 本地源码构建运行（可选，不走 GHCR）
 
----
-
-## 七、常规发版（第 15 步）
-
-### 第 15 步：按改动范围选择升级路径
-
-| 改动范围 | 路径 | 说明 |
-| --- | --- | --- |
-| 仅 `frontend/` | **15.1 纯前端升级** | 直接替换宿主 `frontend/dist`，不重启容器、不备份库 |
-| 含 `backend/`、`requirements*` 或迁移 | **15.2 全量升级** | `./release.sh` → 迁移 `.env` 与 `uploads` → `./deploy.sh` → `docker restart qingci-web` |
-
-#### 15.1 纯前端升级
+若需要在不拉取远端镜像的环境直接从本地源码构建运行：
 
 ```bash
-# 开发机
-cd /path/to/qingci-web/frontend && npm run build
-cd dist && tar -czf /tmp/qingci-dist.tar.gz . && scp /tmp/qingci-dist.tar.gz root@<服务器IP>:/tmp/
-
-# 服务器
-cd /opt/qingci-web/frontend
-mkdir -p dist.new && tar -xzf /tmp/qingci-dist.tar.gz -C dist.new
-mv dist "dist.bak.$(date +%Y%m%d_%H%M%S)" && mv dist.new dist
+docker compose build
+docker compose up -d
 ```
-
-#### 15.2 含后端或迁移升级
-
-```bash
-# 开发机：./release.sh && scp release/qingci-web-latest.tar.gz{,.sha256} root@<服务器IP>:/tmp/
-# 服务器：校验后解包覆盖
-cd /tmp && sha256sum -c qingci-web-latest.tar.gz.sha256
-cd /opt && tar -xzf /tmp/qingci-web-latest.tar.gz
-NEW=$(ls -dt qingci-web-* | grep -v '^qingci-web-prev$' | head -1)
-
-cp qingci-web/backend/.env "$NEW/backend/.env"
-cp -r qingci-web/backend/uploads "$NEW/backend/uploads"
-[ -d qingci-web/backend/data ] && cp -r qingci-web/backend/data "$NEW/backend/data"
-
-rm -rf qingci-web-prev
-mv qingci-web qingci-web-prev && mv "$NEW" qingci-web
-cd qingci-web && chmod +x deploy.sh release.sh
-./deploy.sh                    # 预检 + 自动备份数据库到 .backups/（含 14 份轮转）
-docker restart qingci-web      # 自动安装 requirements.lock → alembic upgrade head → uvicorn
-```
-
-`deploy.sh` 常用参数：`--first-run`（首次生成 `.env`）、`--check-only`（只读预检）、`--no-backup`（跳过备份，不建议）。若目录 `/opt/qingci-web/.backups/` 需保留长期历史，升级时可一并迁入或定期归档。
-
----
-
-## 八、回滚与日常运维（第 16 步）
-
-### 第 16 步：秒级回滚与日常命令
-
-**代码回滚（无需重建容器）**：
-
-```bash
-cd /opt && docker stop qingci-web
-mv qingci-web qingci-web-broken && mv qingci-web-prev qingci-web
-docker start qingci-web
-```
-
-若本次发版包含数据库迁移，停容器前执行 `docker exec qingci-web alembic downgrade -1` 或按 [`backup-restore.md`](backup-restore.md) 从 `.backups/` 恢复迁移前备份，再重启容器并用 `GET /api/health`、`GET /api/health/db` 与 `alembic current` 复核。
-
-**日常容器与日志命令**：
-
-```bash
-docker restart qingci-web                  # 重启并重新执行「装依赖 → 迁移 → uvicorn」
-docker logs -f --tail 100 qingci-web       # 生产默认日志出口（含应用日志与未捕获崩溃栈）
-docker ps --filter name=qingci-web --format '{{.Status}}\t{{.Ports}}'
-```
-
-> 生产默认 `LOG_TO_FILE` 留空，日志由 Docker 收集轮转，不再写入 `backend/logs/app.log`（仅显式设 `LOG_TO_FILE=true` 时落盘）。`backend/manager.sh` 仅供本地开发使用。
 
 ---
 
@@ -321,18 +234,12 @@ docker ps --filter name=qingci-web --format '{{.Status}}\t{{.Ports}}'
 
 | 现象 | 常见原因 | 处理方式 |
 | --- | --- | --- |
-| 容器反复重启（`Restarting`） | 启动命令被截断 / `DATABASE_URL` 主机错 / `.env` 缺项 / 迁移冲突 / 8000 端口被占 | 执行 `docker logs --tail 80 qingci-web` 看末尾报错，对应回第 7 / 9 / 16 步处理 |
-| `ValidationError for Settings` | `backend/.env` 不存在，或必填项留空 / 生产用了 `.env.dev` 默认密钥 | 检查 `/opt/qingci-web/backend/.env` 与容器 `pwd`（应为 `/app`） |
-| 反代 502 / `Connection refused` | 后端容器未映射 `127.0.0.1:8000->8000` 或进程尚在装依赖启动中 | 核对第 9 步端口映射及 `curl http://127.0.0.1:8000/api/health` |
-| 站点打开空白或全站 404 | 未将 `/opt/qingci-web` 挂入 OpenResty、未替换 `proxy/root.conf`、或缺 `frontend/dist` | 检查 OpenResty 容器内 `ls /opt/qingci-web/frontend/dist/index.html` 与第 11 步 |
-| 报数据库连接失败 | `DATABASE_URL` 误写 `127.0.0.1` 或密码特殊字符未转义 | 改为 MySQL 容器 IP / 容器名并用 `%40` 等转义，再 `docker restart qingci-web` |
-| 修改 `.env` 未生效 | 修改后未重启容器，或误改了 1Panel 容器「环境变量」栏 | 所有配置只认 `backend/.env`，改完执行 `docker restart qingci-web` |
+| `api` 容器不断重启 | `DATABASE_URL` 连通失败、`.env` 必填项缺失或用了 `.env.dev` 默认密钥、Alembic 迁移报错 | `docker compose logs --tail 100 api` 查看精确异常；核对 `backend/.env` 与数据库网络 |
+| `Passkey` 报 `SecurityError` 或写接口 403 CSRF | 外层 HTTPS 反代未正确透传 `Host` 或 `X-Forwarded-Proto`，或 `RP_ID` / `RP_ORIGIN` 拼写与浏览器不一致 | 核对反代头与 `backend/.env` 中 `RP_ID` / `RP_ORIGIN`，修改后 `docker compose up -d api` |
+| `/api/health` 中 `rust_available` 为 `false` | 使用了旧版或非标准本地镜像未编入 `qingci_accel` | 检查 `backend/Dockerfile` 构建日志，或重新执行 `docker compose pull` / `docker compose build api` |
+| 上传图片或导出返回 502 / 413 | 文件超过 20MB 限制，或外层反代 `client_max_body_size` 小于 `deploy/docker/default.conf` 的 `20m` | 同步调大外层反代请求体限制并重载反代 |
+| 修改 `.env` 或 `backend/.env` 后未生效 | 仅执行了 `docker compose restart`（不会重载 `env_file` 与环境变量） | 必须执行 `docker compose up -d` 让 Compose 重建容器应用新配置 |
 
-## 附录 B：本地验证发布包（可选）
+## 附录 B：传统宿主机脚本兼容说明
 
-```bash
-./release.sh --no-frontend
-mkdir -p /tmp/pkgtest && tar -xzf release/qingci-web-latest.tar.gz -C /tmp/pkgtest
-cd /tmp/pkgtest/qingci-web-* && cp /path/to/qingci-web/backend/.env.dev backend/.env
-./deploy.sh --check-only
-```
+仓库仍保留 `release.sh`、`deploy.sh` 与 `deploy/openresty/` 供无 Docker Compose 场景或参考宿主机 OpenResty 头配置使用；标准生产环境请优先采用本文档的 Docker Compose + GHCR 流程。

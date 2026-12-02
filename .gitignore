@@ -55,5 +55,8 @@ desktop.ini
 .workbuddy-ai/
 .workbuddy
 
-# uv 的临时解析产物（本项目用 requirements.lock，不用 uv 项目管理）
+# ---------------- Rust 扩展编译产物 ----------------
+backend/rust/target/
+
+# ---------------- uv 的临时解析产物（本项目用 requirements.lock，不用 uv 项目管理） ----------------
 uv.lock

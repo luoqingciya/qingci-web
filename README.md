@@ -6,10 +6,10 @@
 
 | 层面 | 选型 | 说明 |
 | --- | --- | --- |
-| 后端 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8 + Alembic | Python ≥ 3.11（生产容器与 `requirements.lock` 基于 Python 3.14） |
+| 后端 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8 + Alembic + Rust (`qingci_accel`) | Python ≥ 3.11（生产镜像基于 Python 3.14），热点计算由 PyO3 原生扩展加速并带纯 Python 回退 |
 | 前端 | Vue 3 + Vite + TypeScript（`~5.9.x`） | 同一份 `dist` 按域名分发全部板块；自研深色设计系统 + 按需 ECharts / Highlight.js |
 | 可选外部服务 | Meilisearch / OpenAI 兼容 AI / SMTP | 均默认可降级或关闭，不阻塞核心功能 |
-| 生产部署 | 1Panel Python 运行环境容器 + OpenResty 反向代理 | 开发机 `./release.sh` 打包，服务器解包 + `./deploy.sh` |
+| 生产部署 | Docker Compose（`api` + `web` 容器）+ GitHub Actions (GHCR) | 摆脱 1Panel 运行环境依赖；推送 `main` / `v*` 自动构建发布镜像 |
 
 > `asyncmy` 连接 MySQL 8 `caching_sha2_password` 依赖 `requirements.txt` 中的 `cryptography`，勿移除。
 
@@ -34,25 +34,27 @@ qingci-web/
 │   │   ├── core/                        # 配置、异步库会话、响应、分页、CRUD、缓存、安全、日志
 │   │   └── modules/                     # auth / blog / exam / home / notify / search / share / upload / workspace
 │   ├── alembic/                         # 异步数据库迁移
+│   ├── rust/                            # qingci_accel Rust/PyO3 加速扩展（图片压缩/SVG 消毒/文本/统计）
 │   ├── tests/                           # pytest 集成与单测
 │   ├── .env.example / .env.dev          # 环境变量全量模板 / 本地开发模板
+│   ├── Dockerfile                       # 多阶段构建 Rust 扩展与 Python 3.14 运行时镜像
+│   ├── docker-entrypoint.sh             # 自动迁移并启动 uvicorn
 │   ├── requirements.txt                 # 依赖声明
-│   ├── requirements-dev.txt             # 开发与测试依赖
-│   ├── requirements.lock                # Python 3.14 精确锁定（生产容器专用）
+│   ├── requirements-dev.txt             # 开发与测试依赖（含 maturin）
+│   ├── requirements.lock                # Python 3.14 精确锁定（生产镜像专用）
 │   ├── pyproject.toml                   # pytest / ruff / black / mypy 配置
-│   └── manager.sh                       # 仅本地开发启停（生产由 Docker 接管）
+│   └── manager.sh                       # 仅本地开发启停（生产由 Docker Compose 接管）
 ├── frontend/
+│   ├── Dockerfile                       # 多阶段构建前端dist并打包为 Nginx 运行时镜像
 │   ├── src/                             # api / components / composables / router / stores / styles / utils / views
 │   └── tests/e2e/smoke.mjs              # 无头 Chrome + CDP 虚拟认证器端到端冒烟
-├── deploy/openresty/                    # OpenResty 生产模板（6 个文件）
-│   ├── qingci-locations.conf            # 站点 location 片段（替换 1Panel 默认 root.conf）
-│   ├── qingci-security-headers.conf     # 安全响应头（HSTS / nosniff / X-Frame-Options）
-│   ├── qingci-csp.conf                  # HTML 入口 CSP
-│   ├── qingci-limits.conf               # http 块限流区定义
-│   ├── qingci-locations-limits.conf     # server 块认证入口限流
-│   └── qingci-web.conf.example          # 完整 server 块对照示例
-├── release.sh                           # 开发机门禁 + 前端构建 + 打包脚本
-├── deploy.sh                            # 服务器预检 + 迁移前自动备份脚本
+├── deploy/
+│   ├── docker/                          # Docker Web 容器内置 Nginx 主配置、路由与安全头
+│   └── openresty/                       # 历史 1Panel OpenResty 宿主机模板参考
+├── .github/workflows/                   # GitHub Actions CI 门禁与 GHCR 镜像发布工作流
+├── docker-compose.yml                   # 生产 Docker 编排（api + web，可选 db / search profile）
+├── .env.docker.example                  # Compose 端口、镜像标签与可选内嵌服务参数模板
+├── release.sh / deploy.sh               # 传统宿主机 tar 包发布/备份脚本（兼容保留）
 └── docs/                                # 工程文档（详见 docs/README.md）
 ```
 
@@ -95,12 +97,14 @@ npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 
 
 | 场景 | 命令 |
 | --- | --- |
+| Rust 扩展测试与检查 | `cd backend/rust && cargo fmt --check && PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python" cargo test && PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python" cargo clippy --all-targets -- -D warnings` |
+| 编译安装 Rust 扩展到 venv | `cd backend && VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml` |
 | 后端全套门禁 | `cd backend && .venv/bin/ruff check app tests alembic && .venv/bin/black --check app tests && .venv/bin/mypy app && .venv/bin/pytest` |
 | 前端类型、单测与构建 | `cd frontend && npm run type-check && npm run test -- --run && npm run build` |
 | 浏览器 E2E 冒烟（需空库） | `cd frontend && npm run test:e2e` |
 | 运维 CLI（在 `backend/` 或容器内） | `python -m app.cli {status\|unlock\|reset-password\|purge-snapshots\|purge-sessions\|rebuild-search\|purge-orphans\|notify-todo-due}` |
 | 生成 Alembic 迁移 | `cd backend && .venv/bin/python -m alembic revision --autogenerate -m "描述" && .venv/bin/python -m alembic upgrade head` |
-| 构建生产发布包 | `./release.sh`（详见 [`docs/deploy-guide.md`](docs/deploy-guide.md)） |
+| 启动生产 Docker 服务 | `docker compose pull && docker compose up -d`（详见 [`docs/deploy-guide.md`](docs/deploy-guide.md)） |
 
 ## 文档导航
 
@@ -111,7 +115,7 @@ npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 
 | [`docs/README.md`](docs/README.md) | 文档索引与维护规则 | 查找对应手册时 |
 | [`docs/dev-guide.md`](docs/dev-guide.md) | 架构分层、安全边界、模块实现约定与排坑规则 | 修改或新增代码前 |
 | [`docs/database.md`](docs/database.md) | 迁移链表、表结构与索引约束说明 | 修改模型或写迁移时 |
-| [`docs/deploy-guide.md`](docs/deploy-guide.md) | 发布包、1Panel 容器、OpenResty、发版与回滚全流程 | 首次部署、发版、排障 |
+| [`docs/deploy-guide.md`](docs/deploy-guide.md) | Docker Compose 部署、GitHub Actions (GHCR) 发布、外层反代与回滚全流程 | 首次部署、发版、排障 |
 | [`docs/backup-restore.md`](docs/backup-restore.md) | 数据库与上传目录备份、恢复演练与验证口径 | 配置计划任务、灾备恢复 |
 | [`docs/launch-checklist.md`](docs/launch-checklist.md) | 上线与版本升级逐项核对清单 | 每次正式发布前后 |
 

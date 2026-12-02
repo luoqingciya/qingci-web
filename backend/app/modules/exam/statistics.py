@@ -25,6 +25,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any
 
+from app.core import accel
 from app.core.utils import to_iso8601
 from app.modules.exam.models import QUESTION_TYPE_LABELS
 
@@ -229,7 +230,22 @@ def build_exam_statistics(
 
     submitted = len(submissions)
     pending_review = sum(1 for item in submissions if item.status == 1)
-    passed = sum(1 for item in scores if item >= pass_score)
+
+    rust_summary = accel.compute_score_summary(scores, max_score, pass_score)
+    if rust_summary is not None:
+        passed, avg_dec, med_dec, std_dec, hi_dec, lo_dec, buckets = rust_summary
+        dist = [
+            {"label": label, "low": float(low), "high": float(high), "count": buckets[index]}
+            for index, (label, low, high) in enumerate(SCORE_BANDS)
+        ]
+    else:
+        passed = sum(1 for item in scores if item >= pass_score)
+        avg_dec = mean(scores)
+        med_dec = median(scores)
+        std_dec = population_std(scores)
+        hi_dec = max(scores) if scores else None
+        lo_dec = min(scores) if scores else None
+        dist = score_distribution(scores, max_score)
 
     summary = {
         "participant_count": participant_count,
@@ -240,12 +256,12 @@ def build_exam_statistics(
         "pass_score": float(pass_score),
         "pass_rate": _opt_float(rate(passed, submitted)),
         "passed_count": passed,
-        "avg_score": _opt_float(mean(scores)),
-        "median_score": _opt_float(median(scores)),
-        "std_score": _opt_float(population_std(scores)),
-        "highest_score": _opt_float(max(scores) if scores else None),
-        "lowest_score": _opt_float(min(scores) if scores else None),
-        "score_distribution": score_distribution(scores, max_score),
+        "avg_score": _opt_float(avg_dec),
+        "median_score": _opt_float(med_dec),
+        "std_score": _opt_float(std_dec),
+        "highest_score": _opt_float(hi_dec),
+        "lowest_score": _opt_float(lo_dec),
+        "score_distribution": dist,
     }
     return {
         "summary": summary,
