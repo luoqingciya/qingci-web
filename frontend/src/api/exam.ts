@@ -1,5 +1,5 @@
 /** 考试 API（规划书第十一章）。 */
-import { http } from './client'
+import { http, LONG_TIMEOUT_MS, toParams } from './client'
 import type {
   ClientInfoPayload,
   Exam,
@@ -25,15 +25,8 @@ import type {
   TakeInfo,
   WrongBookData,
   WrongReviewResult,
+  WrongSolution,
 } from './types'
-
-function toParams(query: object): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(query).filter(
-      ([, value]) => value !== undefined && value !== null && value !== '',
-    ),
-  )
-}
 
 // ---------------- 后台 ----------------
 
@@ -104,6 +97,7 @@ export function importQuestionsFile(
   return http.post(
     `/exam/exams/${examId}/import/questions/file?replace=${replace ? 'true' : 'false'}`,
     form,
+    { timeout: LONG_TIMEOUT_MS },
   )
 }
 
@@ -112,6 +106,28 @@ export function deleteExamQuestion(
   questionId: number,
 ): Promise<null> {
   return http.delete<null>(`/exam/exams/${examId}/questions/${questionId}`)
+}
+
+/** 后台在线新增单题（不必重传整份 Excel）。 */
+export function createExamQuestion(
+  examId: number,
+  payload: QuestionWritePayload,
+): Promise<ExamQuestion> {
+  return http.post<ExamQuestion>(`/exam/exams/${examId}/questions`, payload)
+}
+
+/**
+ * 编辑单题。
+ *
+ * 已有答卷时后端会拒绝修改答案与分值（历史成绩不会重算），
+ * 界面上要据此给出提示，而不是让用户以为保存成功了。
+ */
+export function updateExamQuestion(
+  examId: number,
+  questionId: number,
+  payload: QuestionWritePayload,
+): Promise<ExamQuestion> {
+  return http.put<ExamQuestion>(`/exam/exams/${examId}/questions/${questionId}`, payload)
 }
 
 // ---------------- 名单（后台） ----------------
@@ -135,6 +151,7 @@ export function importParticipantsFile(
   return http.post(
     `/exam/exams/${examId}/import/participants?replace=${replace ? 'true' : 'false'}`,
     form,
+    { timeout: LONG_TIMEOUT_MS },
   )
 }
 
@@ -183,6 +200,10 @@ export function fetchSubmissionDetail(
   return http.get<SubmissionDetail>(`/exam/submissions/${submissionId}`)
 }
 
+export function resetSubmissionSession(submissionId: number): Promise<null> {
+  return http.post<null>(`/exam/submissions/${submissionId}/reset-session`, {})
+}
+
 export function scoreAnswer(
   answerId: number,
   score: number,
@@ -224,9 +245,13 @@ export function submitExam(
   })
 }
 
-export function fetchExamResult(token: string, studentNo: string): Promise<ExamResult> {
+export function fetchExamResult(
+  token: string,
+  studentNo: string,
+  name: string,
+): Promise<ExamResult> {
   return http.get<ExamResult>(`/exam/take/${encodeURIComponent(token)}/result`, {
-    params: { student_no: studentNo },
+    params: { student_no: studentNo, name },
   })
 }
 
@@ -277,6 +302,16 @@ export function submitWrongReview(payload: {
 
 export function removeWrongBookEntry(questionId: number, learnerKey: string): Promise<null> {
   return http.delete(`/exam/wrongbook/${questionId}`, {
+    params: { learner_key: learnerKey },
+  })
+}
+
+/** 查看错题解析（只读，不推进复习阶段）。主观题「先看解析再自评」用。 */
+export function fetchWrongSolution(
+  questionId: number,
+  learnerKey: string,
+): Promise<WrongSolution> {
+  return http.get<WrongSolution>(`/exam/wrongbook/${questionId}/solution`, {
     params: { learner_key: learnerKey },
   })
 }

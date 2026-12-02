@@ -38,6 +38,37 @@ export interface ToastItem {
 
 /** 同时最多显示几条 —— 再多会把屏幕糊住，旧的自然被挤掉。 */
 const MAX_VISIBLE = 3
+/**
+ * 带「撤销」的提示最多保留几条。
+ *
+ * 这类提示背后是一个**已经发出、几秒后就会真正执行**的删除。把它挤掉不是
+ * 「少看一条消息」，而是悄悄剥夺了用户最后一次反悔的机会——连删四条时
+ * 原来第一条的撤销按钮就这样消失了，删除却照样执行。
+ * 所以溢出时优先挤掉纯告知类的提示，可撤销的允许超出，只留一个硬上限兜底。
+ */
+const MAX_ACTIONABLE = 6
+
+/**
+ * 裁剪队列：先挤掉没有 action 的旧提示，可撤销的尽量保留。
+ *
+ * 全是可撤销提示时只能按硬上限丢最旧的——这是两害相权：屏幕被糊住
+ * 与「撤销入口消失」，后者更难被发现，所以上限放得比 MAX_VISIBLE 宽。
+ */
+function trim(list: ToastItem[]): ToastItem[] {
+  if (list.length <= MAX_VISIBLE) return list
+  const overflow = list.length - MAX_VISIBLE
+  const kept: typeof list = []
+  let dropped = 0
+  for (const item of list) {
+    if (dropped < overflow && !item.action) {
+      dropped += 1
+      continue
+    }
+    kept.push(item)
+  }
+  return kept.length > MAX_ACTIONABLE ? kept.slice(-MAX_ACTIONABLE) : kept
+}
+
 
 /** 自动消失时间。错误多留一会儿，因为用户可能需要读完才知道怎么办。 */
 export const TOAST_DURATION: Record<ToastTone, number> = {
@@ -62,11 +93,10 @@ function push(
   options?: { action?: ToastAction; duration?: number },
 ): number {
   const id = nextId++
-  const next = [
+  items.value = trim([
     ...items.value,
     { id, tone, message, action: options?.action, duration: options?.duration },
-  ]
-  items.value = next.length > MAX_VISIBLE ? next.slice(-MAX_VISIBLE) : next
+  ])
   return id
 }
 

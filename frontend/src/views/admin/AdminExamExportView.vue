@@ -5,8 +5,10 @@
  * 四个格式并列摆出各自「装了什么、用来干什么」，而不是四个光秃秃的按钮——
  * 老师要的是「上报要哪份、发给考生要哪份」，不是「xlsx 和 csv 有什么区别」。
  *
- * 下载一律用 `<a href>`：导出接口直接返回文件字节流（不套统一响应信封），
- * 同源请求浏览器会自动带上会话 Cookie，无需前端参与。
+ * 下载**不能**用 `<a href>`：导出接口成功时返回字节流、失败时返回统一响应
+ * 信封的 JSON。用 `<a href>` 时，一旦会话过期或后端报错，浏览器会直接跳到一个
+ * 满屏都是 `{"code":20000,...}` 的裸 JSON 页面——用户以为「点了导出，页面坏了」。
+ * 这里改成 fetch 取回，先看 `content-type` 再决定是下载还是弹错误。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
@@ -15,7 +17,9 @@ import { fetchExamStats } from '../../api/exam'
 import type { ExamStatistics } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { downloadAuthenticatedFile } from '../../utils/download'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
@@ -61,6 +65,28 @@ function exportUrl(key: string): string {
   return `/api/exam/exams/${examId.value}/export/${key}`
 }
 
+const downloading = ref<string | null>(null)
+const downloadError = ref<string | null>(null)
+
+/**
+ * 下载一个导出文件。
+ *
+ * 失败时把后端的 `message` 原样显示在页面上（会话过期会给出 20000 的提示），
+ * 绝不把用户送到一个裸 JSON 页面。
+ */
+async function download(option: ExportOption): Promise<void> {
+  downloading.value = option.key
+  downloadError.value = null
+  try {
+    const fallback = `${data.value?.exam.title ?? '考试'}-${option.name}${option.suffix}`
+    await downloadAuthenticatedFile(exportUrl(option.key), fallback)
+  } catch (err) {
+    downloadError.value = err instanceof Error ? err.message : '导出失败'
+  } finally {
+    downloading.value = null
+  }
+}
+
 const summaryLine = computed(() => {
   const payload = data.value
   if (!payload) return ''
@@ -100,10 +126,18 @@ onMounted(() => {
       </RouterLink>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="loading" class="hint">加载中…</p>
+    <PageState v-if="loading" kind="loading" title="正在加载导出信息" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="导出信息加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
 
     <template v-else-if="data">
+      <p v-if="downloadError" class="hint hint--error">{{ downloadError }}</p>
       <p v-if="data.summary.pending_review_count" class="notice">
         还有 {{ data.summary.pending_review_count }} 份答卷待评判，导出的分数为<strong>暂定值</strong>。
       </p>
@@ -118,7 +152,14 @@ onMounted(() => {
             <p class="option__contents">{{ option.contents }}</p>
             <p class="option__purpose">用途：{{ option.purpose }}</p>
           </div>
-          <a class="button button--sm button--primary" :href="exportUrl(option.key)">下载</a>
+          <button
+            class="button button--sm button--primary"
+            type="button"
+            :disabled="downloading !== null"
+            @click="download(option)"
+          >
+            {{ downloading === option.key ? '生成中…' : '下载' }}
+          </button>
         </li>
       </ul>
 

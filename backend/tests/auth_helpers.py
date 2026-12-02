@@ -24,9 +24,20 @@ def setup_account(client: TestClient) -> None:
     assert resp.status_code == 201, resp.text
 
 
-def register_passkey(client: TestClient, device_name: str = "测试设备") -> SoftwareAuthenticator:
-    """走完整的 Passkey 注册流程，返回持有私钥的软件认证器。"""
-    begin = client.post("/api/auth/passkey/register/begin").json()
+def register_passkey(
+    client: TestClient,
+    device_name: str = "测试设备",
+    *,
+    password: str | None = TEST_PASSWORD,
+) -> SoftwareAuthenticator:
+    """走完整的 Passkey 注册流程，返回持有私钥的软件认证器。
+
+    ``password`` 是 **Step-Up 复核**用的：注册**第一枚**时不需要（初始化向导
+    刚设完密码），补注册第二枚起必须复核身份。默认带上测试密码，
+    首次注册时后端会忽略它。
+    """
+    payload = {"password": password} if password else None
+    begin = client.post("/api/auth/passkey/register/begin", json=payload).json()
     assert begin["code"] == 0, begin
     authenticator = SoftwareAuthenticator()
     credential = authenticator.create(begin["data"]["publicKey"], origin=ORIGIN)

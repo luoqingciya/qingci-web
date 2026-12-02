@@ -89,9 +89,15 @@ class FakeSearchProvider:
         self.documents[index] = {}
         return self._next_uid()
 
-    async def search(
-        self, index: str, query: str, *, limit: int, filter: str | None = None
-    ) -> list[dict[str, Any]]:
+    async def search_page(
+        self,
+        index: str,
+        query: str,
+        *,
+        limit: int,
+        offset: int = 0,
+        filter: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
         self.calls.append(("search", index, query))
         self._guard()
         matched = [
@@ -99,7 +105,13 @@ class FakeSearchProvider:
             for document in self.documents.get(index, {}).values()
             if _matches(document, query) and _passes(document, filter)
         ]
-        return matched[:limit]
+        return matched[offset : offset + limit], len(matched)
+
+    async def search(
+        self, index: str, query: str, *, limit: int, filter: str | None = None
+    ) -> list[dict[str, Any]]:
+        hits, _ = await self.search_page(index, query, limit=limit, offset=0, filter=filter)
+        return hits
 
     async def stats(self) -> dict[str, Any]:
         self._guard()

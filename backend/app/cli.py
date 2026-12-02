@@ -22,12 +22,14 @@ import asyncio
 import getpass
 import sys
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import SessionLocal
+from app.core.config import settings
+from app.core.database import SessionLocal, dispose_engine
 from app.core.utils import to_iso8601, utc_now_naive
 from app.modules.auth import repository as repo
 from app.modules.auth.models import User
@@ -38,6 +40,7 @@ from app.modules.auth.password import (
 )
 from app.modules.exam import proctor_service
 from app.modules.notify import service as notify_service
+from app.modules.search.provider import close_provider as close_search_provider
 from app.modules.upload import cleanup
 from app.modules.upload.scenes import format_size
 
@@ -126,8 +129,7 @@ async def cmd_purge_orphans(db: AsyncSession, args: argparse.Namespace) -> int:
 
     if result["dry_run"]:
         print(
-            f"被引用的文件 {result['referenced']} 个；"
-            f"发现孤儿 {result['orphans']} 个（未删除）"
+            f"被引用的文件 {result['referenced']} 个；" f"发现孤儿 {result['orphans']} 个（未删除）"
         )
         for name in result["files"][:20]:
             print(f"  {name}")
@@ -141,13 +143,44 @@ async def cmd_purge_orphans(db: AsyncSession, args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_rebuild_search(db: AsyncSession, args: argparse.Namespace) -> int:
+    """全量重建搜索索引。
+
+    文档原先要求用 cron + ``Cookie: qingci_session=...`` 调 ``/api/search/rebuild``，
+    但 Session 只有 7 天有效期，cron 很快就会 401。放到 CLI 里用数据库直连，
+    再也不用维护一个会话 Cookie。
+    """
+    from app.modules.search import service as search_service
+
+    result = await search_service.rebuild(db)
+    documents: dict[str, int] = result.get("documents") or {}
+    detail = "、".join(f"{name} {count} 条" for name, count in documents.items())
+    print(f"索引重建完成：{detail or '无文档'}")
+    return 0
+
+
+async def cmd_purge_sessions(db: AsyncSession, args: argparse.Namespace) -> int:
+    """清理已过期的登录会话与临时认证挑战（``purge_expired_sessions`` 此前是从未调用的死代码）。"""
+    now = utc_now_naive()
+    min_created_at = now - timedelta(days=settings.SESSION_MAX_AGE_DAYS)
+    count = await repo.purge_expired_sessions(db, now, min_created_at=min_created_at)
+    pending_count = await repo.purge_expired_pending_tokens(db, now)
+    challenge_count = await repo.purge_expired_passkey_challenges(db, now)
+    await db.commit()
+    print(
+        f"已清理 {count} 个过期会话、{pending_count} 个过期 2FA 令牌、{challenge_count} 个过期 Passkey 挑战"
+    )
+    return 0
+
+
 async def cmd_purge_snapshots(db: AsyncSession, args: argparse.Namespace) -> int:
     """删除超过保留期的考生抓拍。
 
     对应规划书 11.11 向考生承诺的「考试结束后 30 天内自动删除」。
     建议在 1Panel 里配成每天执行一次的计划任务。
+    保留天数默认取 ``SNAPSHOT_RETAIN_DAYS``，避免 CLI 与配置两处维护同一个数字。
     """
-    days = int(args.days)
+    days = int(args.days) if args.days is not None else settings.SNAPSHOT_RETAIN_DAYS
     if days < 0:
         print("保留天数不能为负", file=sys.stderr)
         return 2
@@ -208,10 +241,22 @@ def build_parser() -> argparse.ArgumentParser:
     purge.add_argument(
         "--days",
         type=int,
-        default=30,
-        help="保留天数，默认 30（与知情同意文案一致）",
+        default=None,
+        help="保留天数；不填则用 SNAPSHOT_RETAIN_DAYS（默认 30，与知情同意文案一致）",
     )
     purge.set_defaults(handler=cmd_purge_snapshots)
+
+    sessions = sub.add_parser(
+        "purge-sessions",
+        help="清理已过期的登录会话（建议并入每日计划任务）",
+    )
+    sessions.set_defaults(handler=cmd_purge_sessions)
+
+    rebuild = sub.add_parser(
+        "rebuild-search",
+        help="全量重建搜索索引（替代 cron 调 /api/search/rebuild 的旧做法）",
+    )
+    rebuild.set_defaults(handler=cmd_rebuild_search)
 
     orphans = sub.add_parser(
         "purge-orphans",
@@ -250,8 +295,14 @@ async def run(
     """
     args = build_parser().parse_args(argv)
     factory = session_factory or SessionLocal
-    async with factory() as db:
-        return int(await args.handler(db, args))
+    try:
+        async with factory() as db:
+            return int(await args.handler(db, args))
+    finally:
+        await close_search_provider()
+        # 注入了外部工厂（测试的 NullPool）时不动全局引擎，避免误关别人的连接池
+        if session_factory is None:
+            await dispose_engine()
 
 
 def main(argv: list[str] | None = None) -> int:

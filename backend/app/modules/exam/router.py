@@ -16,10 +16,11 @@ import json
 from io import BytesIO
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, File, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Query, Request, UploadFile
 from fastapi.responses import Response
 from openpyxl import Workbook
 
+from app.core.config import settings
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
@@ -37,6 +38,7 @@ from app.modules.exam.schemas import (
     ExamUpdate,
     JudgeRequest,
     QuestionImportRequest,
+    QuestionIn,
     SaveAnswerRequest,
     ScoreAnswerRequest,
     StartExamRequest,
@@ -45,8 +47,12 @@ from app.modules.exam.schemas import (
 )
 from app.modules.notify import service as notify_service
 from app.modules.search import service as search_service
+from app.modules.upload import service as upload_service
 
 router = APIRouter(prefix="/exam", tags=["exam"])
+
+#: 导入文件（题目 / 考生名单）体积上限，避免超大包直接撑爆内存
+MAX_IMPORT_BYTES = 10 * 1024 * 1024
 
 #: Excel 模板表头（与 importers 的解析列一致）
 _TEMPLATE_HEADER = [
@@ -200,10 +206,14 @@ async def get_exam(
 async def update_exam(
     exam_id: int,
     body: ExamUpdate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.update_exam(db, exam_id, body))
+    updated = await service.update_exam(db, exam_id, body)
+    if body.title is not None:
+        search_service.schedule_question_sync(background, exam_id)
+    return ok(updated)
 
 
 @router.post("/exams/{exam_id}/archive", summary="归档 / 取消归档")
@@ -216,7 +226,9 @@ async def archive_exam(
     return ok(await service.set_archived(db, exam_id, bool(body.get("archived", True))))
 
 
-@router.post("/exams/{exam_id}/token/regenerate", summary="重新生成考生入口 token（旧链接立即失效）")
+@router.post(
+    "/exams/{exam_id}/token/regenerate", summary="重新生成考生入口 token（旧链接立即失效）"
+)
 async def regenerate_token(
     exam_id: int,
     user: CurrentUser,
@@ -299,7 +311,7 @@ async def import_questions_file(
     file: Annotated[UploadFile, File(description=".json 或 .xlsx")],
     replace: Annotated[bool, Query(description="是否先清空已有题目")] = False,
 ) -> dict[str, Any]:
-    data = await file.read()
+    data = await upload_service.read_limited(file, MAX_IMPORT_BYTES)
     result = await service.import_questions_from_file(
         db, exam_id, filename=file.filename, data=data, replace=replace
     )
@@ -314,6 +326,33 @@ async def list_exam_questions(
     db: DbSession,
 ) -> dict[str, Any]:
     return ok(await service.list_exam_questions(db, exam_id))
+
+
+@router.post("/exams/{exam_id}/questions", summary="新增单题（后台在线录入）")
+async def create_exam_question(
+    exam_id: int,
+    body: QuestionIn,
+    background: BackgroundTasks,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    data = await service.create_exam_question(db, exam_id, body)
+    search_service.schedule_question_sync(background, exam_id)
+    return ok(data)
+
+
+@router.put("/exams/{exam_id}/questions/{question_id}", summary="编辑单题")
+async def update_exam_question(
+    exam_id: int,
+    question_id: int,
+    body: QuestionIn,
+    background: BackgroundTasks,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    data = await service.update_exam_question(db, exam_id, question_id, body)
+    search_service.schedule_question_sync(background, exam_id)
+    return ok(data)
 
 
 @router.delete("/exams/{exam_id}/questions/{question_id}", summary="删除题目")
@@ -341,7 +380,7 @@ async def import_participants_file(
     file: Annotated[UploadFile, File(description=".csv 或 .xlsx")],
     replace: Annotated[bool, Query(description="是否先清空已有名单")] = False,
 ) -> dict[str, Any]:
-    data = await file.read()
+    data = await upload_service.read_limited(file, MAX_IMPORT_BYTES)
     return ok(
         await submission_service.import_participants_from_file(
             db, exam_id, filename=file.filename, data=data, replace=replace
@@ -393,9 +432,7 @@ async def list_pending_reviews(
     db: DbSession,
 ) -> dict[str, Any]:
     # 与「全部答卷」共用同一套组装逻辑，只是多一个过滤条件
-    items, total = await submission_service.list_submissions(
-        db, exam_id, params, pending_only=True
-    )
+    items, total = await submission_service.list_submissions(db, exam_id, params, pending_only=True)
     return page_response(items, total, params)
 
 
@@ -420,6 +457,18 @@ async def get_submission_detail(
     db: DbSession,
 ) -> dict[str, Any]:
     return ok(await submission_service.get_submission_detail(db, submission_id))
+
+
+@router.post(
+    "/submissions/{submission_id}/reset-session", summary="重置答卷设备会话（允许换机续答）"
+)
+async def reset_submission_session(
+    submission_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    await submission_service.reset_submission_session(db, submission_id)
+    return ok(None)
 
 
 @router.post("/answers/{answer_id}/score", summary="人工评分")
@@ -477,6 +526,15 @@ async def wrongbook_review(body: WrongBookReviewRequest, db: DbSession) -> dict[
     )
 
 
+@router.get("/wrongbook/{question_id}/solution", summary="查看错题解析（只读，不推进复习阶段）")
+async def wrongbook_solution(
+    question_id: int,
+    learner_key: Annotated[str, Query(min_length=8, max_length=64)],
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await wrongbook_service.reveal(db, learner_key, question_id))
+
+
 @router.delete("/wrongbook/{question_id}", summary="从错题本移除")
 async def wrongbook_remove(
     question_id: int,
@@ -491,8 +549,27 @@ async def wrongbook_remove(
 
 
 @router.post("/take/{token}/start", summary="开始考试（名单校验 + 知情同意）")
-async def start_exam(token: str, body: StartExamRequest, db: DbSession) -> dict[str, Any]:
-    return ok(await submission_service.start_exam(db, token, body))
+async def start_exam(
+    token: str,
+    body: StartExamRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
+) -> dict[str, Any]:
+    data, cookie_name, raw_nonce = await submission_service.start_exam_session(
+        db, token, body, cookies=request.cookies
+    )
+    if raw_nonce is not None:
+        response.set_cookie(
+            key=cookie_name,
+            value=raw_nonce,
+            max_age=7 * 24 * 3600,
+            httponly=True,
+            secure=settings.is_production,
+            samesite="lax",
+            path="/",
+        )
+    return ok(data)
 
 
 @router.post("/take/{token}/save", summary="保存单题作答")
@@ -527,8 +604,9 @@ async def get_result(
     token: str,
     db: DbSession,
     student_no: Annotated[str, Query(min_length=1, description="学号")],
+    name: Annotated[str, Query(min_length=1, description="姓名")],
 ) -> dict[str, Any]:
-    return ok(await submission_service.get_result(db, token, student_no))
+    return ok(await submission_service.get_result(db, token, student_no=student_no, name=name))
 
 
 # ---------------- 监控与统计（P7a / P7b，见 proctor_router / stats_router） ----------------

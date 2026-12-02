@@ -17,6 +17,11 @@
  */
 import { areaPath, homeUrl } from '../utils/nav'
 
+/** 派发事件唤起快速笔记弹层（它挂在 ContentPage 里，见 QuickNoteDialog） */
+function openQuickNote(): void {
+  window.dispatchEvent(new CustomEvent('qingci:quick-note'))
+}
+
 const groups = [
   { title: '概览', links: [{ path: '/dashboard', label: '仪表盘' }] },
   {
@@ -46,7 +51,7 @@ const groups = [
 </script>
 
 <template>
-  <nav class="admin-nav">
+  <nav class="admin-nav" aria-label="后台导航">
     <div class="admin-nav__brand">
       <span class="admin-nav__mark" aria-hidden="true" />
       <span>后台</span>
@@ -64,6 +69,11 @@ const groups = [
       </RouterLink>
     </div>
 
+    <!-- 触屏设备按不出 Ctrl+K：给一个能点的入口（窄屏才显示） -->
+    <button class="admin-nav__quick" type="button" @click="openQuickNote">
+      <span aria-hidden="true">＋</span> 随手记
+    </button>
+
     <a class="admin-nav__back" :href="homeUrl('/')">← 返回前台</a>
   </nav>
 </template>
@@ -74,7 +84,7 @@ const groups = [
   top: 0;
   bottom: 0;
   left: 0;
-  z-index: 40;
+  z-index: var(--z-nav, 30);
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
@@ -86,8 +96,8 @@ const groups = [
      又因为是 fixed 不会与内容互相干扰。这是全站保留玻璃的两处之一
      （另一处是顶栏滚动后的状态与弹层）。 */
   background: rgba(12, 10, 20, 0.88);
-  backdrop-filter: blur(18px) saturate(1.3);
-  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
 }
 
 .admin-nav__brand {
@@ -142,6 +152,19 @@ const groups = [
   box-shadow: inset 2px 0 0 var(--color-accent);
 }
 
+/* 「随手记」只在窄屏出现：桌面端 Ctrl/⌘+K 更快，多一个按钮只是噪音 */
+.admin-nav__quick {
+  display: none;
+  flex: 0 0 auto;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
 .admin-nav__back {
   margin-top: auto;
   padding: 0.9rem 0.7rem 0.25rem;
@@ -161,12 +184,16 @@ const groups = [
     position: sticky;
     top: 0;
     bottom: auto;
+    z-index: var(--z-nav, 30);
     flex-direction: row;
     flex-wrap: nowrap;
     align-items: center;
-    width: 100%;
+    width: auto;
+    /* 抵消 ContentPage 里 <main> 的 1rem 横向内边距，让条带与视口同宽
+       （窄屏下后台已改成通栏，见 ContentPage.vue 的注释） */
+    margin-inline: -1rem;
     margin-bottom: 1rem;
-    padding: 0.5rem 0.6rem;
+    padding: 0.5rem 1rem;
     overflow-x: auto;
     overflow-y: hidden;
     border-right: none;
@@ -179,9 +206,30 @@ const groups = [
   }
 
   .admin-nav__brand,
-  .admin-nav__group-title,
-  .admin-nav__back {
+  .admin-nav__group-title {
     display: none;
+  }
+
+  /* 「返回前台」必须留着：手机端后台没有别的出口，隐藏它等于把人关在后台。
+     收成一个不换行的窄按钮，跟在横条末尾（横条本身可横向滚动）。 */
+  .admin-nav__quick {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin-left: auto;
+  }
+
+  .admin-nav__back {
+    flex: 0 0 auto;
+    /* 覆写侧栏版的「沉到底部」：横条里它只是一个靠右的小按钮 */
+    margin-top: 0;
+    margin-left: 0.4rem;
+    border-top: none;
+    padding: 0.4rem 0.6rem;
+    white-space: nowrap;
+    font-size: var(--text-sm);
+    border: 1px solid var(--color-border-soft);
+    border-radius: 999px;
   }
 
   .admin-nav__group {

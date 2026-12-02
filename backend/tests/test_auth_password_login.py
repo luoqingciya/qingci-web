@@ -289,3 +289,40 @@ def test_bind_totp_still_returns_recovery_codes(client: TestClient) -> None:
     _secret, codes = bind_totp(client)
 
     assert len(codes) == 8
+
+
+def test_change_password_rotates_current_session_token(client: TestClient) -> None:
+    """改密码后当前会话仍保持登录，但旧 Cookie token 必须立即失效。"""
+    setup_account(client)
+    old_cookie = client.cookies.get("qingci_session")
+    assert old_cookie
+
+    resp = client.post(
+        "/api/auth/password/change",
+        json={"new_password": NEW_PASSWORD, "current_password": TEST_PASSWORD},
+    )
+    assert resp.status_code == 200
+    new_cookie = client.cookies.get("qingci_session")
+    assert new_cookie and new_cookie != old_cookie
+    assert client.get("/api/auth/me").status_code == 200
+
+    # 拿旧 Cookie 重放必须被拒（先清 jar，避免 httpx 保留带 domain 的新 Cookie）
+    client.cookies.clear()
+    client.cookies.set("qingci_session", old_cookie)
+    assert client.get("/api/auth/me").status_code == 401
+
+
+async def test_session_expires_after_absolute_max_age(client: TestClient, db: AsyncSession) -> None:
+    """即使在有效期内，超过 SESSION_MAX_AGE_DAYS 绝对上限也必须强制失效。"""
+    from datetime import timedelta
+
+    from app.core.config import settings
+    from app.core.utils import utc_now_naive
+
+    setup_account(client)
+    row = (await db.execute(select(SessionModel))).scalar_one()
+    row.created_at = utc_now_naive() - timedelta(days=settings.SESSION_MAX_AGE_DAYS + 1)
+    row.expires_at = utc_now_naive() + timedelta(days=settings.SESSION_EXPIRE_DAYS)
+    await db.commit()
+
+    assert client.get("/api/auth/me").status_code == 401

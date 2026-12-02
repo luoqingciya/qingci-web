@@ -27,6 +27,13 @@ os.environ.setdefault("RP_ORIGIN", "http://localhost:5173")
 os.environ.setdefault("FERNET_KEY", "OwWohHO7AW8hfA0TK6RM8Z_SmJuXkTTjaT14RLqUzB4=")
 os.environ.setdefault("MEILI_MASTER_KEY", "test-meili-master-key")
 os.environ.setdefault("SITE_DOMAIN", "localhost:5173")
+# 站点名：`config.py` 的默认值是中文「清辞」，而 `.env.example` / `.env.dev` 里是
+# `qingci-web`。没有 .env 的环境（CI、本机首次跑测试）会拿到默认值，导致
+# 「root 返回 site info」「TOTP issuer」两个用例莫名其妙地失败。
+# 这里对齐**部署模板**的口径，而不是改断言——断言断的确实是线上实际值。
+os.environ.setdefault("APP_NAME", "qingci-web")
+# 验证器 App 里显示的发行方名称，同理（字段默认「清辞」，模板是 qingci-web）
+os.environ.setdefault("TOTP_ISSUER", "qingci-web")
 
 
 def _resolve_test_url() -> str:

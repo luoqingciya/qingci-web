@@ -20,6 +20,7 @@
  * 或 `admin` 子域名（生产）。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { useSiteStore } from '../stores/site'
 import { areaPath, areaUrl, homeUrl } from '../utils/nav'
@@ -43,6 +44,14 @@ interface NavItem {
   label: string
   external: boolean
   href: string
+  /**
+   * 哪些**路由名**算「在这个菜单项上」。
+   *
+   * 不能用 RouterLink 自带的 `router-link-active`：它是**前缀匹配**，
+   * `to="/"` 会命中一切路由，于是 /about 上「首页 + 关于」同时亮、
+   * /archive 上「文章 + 归档」同时亮。按路由名判定既精确又不用猜路径形状。
+   */
+  routes: string[]
 }
 
 /**
@@ -68,15 +77,33 @@ function target(area: Area, path = '/'): { external: boolean; href: string } {
  * - 关于 → www 区 `/about`
  */
 const navItems = computed<NavItem[]>(() => [
-  { key: 'home', label: '首页', ...target('home', '/') },
-  { key: 'blog', label: '文章', ...target('blog') },
-  { key: 'share', label: '动态', ...target('share') },
-  { key: 'archive', label: '归档', ...target('blog', '/archive') },
-  { key: 'about', label: '关于', ...target('home', '/about') },
+  // 详情页与搜索页都归在「文章」下：它们是文章板块的延伸，归档单列
+  { key: 'home', label: '首页', routes: ['home'], ...target('home', '/') },
+  {
+    key: 'blog',
+    label: '文章',
+    routes: ['blog', 'blog-post', 'blog-search'],
+    ...target('blog'),
+  },
+  { key: 'share', label: '动态', routes: ['share'], ...target('share') },
+  {
+    key: 'archive',
+    label: '归档',
+    routes: ['blog-archive', 'blog-archive-year'],
+    ...target('blog', '/archive'),
+  },
+  { key: 'about', label: '关于', routes: ['about'], ...target('home', '/about') },
 ])
 
 /** 首页在 www 子域名，始终用绝对地址。 */
 const brandHref = computed(() => homeUrl('/'))
+
+const route = useRoute()
+
+/** 当前菜单项是否命中（按路由名，见 NavItem.routes 的说明）。 */
+function isActive(item: NavItem): boolean {
+  return item.routes.includes(String(route.name ?? ''))
+}
 
 // 滚动后给导航加一层更实的底：悬浮元素与滚动内容重叠时最容易看不清
 const scrolled = ref(false)
@@ -120,10 +147,20 @@ onUnmounted(() => {
 
     <nav class="site-header__nav">
       <template v-for="item in navItems" :key="item.key">
-        <a v-if="item.external" class="site-header__link" :href="item.href">
+        <a
+          v-if="item.external"
+          class="site-header__link"
+          :class="{ 'is-active': isActive(item) }"
+          :href="item.href"
+        >
           {{ item.label }}
         </a>
-        <RouterLink v-else class="site-header__link" :to="item.href">
+        <RouterLink
+          v-else
+          class="site-header__link"
+          :class="{ 'is-active': isActive(item) }"
+          :to="item.href"
+        >
           {{ item.label }}
         </RouterLink>
       </template>
@@ -143,7 +180,7 @@ onUnmounted(() => {
 .site-header {
   position: sticky;
   top: 0;
-  z-index: 30;
+  z-index: var(--z-nav, 30);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -164,8 +201,8 @@ onUnmounted(() => {
 .site-header.is-scrolled {
   border-bottom-color: var(--color-border-soft);
   background: var(--color-glass-nav);
-  backdrop-filter: blur(14px) saturate(1.3);
-  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
 }
 
 /* hero 首页场景：导航叠在全屏大图上，不做 sticky（否则会随 hero 一起滚走后又粘住） */
@@ -229,11 +266,11 @@ onUnmounted(() => {
 
 /* 当前项：文字提亮 + 底部 2px 主色短线。
    不用底色块——底色块会与按钮、标签的选中态混淆，且在小尺寸下像「按下的按钮」。 */
-.site-header__link.router-link-active {
+.site-header__link.is-active {
   color: var(--color-text);
 }
 
-.site-header__link.router-link-active::after {
+.site-header__link.is-active::after {
   content: '';
   position: absolute;
   right: 0.7rem;

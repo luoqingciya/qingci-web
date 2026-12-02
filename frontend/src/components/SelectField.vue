@@ -6,9 +6,17 @@
  * 系统白底，且无法加图标/副标题/分组样式。这里自己画面板，风格与全站一致。
  *
  * 无障碍：用 `role="listbox"` + `role="option"` + `aria-selected`，
- * 键盘支持 ↑↓ 移动、Enter 选中、Esc 关闭、Home/End 跳首尾。
+ * 键盘支持 ↑↓ 移动、Enter 选中、Esc 关闭、Home/End 跳首尾、Tab 关闭并交出焦点。
+ *
+ * 两点容易写错、写错了屏幕阅读器就不工作的细节：
+ *
+ * 1. `aria-activedescendant` 必须挂在**持有焦点的元素**上（这里的 `role="combobox"`
+ *    按钮），不是挂在 `role="listbox"` 的 `<ul>` 上——挂在后者等于没挂；
+ * 2. 选项 id 必须**全局唯一**。早先用 `${id}-opt-${index}`，调用方不传 `id` 时
+ *    就成了 `undefined-opt-0`，同一页两个下拉就撞 id，`aria-activedescendant`
+ *    指向谁全看浏览器心情。现在用 `useId()` 兜底。
  */
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, useId, watch } from 'vue'
 
 export interface SelectOption {
   value: string | number | null
@@ -31,6 +39,10 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{ 'update:modelValue': [value: string | number | null] }>()
+
+/** 调用方没给 id 时自己生成一个（Vue 3.5 的 useId 保证同页唯一） */
+const autoId = useId()
+const triggerId = computed(() => props.id ?? `select-${autoId}`)
 
 const open = ref(false)
 const activeIndex = ref(-1)
@@ -114,6 +126,11 @@ function onKeydown(event: KeyboardEvent): void {
       event.preventDefault()
       close()
       break
+    case 'Tab':
+      // 不拦截默认行为（焦点照常前进），只把列表收起——
+      // 否则 Tab 走后列表还挂在页面上，再按 ↑↓ 会操作一个已经不该存在的弹层
+      close()
+      break
     default:
       break
   }
@@ -136,12 +153,16 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 <template>
   <div ref="rootRef" class="select" :class="{ 'select--open': open, 'select--disabled': disabled }">
     <button
-      :id="id"
+      :id="triggerId"
       class="select__trigger"
       type="button"
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="open"
+      :aria-controls="open ? `${triggerId}-list` : undefined"
+      :aria-activedescendant="
+        open && activeIndex >= 0 ? `${triggerId}-opt-${activeIndex}` : undefined
+      "
       :disabled="disabled"
       @click="toggle"
       @keydown="onKeydown"
@@ -154,14 +175,14 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
     <transition name="select-pop">
       <ul
         v-if="open"
+        :id="`${triggerId}-list`"
         ref="listRef"
         class="select__list"
         role="listbox"
-        :aria-activedescendant="activeIndex >= 0 ? `${id}-opt-${activeIndex}` : undefined"
       >
         <li
           v-for="(option, index) in options"
-          :id="`${id}-opt-${index}`"
+          :id="`${triggerId}-opt-${index}`"
           :key="index"
           class="select__option"
           role="option"
@@ -197,7 +218,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   color: var(--color-text);
   font-family: inherit;
   font-size: 0.9375rem;
@@ -250,7 +271,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 
 .select__list {
   position: absolute;
-  z-index: 30;
+  z-index: var(--z-dropdown, 40);
   top: calc(100% + 0.35rem);
   left: 0;
   right: 0;

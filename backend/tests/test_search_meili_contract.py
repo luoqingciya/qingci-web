@@ -120,8 +120,8 @@ class _Recorder:
                     "query": (body or {}).get("q", ""),
                     "processingTimeMs": 1,
                     "limit": (body or {}).get("limit", 20),
-                    "offset": 0,
-                    "estimatedTotalHits": 1,
+                    "offset": (body or {}).get("offset", 0),
+                    "estimatedTotalHits": 42,
                 }
             if suffix.startswith("documents") and method in ("POST", "PUT", "DELETE"):
                 self.indexes.add(uid)
@@ -331,6 +331,19 @@ async def test_search_without_filter_omits_it(provider: MeilisearchProvider, rec
     request = _find(recorder, method="POST", needle=f"/indexes/{indexes.POSTS_INDEX}/search")
     assert request is not None
     assert request["body"].get("filter") is None
+
+
+async def test_search_page_passes_offset_and_reads_estimated_total(
+    provider: MeilisearchProvider, recorder: Any
+) -> None:
+    hits, total = await provider.search_page(indexes.POSTS_INDEX, "青瓷", limit=5, offset=10)
+
+    request = _find(recorder, method="POST", needle=f"/indexes/{indexes.POSTS_INDEX}/search")
+    assert request is not None
+    assert request["body"]["offset"] == 10
+    assert request["body"]["limit"] == 5
+    assert total == 42
+    assert len(hits) == 1
 
 
 # ---------------- 状态与健康 ----------------

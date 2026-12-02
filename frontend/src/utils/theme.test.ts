@@ -9,8 +9,10 @@ import {
   applyThemeVars,
   buildThemePatch,
   buildThemeVars,
+  contrastTextOn,
   hexToRgba,
   isValidHexColor,
+  relativeLuminance,
 } from './theme'
 
 function theme(overrides: Partial<SiteTheme> = {}): SiteTheme {
@@ -87,18 +89,32 @@ describe('buildThemeVars', () => {
     expect(buildThemeVars(theme({ background_fixed: false }))['--bg-attachment']).toBe('scroll')
   })
 
-  it('自定义主色会同时推导半透明底、发光与渐变', () => {
+  it('自定义主色会同时推导半透明底、阴影与渐变', () => {
     const vars = buildThemeVars(theme({ accent: '#7ee7c7', accent_secondary: '#7fd7ff' }))
 
     expect(vars['--color-accent']).toBe('#7ee7c7')
     expect(vars['--color-accent-2']).toBe('#7fd7ff')
     expect(vars['--color-accent-soft']).toBe('rgba(126, 231, 199, 0.15)')
     expect(vars['--color-accent-border']).toBe('rgba(126, 231, 199, 0.55)')
-    expect(vars['--shadow-glow']).toContain('rgba(126, 231, 199, 0.5)')
     expect(vars['--shadow-primary']).toBe('0 8px 22px -10px rgba(126, 231, 199, 0.75)')
     expect(vars['--shadow-primary-hover']).toBe('0 12px 28px -10px rgba(126, 231, 199, 0.9)')
+    // 非默认金配色走**两段**渐变：三段中段是暖金专用的，硬插会浑浊
+    expect(vars['--gradient-accent']).toBe('linear-gradient(120deg, #7ee7c7 0%, #7fd7ff 100%)')
+  })
+
+  it('--shadow-glow 不再由 JS 写入（它是由 accent-border 派生的 1px 描边）', () => {
+    const vars = buildThemeVars(theme({ accent: '#7ee7c7' }))
+
+    expect(vars['--shadow-glow']).toBeUndefined()
+    // 但仍要出现在管理清单里：切换主题时要能把旧的内联值清掉
+    expect(MANAGED_THEME_VARS).toContain('--shadow-glow')
+  })
+
+  it('默认金配色保留三段渐变（中段是同一色相的浅金）', () => {
+    const vars = buildThemeVars(theme({ accent: DEFAULT_ACCENT }))
+
     expect(vars['--gradient-accent']).toBe(
-      `linear-gradient(120deg, #7ee7c7 0%, ${GRADIENT_MID} 52%, #7fd7ff 100%)`,
+      `linear-gradient(120deg, ${DEFAULT_ACCENT} 0%, ${GRADIENT_MID} 52%, ${DEFAULT_ACCENT_SECONDARY} 100%)`,
     )
   })
 
@@ -210,5 +226,32 @@ describe('buildThemePatch', () => {
 
     expect(error).toBeNull()
     expect(patch?.accent).toBe('')
+  })
+})
+
+describe('contrastTextOn', () => {
+  it('默认金底用深字（白字对比度不足）', () => {
+    expect(contrastTextOn(DEFAULT_ACCENT)).toBe('#1b1608')
+  })
+
+  it('深蓝 / 深紫主色自动转白字', () => {
+    // 换深色主色后仍用深棕字，对比度会掉到 1.5:1 以下
+    expect(contrastTextOn('#2b3a8f')).toBe('#ffffff')
+    expect(contrastTextOn('#4b2e6f')).toBe('#ffffff')
+  })
+
+  it('非法颜色回退深字，不抛异常', () => {
+    expect(contrastTextOn('not-a-color')).toBe('#1b1608')
+  })
+
+  it('相对亮度：黑 0、白 1', () => {
+    expect(relativeLuminance('#000000')).toBeCloseTo(0, 5)
+    expect(relativeLuminance('#ffffff')).toBeCloseTo(1, 5)
+    expect(relativeLuminance('oops')).toBeNull()
+  })
+
+  it('主色变化时 --color-on-accent 跟着变', () => {
+    expect(buildThemeVars(theme({ accent: '#2b3a8f' }))['--color-on-accent']).toBe('#ffffff')
+    expect(buildThemeVars(theme({ accent: DEFAULT_ACCENT }))['--color-on-accent']).toBe('#1b1608')
   })
 })

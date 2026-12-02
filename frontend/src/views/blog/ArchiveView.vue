@@ -20,6 +20,7 @@ import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatMonthDay } from '../../utils/format'
+import { scrollToElement } from '../../utils/scroll'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
@@ -107,7 +108,7 @@ function scrollToYear(year: number): void {
   const element = document.getElementById(yearAnchor(year))
   if (!element) return
   activeYear.value = year
-  element.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  scrollToElement(element)
 }
 
 async function load(): Promise<void> {

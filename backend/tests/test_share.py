@@ -65,6 +65,19 @@ def test_timeline_pagination(client: TestClient) -> None:
     assert body["page_size"] == 2
 
 
+def test_timeline_filters_by_mood(client: TestClient) -> None:
+    setup_account(client)
+    _create(client, content="第一条", mood="开心")
+    _create(client, content="第二条", mood="平静")
+    _create(client, content="第三条")
+    _create(client, content="第四条", mood="开心")
+
+    body = client.get(SHARES, params={"mood": "开心"}).json()["data"]
+
+    assert body["total"] == 2
+    assert [item["content"] for item in body["items"]] == ["第四条", "第一条"]
+
+
 def test_get_single_share(client: TestClient) -> None:
     setup_account(client)
     created = _create(client, content="单条读取")

@@ -569,3 +569,189 @@ def test_regenerate_token_unknown_exam_is_404(client: TestClient) -> None:
     response = client.post(f"{EXAMS}/999/token/regenerate")
 
     assert response.status_code == 404
+
+
+# ---------------- 单题新增 / 编辑 ----------------
+
+
+def test_create_single_question(client: TestClient) -> None:
+    """后台在线录入单题，不必重传整份 Excel。"""
+    setup_account(client)
+    exam = _create_exam(client)
+
+    body = client.post(
+        f"{EXAMS}/{exam['id']}/questions",
+        json={
+            "type": 1,
+            "stem": "HTTP 状态码 404 表示？",
+            "options": [
+                {"key": "A", "text": "服务器错误"},
+                {"key": "B", "text": "资源不存在"},
+            ],
+            "answer": "B",
+            "analysis": "404 Not Found。",
+            "score": 4,
+        },
+    ).json()
+
+    assert body["code"] == 0
+    assert body["data"]["order_no"] == 1
+    assert body["data"]["answer"] == "B"
+    questions = client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"]
+    assert len(questions) == 1
+
+
+def test_created_question_appends_after_existing(client: TestClient) -> None:
+    setup_account(client)
+    exam = _create_exam(client)
+    client.post(f"{EXAMS}/{exam['id']}/import/questions", json={"questions": [_question()]})
+
+    body = client.post(
+        f"{EXAMS}/{exam['id']}/questions",
+        json={"type": 3, "stem": "HTTP 是无状态协议。", "answer": "对", "score": 2},
+    ).json()
+
+    assert body["data"]["order_no"] == 2
+
+
+def test_update_question_stem_and_analysis(client: TestClient) -> None:
+    """错字修正：题干与解析随时可改，不影响判分。"""
+    setup_account(client)
+    exam = _create_exam(client)
+    client.post(f"{EXAMS}/{exam['id']}/import/questions", json={"questions": [_question()]})
+    question = client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"][0]
+
+    body = client.put(
+        f"{EXAMS}/{exam['id']}/questions/{question['id']}",
+        json={
+            "type": 1,
+            "stem": "以下哪个是 Python 的包管理工具？（改）",
+            "options": question["options"],
+            "answer": "A",
+            "analysis": "解析已补充。",
+            "score": 5,
+        },
+    ).json()
+
+    assert body["code"] == 0
+    assert body["data"]["stem"].endswith("（改）")
+    assert body["data"]["analysis"] == "解析已补充。"
+
+
+def test_update_question_from_other_exam_is_rejected(client: TestClient) -> None:
+    setup_account(client)
+    first = _create_exam(client, token="first-exam")
+    second = _create_exam(client, token="second-exam")
+    client.post(f"{EXAMS}/{first['id']}/import/questions", json={"questions": [_question()]})
+    question = client.get(f"{EXAMS}/{first['id']}/questions").json()["data"][0]
+
+    response = client.put(
+        f"{EXAMS}/{second['id']}/questions/{question['id']}",
+        json={"type": 1, "stem": "x", "options": question["options"], "answer": "A", "score": 5},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 33001
+
+
+# ---------------- 导入的安全上限 ----------------
+
+
+def test_xlsm_file_is_rejected(client: TestClient) -> None:
+    """宏启用工作簿一律不收：我们从不执行宏，也没理由转发别人的宏载体。"""
+    setup_account(client)
+    exam = _create_exam(client)
+    data = _xlsx_bytes([["单选", "题干", "甲", "乙", None, None, "A", None, None, 5]])
+
+    body = client.post(
+        f"{EXAMS}/{exam['id']}/import/questions/file",
+        files={
+            "file": (
+                "questions.xlsm",
+                data,
+                "application/vnd.ms-excel.sheet.macroEnabled.12",
+            )
+        },
+    ).json()
+
+    assert body["code"] == 33008
+    assert ".xlsm" in body["message"]
+
+
+def test_xlsx_decompression_bomb_is_rejected(client: TestClient, monkeypatch) -> None:
+    """xlsx 是 ZIP：解压后体积必须设上限，否则几 KB 能解出几个 GB。"""
+    from app.modules.exam import importers
+
+    monkeypatch.setattr(importers, "MAX_XLSX_UNCOMPRESSED_BYTES", 10)
+    setup_account(client)
+    exam = _create_exam(client)
+    data = _xlsx_bytes([["单选", "题干", "甲", "乙", None, None, "A", None, None, 5]])
+
+    body = client.post(
+        f"{EXAMS}/{exam['id']}/import/questions/file",
+        files={
+            "file": (
+                "questions.xlsx",
+                data,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    ).json()
+
+    assert body["code"] == 33008
+    assert "解压后过大" in body["message"]
+
+
+def test_question_row_cap_is_enforced(client: TestClient, monkeypatch) -> None:
+    """单次导入行数要有上限，否则一张几十万行的表会把 worker 锁死。"""
+    from app.modules.exam import importers
+
+    monkeypatch.setattr(importers, "MAX_QUESTION_ROWS", 1)
+    setup_account(client)
+    exam = _create_exam(client)
+    data = _xlsx_bytes(
+        [
+            ["单选", "第一题", "甲", "乙", None, None, "A", None, None, 5],
+            ["单选", "第二题", "甲", "乙", None, None, "A", None, None, 5],
+        ]
+    )
+
+    body = client.post(
+        f"{EXAMS}/{exam['id']}/import/questions/file",
+        files={
+            "file": (
+                "questions.xlsx",
+                data,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    ).json()
+
+    assert body["code"] == 33008
+    assert "最多导入 1 道题" in body["message"]
+
+
+def test_file_import_over_500_questions_returns_400_not_500(client: TestClient) -> None:
+    """JSON 导入超过 500 题时，应返回业务校验错误而非未捕获 Pydantic ValidationError 500。"""
+    import json
+
+    setup_account(client)
+    exam = _create_exam(client)
+    items = [
+        {
+            "type": 1,
+            "stem": f"第{i}题",
+            "options": [{"key": "A", "text": "对"}, {"key": "B", "text": "错"}],
+            "answer": "A",
+            "score": 1,
+        }
+        for i in range(501)
+    ]
+
+    response = client.post(
+        f"{EXAMS}/{exam['id']}/import/questions/file",
+        files={"file": ("many.json", json.dumps(items).encode("utf-8"), "application/json")},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 33008

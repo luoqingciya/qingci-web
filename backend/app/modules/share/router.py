@@ -12,9 +12,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Query
 
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
@@ -27,8 +27,12 @@ router = APIRouter(prefix="/share", tags=["share"])
 
 
 @router.get("/shares", summary="时间线（分页）")
-async def list_shares(params: PageDep, db: DbSession) -> dict[str, Any]:
-    items, total = await service.list_shares(db, params)
+async def list_shares(
+    params: PageDep,
+    db: DbSession,
+    mood: Annotated[str | None, Query(max_length=32, description="按心情筛选")] = None,
+) -> dict[str, Any]:
+    items, total = await service.list_shares(db, params, mood=mood)
     return page_response(items, total, params)
 
 

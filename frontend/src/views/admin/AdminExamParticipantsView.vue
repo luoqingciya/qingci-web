@@ -16,6 +16,7 @@ import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import FileUploader from '../../components/FileUploader.vue'
+import PageState from '../../components/PageState.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { areaPath } from '../../utils/nav'
@@ -154,9 +155,22 @@ watch(() => route.query, load)
       />
     </section>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!participants.length" class="hint">还没有考生名单。</p>
+    <p v-if="error && participants.length" class="hint hint--error">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载考生名单" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="名单操作失败"
+      :description="error"
+      action-label="重新加载"
+      @action="load"
+    />
+    <PageState
+      v-else-if="!participants.length"
+      kind="empty"
+      title="还没有考生名单"
+      description="可以在上方批量导入 Excel/CSV 名单，或手动逐个添加。"
+    />
 
     <div v-else class="table-wrap">
     <table class="table">

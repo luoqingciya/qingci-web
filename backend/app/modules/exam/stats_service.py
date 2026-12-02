@@ -20,6 +20,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import SimpleCache
@@ -50,7 +51,9 @@ _SUBMITTED_STATUSES = (
 )
 
 
-async def _require_exam_for_stats(db: AsyncSession, exam_id: int, *, allow_deleted: bool = False) -> Exam:
+async def _require_exam_for_stats(
+    db: AsyncSession, exam_id: int, *, allow_deleted: bool = False
+) -> Exam:
     """取考试。
 
     ``allow_deleted`` 只给导出用：**回收站里的考试仍可导出**。
@@ -101,9 +104,7 @@ def _to_submission_info(
     )
 
 
-async def _load(
-    db: AsyncSession, exam_id: int, *, allow_deleted: bool = False
-) -> tuple[
+async def _load(db: AsyncSession, exam_id: int, *, allow_deleted: bool = False) -> tuple[
     Exam,
     list[stats.QuestionInfo],
     list[stats.SubmissionInfo],
@@ -207,10 +208,9 @@ async def get_exam_statistics(
     若返回共享对象会把缓存污染掉），且跳过快照落库——落库本身就是这份缓存
     想省掉的开销之一。
     """
-    if not allow_deleted:
-        cached = _STATS_CACHE.get(exam_id)
-        if cached is not None:
-            return copy.deepcopy(cached)
+    cached = _STATS_CACHE.get(exam_id)
+    if cached is not None:
+        return copy.deepcopy(cached)
 
     exam, questions, submissions, participant_count, raw_submissions, participants = await _load(
         db, exam_id, allow_deleted=allow_deleted
@@ -244,11 +244,28 @@ async def get_exam_statistics(
         db, exam, questions, submissions, shared, client_infos=client_infos
     )
 
-    await _persist_snapshot(db, exam_id, payload)
-    await db.commit()
-    if not allow_deleted:
-        _STATS_CACHE.set(exam_id, payload)
+    await _persist_snapshot_or_retry(db, exam_id, payload)
+    if exam.deleted_at is None:
+        _STATS_CACHE.set(exam_id, copy.deepcopy(payload))
     return payload
+
+
+async def _persist_snapshot_or_retry(
+    db: AsyncSession, exam_id: int, payload: dict[str, Any]
+) -> None:
+    """落快照，撞唯一键时退化成「更新」再提交一次。
+
+    并发场景：两个标签页同时打开统计页，都读到「还没有 exam_stats 行」，
+    都走 INSERT —— 后提交的那个撞 ``uq_exam_stats_exam`` 抛 500。
+    第二次调用时行已经存在，必然走 UPDATE 分支，因此重试一次即可收敛。
+    """
+    try:
+        await _persist_snapshot(db, exam_id, payload)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        await _persist_snapshot(db, exam_id, payload)
+        await db.commit()
 
 
 async def _build_student_rows(

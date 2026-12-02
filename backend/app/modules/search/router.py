@@ -36,8 +36,11 @@ async def search(
     ] = "all",
     exam_token: Annotated[str | None, Query(description="检索题目时必填，限定在某场考试内")] = None,
     limit: Annotated[int, Query(ge=1, le=service.MAX_LIMIT)] = service.DEFAULT_LIMIT,
+    offset: Annotated[int, Query(ge=0, le=service.MAX_OFFSET)] = 0,
 ) -> dict[str, Any]:
-    return ok(await service.search(db, q, kind=type, exam_token=exam_token, limit=limit))
+    return ok(
+        await service.search(db, q, kind=type, exam_token=exam_token, limit=limit, offset=offset)
+    )
 
 
 @router.get("/status", summary="索引状态（需登录）")

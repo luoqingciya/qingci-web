@@ -44,6 +44,8 @@ export const SNAPSHOT_JPEG_QUALITY = 0.5
 export const SNAPSHOT_LIMIT = 30
 /** 待上报事件队列上限，防止长期断网时无限增长。 */
 export const MAX_QUEUE_SIZE = 200
+/** 单次上报上限，与后端 ProctorEventsRequest.events max_length=50 对齐。 */
+export const MAX_EVENTS_BATCH = 50
 
 export type SnapshotReason = 'first' | 'interval' | 'tab_hidden'
 
@@ -59,6 +61,13 @@ export interface UseProctorOptions {
   submissionToken: () => string
   /** 当前题号（1 起），由答题面板提供，随心跳上报。 */
   currentQuestionNo: () => number | null
+  /**
+   * 每次上报成功后回带服务端时间（ISO 8601）。
+   *
+   * 倒计时必须用它校准：考生设备时钟快几分钟时，纯本地 `Date.now()` 算出的
+   * 剩余时间会瞬间归零，进场即被自动交白卷。心跳每 15 秒一次，正好做周期校准。
+   */
+  onServerTime?: (serverAt: string) => void
 }
 
 export interface UseProctorReturn {
@@ -72,6 +81,13 @@ export interface UseProctorReturn {
   start: (preGrantedStream?: MediaStream | null) => Promise<void>
   /** 停止监听并投递最后一批事件；调用方应先 await 它再交卷。 */
   stop: () => Promise<void>
+  /**
+   * 只投递待发事件，不停心跳 / 抓拍 / 屏幕共享。
+   *
+   * 交卷前用它而不是 `stop`：提交失败时考生还停在答题界面，
+   * 监考停了就要重新授权共享屏幕——而那个授权必须来自用户手势，回不来。
+   */
+  flushPending: () => Promise<void>
   /** 屏幕共享被拒/停止后，允许考生重新授权。 */
   requestScreenShare: () => Promise<void>
   /** 上报防作弊约束事件（退出全屏 / 粘贴被拦 / 同 token 多开），立即投递。 */
@@ -203,8 +219,12 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
   let tabCaptureTimer: number | undefined
   let stopped = false
 
+  /**
+   * `sendBeacon` 不走 axios，因此必须自己拼上 API 基址——
+   * 硬编码 `/api/...` 在设置了 `VITE_API_BASE`（前后端不同源）时会打到前端域名上。
+   */
   const eventsUrl = (): string =>
-    `/api/exam/take/${encodeURIComponent(options.token)}/events`
+    `${import.meta.env.VITE_API_BASE ?? '/api'}/exam/take/${encodeURIComponent(options.token)}/events`
 
   function clearTimer(timer: number | undefined): undefined {
     if (timer !== undefined) window.clearTimeout(timer)
@@ -236,27 +256,47 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
     if (!queue.length) return
     const submissionToken = options.submissionToken()
     if (!submissionToken) return
-    const batch = queue
+    const pending = queue
     queue = []
 
     if (beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      const body = JSON.stringify({
-        submission_token: submissionToken,
-        events: batch,
-      })
-      if (navigator.sendBeacon(eventsUrl(), new Blob([body], { type: 'application/json' }))) {
-        return
+      let idx = 0
+      while (idx < pending.length) {
+        const chunk = pending.slice(idx, idx + MAX_EVENTS_BATCH)
+        const body = JSON.stringify({
+          submission_token: submissionToken,
+          events: chunk,
+        })
+        if (!navigator.sendBeacon(eventsUrl(), new Blob([body], { type: 'application/json' }))) {
+          break
+        }
+        idx += MAX_EVENTS_BATCH
       }
+      if (idx >= pending.length) return
+      // 未被 sendBeacon 接走的剩余批次继续走下面的 fetch 上报
+      pending.splice(0, idx)
     }
 
-    try {
-      await reportProctorEvents(options.token, submissionToken, batch)
-    } catch (error) {
-      // 网络异常时放回队列，等下次心跳重试；业务拒绝（如已交卷）直接丢弃
-      if (error instanceof ApiError && error.code === NETWORK_ERROR_CODE) {
-        queue = [...batch, ...queue].slice(-MAX_QUEUE_SIZE)
+    for (let idx = 0; idx < pending.length; idx += MAX_EVENTS_BATCH) {
+      const chunk = pending.slice(idx, idx + MAX_EVENTS_BATCH)
+      try {
+        const sentAt = Date.now()
+        const response = await reportProctorEvents(options.token, submissionToken, chunk)
+        // 服务端时间回带：减去往返的一半作为粗略补偿，用于校准倒计时
+        if (response.server_at && options.onServerTime) {
+          const serverNow = new Date(response.server_at).getTime()
+          if (!Number.isNaN(serverNow)) {
+            options.onServerTime(new Date(serverNow - (Date.now() - sentAt) / 2).toISOString())
+          }
+        }
+      } catch (error) {
+        // 网络异常时把当前及未发批次放回队列，等下次心跳重试；业务拒绝（如已交卷）直接丢弃
+        if (error instanceof ApiError && error.code === NETWORK_ERROR_CODE) {
+          queue = [...pending.slice(idx), ...queue].slice(-MAX_QUEUE_SIZE)
+        }
+        lastError.value = describeError(error)
+        return
       }
-      lastError.value = describeError(error)
     }
   }
 
@@ -300,7 +340,16 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
     scheduleTabHiddenCapture()
   }
 
+  /**
+   * 是否正在等待系统的屏幕共享选择器。
+   *
+   * 选择器是**浏览器原生窗口**，弹出时页面必然失焦——原来这会被记成一次
+   * 「切出考试页面」，考生点「重新授权」等于给自己记一笔违规。
+   */
+  let awaitingPicker = false
+
   function onWindowBlur(): void {
+    if (awaitingPicker) return
     windowBlurCount.value += 1
     recordAnomaly(PROCTOR_EVENT.WINDOW_BLUR)
   }
@@ -325,9 +374,7 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
 
   // ---------------- 屏幕抓拍 ----------------
 
-  function stopStream(): void {
-    stream?.getTracks().forEach((track) => track.stop())
-    stream = null
+  function detachVideo(): void {
     if (video) {
       video.srcObject = null
       video.remove()
@@ -335,8 +382,15 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
     }
   }
 
+  function stopStream(): void {
+    stream?.getTracks().forEach((track) => track.stop())
+    stream = null
+    detachVideo()
+  }
+
   async function attachVideo(): Promise<void> {
     if (!stream) return
+    detachVideo()
     const element = document.createElement('video')
     element.srcObject = stream
     element.muted = true
@@ -453,7 +507,14 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
       return
     }
 
-    const granted = await requestDisplayMedia()
+    awaitingPicker = true
+    let granted: MediaStream | null = null
+    try {
+      granted = await requestDisplayMedia()
+    } finally {
+      // 选择器关掉后焦点会回来，这里立刻解除屏蔽，避免真的切屏被漏记
+      awaitingPicker = false
+    }
     if (!granted) {
       // 用户拒绝授权：降级为仅切屏检测，不阻断答题（规划书 11.5）
       screenShare.value = 'denied'
@@ -491,7 +552,9 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
 
     if (preGrantedStream) {
       await adoptStream(preGrantedStream)
-    } else {
+    } else if (screenShare.value !== 'denied' && screenShare.value !== 'unsupported') {
+      // 已经拒过一次就不再自动弹窗：考生刚点完「拒绝」，立刻再问一次
+      // 只会让人以为界面卡住了。界面上有「重新授权屏幕共享」按钮，把选择权交回去。
       await requestScreenShare()
     }
   }
@@ -526,6 +589,9 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
     lastError,
     start,
     stop,
+    /** 只把待发事件送出去，**不停心跳与抓拍**。
+     *  交卷前用它：提交失败时监考还得继续工作，停掉就要重新授权共享屏幕了。 */
+    flushPending: () => flush(false),
     requestScreenShare,
     reportViolation,
   }

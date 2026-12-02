@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.modules.workspace.ai import set_provider_override
@@ -212,3 +213,50 @@ def test_summarize_rejects_unknown_mode(client: TestClient) -> None:
 
     assert response.status_code == 400
     assert response.json()["code"] == 10001
+
+
+async def test_openai_provider_reuses_and_closes_http_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    from app.modules.workspace.ai import OpenAICompatibleProvider
+
+    created_clients: list[Any] = []
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            self.timeout = timeout
+            self.is_closed = False
+            self.posts = 0
+            created_clients.append(self)
+
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any]) -> Any:
+            self.posts += 1
+            return FakeResponse()
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    provider = OpenAICompatibleProvider(
+        base_url="https://example.invalid/v1",
+        api_key="sk-test",
+        model="gpt-test",
+        timeout=10.0,
+    )
+    assert await provider.chat([{"role": "user", "content": "hi"}]) == "ok"
+    assert await provider.chat([{"role": "user", "content": "again"}]) == "ok"
+    assert len(created_clients) == 1
+    assert created_clients[0].posts == 2
+
+    await provider.aclose()
+    assert created_clients[0].is_closed is True

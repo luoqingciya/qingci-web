@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 import shutil
+from decimal import Decimal
 from typing import Any
 
 from pydantic import ValidationError
@@ -135,7 +136,7 @@ async def create_exam(db: AsyncSession, payload: ExamCreate) -> dict[str, Any]:
 async def update_exam(db: AsyncSession, exam_id: int, payload: ExamUpdate) -> dict[str, Any]:
     exam = await _require_exam(db, exam_id)
 
-    values = extract_patch(payload, not_null_fields=("title",))
+    values = extract_patch(payload, not_null_fields=("title", "mode", "status"))
     if "title" in values:
         values["title"] = values["title"].strip()
 
@@ -296,15 +297,20 @@ async def import_questions(
     await _require_exam(db, exam_id)
 
     if payload.replace:
+        if await sub_repo.count_submissions(db, exam_id):
+            raise BizError(
+                ErrorCode.EXAM_STATE_CONFLICT,
+                "该场考试已有答卷记录，不能清空替换题库（会连带删除考生作答）",
+            )
         await repo.clear_questions(db, exam_id)
 
-    existing = await repo.count_questions(db, exam_id)
+    base_order = await repo.max_question_order_no(db, exam_id)
     rows = []
     for index, question in enumerate(payload.questions, start=1):
         rows.append(
             repo.build_question(
                 exam_id=exam_id,
-                order_no=question.order_no or existing + index,
+                order_no=question.order_no or base_order + index,
                 type_=question.type,
                 stem=question.stem,
                 options=[option.model_dump() for option in question.options],
@@ -316,6 +322,7 @@ async def import_questions(
         )
     await repo.add_questions(db, rows)
     await db.commit()
+    invalidate_exam_stats(exam_id)
     total = await repo.count_questions(db, exam_id)
     return {"imported": len(rows), "total": total}
 
@@ -332,7 +339,8 @@ async def import_questions_from_file(
 
     逐行校验并在首个错误处中止，事务未提交因此不会留下半截数据。
     """
-    raw_items = parse_questions(filename, data)
+    # openpyxl 解析整本 xlsx 是同步阻塞的；大文件能吃掉几百毫秒到数秒
+    raw_items = await asyncio.to_thread(parse_questions, filename, data)
     if not raw_items:
         raise BizError(ErrorCode.EXAM_IMPORT_INVALID, "文件里没有可导入的题目")
 
@@ -349,9 +357,15 @@ async def import_questions_from_file(
                 f"{label} 校验失败：{_validation_message(exc)}",
             ) from exc
 
-    return await import_questions(
-        db, exam_id, QuestionImportRequest(questions=validated, replace=replace)
-    )
+    try:
+        batch = QuestionImportRequest(questions=validated, replace=replace)
+    except ValidationError as exc:
+        raise BizError(
+            ErrorCode.EXAM_IMPORT_INVALID,
+            f"导入校验失败：{_validation_message(exc)}",
+        ) from exc
+
+    return await import_questions(db, exam_id, batch)
 
 
 async def list_exam_questions(db: AsyncSession, exam_id: int) -> list[dict[str, Any]]:
@@ -361,13 +375,86 @@ async def list_exam_questions(db: AsyncSession, exam_id: int) -> list[dict[str, 
     return [question_payload(item, include_answer=True) for item in questions]
 
 
+async def create_exam_question(
+    db: AsyncSession, exam_id: int, payload: QuestionIn
+) -> dict[str, Any]:
+    """后台在线新增单题。
+
+    以前只能整份 Excel 重传，改一道错字要重导整卷（还会丢掉原有的题目顺序）。
+    """
+    await _require_exam(db, exam_id)
+    base_order = await repo.max_question_order_no(db, exam_id)
+    row = repo.build_question(
+        exam_id=exam_id,
+        order_no=payload.order_no or base_order + 1,
+        type_=payload.type,
+        stem=payload.stem,
+        options=[option.model_dump() for option in payload.options],
+        answer=payload.answer,
+        analysis=payload.analysis,
+        knowledge_tags=payload.knowledge_tags,
+        score=payload.score,
+    )
+    await repo.add_questions(db, [row])
+    await db.commit()
+    await db.refresh(row)
+    invalidate_exam_stats(exam_id)
+    return question_payload(row, include_answer=True)
+
+
+async def update_exam_question(
+    db: AsyncSession, exam_id: int, question_id: int, payload: QuestionIn
+) -> dict[str, Any]:
+    """后台编辑单题（错字修正、解析补全、选项调整）。
+
+    **已有答卷时禁止改答案与分值**：已判分的答卷不会重算，改了之后
+    「历史得分」与「当前标准答案 / 满分」就对不上，成绩单会自相矛盾。
+    题干与解析随时可改——那不影响判分。
+    """
+    await _require_exam(db, exam_id)
+    question = await repo.get_question(db, question_id)
+    if question is None or question.exam_id != exam_id:
+        raise BizError(ErrorCode.EXAM_NOT_FOUND, "题目不存在")
+
+    grading_changed = (
+        int(question.type) != int(payload.type)
+        or (question.answer or "").strip() != (payload.answer or "").strip()
+        or Decimal(question.score or 0) != Decimal(payload.score)
+    )
+    if grading_changed and await sub_repo.count_submissions(db, exam_id):
+        raise BizError(
+            ErrorCode.EXAM_STATE_CONFLICT,
+            "该场考试已有答卷，不能再修改题型、答案或分值（题干与解析可以改）",
+        )
+
+    question.type = payload.type
+    question.stem = payload.stem
+    question.options = [option.model_dump() for option in payload.options]
+    question.answer = payload.answer.strip() if payload.answer else None
+    question.analysis = payload.analysis
+    question.knowledge_tags = payload.knowledge_tags
+    question.score = payload.score
+    if payload.order_no is not None:
+        question.order_no = payload.order_no
+    await db.commit()
+    await db.refresh(question)
+    invalidate_exam_stats(exam_id)
+    return question_payload(question, include_answer=True)
+
+
 async def delete_exam_question(db: AsyncSession, exam_id: int, question_id: int) -> None:
     await _require_exam(db, exam_id)
     question = await repo.get_question(db, question_id)
     if question is None or question.exam_id != exam_id:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "题目不存在")
+    if await sub_repo.count_submissions(db, exam_id):
+        raise BizError(
+            ErrorCode.EXAM_STATE_CONFLICT,
+            "该场考试已有答卷，不能删除题目（会连带删除考生该题作答记录）",
+        )
     await db.delete(question)
     await db.commit()
+    invalidate_exam_stats(exam_id)
 
 
 # ---------------- 刷题（公开，凭 token） ----------------
@@ -394,18 +481,47 @@ async def _require_open_exam(db: AsyncSession, token: str) -> Exam:
 
 
 async def get_take_info(db: AsyncSession, token: str) -> dict[str, Any]:
-    """考生入口信息。"""
-    exam = await _require_open_exam(db, token)
+    """考生入口信息。
+
+    与 :func:`_require_open_exam` 的区别在于**已结束的考试不报错**：考试结束后
+    链接仍是考生唯一的查分入口，直接返回 33001 会让整个 ExamPanel 消失，
+    考完就再也查不到成绩。
+    """
+    exam = await repo.get_exam_by_token(db, token)
+    if exam is None or exam.deleted_at is not None:
+        raise BizError(ErrorCode.EXAM_NOT_FOUND)
+
+    status = int(exam.status)
+    if status == int(ExamStatus.UNPUBLISHED):
+        raise BizError(ErrorCode.EXAM_NOT_STARTED, "该考试尚未开放")
+
+    now = utc_now_naive()
+    if exam.start_at is not None and now < exam.start_at:
+        raise BizError(ErrorCode.EXAM_NOT_STARTED, "考试尚未开始")
+
+    ended = status == int(ExamStatus.FINISHED) or (exam.end_at is not None and now >= exam.end_at)
     count = await repo.count_questions(db, exam.id)
-    payload = take_info_payload(exam, question_count=count)
+    payload = take_info_payload(exam, question_count=count, ended=ended)
     questions = await repo.list_questions(db, exam.id)
     payload["total_score"] = float(sum((item.score or 0) for item in questions))
     return payload
 
 
+def _require_practice_mode(exam: Exam) -> None:
+    """公开取题 / 判题接口仅对刷题模式开放。
+
+    考试模式的题目与答案只能经 ``/take/{token}/start|save|submit`` 在监考与
+    计时约束下取得；否则持有正式考试链接者无需开考即可拉全量题干，并逐题
+    调用 ``/check`` 套取标准答案与解析。
+    """
+    if int(exam.mode) != int(ExamMode.PRACTICE):
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "仅刷题模式支持该操作")
+
+
 async def list_take_questions(db: AsyncSession, token: str) -> list[dict[str, Any]]:
-    """取题目列表（**不含答案与解析**）。"""
+    """取题目列表（**不含答案与解析**，仅刷题模式）。"""
     exam = await _require_open_exam(db, token)
+    _require_practice_mode(exam)
     questions = await repo.list_questions(db, exam.id)
     return [question_payload(item, include_answer=False) for item in questions]
 
@@ -413,6 +529,7 @@ async def list_take_questions(db: AsyncSession, token: str) -> list[dict[str, An
 async def judge_question(db: AsyncSession, token: str, payload: JudgeRequest) -> dict[str, Any]:
     """刷题模式：判定单题并返回标准答案与解析（规划书 11.1）。"""
     exam = await _require_open_exam(db, token)
+    _require_practice_mode(exam)
     question = await repo.get_question(db, payload.question_id)
     if question is None or question.exam_id != exam.id:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "题目不存在")
@@ -424,19 +541,14 @@ async def judge_question(db: AsyncSession, token: str, payload: JudgeRequest) ->
         score=question.score,
         user_answer=payload.user_answer,
     )
-    # 刷题错题本（规划书十八章）：带 learner_key 的判题会登记/推进错题状态，
-    # 仅刷题模式参与（考试模式的错题归属答卷，走人工评判链路）；
+    # 刷题错题本（规划书十八章）：带 learner_key 的判题会登记/推进错题状态；
     # 需人工判卷的题型（correct 为 null）不算「错」，不收进错题本
     wrongbook_state = None
-    if (
-        payload.learner_key
-        and int(exam.mode) == int(ExamMode.PRACTICE)
-        and result.auto_scored
-    ):
+    if payload.learner_key and result.auto_scored:
         wrongbook_state = await wrongbook_service.record_judgement(
             db, question=question, learner_key=payload.learner_key, correct=bool(result.correct)
         )
-    out = {
+    out: dict[str, Any] = {
         "question_id": question.id,
         "type": int(question.type),
         "auto_scored": result.auto_scored,

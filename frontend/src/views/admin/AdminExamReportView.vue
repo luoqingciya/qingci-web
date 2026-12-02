@@ -18,8 +18,11 @@ import { fetchStudentReport, snapshotFileUrl } from '../../api/exam'
 import type { StudentReport } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
-import { CHART_THEME, useChart, type ChartOption } from '../../composables/useEcharts'
+import { readChartTheme, useChart, type ChartOption } from '../../composables/useEcharts'
+import { useSiteStore } from '../../stores/site'
+import { downloadAuthenticatedFile } from '../../utils/download'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
@@ -27,12 +30,15 @@ import { areaPath } from '../../utils/nav'
 const MIN_RADAR_AXES = 3
 
 const route = useRoute()
+const site = useSiteStore()
 const examId = computed(() => Number(route.params.id))
 const submissionId = computed(() => Number(route.params.sid))
 
 const report = ref<StudentReport | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
+const downloading = ref(false)
+const downloadError = ref<string | null>(null)
 
 const knowledge = computed(() => report.value?.knowledge ?? [])
 const radarReady = computed(() => knowledge.value.length >= MIN_RADAR_AXES)
@@ -48,33 +54,37 @@ const unansweredCount = computed(
 
 const radarRef = ref<HTMLElement | null>(null)
 
-const radarOption = computed<ChartOption>(() => ({
-  backgroundColor: 'transparent',
-  tooltip: {},
-  radar: {
-    indicator: knowledge.value.map((item) => ({ name: item.tag, max: 100 })),
-    radius: '66%',
-    axisName: { color: CHART_THEME.muted, fontSize: 11 },
-    splitLine: { lineStyle: { color: CHART_THEME.border } },
-    splitArea: { areaStyle: { color: ['transparent'] } },
-    axisLine: { lineStyle: { color: CHART_THEME.border } },
-  },
-  series: [
-    {
-      type: 'radar',
-      symbolSize: 5,
-      data: [
-        {
-          value: knowledge.value.map((item) => item.mastery ?? 0),
-          name: '掌握度',
-          lineStyle: { color: CHART_THEME.accent, width: 2 },
-          itemStyle: { color: CHART_THEME.accent },
-          areaStyle: { color: 'rgba(211, 188, 142, 0.2)' },
-        },
-      ],
+const radarOption = computed<ChartOption>(() => {
+  void site.config?.theme
+  const theme = readChartTheme()
+  return {
+    backgroundColor: 'transparent',
+    tooltip: {},
+    radar: {
+      indicator: knowledge.value.map((item) => ({ name: item.tag, max: 100 })),
+      radius: '66%',
+      axisName: { color: theme.muted, fontSize: 11 },
+      splitLine: { lineStyle: { color: theme.border } },
+      splitArea: { areaStyle: { color: ['transparent'] } },
+      axisLine: { lineStyle: { color: theme.border } },
     },
-  ],
-}))
+    series: [
+      {
+        type: 'radar',
+        symbolSize: 5,
+        data: [
+          {
+            value: knowledge.value.map((item) => item.mastery ?? 0),
+            name: '掌握度',
+            lineStyle: { color: theme.accent, width: 2 },
+            itemStyle: { color: theme.accent },
+            areaStyle: { color: theme.accentArea },
+          },
+        ],
+      },
+    ],
+  }
+})
 
 useChart(radarRef, radarOption)
 
@@ -113,6 +123,19 @@ async function load(): Promise<void> {
   }
 }
 
+async function downloadPdf(): Promise<void> {
+  downloading.value = true
+  downloadError.value = null
+  try {
+    const fallback = `${report.value?.name ?? '考生'}-${report.value?.exam.title ?? '成绩报告'}.pdf`
+    await downloadAuthenticatedFile(reportPdfUrl.value, fallback)
+  } catch (err) {
+    downloadError.value = err instanceof Error ? err.message : 'PDF 下载失败'
+  } finally {
+    downloading.value = false
+  }
+}
+
 onMounted(() => {
   void load()
 })
@@ -134,15 +157,30 @@ onMounted(() => {
         </p>
       </div>
       <div class="head__actions">
-        <a class="button button--sm button--primary" :href="reportPdfUrl">下载 PDF</a>
+        <button
+          class="button button--sm button--primary"
+          type="button"
+          :disabled="downloading"
+          @click="downloadPdf"
+        >
+          {{ downloading ? '导出中…' : '下载 PDF' }}
+        </button>
         <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}/submissions`)">
           返回成绩与评判
         </RouterLink>
       </div>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="loading" class="hint">加载中…</p>
+    <p v-if="downloadError" class="hint hint--error">{{ downloadError }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载成绩报告" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="成绩报告加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
 
     <template v-else-if="report">
       <p v-if="pendingCount" class="notice">
@@ -223,6 +261,7 @@ onMounted(() => {
 
       <section class="panel">
         <h2 class="panel__title">逐题明细</h2>
+        <div class="table-wrap table-wrap--flush">
         <table class="table">
           <thead>
             <tr>
@@ -254,6 +293,7 @@ onMounted(() => {
             </tr>
           </tbody>
         </table>
+        </div>
         <p class="footnote">
           第 1 行为题号；「耗时」由考生端在切题时上报，未上报的显示为「—」。
         </p>
@@ -307,7 +347,9 @@ onMounted(() => {
 
 .panels {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  /* min() 兜住小屏：20rem=320px 在 360px 宽的手机上加上内边距就撑出横向滚动，
+     取 min(20rem, 100%) 后窄屏自动退化成单列。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
   gap: 1rem;
   margin-bottom: 1rem;
 }

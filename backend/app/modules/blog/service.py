@@ -75,10 +75,18 @@ def _brief(post: Post, category: Category | None, tags: list[Tag]) -> dict[str, 
     }
 
 
-async def _detail_payload(db: AsyncSession, post: Post) -> dict[str, Any]:
+async def _detail_payload_with_tags(
+    db: AsyncSession, post: Post
+) -> tuple[dict[str, Any], list[Tag]]:
     categories, tags_by_post = await repo.load_taxonomy(db, [post])
-    payload = _brief(post, categories.get(post.category_id or -1), tags_by_post.get(post.id, []))
+    tags = tags_by_post.get(post.id, [])
+    payload = _brief(post, categories.get(post.category_id or -1), tags)
     payload["content"] = post.content
+    return payload, tags
+
+
+async def _detail_payload(db: AsyncSession, post: Post) -> dict[str, Any]:
+    payload, _ = await _detail_payload_with_tags(db, post)
     return payload
 
 
@@ -381,6 +389,14 @@ async def merge_tag(db: AsyncSession, tag_id: int, target_id: int) -> dict[str, 
     return _tag_out(target)  # type: ignore[return-value]
 
 
+async def list_published_post_ids_for_category(db: AsyncSession, category_id: int) -> list[int]:
+    return await repo.list_published_post_ids_for_category(db, category_id)
+
+
+async def list_published_post_ids_for_tag(db: AsyncSession, tag_id: int) -> list[int]:
+    return await repo.list_published_post_ids_for_tag(db, tag_id)
+
+
 async def _validate_taxonomy_refs(
     db: AsyncSession, *, category_id: int | None, tag_ids: list[int]
 ) -> None:
@@ -627,7 +643,7 @@ async def get_post_detail(
 
     # 阅读数：公开详情原子自增，响应里返回含本次访问的新值。
     # 走不到这里就（草稿 / 后台预览 / sitemap / RSS）不计数。
-    payload = await _detail_payload(db, post)
+    payload, tags = await _detail_payload_with_tags(db, post)
     payload["views"] = await repo.increment_views(db, post.id)
     # 相邻文章只在公开详情里带：后台编辑页用不上，白多两次查询。
     # `prev` 是**列表里上面那篇**（更新），`next` 是下面那篇（更旧）——
@@ -636,13 +652,8 @@ async def get_post_detail(
     payload["prev"] = _neighbor_brief(newer)
     payload["next"] = _neighbor_brief(older)
 
-    # 相关文章：按共同标签数推荐。这里再取一次标签（`_detail_payload` 内部已经取过）
-    # 是一次多余的小查询，但换掉它要把 `_detail_payload` 的返回值拆开，
-    # 而那个函数同时服务后台详情——不值得为一条索引查询动接口形状。
-    _, tags_by_post = await repo.load_taxonomy(db, [post])
-    related = await repo.list_related_posts(
-        db, post, [tag.id for tag in tags_by_post.get(post.id, [])]
-    )
+    # 相关文章：按共同标签数推荐，直接复用前面装好的标签。
+    related = await repo.list_related_posts(db, post, [tag.id for tag in tags])
     payload["related"] = [_neighbor_brief(item) for item in related]
     return payload
 

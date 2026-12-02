@@ -136,7 +136,7 @@ onBeforeUnmount(() => {
 .lightbox {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-lightbox, 80);
   display: flex;
   align-items: center;
   justify-content: center;

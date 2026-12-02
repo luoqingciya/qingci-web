@@ -7,9 +7,13 @@
 # $ROOT/backend），因此本脚本**不装依赖、不跑迁移、不启停服务**——
 # 那三件事都在容器的启动命令里：
 #
-#   pip install --no-cache-dir -r requirements.txt \
+#   pip install --no-cache-dir -r requirements.lock \
 #     && alembic upgrade head \
 #     && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+#
+# ⚠️ 用 requirements.lock（不是 requirements.txt）：后者全是 ``>=`` 开放区间，
+#    每次重启都可能装到不同的包版本；锁文件由 ``uv pip compile`` 在 Python 3.14
+#    上解析生成，保证「今天能跑的版本组合，下个月重建还是同一套」。
 #
 # 本脚本只做宿主机这一侧能确定做对的事：预检、备份数据库、检查连通性。
 # 重启容器交给 1Panel（或你显式 docker restart）——容器名、网络模式都由面板管，
@@ -116,6 +120,12 @@ find_host_py() {
 step "预检"
 [ -d "$BACKEND_DIR/app" ] || fail "找不到 $BACKEND_DIR/app —— 确认发布包已解压到 $ROOT，或本脚本是否放在项目根目录"
 [ -f "$BACKEND_DIR/requirements.txt" ] || fail "缺少 $BACKEND_DIR/requirements.txt（发布包不完整？）"
+if [ -f "$BACKEND_DIR/requirements.lock" ]; then
+    echo "依赖锁定:   requirements.lock 已就位（容器启动命令请用 -r requirements.lock）"
+else
+    echo "依赖锁定:   **缺少 requirements.lock**，容器会按 requirements.txt 装最新版" >&2
+    echo "    发布包应包含 backend/requirements.lock（release.sh 已纳入）。" >&2
+fi
 
 if [ -f "$ROOT/BUILD-INFO.txt" ]; then
     echo "本次发布包信息："
@@ -166,7 +176,11 @@ fi
       RP_ID=admin.<你的域名>
       RP_ORIGIN=https://admin.<你的域名>
       SITE_DOMAIN=<你的域名>
-      CORS_ORIGINS=https://www.<域名>,https://blog.<域名>,...
+      CORS_ORIGINS=
+      # ↑ 生产环境**留空**。各子域都经 OpenResty 反代同域 /api/，浏览器视角下
+      #   永远是同源请求，不需要 CORS；把公开子域列进来等于让任何一个子域上的
+      #   XSS / 第三方脚本都能带着管理端 Cookie 调用后台接口。
+      #   只有「前端确实部署在别的域名」时才填，且只填那一个域名。
 
     两个最关键的：
       · DATABASE_URL 的**主机位不能写 127.0.0.1** —— 后端在容器里，
@@ -174,7 +188,7 @@ fi
         在 1Panel「容器」列表的「IP 地址」列看；用容器名也可以）。
       · 密码里的 @ : / ? # 必须百分号转义（@ 写成 %40）。
 
-    完整说明见 docs/deploy-guide.md 第三节与 5.3。
+    完整说明见 docs/deploy-guide.md 第 7 步。
 EOF
         exit 1
     else
@@ -225,13 +239,13 @@ PY
                     echo "数据库连通: **主机位填的是 $DB_HOST** —— 后端在容器里，" >&2
                     echo "    这个地址指向容器自身，连不到 MySQL。改成 **MySQL 容器的 IP**" >&2
                     echo "    （1Panel「容器」列表的「IP 地址」列，形如 172.18.0.2；用容器名也行）。" >&2
-                    echo "    见 docs/deploy-guide.md 3.2" >&2
+                    echo "    见 docs/deploy-guide.md 第 2 / 7 步" >&2
                     ;;
                 host.docker.internal)
                     echo "数据库连通: **主机位填的是 host.docker.internal** —— 那是 Docker Desktop 的写法，" >&2
                     echo "    1Panel 的 Linux 环境没有内置解析。改成 **MySQL 容器的 IP**" >&2
                     echo "    （1Panel「容器」列表的「IP 地址」列，形如 172.18.0.2；用容器名也行）。" >&2
-                    echo "    见 docs/deploy-guide.md 3.2" >&2
+                    echo "    见 docs/deploy-guide.md 第 2 / 7 步" >&2
                     ;;
                 *)
                     echo "数据库连通: 主机位是 $DB_HOST（不是 127.0.0.1，符合容器方案）；"
@@ -302,10 +316,11 @@ PY
         [ -n "$DB_NAME" ] || fail "无法从 .env 解析数据库名"
 
         mkdir -p "$BACKUP_DIR"
+        chmod 700 "$BACKUP_DIR"
         STAMP="$(date +%Y%m%d_%H%M%S)"
         DUMP="$BACKUP_DIR/${DB_NAME}_${STAMP}.sql"
         echo "导出 $DB_NAME → $DUMP"
-        if ! mysqldump -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASS" \
+        if ! MYSQL_PWD="$DB_PASS" mysqldump -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" \
             --single-transaction --routines --triggers --default-character-set=utf8mb4 \
             "$DB_NAME" > "$DUMP"; then
             rm -f "$DUMP"
@@ -313,6 +328,9 @@ PY
         fi
         # 只判断「文件存在」是不够的：mysqldump 出错时也会留下半截文件
         grep -q "Dump completed" "$DUMP" || fail "备份文件不完整（缺少 Dump completed 标记）：$DUMP"
+        chmod 600 "$DUMP"
+        # 保留最近 14 份本地备份，避免长期积累撑满磁盘
+        ls -1t "$BACKUP_DIR/${DB_NAME}_"*.sql 2>/dev/null | tail -n +15 | xargs -r rm -f
         echo "备份完成 $(wc -c < "$DUMP") 字节"
 
         # 异地备份（可选）：在 backend/.env 里配 BACKUP_REMOTE=rclone远端
@@ -358,5 +376,5 @@ echo
 echo "提醒："
 echo "  - 容器启动命令会自动执行 pip install → alembic upgrade head → uvicorn，"
 echo "    所以首次重启会慢十几秒到一分钟，期间 /api/health 不通是正常的"
-echo "  - 回滚：停容器 → 换回上一版目录 → 启容器，详见 docs/deploy-guide.md 第八节"
-echo "  - uploads/ 与 .env 不在发布包里；升级时务必先备份再解包覆盖（见 5.4）"
+echo "  - 回滚：停容器 → 换回上一版目录 → 启容器，详见 docs/deploy-guide.md 第 16 步"
+echo "  - uploads/ 与 .env 不在发布包里；升级时务必先迁出并备份（见 docs/deploy-guide.md 第 15 步）"

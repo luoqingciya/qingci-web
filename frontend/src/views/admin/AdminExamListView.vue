@@ -6,7 +6,7 @@
  * - 「删除」= 移入回收站（可还原），有待评判答卷时后端要求二次确认（33007）；
  * - 「彻底删除」= 物理删除且不可逆，必须先看清将删掉多少数据、再逐字输入考试标题。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '../../api/client'
@@ -24,6 +24,7 @@ import { EXAM_MODE, EXAM_STATUS, type Exam, type PurgePreview } from '../../api/
 import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -220,6 +221,9 @@ async function openPurge(exam: Exam): Promise<void> {
   error.value = null
   try {
     purgePreview.value = await fetchPurgePreview(exam.id)
+    // 预览加载完、输入框挂载后再聚焦
+    await nextTick()
+    document.querySelector<HTMLInputElement>('.dialog__input')?.focus()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '无法获取删除预览'
     purgeTarget.value = null
@@ -228,11 +232,38 @@ async function openPurge(exam: Exam): Promise<void> {
   }
 }
 
+/** 打开前聚焦的元素，关闭时归还（键盘用户关掉弹窗后不该掉到 <body>）。 */
+let purgeRestoreFocus: HTMLElement | null = null
+
 function closePurge(): void {
   purgeTarget.value = null
   purgePreview.value = null
   purgeTitle.value = ''
+  purgeRestoreFocus?.focus()
+  purgeRestoreFocus = null
 }
+
+/** Esc 关闭。挂在 window 上而不是弹窗 div 上：焦点可能还在弹窗里的输入框。 */
+function onPurgeKeydown(event: KeyboardEvent): void {
+  if (!purgeTarget.value || event.key !== 'Escape') return
+  event.preventDefault()
+  closePurge()
+}
+
+watch(purgeTarget, (target) => {
+  if (target) {
+    const active = document.activeElement
+    purgeRestoreFocus = active instanceof HTMLElement ? active : null
+  }
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onPurgeKeydown)
+})
+
+onMounted(() => {
+  window.addEventListener('keydown', onPurgeKeydown)
+})
 
 async function confirmPurge(): Promise<void> {
   const exam = purgeTarget.value
@@ -326,9 +357,22 @@ watch(() => route.query, load)
       </button>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!exams.length" class="hint">这个分组下还没有内容。</p>
+    <p v-if="error && exams.length" class="hint hint--error">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载考试列表" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="考试列表加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
+    <PageState
+      v-else-if="!exams.length"
+      kind="empty"
+      title="这个分组下还没有内容"
+      description="可以在上方新建考试，或切换其他状态分组。"
+    />
 
     <ul v-else class="list">
       <li v-for="exam in exams" :key="exam.id" class="item">
@@ -413,11 +457,20 @@ watch(() => route.query, load)
     />
 
     <!-- 彻底删除确认：不可逆操作，先摆出代价，再要求逐字输入标题 -->
-    <div v-if="purgeTarget" class="overlay" @click.self="closePurge">
-      <div class="dialog">
-        <h2 class="dialog__title">彻底删除《{{ purgeTarget.title }}》</h2>
+    <Teleport to="body">
+      <div v-if="purgeTarget" class="overlay" @click.self="closePurge">
+        <div
+          class="dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="purge-dialog-title"
+          aria-describedby="purge-dialog-warning"
+        >
+          <h2 id="purge-dialog-title" class="dialog__title">
+            彻底删除《{{ purgeTarget.title }}》
+          </h2>
 
-        <p class="dialog__warning">
+        <p id="purge-dialog-warning" class="dialog__warning">
           此操作<strong>不可逆</strong>：数据库记录与磁盘上的抓拍文件都会被物理删除，
           无法通过回收站还原。
         </p>
@@ -448,19 +501,20 @@ watch(() => route.query, load)
           />
         </template>
 
-        <div class="dialog__actions">
-          <button class="button" type="button" @click="closePurge">取消</button>
-          <button
-            class="button button--danger"
-            type="button"
-            :disabled="!purgeReady || busy"
-            @click="confirmPurge"
-          >
-            {{ busy ? '删除中…' : '确认彻底删除' }}
-          </button>
+          <div class="dialog__actions">
+            <button class="button" type="button" @click="closePurge">取消</button>
+            <button
+              class="button button--danger"
+              type="button"
+              :disabled="!purgeReady || busy"
+              @click="confirmPurge"
+            >
+              {{ busy ? '删除中…' : '确认彻底删除' }}
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </ContentPage>
 </template>
 
@@ -645,7 +699,7 @@ watch(() => route.query, load)
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: var(--z-modal, 60);
   display: flex;
   align-items: center;
   justify-content: center;

@@ -6,7 +6,7 @@
  * （``components/QuickNoteDialog.vue``）。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import { createNote, deleteNote, fetchNotes, updateNote } from '../../api/workspace'
 import type { Note } from '../../api/types'
@@ -14,6 +14,7 @@ import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
@@ -193,13 +194,41 @@ async function createBlank(): Promise<void> {
 
 async function remove(note: Note): Promise<void> {
   if (!(await dialog.confirm({ title: '删除这条笔记？', tone: 'danger', confirmText: '删除' }))) return
+  // 删之前留一份正文：笔记没有回收站，撤销只能靠「用同样内容再建一条」
+  const content = note.content
   try {
     await deleteNote(note.id)
     if (editingId.value === note.id) closeEditor()
     await load()
+    toast.success('已删除笔记', {
+      action: { label: '撤销', handler: () => void restoreNote(content) },
+      // 撤销窗口比普通提示长：用户要反应过来「删错了」再点
+      duration: 8000,
+    })
   } catch (err) {
     error.value = err instanceof Error ? err.message : '删除失败'
   }
+}
+
+/** 撤销删除：按原正文重建一条（id 会变，标签由正文重新推导）。 */
+async function restoreNote(content: string): Promise<void> {
+  try {
+    await createNote({ content })
+    await load()
+    toast.success('笔记已恢复')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '恢复失败'
+  }
+}
+
+/**
+ * 弹层（Ctrl+K）保存成功后会广播 `qingci:note-saved`。
+ *
+ * 不刷新的话，用户在别的页面随手记一条，回到笔记页却看不到——只能手动刷新，
+ * 很容易以为「没记上」再记一遍。
+ */
+function onQuickNoteSaved(): void {
+  void load()
 }
 
 function beforeUnload(event: BeforeUnloadEvent): void {
@@ -215,11 +244,33 @@ onMounted(async () => {
     void save()
   }, AUTOSAVE_INTERVAL_MS)
   window.addEventListener('beforeunload', beforeUnload)
+  window.addEventListener('qingci:note-saved', onQuickNoteSaved)
 })
 
 onUnmounted(() => {
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
   window.removeEventListener('beforeunload', beforeUnload)
+  window.removeEventListener('qingci:note-saved', onQuickNoteSaved)
+})
+
+/**
+ * 切换菜单前先把未保存的草稿落盘。
+ *
+ * 自动保存是 30 秒一次，切页面时最多会丢掉 29 秒的打字内容——而这一页
+ * 完全没有「保存」按钮，用户根本没机会手动保住。先静默保存再放行；
+ * 保存失败才问，避免「以为存了其实没存」。
+ */
+onBeforeRouteLeave(async () => {
+  if (!dirty.value) return true
+  await save()
+  if (!dirty.value) return true
+  return dialog.confirm({
+    title: '草稿没能保存',
+    message: '仍然离开的话，这次的修改会丢失。',
+    tone: 'danger',
+    confirmText: '仍然离开',
+    cancelText: '留在此页',
+  })
 })
 
 watch(() => [route.query.page, route.query.tag], load)
@@ -285,12 +336,13 @@ watch(() => [route.query.page, route.query.tag], load)
       <button class="link" type="button" @click="filterByTag(activeTag)">清除筛选</button>
     </p>
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!notes.length" class="hint">
-      {{
-        activeTag ? `没有带 #${activeTag} 标签的笔记。` : '还没有笔记，按 Ctrl/⌘ + K 记一条。'
-      }}
-    </p>
+    <PageState v-if="loading" kind="loading" title="正在加载笔记" />
+    <PageState
+      v-else-if="!notes.length"
+      kind="empty"
+      :title="activeTag ? `没有带 #${activeTag} 标签的笔记` : '还没有笔记'"
+      description="按 Ctrl/⌘ + K 可以随时记一条，或点右上角新建笔记。"
+    />
 
     <ul v-else class="list">
       <li v-for="note in notes" :key="note.id" class="item">

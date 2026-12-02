@@ -92,6 +92,22 @@ export const useSiteStore = defineStore('site', () => {
   }
 
   /** 加载站点配置；已有数据时直接复用，force 为 true 则强制刷新。 */
+  /**
+   * 上一次写进 `document.title` 的站点名。
+   *
+   * 页面级标题由各视图的 `setPageMeta` 拼好（如「文章标题 · 清辞」）。配置是异步回来的，
+   * 回来得晚一步时若无条件 `document.title = site_name`，就会把已经写好的页面标题
+   * 盖成光秃秃一个站名——深链接直接进详情页时尤其明显。
+   */
+  let appliedSiteName = '清辞'
+
+  function applySiteName(name: string | null | undefined): void {
+    if (!name) return
+    if (document.title !== '' && document.title !== appliedSiteName) return
+    document.title = name
+    appliedSiteName = name
+  }
+
   async function load(force = false): Promise<SiteConfig | null> {
     if (config.value && !force) return config.value
 
@@ -101,7 +117,7 @@ export const useSiteStore = defineStore('site', () => {
       const data = await fetchSiteConfig()
       config.value = data
       writeCache(data)
-      if (data.site_name) document.title = data.site_name
+      applySiteName(data.site_name)
       applyTheme(data)
       applyFavicon(data.favicon)
       return data
@@ -116,7 +132,10 @@ export const useSiteStore = defineStore('site', () => {
   /** 后台保存设置后直接更新本地状态，省掉一次请求。 */
   function setConfig(next: SiteConfig): void {
     config.value = next
-    if (next.site_name) document.title = next.site_name
+    // 写回缓存：不写的话，保存外观后刷新会先按**旧**缓存渲染一帧，
+    // 再被接口结果纠正——用户看到的是「保存没生效，刷新一下才变」。
+    writeCache(next)
+    applySiteName(next.site_name)
     applyTheme(next)
     applyFavicon(next.favicon)
   }

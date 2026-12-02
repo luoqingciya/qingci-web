@@ -35,13 +35,16 @@ def _to_payload(share: Share) -> dict[str, Any]:
     }
 
 
-async def list_shares(db: AsyncSession, params: PageParams) -> tuple[list[dict[str, Any]], int]:
+async def list_shares(
+    db: AsyncSession, params: PageParams, *, mood: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """公开时间线（分页）。
 
     排序用 ``created_at`` + ``id`` 双键：MySQL 的 ``DATETIME`` 默认精度为 0 位小数，
     同一秒内创建的多条记录 ``created_at`` 完全相同，只按时间排序结果不确定。
     """
-    stmt = repo.build_share_query(keyword=params.keyword)
+    clean_mood = mood.strip() if mood else None
+    stmt = repo.build_share_query(keyword=params.keyword, mood=clean_mood or None)
     field, order = params.resolve_sort(repo.SHARE_SORT_FIELDS, repo.DEFAULT_SHARE_SORT)
     column = repo.SHARE_SORT_FIELDS[field]
     direction = column.desc if order == "desc" else column.asc
@@ -99,8 +102,8 @@ async def delete_share(db: AsyncSession, share_id: int) -> None:
     if share is None:
         raise BizError(ErrorCode.SHARE_NOT_FOUND)
 
-    # 先收集配图 URL：删完就查不到 images 了
-    urls = cleanup.collect_urls_from(share.images)
+    # 先收集配图与正文里引用的站内图片 URL：删完就查不到了
+    urls = cleanup.collect_urls_from(share.images, share.content)
 
     await db.delete(share)
     await db.commit()

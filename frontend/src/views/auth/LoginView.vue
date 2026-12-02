@@ -9,7 +9,7 @@
  *
  * 单账号体系，两条路径都不需要输入用户名。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
@@ -36,13 +36,23 @@ const phase = ref<Phase>('credential')
 const useRecoveryCode = ref(false)
 const password = ref('')
 const code = ref('')
+/** 2FA 输入框：进入第二步时自动聚焦，输入满 6 位按回车直接提交 */
+const codeInput = ref<HTMLInputElement | null>(null)
 const busy = ref(false)
 const error = ref<string | null>(null)
 const webAuthnAvailable = isWebAuthnAvailable()
 
 const redirectTarget = computed(() => {
   const target = route.query.redirect
-  return typeof target === 'string' && target ? target : areaPath('admin')
+  if (
+    typeof target === 'string' &&
+    target.startsWith('/') &&
+    !target.startsWith('//') &&
+    !target.startsWith('/\\')
+  ) {
+    return target
+  }
+  return areaPath('admin')
 })
 
 const secondFactorLabel = computed(() =>
@@ -133,6 +143,16 @@ function backToCredential(): void {
 }
 
 onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
+
+// 第二步出现时把焦点放到动态码上：这一屏只有一个输入框，
+// 还要用户先点一下才能打字，属于纯粹的浪费。
+watch(
+  () => phase.value,
+  (value) => {
+    if (value !== 'second-factor') return
+    void nextTick(() => codeInput.value?.focus())
+  },
+)
 </script>
 
 <template>
@@ -216,12 +236,15 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
         <label class="field">
           <span class="field__label">{{ secondFactorLabel }}</span>
           <input
+            ref="codeInput"
             v-model="code"
             class="field__input"
             type="text"
             :inputmode="useRecoveryCode ? 'text' : 'numeric'"
             :placeholder="useRecoveryCode ? 'XXXX-XXXX' : '000000'"
             maxlength="32"
+            autocomplete="one-time-code"
+            @keydown.enter.prevent="submitSecondFactor"
           />
         </label>
         <div class="actions">
@@ -343,15 +366,6 @@ onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
   flex-wrap: wrap;
   align-items: center;
   gap: 1rem;
-}
-
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
 }
 
 .link:hover {

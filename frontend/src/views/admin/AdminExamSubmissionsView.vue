@@ -13,6 +13,7 @@ import {
   fetchPendingReviews,
   fetchSubmissionDetail,
   fetchSubmissions,
+  resetSubmissionSession,
   scoreAnswer,
   settleExpiredSubmissions,
 } from '../../api/exam'
@@ -21,12 +22,15 @@ import { SUBMISSION_STATUS } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 import { useToast } from '../../composables/useToast'
 
 const route = useRoute()
+const dialog = useDialog()
 const toast = useToast()
 const router = useRouter()
 const examId = computed(() => Number(route.params.id))
@@ -43,10 +47,11 @@ const loading = ref(true)
 const busy = ref(false)
 const settling = ref(false)
 const error = ref<string | null>(null)
-const filter = ref<Filter>('all')
+const filter = computed<Filter>(() => (route.query.filter === 'pending' ? 'pending' : 'all'))
 
 const detail = ref<SubmissionDetail | null>(null)
 const editing = reactive<Record<number, { score: string; comment: string }>>({})
+const editingAnswers = reactive<Record<number, boolean>>({})
 
 const total = ref(0)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
@@ -91,7 +96,6 @@ async function load(): Promise<void> {
  */
 async function onSettleExpired(): Promise<void> {
   settling.value = true
-  error.value = null
   try {
     const result = await settleExpiredSubmissions(examId.value)
     await load()
@@ -101,9 +105,28 @@ async function onSettleExpired(): Promise<void> {
         : '没有需要结算的超时答卷',
     )
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '结算失败'
+    toast.error(err instanceof Error ? err.message : '结算失败')
   } finally {
     settling.value = false
+  }
+}
+
+async function onResetSession(row: SubmissionRow): Promise<void> {
+  const confirmed = await dialog.confirm({
+    title: `重置 ${row.name}（${row.student_no}）的设备会话？`,
+    message: '重置后原设备无法继续作答或交卷，考生可在新设备上重新进入续答。',
+    confirmText: '确认重置',
+    tone: 'warn',
+  })
+  if (!confirmed) return
+  busy.value = true
+  try {
+    await resetSubmissionSession(row.submission_id)
+    toast.success(`已重置 ${row.name} 的设备会话`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '重置失败')
+  } finally {
+    busy.value = false
   }
 }
 
@@ -112,11 +135,11 @@ async function openDetail(submissionId: number): Promise<void> {
     detail.value = null
     return
   }
-  error.value = null
   try {
     const data = await fetchSubmissionDetail(submissionId)
     detail.value = data
     for (const key of Object.keys(editing)) delete editing[Number(key)]
+    for (const key of Object.keys(editingAnswers)) delete editingAnswers[Number(key)]
     for (const answer of data.answers) {
       editing[answer.id] = {
         score: String(answer.score),
@@ -124,7 +147,7 @@ async function openDetail(submissionId: number): Promise<void> {
       }
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载答卷失败'
+    toast.error(err instanceof Error ? err.message : '加载答卷失败')
   }
 }
 
@@ -132,16 +155,35 @@ function needsScore(answer: SubmissionAnswer): boolean {
   return answer.needs_manual_review
 }
 
+function isEditingScore(answer: SubmissionAnswer): boolean {
+  return needsScore(answer) || Boolean(editingAnswers[answer.id])
+}
+
+function startEditScore(answer: SubmissionAnswer): void {
+  editing[answer.id] = {
+    score: String(answer.score),
+    comment: answer.reviewer_comment ?? '',
+  }
+  editingAnswers[answer.id] = true
+}
+
+function cancelEditScore(answer: SubmissionAnswer): void {
+  editingAnswers[answer.id] = false
+  editing[answer.id] = {
+    score: String(answer.score),
+    comment: answer.reviewer_comment ?? '',
+  }
+}
+
 async function saveScore(answer: SubmissionAnswer): Promise<void> {
   const draft = editing[answer.id]
   if (!draft) return
   const value = Number(draft.score)
-  if (Number.isNaN(value) || value < 0) {
-    error.value = '请输入有效分数'
+  if (Number.isNaN(value) || value < 0 || value > answer.max_question_score) {
+    toast.error(`请输入 0 到 ${answer.max_question_score} 之间的有效分数`)
     return
   }
   busy.value = true
-  error.value = null
   try {
     const summary = await scoreAnswer(answer.id, value, draft.comment.trim() || null)
     toast.success(`第 ${answer.order_no} 题已评分`)
@@ -154,26 +196,24 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
     answer.score = value
     answer.reviewer_comment = draft.comment.trim() || null
     answer.needs_manual_review = false
+    editingAnswers[answer.id] = false
 
     // 外层列表那一行的统计顺手更新，同样不重建列表
     const row = rows.value.find((item) => item.submission_id === summary.submission_id)
     if (row) Object.assign(row, summary)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '评分失败'
+    toast.error(err instanceof Error ? err.message : '评分失败')
   } finally {
     busy.value = false
   }
 }
 
-async function setFilter(next: Filter): Promise<void> {
-  filter.value = next
+function setFilter(next: Filter): void {
+  const queryFilter = next === 'pending' ? 'pending' : undefined
+  if (filter.value === next && page.value === 1) return
   detail.value = null
-  // 换筛选条件要回到第 1 页：否则在第 3 页切到「待评判」（可能只有 1 页）会看到空白
-  if (page.value !== 1) {
-    await router.push({ query: { ...route.query, page: undefined } })
-    return
-  }
-  await load()
+  // 换筛选条件写入 URL query 并回到第 1 页：刷新后可保留筛选，切回时不会落在空白页
+  void router.push({ query: { ...route.query, filter: queryFilter, page: undefined } })
 }
 
 onMounted(() => {
@@ -181,8 +221,11 @@ onMounted(() => {
   void load()
 })
 
-// 翻页只改 URL query，由这里触发重新加载（与考试列表同一套做法）
-watch(() => route.query, load)
+// 筛选与翻页只改 URL query，由这里触发重新加载（与考试列表同一套做法）
+watch(() => route.query, () => {
+  detail.value = null
+  void load()
+})
 </script>
 
 <template>
@@ -226,9 +269,23 @@ watch(() => route.query, load)
       </button>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!rows.length" class="hint">没有符合条件的答卷。</p>
+    <PageState v-if="loading" kind="loading" title="正在加载答卷" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="答卷加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
+    <PageState
+      v-else-if="!rows.length"
+      kind="empty"
+      :title="filter === 'pending' ? '没有待评判的答卷' : '还没有考生交卷'"
+      :description="filter === 'pending' ? '全部答卷的主观题均已完成评分。' : '答卷提交后会显示在这里。'"
+      :action-label="filter === 'pending' ? '查看全部答卷' : undefined"
+      @action="setFilter('all')"
+    />
 
     <ul v-else class="list">
       <li v-for="row in rows" :key="row.submission_id" class="item">
@@ -254,6 +311,15 @@ watch(() => route.query, load)
           </p>
         </div>
         <div class="item__actions">
+          <button
+            v-if="row.status === SUBMISSION_STATUS.IN_PROGRESS"
+            class="link"
+            type="button"
+            :disabled="busy"
+            @click="onResetSession(row)"
+          >
+            重置会话
+          </button>
           <RouterLink
             class="link"
             :to="areaPath('admin', `/exams/${examId}/report/${row.submission_id}`)"
@@ -291,7 +357,7 @@ watch(() => route.query, load)
               <span class="answer__value">{{ answer.reference_answer || '（无）' }}</span>
             </p>
 
-            <div v-if="needsScore(answer)" class="scoring">
+            <div v-if="isEditingScore(answer)" class="scoring">
               <input
                 v-model="editing[answer.id].score"
                 class="input input--score"
@@ -299,12 +365,14 @@ watch(() => route.query, load)
                 min="0"
                 :max="answer.max_question_score"
                 step="0.5"
+                :aria-label="`第 ${answer.order_no} 题得分`"
               />
               <input
                 v-model="editing[answer.id].comment"
                 class="input"
                 type="text"
                 placeholder="评语（可选）"
+                :aria-label="`第 ${answer.order_no} 题评语`"
               />
               <button
                 class="button button--sm button--primary"
@@ -314,10 +382,30 @@ watch(() => route.query, load)
               >
                 保存评分
               </button>
+              <button
+                v-if="!needsScore(answer)"
+                class="button button--sm"
+                type="button"
+                :disabled="busy"
+                @click="cancelEditScore(answer)"
+              >
+                取消
+              </button>
             </div>
-            <p v-else-if="answer.reviewer_comment" class="answer__comment">
-              评语：{{ answer.reviewer_comment }}
-            </p>
+            <div v-else class="answer__reviewed">
+              <p v-if="answer.reviewer_comment" class="answer__comment">
+                评语：{{ answer.reviewer_comment }}
+              </p>
+              <button
+                v-if="row.status !== SUBMISSION_STATUS.IN_PROGRESS"
+                class="link answer__edit"
+                type="button"
+                :disabled="busy"
+                @click="startEditScore(answer)"
+              >
+                修改评分
+              </button>
+            </div>
           </div>
         </div>
       </li>
@@ -525,9 +613,21 @@ watch(() => route.query, load)
 }
 
 .answer__comment {
-  margin: 0.3rem 0 0 2.1rem;
+  margin: 0;
   font-size: 0.8125rem;
   color: var(--color-ok);
+}
+
+.answer__reviewed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.3rem 0 0 2.1rem;
+}
+
+.answer__edit {
+  font-size: 0.75rem;
 }
 
 .scoring {

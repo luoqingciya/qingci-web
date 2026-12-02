@@ -8,6 +8,7 @@ import { useRoute } from 'vue-router'
 import {
   QUESTION_TEMPLATE_JSON,
   QUESTION_TEMPLATE_XLSX,
+  createExamQuestion,
   deleteExamQuestion,
   fetchExam,
   fetchExamQuestions,
@@ -15,13 +16,25 @@ import {
   importQuestionsFile,
   regenerateExamToken,
   updateExam,
+  updateExamQuestion,
 } from '../../api/exam'
-import { EXAM_MODE, EXAM_STATUS, type Exam, type ExamQuestion } from '../../api/types'
+import {
+  EXAM_MODE,
+  EXAM_STATUS,
+  QUESTION_TYPE_LABELS,
+  type Exam,
+  type ExamQuestion,
+  type QuestionWritePayload,
+} from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
+import PageState from '../../components/PageState.vue'
+import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { toLocalInput } from '../../utils/format'
 import { areaPath, areaUrl } from '../../utils/nav'
 import { useToast } from '../../composables/useToast'
 
@@ -47,6 +60,258 @@ const shareLink = computed(() =>
   exam.value ? areaUrl('exam', `/${exam.value.token}`) : '',
 )
 const isPractice = computed(() => exam.value?.mode === EXAM_MODE.PRACTICE)
+
+// ---------------- 考试设置（限时 / 起止 / 及格线） ----------------
+//
+// 后端早就有这四个字段，后台却一直没有填写入口——通过后台建出的考试
+// 永远不限时、不设起止、按满分 60% 算及格。这里把它们补齐。
+//
+// 值用字符串保存：空字符串表示「不限制」，避免 `null` / `0` / `''` 三态混淆；
+// 时间在提交时统一转成 UTC（`new Date(local).toISOString()`）。
+const settings = ref({
+  durationMin: '',
+  startLocal: '',
+  endLocal: '',
+  passScore: '',
+})
+const savingSettings = ref(false)
+
+function syncSettingsForm(detail: Exam): void {
+  settings.value = {
+    durationMin: detail.duration_min == null ? '' : String(detail.duration_min),
+    startLocal: toLocalInput(detail.start_at),
+    endLocal: toLocalInput(detail.end_at),
+    passScore: detail.pass_score == null ? '' : String(detail.pass_score),
+  }
+}
+
+/** 空串 → null（表示不限制）；非数字返回 `NaN` 由调用方报错。 */
+function numberOrNull(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const value = Number(trimmed)
+  return Number.isFinite(value) ? value : NaN
+}
+
+async function saveSettings(): Promise<void> {
+  if (!exam.value) return
+  const duration = numberOrNull(settings.value.durationMin)
+  const passScore = numberOrNull(settings.value.passScore)
+  if (Number.isNaN(duration) || (duration !== null && (duration < 1 || duration > 1440))) {
+    error.value = '限时需在 1–1440 分钟之间，或留空表示不限时'
+    return
+  }
+  if (Number.isNaN(passScore) || (passScore !== null && passScore < 0)) {
+    error.value = '及格线不能为负数，或留空按满分 60% 计算'
+    return
+  }
+  if (
+    settings.value.startLocal &&
+    settings.value.endLocal &&
+    new Date(settings.value.startLocal).getTime() >= new Date(settings.value.endLocal).getTime()
+  ) {
+    error.value = '截止时间必须晚于开考时间'
+    return
+  }
+
+  savingSettings.value = true
+  error.value = null
+  try {
+    const updated = await updateExam(exam.value.id, {
+      duration_min: duration,
+      start_at: settings.value.startLocal
+        ? new Date(settings.value.startLocal).toISOString()
+        : null,
+      end_at: settings.value.endLocal ? new Date(settings.value.endLocal).toISOString() : null,
+      pass_score: passScore,
+    })
+    exam.value = updated
+    syncSettingsForm(updated)
+    toast.success('考试设置已保存')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '保存失败'
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+// ---------------- 单题编辑 ----------------
+//
+// 做成一屏内的行内编辑器而不是弹窗：题干 + 选项 + 答案 + 解析 + 知识点
+// 是一张长表单，塞进对话框后要来回滚动，还不如就地展开。
+
+const QUESTION_TYPES = Object.entries(QUESTION_TYPE_LABELS).map(([value, label]) => ({
+  value: Number(value),
+  label,
+}))
+
+const editorOpen = ref(false)
+/** 正在编辑的题目 id；`null` 表示新建。 */
+const editingId = ref<number | null>(null)
+const savingQuestion = ref(false)
+const editor = ref({
+  type: 1,
+  stem: '',
+  options: [] as { key: string; text: string }[],
+  answer: '',
+  analysis: '',
+  score: '5',
+  tags: '',
+})
+
+/** 只有单选 / 多选需要选项；判断用「对 / 错」，其余按主观题录入。 */
+const needsOptions = computed(() => [1, 2].includes(editor.value.type))
+
+function blankOptions(): { key: string; text: string }[] {
+  return [
+    { key: 'A', text: '' },
+    { key: 'B', text: '' },
+  ]
+}
+
+function openCreate(): void {
+  editingId.value = null
+  editor.value = {
+    type: 1,
+    stem: '',
+    options: blankOptions(),
+    answer: '',
+    analysis: '',
+    score: '5',
+    tags: '',
+  }
+  editorOpen.value = true
+  error.value = null
+}
+
+function openEdit(question: ExamQuestion): void {
+  editingId.value = question.id
+  editor.value = {
+    type: question.type,
+    stem: question.stem,
+    options: question.options.length
+      ? question.options.map((option) => ({ key: option.key, text: option.text }))
+      : blankOptions(),
+    answer: question.answer ?? '',
+    analysis: question.analysis ?? '',
+    score: String(question.score ?? 0),
+    tags: question.knowledge_tags.join('、'),
+  }
+  editorOpen.value = true
+  error.value = null
+}
+
+function closeEditor(): void {
+  editorOpen.value = false
+  editingId.value = null
+}
+
+/** 切换题型时重置选项：多选 ↔ 单选可以保留，判断 / 主观题不需要选项。 */
+function onTypeChange(): void {
+  if (needsOptions.value) {
+    if (editor.value.options.length < 2) editor.value.options = blankOptions()
+    editor.value.answer = ''
+  } else if (editor.value.type === 3) {
+    editor.value.options = []
+    editor.value.answer = '对'
+  } else {
+    editor.value.options = []
+    editor.value.answer = ''
+  }
+}
+
+/** SelectField 的 `update:modelValue` 是 `string | number | null`，这里收窄归一。 */
+function onTypeSelect(value: string | number | null): void {
+  editor.value.type = Number(value) || 1
+  onTypeChange()
+}
+
+function addOption(): void {
+  const index = editor.value.options.length
+  if (index >= 8) return
+  editor.value.options.push({ key: String.fromCharCode(65 + index), text: '' })
+}
+
+function removeOption(index: number): void {
+  if (editor.value.options.length <= 2) return
+  editor.value.options.splice(index, 1)
+  // 重新编号：删掉 B 之后原来的 C 要变成 B，否则答案字母与选项对不上
+  editor.value.options = editor.value.options.map((option, position) => ({
+    key: String.fromCharCode(65 + position),
+    text: option.text,
+  }))
+}
+
+function validateEditor(): string | null {
+  if (!editor.value.stem.trim()) return '题干不能为空'
+  const score = Number(editor.value.score)
+  if (!Number.isFinite(score) || score < 0) return '分值必须是非负数字'
+  if (needsOptions.value) {
+    const filled = editor.value.options.filter((option) => option.text.trim())
+    if (filled.length < 2) return '选择题至少需要 2 个有内容的选项'
+    if (!editor.value.answer.trim()) return '请填写正确答案（如 A 或 A,C）'
+    const keys = new Set(editor.value.options.map((option) => option.key))
+    const picked = editor.value.answer
+      .toUpperCase()
+      .split(/[,，\s]+/)
+      .filter(Boolean)
+    const unknown = picked.filter((key) => !keys.has(key))
+    if (unknown.length) return `答案里的 ${unknown.join('、')} 不在选项中`
+  }
+  if (editor.value.type === 3 && !['对', '错'].includes(editor.value.answer.trim())) {
+    return '判断题答案只能是「对」或「错」'
+  }
+  return null
+}
+
+async function saveQuestion(): Promise<void> {
+  if (!exam.value) return
+  const problem = validateEditor()
+  if (problem) {
+    error.value = problem
+    return
+  }
+
+  const payload: QuestionWritePayload = {
+    type: editor.value.type,
+    stem: editor.value.stem.trim(),
+    options: needsOptions.value
+      ? editor.value.options
+          .filter((option) => option.text.trim())
+          .map((option) => ({ key: option.key, text: option.text.trim() }))
+      : [],
+    answer: editor.value.answer.trim() || null,
+    analysis: editor.value.analysis.trim() || null,
+    knowledge_tags: editor.value.tags
+      .split(/[,，、\s]+/)
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+    score: Number(editor.value.score),
+  }
+
+  savingQuestion.value = true
+  error.value = null
+  try {
+    if (editingId.value === null) {
+      await createExamQuestion(exam.value.id, payload)
+      toast.success('题目已新增')
+    } else {
+      await updateExamQuestion(exam.value.id, editingId.value, payload)
+      toast.success('题目已更新')
+    }
+    await refreshQuestions()
+    closeEditor()
+  } catch (err) {
+    // 已有答卷时改答案/分值会被后端拒绝（33006），把原因原样展示
+    error.value = err instanceof Error ? err.message : '保存失败'
+  } finally {
+    savingQuestion.value = false
+  }
+}
+
+async function refreshQuestions(): Promise<void> {
+  questions.value = await fetchExamQuestions(examId.value)
+}
 
 /** 重新生成考生入口 token：旧链接立即失效（存量短 token 换链 / 链接泄漏轮换用）。 */
 async function regenerate(): Promise<void> {
@@ -81,6 +346,7 @@ async function load(): Promise<void> {
     ])
     exam.value = detail
     questions.value = list
+    syncSettingsForm(detail)
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
@@ -218,8 +484,15 @@ onMounted(() => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!exam" class="hint hint--error">{{ error || '考试不存在' }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载考试详情" />
+    <PageState
+      v-else-if="!exam"
+      kind="error"
+      title="无法加载考试"
+      :description="error || '考试不存在'"
+      action-label="重试"
+      @action="load"
+    />
 
     <template v-else>
       <div class="head">
@@ -308,6 +581,56 @@ onMounted(() => {
 
       <p v-if="error" class="hint hint--error">{{ error }}</p>
 
+      <!-- 考试设置：限时 / 起止 / 及格线 -->
+      <section class="block">
+        <h2 class="block__title">考试设置</h2>
+        <div class="settings">
+          <div class="field">
+            <span class="field__label">限时（分钟）</span>
+            <input
+              v-model="settings.durationMin"
+              class="input"
+              type="number"
+              min="1"
+              max="1440"
+              placeholder="留空 = 不限时"
+            />
+          </div>
+          <div class="field">
+            <span class="field__label">开考时间</span>
+            <DateTimeField v-model="settings.startLocal" placeholder="留空 = 立即可以进入" />
+          </div>
+          <div class="field">
+            <span class="field__label">截止时间</span>
+            <DateTimeField v-model="settings.endLocal" placeholder="留空 = 不自动关闭" />
+          </div>
+          <div class="field">
+            <span class="field__label">及格线（分）</span>
+            <input
+              v-model="settings.passScore"
+              class="input"
+              type="number"
+              min="0"
+              step="0.5"
+              placeholder="留空 = 满分 60%"
+            />
+          </div>
+        </div>
+        <div class="settings__actions">
+          <button
+            class="button button--primary"
+            type="button"
+            :disabled="savingSettings"
+            @click="saveSettings"
+          >
+            {{ savingSettings ? '保存中…' : '保存设置' }}
+          </button>
+          <span class="hint hint--inline">
+            限时从考生点击「开始答题」起算；起止时间按本机时区填写，保存时转成 UTC。
+          </span>
+        </div>
+      </section>
+
       <!-- 导入题目 -->
       <section class="block">
         <h2 class="block__title">导入题目</h2>
@@ -352,8 +675,110 @@ onMounted(() => {
 
       <!-- 题目列表 -->
       <section class="block">
-        <h2 class="block__title">题目（{{ questions.length }}）</h2>
-        <p v-if="!questions.length" class="hint">还没有题目，先导入一批。</p>
+        <div class="block__head">
+          <h2 class="block__title">题目（{{ questions.length }}）</h2>
+          <button
+            v-if="!editorOpen"
+            class="button button--sm"
+            type="button"
+            @click="openCreate"
+          >
+            新增题目
+          </button>
+        </div>
+
+        <!-- 行内编辑器：新建与编辑共用 -->
+        <form v-if="editorOpen" class="editor" @submit.prevent="saveQuestion">
+          <div class="editor__grid">
+            <div class="field">
+              <span class="field__label">题型</span>
+              <SelectField
+                :model-value="editor.type"
+                :options="QUESTION_TYPES"
+                @update:model-value="onTypeSelect"
+              />
+            </div>
+            <div class="field">
+              <span class="field__label">分值</span>
+              <input v-model="editor.score" class="input" type="number" min="0" step="0.5" />
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label">题干</span>
+            <textarea v-model="editor.stem" class="input" rows="3" placeholder="题目内容" />
+          </div>
+
+          <div v-if="needsOptions" class="field">
+            <span class="field__label">选项（答案用选项字母，如 A 或 A,C）</span>
+            <div class="editor__options">
+              <div v-for="(option, index) in editor.options" :key="option.key" class="editor__option">
+                <span class="editor__key">{{ option.key }}</span>
+                <input v-model="option.text" class="input" type="text" :placeholder="`选项 ${option.key}`" />
+                <button
+                  class="link link--danger"
+                  type="button"
+                  :disabled="editor.options.length <= 2"
+                  @click="removeOption(index)"
+                >
+                  移除
+                </button>
+              </div>
+              <button
+                class="link"
+                type="button"
+                :disabled="editor.options.length >= 8"
+                @click="addOption"
+              >
+                + 添加选项
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field__label">
+              {{ editor.type === 3 ? '答案（对 / 错）' : needsOptions ? '标准答案' : '参考答案（可选）' }}
+            </span>
+            <SelectField
+              v-if="editor.type === 3"
+              :model-value="editor.answer"
+              :options="[
+                { value: '对', label: '对' },
+                { value: '错', label: '错' },
+              ]"
+              @update:model-value="(value) => (editor.answer = String(value ?? ''))"
+            />
+            <input
+              v-else
+              v-model="editor.answer"
+              class="input"
+              type="text"
+              :placeholder="needsOptions ? '如 A 或 A,C' : '主观题可留空'"
+            />
+          </div>
+
+          <div class="field">
+            <span class="field__label">解析（可选）</span>
+            <textarea v-model="editor.analysis" class="input" rows="3" placeholder="解题思路 / 知识点说明" />
+          </div>
+
+          <div class="field">
+            <span class="field__label">知识点（可选，用逗号或空格分隔）</span>
+            <input v-model="editor.tags" class="input" type="text" placeholder="如：循环、列表" />
+          </div>
+
+          <div class="editor__actions">
+            <button class="button button--primary" type="submit" :disabled="savingQuestion">
+              {{ savingQuestion ? '保存中…' : editingId === null ? '新增题目' : '保存修改' }}
+            </button>
+            <button class="button" type="button" @click="closeEditor">取消</button>
+            <span v-if="editingId !== null" class="hint hint--inline">
+              已有答卷时只能改题干与解析——改答案或分值会让历史成绩对不上。
+            </span>
+          </div>
+        </form>
+
+        <p v-if="!questions.length && !editorOpen" class="hint">还没有题目，先导入或新增一道。</p>
 
         <ol v-else class="questions">
           <li
@@ -374,6 +799,7 @@ onMounted(() => {
               >
                 {{ expanded === question.id ? '收起' : '答案' }}
               </button>
+              <button class="link" type="button" @click="openEdit(question)">编辑</button>
               <button
                 class="link link--danger"
                 type="button"
@@ -483,6 +909,84 @@ onMounted(() => {
   margin: 0 0 0.75rem;
   font-size: var(--text-base);
   font-weight: 600;
+}
+
+/* 区块标题与右侧动作同一行（「题目（12）」+「新增题目」） */
+.block__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.block__head .block__title {
+  margin-bottom: 0.75rem;
+}
+
+/* ---------- 考试设置表单 ---------- */
+.settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.9rem;
+}
+
+.settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+}
+
+/* 与按钮同排的说明文字：不要继承 .hint 的上外边距 */
+.hint--inline {
+  margin: 0;
+}
+
+/* ---------- 单题编辑器 ---------- */
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius);
+  background: var(--color-surface-soft);
+}
+
+.editor__grid {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(6rem, 9rem);
+  gap: 0.9rem;
+}
+
+.editor__options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.editor__option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.editor__key {
+  flex-shrink: 0;
+  width: 1.4rem;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
 }
 
 .share {

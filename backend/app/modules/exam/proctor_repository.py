@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utils import utc_now_naive
@@ -41,15 +42,18 @@ async def upsert_client_info(db: AsyncSession, submission_id: int, **fields: Any
     考生刷新页面会重新上报，故按 ``submission_id`` 覆盖而非追加：
     一份答卷只保留最后一次采集到的环境，避免面板里出现重复行。
     """
-    existing = await get_client_info(db, submission_id)
-    if existing is None:
-        existing = ExamClientInfo(submission_id=submission_id, created_at=utc_now_naive(), **fields)
-        db.add(existing)
-    else:
-        for key, value in fields.items():
-            setattr(existing, key, value)
+    # 同样用原生 upsert：两个标签页同时刷新会各上报一次，
+    # 「先查后插」下第二个必然撞 uq_exam_client_info_submission 变成 500。
+    await db.execute(
+        mysql_insert(ExamClientInfo)
+        .values(submission_id=submission_id, created_at=utc_now_naive(), **fields)
+        .on_duplicate_key_update(**fields)
+    )
     await db.flush()
-    return existing
+    row = await get_client_info(db, submission_id)
+    if row is None:  # pragma: no cover - 刚 upsert 过却查不到只可能是并发删除
+        raise RuntimeError("环境信息写入后读取失败")
+    return row
 
 
 async def list_client_info(db: AsyncSession, exam_id: int) -> list[ExamClientInfo]:
@@ -148,12 +152,15 @@ async def latest_heartbeat_payloads(db: AsyncSession, exam_id: int) -> dict[int,
 # ---------------- 抓拍 ----------------
 
 
-async def count_snapshots(db: AsyncSession, submission_id: int) -> int:
-    result = await db.execute(
+async def count_snapshots(db: AsyncSession, submission_id: int, *, for_update: bool = False) -> int:
+    stmt = (
         select(func.count())
         .select_from(ProctorSnapshot)
         .where(ProctorSnapshot.submission_id == submission_id)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
+    result = await db.execute(stmt)
     return int(result.scalar_one())
 
 

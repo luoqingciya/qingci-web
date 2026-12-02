@@ -69,7 +69,7 @@ onMounted(() => {
         <RouterLink
           class="card stat"
           :class="{ 'stat--warn': todoStats.due_today > 0 }"
-          :to="areaPath('admin', '/todos')"
+          :to="{ path: areaPath('admin', '/todos'), query: { due: 'today' } }"
         >
           <span class="stat__value">{{ todoStats.due_today }}</span>
           <span class="stat__label">今日到期</span>
@@ -77,7 +77,7 @@ onMounted(() => {
         <RouterLink
           class="card stat"
           :class="{ 'stat--danger': todoStats.overdue > 0 }"
-          :to="areaPath('admin', '/todos')"
+          :to="{ path: areaPath('admin', '/todos'), query: { due: 'overdue' } }"
         >
           <span class="stat__value">{{ todoStats.overdue }}</span>
           <span class="stat__label">已逾期</span>

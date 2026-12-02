@@ -270,9 +270,7 @@ def verify(handle: BinaryIO) -> None:
     __file_bytes = os.stat(handle.fileno()).st_size
     # print("max_file_ptr: {}, file_bytes: {}".format(max_file_ptr, __file_bytes))
     if __file_bytes > max_file_ptr:
-        raise Exception(
-            f"xdb file exceeds the maximum supported bytes: {max_file_ptr}"
-        )
+        raise Exception(f"xdb file exceeds the maximum supported bytes: {max_file_ptr}")
 
 
 def verify_from_file(db_file: str) -> None:

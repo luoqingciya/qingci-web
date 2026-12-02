@@ -271,8 +271,12 @@ def question_payload(question: ExamQuestion, *, include_answer: bool) -> dict[st
     return payload
 
 
-def take_info_payload(exam: Exam, *, question_count: int) -> dict[str, Any]:
-    """考生入口信息（不含答案）。"""
+def take_info_payload(exam: Exam, *, question_count: int, ended: bool = False) -> dict[str, Any]:
+    """考生入口信息（不含答案）。
+
+    ``ended`` 区分「链接失效」与「考试已结束」：后者仍要允许考生查询成绩，
+    前端据此保留一个「考试已结束 · 查询成绩」面板，而不是整页 404。
+    """
     return {
         "title": exam.title,
         "token": exam.token,
@@ -282,4 +286,5 @@ def take_info_payload(exam: Exam, *, question_count: int) -> dict[str, Any]:
         "duration_min": exam.duration_min,
         "question_count": question_count,
         "total_score": 0.0,
+        "ended": ended,
     }

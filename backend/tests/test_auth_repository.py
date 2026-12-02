@@ -221,13 +221,13 @@ async def test_recovery_codes_are_bcrypt_hashed(db: AsyncSession) -> None:
 
 
 def test_pending_token_roundtrip() -> None:
-    token = service.issue_pending_token(7)
+    token = service.sign_pending_token(7)
 
     assert service.parse_pending_token(token) == 7
 
 
 def test_pending_token_rejects_tampering() -> None:
-    token = service.issue_pending_token(7)
+    token = service.sign_pending_token(7)
 
     assert service.parse_pending_token(token + "x") is None
     assert service.parse_pending_token("garbage") is None

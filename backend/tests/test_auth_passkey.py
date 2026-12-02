@@ -11,6 +11,7 @@ from fastapi_passkeys.testing import SoftwareAuthenticator
 
 from tests.auth_helpers import (
     ORIGIN,
+    TEST_PASSWORD,
     login_with_passkey,
     register_passkey,
     setup_account,
@@ -181,7 +182,11 @@ def test_cannot_delete_the_only_passkey(client: TestClient) -> None:
     register_passkey(client)
     credential_id = client.get("/api/auth/passkey/credentials").json()["data"][0]["credential_id"]
 
-    response = client.delete(f"/api/auth/passkey/credentials/{credential_id}")
+    response = client.request(
+        "DELETE",
+        f"/api/auth/passkey/credentials/{credential_id}",
+        json={"password": TEST_PASSWORD},
+    )
 
     assert response.status_code == 409
     assert response.json()["code"] == 20011
@@ -196,7 +201,14 @@ def test_can_delete_passkey_when_another_remains(client: TestClient) -> None:
     assert len(credentials) == 2
 
     target = credentials[0]["credential_id"]
-    assert client.delete(f"/api/auth/passkey/credentials/{target}").json()["code"] == 0
+    assert (
+        client.request(
+            "DELETE",
+            f"/api/auth/passkey/credentials/{target}",
+            json={"password": TEST_PASSWORD},
+        ).json()["code"]
+        == 0
+    )
 
     remaining = client.get("/api/auth/passkey/credentials").json()["data"]
     assert len(remaining) == 1
@@ -227,3 +239,31 @@ def test_login_begin_before_setup_is_rejected(client: TestClient) -> None:
     assert response.status_code == 401
     assert response.json()["code"] == 20000
     assert "尚未初始化" in response.json()["message"]
+
+
+def test_failed_passkey_login_consumes_challenge_permanently(client: TestClient) -> None:
+    """验签失败回滚后，已消费的挑战仍不得复活重放。"""
+    setup_account(client)
+    authenticator = register_passkey(client)
+    client.post("/api/auth/logout")
+
+    begin = client.post("/api/auth/passkey/login/begin").json()["data"]
+    state = begin["state"]
+    valid_assertion = authenticator.get(begin["publicKey"], origin=ORIGIN)
+
+    bad_assertion = {
+        **valid_assertion,
+        "response": {**valid_assertion["response"], "signature": "AAAA"},
+    }
+    failed = client.post(
+        "/api/auth/passkey/login/finish",
+        json={"credential": bad_assertion, "state": state},
+    )
+    assert failed.status_code == 401
+
+    replay = client.post(
+        "/api/auth/passkey/login/finish",
+        json={"credential": valid_assertion, "state": state},
+    )
+    assert replay.status_code == 401
+    assert "挑战已失效" in replay.json()["message"]

@@ -73,13 +73,25 @@ def test_deleted_exam_is_not_available(client: TestClient) -> None:
     assert response.json()["code"] == 33001
 
 
-def test_finished_exam_is_not_available(client: TestClient) -> None:
+def test_finished_exam_entry_stays_open_but_questions_do_not(client: TestClient) -> None:
+    """已结束的考试：入口信息仍可读（留给考生查分），题目一律不再下发。
+
+    2026-11 修正：早先整条 take 信息都返回 404，考完就再也打不开链接，
+    「凭学号查成绩」这个唯一入口随之消失。现在入口返回 ``ended: true``，
+    前端据此只显示查分面板；题干 / 选项 / 答案仍然取不到。
+    """
     setup_account(client)
     exam = _published_practice(client)
     client.patch(f"{EXAMS}/{exam['id']}", json={"status": 2})
     client.cookies.clear()
 
-    assert client.get(f"/api/exam/take/{exam['token']}").status_code == 404
+    info = client.get(f"/api/exam/take/{exam['token']}")
+    assert info.status_code == 200
+    assert info.json()["data"]["ended"] is True
+
+    questions = client.get(f"/api/exam/take/{exam['token']}/questions")
+    assert questions.status_code == 404
+    assert questions.json()["code"] == 33001
 
 
 def test_not_yet_started_exam_is_not_available(client: TestClient) -> None:
@@ -93,12 +105,19 @@ def test_not_yet_started_exam_is_not_available(client: TestClient) -> None:
     assert response.json()["code"] == 33003
 
 
-def test_expired_exam_is_not_available(client: TestClient) -> None:
+def test_expired_exam_entry_stays_open_but_questions_do_not(client: TestClient) -> None:
+    """过了截止时间同理：入口可读（ended），题目不可取。"""
     setup_account(client)
     exam = _published_practice(client, end_at="2000-01-01T00:00:00+00:00")
     client.cookies.clear()
 
-    assert client.get(f"/api/exam/take/{exam['token']}").status_code == 404
+    info = client.get(f"/api/exam/take/{exam['token']}")
+    assert info.status_code == 200
+    assert info.json()["data"]["ended"] is True
+
+    questions = client.get(f"/api/exam/take/{exam['token']}/questions")
+    assert questions.status_code == 404
+    assert questions.json()["code"] == 33001
 
 
 # ---------------- 答案不下发 ----------------

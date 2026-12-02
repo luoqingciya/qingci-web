@@ -63,6 +63,7 @@ const BLOG_ROUTES: RouteRecordRaw[] = [
   // 必须排在 /:slug 之前，否则会被详情页的 slug 通配吞掉
   { path: '/search', name: 'blog-search', component: SearchView },
   { path: '/:slug', name: 'blog-post', component: BlogDetailView },
+  { path: '/:pathMatch(.*)*', name: 'blog-not-found', component: NotFoundView },
 ]
 
 /** 考试板块：考生凭 token 访问，无需登录。刷题与考试在 ExamTakeView 内按 mode 分流。 */
@@ -72,11 +73,14 @@ const EXAM_ROUTES: RouteRecordRaw[] = [
   // 当成一个 token 传进 ExamTakeView
   { path: '/wrongbook', name: 'exam-wrongbook', component: WrongBookView },
   { path: '/:token', name: 'exam-take', component: ExamTakeView },
+  // 多段路径（/a/b）不会被 /:token 匹配，没有这条会白屏
+  { path: '/:pathMatch(.*)*', name: 'exam-not-found', component: NotFoundView },
 ]
 
 /** 生活分享板块：单页时间线。 */
 const SHARE_ROUTES: RouteRecordRaw[] = [
   { path: '/', name: 'share', component: ShareTimelineView },
+  { path: '/:pathMatch(.*)*', name: 'share-not-found', component: NotFoundView },
 ]
 
 /** 后台板块。`public` 标记的是无需登录的入口页。 */
@@ -205,6 +209,8 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     component: AdminExamReportView,
     meta: { requiresAuth: true },
   },
+  // 后台的非法路径同样要有兜底，否则生产环境直接白屏
+  { path: '/:pathMatch(.*)*', name: 'admin-not-found', component: NotFoundView },
 ]
 
 function withPrefix(prefix: string, routes: RouteRecordRaw[]): RouteRecordRaw[] {
@@ -251,7 +257,16 @@ export function buildRoutes(): RouteRecordRaw[] {
 export const router = createRouter({
   history: createWebHistory(),
   routes: buildRoutes(),
-  scrollBehavior: () => ({ top: 0 }),
+  scrollBehavior: (to, _from, savedPosition) => {
+    // 浏览器前进/后退要回到原来的位置，否则长列表每次都要重新滚
+    if (savedPosition) return savedPosition
+    if (to.hash) {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      // top 让标题不被吸顶导航遮住（与 global.css 的 scroll-margin-top 一致）
+      return { el: to.hash, top: 88, behavior: reduced ? 'auto' : 'smooth' }
+    }
+    return { top: 0 }
+  },
 })
 
 router.beforeEach(async (to) => {
@@ -264,15 +279,25 @@ router.beforeEach(async (to) => {
   try {
     await auth.ensureLoaded()
   } catch {
-    // 后端不可用时不要卡死在守卫里，交给页面自己展示错误
-    return true
+    // 后端不可用时不要卡死在守卫里。但**不能**因为「查不到登录态」就放行进后台：
+    // 那等于把 requiresAuth 变成 fail-open。公开页（登录/初始化）照常渲染，
+    // 需要登录的页面统一退回登录页。
+    return to.meta.public ? true : { name: 'admin-login', query: { redirect: to.fullPath } }
   }
 
   if (!auth.initialized) {
     return to.name === 'admin-setup' ? true : { name: 'admin-setup' }
   }
   if (to.name === 'admin-setup') {
-    // 已初始化，初始化入口不再可用
+    // 账号已建但还没绑 Passkey：向导停在第二步。
+    // 仅当**已登录**时放行到 /setup 续接第二步；未登录时先去登录页拿会话
+    // 再跳回 /setup，否则第二步的 passkey/register/begin 会直接 401。
+    if (!auth.hasPasskey) {
+      return auth.isAuthenticated
+        ? true
+        : { name: 'admin-login', query: { redirect: to.fullPath } }
+    }
+    // 初始化完成，入口不再可用
     return auth.isAuthenticated ? { name: 'admin-dashboard' } : { name: 'admin-login' }
   }
   if (to.meta.public) {

@@ -12,7 +12,7 @@ from datetime import UTC
 from email.utils import format_datetime
 from xml.sax.saxutils import escape
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from app.core.config import settings
@@ -54,9 +54,27 @@ async def sitemap(db: DbSession) -> Response:
     return Response("\n".join(lines), media_type="application/xml")
 
 
+# 这些子域的页面不应进搜索引擎：考试端只给考生答题，后台更不该被收录
+_ROBOTS_CLOSED_SUBDOMAINS = frozenset({"admin", "exam"})
+
+
+def _subdomain_of(request: Request) -> str:
+    """取 Host 的首段（``exam.example.com:443`` → ``exam``）。"""
+    host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+    return host.split(".")[0] if host else ""
+
+
 @router.get("/robots.txt", include_in_schema=False)
-async def robots() -> Response:
-    """爬虫规则：允许前台内容，禁止抓取接口。"""
+async def robots(request: Request) -> Response:
+    """爬虫规则：公开站点允许抓取，考试端与后台一律拒绝。
+
+    OpenResty 模板里写着「robots.txt 由后端按子域名返回」，但早期实现不读
+    ``Host``，对 ``exam.`` / ``admin.`` 同样返回 ``Allow: /``，与站点意图不符。
+    """
+    if _subdomain_of(request) in _ROBOTS_CLOSED_SUBDOMAINS:
+        body = "\n".join(["User-agent: *", "Disallow: /", ""])
+        return Response(body, media_type="text/plain")
+
     body = "\n".join(
         [
             "User-agent: *",

@@ -8,16 +8,17 @@
   1. **Passkey 断言** → 直接签发会话（不再要求 TOTP）；
   2. **密码** → 若已绑定 TOTP 则要求第二因子（TOTP 或恢复码）→ 签发会话；
      未绑定 TOTP 时密码直接通过。
-- 第二因子前的中间态用无状态签名令牌承载（不落库，多 worker 可用）。
+- 第二因子前的中间态令牌入库记录摘要、尝试次数上限与单次消费标记，防爆破与重放。
 - 密码连续失败会按指数退避锁定（计数存库，跨 worker 有效）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import secrets
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
@@ -32,6 +33,8 @@ from fastapi_passkeys.exceptions import (
     CredentialAlreadyExists,
     PasskeyError,
 )
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -45,10 +48,11 @@ from app.core.security import (
 )
 from app.core.utils import resolve_client_ip, to_iso8601, utc_now_naive
 from app.modules.auth import repository as repo
-from app.modules.auth.models import Session, User
+from app.modules.auth.models import PasskeyCredential, PendingSecondFactor, Session, User
 from app.modules.auth.passkey_store import (
     SqlCredentialRepository,
     build_passkey_services,
+    mark_challenge_used,
     passkey_user,
 )
 from app.modules.auth.password import (
@@ -60,8 +64,9 @@ from app.modules.auth.password import (
 
 # 恢复码数量（规划书 6.1：8 组）
 RECOVERY_CODE_COUNT = 8
-# 第二因子中间态令牌有效期（秒）
+# 第二因子中间态令牌有效期（秒）与单个令牌最大校验次数
 PENDING_TOKEN_TTL = 300
+MAX_PENDING_TOKEN_ATTEMPTS = 5
 # 恢复码字符集：去掉易混淆的 I O 0 1
 _RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -108,29 +113,72 @@ def _pending_secret() -> str:
 
 
 async def get_setup_status(db: AsyncSession) -> dict[str, Any]:
-    """``users`` 表是否已有账号。"""
-    return {"initialized": await repo.count_users(db) > 0}
+    """``users`` 表是否已有账号，以及本次初始化是否需要引导口令。
+
+    前端据此决定要不要显示口令输入框——没配 `SETUP_TOKEN` 时不显示，
+    免得让人对着一个「不知道填什么」的必填框发呆。
+    """
+    initialized = await repo.count_users(db) > 0
+    has_passkey = False
+    if initialized:
+        # 「账号建好了但还没绑 Passkey」= 初始化向导停在第二步。
+        # 换一台设备重进 /setup 时，前端要靠这个字段把向导接上，
+        # 而不是被路由守卫一脚踢去登录页（那时用户还没有可用的登录方式）。
+        has_passkey = bool(await db.scalar(select(func.count()).select_from(PasskeyCredential)))
+    return {
+        "initialized": initialized,
+        "has_passkey": has_passkey,
+        "requires_token": bool(settings.SETUP_TOKEN.strip()),
+    }
 
 
 async def create_initial_user(
-    db: AsyncSession, *, username: str, display_name: str, password: str
+    db: AsyncSession,
+    *,
+    username: str,
+    display_name: str,
+    password: str,
+    setup_token: str | None = None,
 ) -> User:
     """创建唯一账号。仅当 users 表为空时允许。
 
-    并发说明：检查与插入之间存在极小的竞态窗口（两个请求同时通过检查）。
-    单账号个人站可接受；``username`` 的唯一约束会兜住同名重复插入。
+    并发下「先 count 再 insert」必然漏：两个请求同时读到 0，就各建一个账号。
+    ``username`` 的唯一约束只挡同名，挡不住两个不同名。
+
+    真正的互斥交给 ``users.singleton`` 上的唯一索引——所有行该列都是 1，
+    第二行插不进来，撞约束即视为「已初始化」。
+
+    曾经试过 ``SELECT ... FOR UPDATE`` 再读，但那会死锁：空表上的 gap lock
+    彼此**兼容**，两个事务都能拿到，随后各自的 INSERT 插入意向锁互等，
+    InnoDB 直接报 1213。
     """
-    if await repo.count_users(db) > 0:
-        raise BizError(ErrorCode.SETUP_ALREADY_DONE)
+    # 引导口令：配了就必须带对。用 compare_digest 而非 ==，避免时序侧信道
+    # （虽然初始化只做一次，但没理由在这里破例）。
+    expected = settings.SETUP_TOKEN.strip()
+    if expected and not secrets.compare_digest(setup_token or "", expected):
+        raise BizError(ErrorCode.FORBIDDEN, "引导口令不正确")
+
     reason = validate_password_strength(password, username=username)
     if reason is not None:
         raise BizError(ErrorCode.PASSWORD_TOO_WEAK, reason)
+
+    # 快速失败（正常路径下 99.9% 走这里），但**不作为唯一防线**：
+    # 真正的互斥由 users.singleton 上的唯一索引保证。
+    if await repo.count_users(db) > 0:
+        raise BizError(ErrorCode.SETUP_ALREADY_DONE)
+
     user = repo.build_user(username=username, display_name=display_name)
-    await repo.add_user(db, user)
-    # 走与「改密码」同一条写入路径：这样 password_changed_at 之类的一致性
-    # 由一处保证，不会出现「初始化设的密码没有改动时间」这种半吊子状态。
-    await repo.set_password_hash(db, user, hash_password(password))
-    await db.commit()
+    try:
+        await repo.add_user(db, user)
+        # 走与「改密码」同一条写入路径：这样 password_changed_at 之类的一致性
+        # 由一处保证，不会出现「初始化设的密码没有改动时间」这种半吊子状态。
+        await repo.set_password_hash(db, user, await asyncio.to_thread(hash_password, password))
+        await db.commit()
+    except IntegrityError:
+        # 并发初始化：另一个请求先插入成功。flush 时就可能撞约束，
+        # 因此整段都要兜住，回滚后按「已初始化」返回。
+        await db.rollback()
+        raise BizError(ErrorCode.SETUP_ALREADY_DONE) from None
     await db.refresh(user)
     return user
 
@@ -167,9 +215,7 @@ def extract_client_ip(request: Request | None) -> str | None:
     )
 
 
-async def create_session(
-    db: AsyncSession, user: User, *, request: Request | None = None
-) -> str:
+async def create_session(db: AsyncSession, user: User, *, request: Request | None = None) -> str:
     """签发会话，返回明文 token（仅此一次，库内只存哈希）。
 
     `request` 用来记录设备信息（UA / IP），后台「已登录设备」列表靠它辨认。
@@ -177,10 +223,11 @@ async def create_session(
     """
     token = generate_token(32)
     now = utc_now_naive()
+    effective_days = min(settings.SESSION_EXPIRE_DAYS, settings.SESSION_MAX_AGE_DAYS)
     session = Session(
         user_id=user.id,
         token_hash=sha256_hex(token),
-        expires_at=now + timedelta(days=settings.SESSION_EXPIRE_DAYS),
+        expires_at=now + timedelta(days=effective_days),
         created_at=now,
         user_agent=extract_user_agent(request),
         ip_address=extract_client_ip(request),
@@ -198,7 +245,9 @@ async def list_sessions(
 
     只回设备信息，**不回 token**（库内也只存哈希，本来就拿不到）。
     """
-    rows = await repo.list_active_sessions(db, user.id, utc_now_naive())
+    now = utc_now_naive()
+    min_created_at = now - timedelta(days=settings.SESSION_MAX_AGE_DAYS)
+    rows = await repo.list_active_sessions(db, user.id, now, min_created_at=min_created_at)
     current_hash = sha256_hex(current_token) if current_token else None
     return [
         {
@@ -235,35 +284,48 @@ async def revoke_session_by_id(
     await db.commit()
 
 
-async def resolve_session(db: AsyncSession, token: str) -> User | None:
-    """校验会话并按需滑动续期，返回账号；无效或过期返回 ``None``。"""
+async def resolve_session_with_renewal(
+    db: AsyncSession, token: str
+) -> tuple[User | None, int | None]:
+    """校验会话并按需滑动续期，返回 ``(账号, 需要刷新的 Cookie max_age 秒数)``。"""
     if not token:
-        return None
+        return None, None
     session = await repo.get_session_by_hash(db, sha256_hex(token))
     if session is None:
-        return None
+        return None, None
 
     now = utc_now_naive()
-    if session.expires_at <= now:
+    absolute_limit = session.created_at + timedelta(days=settings.SESSION_MAX_AGE_DAYS)
+    if session.expires_at <= now or now >= absolute_limit:
         await repo.delete_session(db, session)
         await db.commit()
-        return None
+        return None, None
 
     # 两处更新都节流，避免每个请求都写一次库：
-    # - 滑动续期：剩余有效期不足一半时才续；
+    # - 滑动续期：剩余有效期不足一半时才续，但不超过会话创建起的绝对上限；
     # - last_seen_at：距上次记录超过 5 分钟才更新（后台展示「最后活跃」，不必精确）。
     window = timedelta(days=settings.SESSION_EXPIRE_DAYS)
     touched = False
+    renew_max_age: int | None = None
     if session.expires_at - now < window / 2:
-        await repo.extend_session(db, session, now + window)
-        touched = True
+        next_expiry = min(now + window, absolute_limit)
+        if next_expiry > session.expires_at:
+            await repo.extend_session(db, session, next_expiry)
+            touched = True
+            renew_max_age = max(1, int((next_expiry - now).total_seconds()))
     if session.last_seen_at is None or now - session.last_seen_at > _LAST_SEEN_INTERVAL:
         await repo.touch_session(db, session, now)
         touched = True
     if touched:
         await db.commit()
 
-    return await repo.get_user(db, session.user_id)
+    return await repo.get_user(db, session.user_id), renew_max_age
+
+
+async def resolve_session(db: AsyncSession, token: str) -> User | None:
+    """校验会话并按需滑动续期，返回账号；无效、过期或超绝对上限返回 ``None``。"""
+    user, _ = await resolve_session_with_renewal(db, token)
+    return user
 
 
 async def revoke_session(db: AsyncSession, token: str) -> None:
@@ -285,12 +347,28 @@ async def revoke_all_sessions(db: AsyncSession, user_id: int) -> int:
 # ---------------- Passkey 注册 ----------------
 
 
-async def begin_passkey_registration(db: AsyncSession, user: User) -> tuple[dict[str, Any], str]:
+async def begin_passkey_registration(
+    db: AsyncSession,
+    user: User,
+    *,
+    password: str | None = None,
+    totp_code: str | None = None,
+) -> tuple[dict[str, Any], str]:
+    # 首次注册（初始化向导第 2 步）不要求复核：密码刚刚设完，同一会话里再问一次
+    # 纯属添堵。**补注册第二枚**时必须复核——被劫持的会话给自己加一把钥匙，
+    # 是这类攻击里最难清理的一种。
+    if await SqlCredentialRepository(db).list_by_user(str(user.id)):
+        await require_step_up(db, user, password=password, totp_code=totp_code)
+
     registration, _ = build_passkey_services(db)
     try:
-        return await registration.begin(passkey_user(user))
+        data = await registration.begin(passkey_user(user))
     except PasskeyError as exc:
         raise _translate_passkey_error(exc) from exc
+    # 挑战行必须**先落库**：finish 是下一个请求、另一个会话，
+    # 不提交的话那次 consume 找不到记录，注册会随机失败。
+    await db.commit()
+    return data
 
 
 async def finish_passkey_registration(
@@ -307,6 +385,8 @@ async def finish_passkey_registration(
         )
     except PasskeyError as exc:
         await db.rollback()
+        await mark_challenge_used(db, state)
+        await db.commit()
         raise _translate_passkey_error(exc) from exc
     await db.commit()
     return {
@@ -329,9 +409,12 @@ async def begin_passkey_login(db: AsyncSession) -> tuple[dict[str, Any], str]:
     user = await _single_user(db)
     _, authentication = build_passkey_services(db)
     try:
-        return await authentication.begin(user_id=str(user.id))
+        data = await authentication.begin(user_id=str(user.id))
     except PasskeyError as exc:
         raise _translate_passkey_error(exc) from exc
+    # 同 begin_passkey_registration：挑战必须先提交，finish 才能消费到
+    await db.commit()
+    return data
 
 
 async def finish_passkey_login(
@@ -351,6 +434,8 @@ async def finish_passkey_login(
         result = await authentication.finish(response=credential, handle=state)
     except PasskeyError as exc:
         await db.rollback()
+        await mark_challenge_used(db, state)
+        await db.commit()
         raise _translate_passkey_error(exc) from exc
     await db.commit()
 
@@ -369,12 +454,24 @@ async def finish_passkey_login(
 
 
 async def _register_login_failure(db: AsyncSession, user: User) -> None:
-    """记一次失败并按指数退避决定是否锁定。"""
-    user.failed_login_count += 1
+    """记一次失败并按指数退避决定是否锁定。
+
+    计数必须走**数据库原子自增**：早期是 ``user.failed_login_count += 1``，
+    属于读-改-写，并发爆破时多个请求各自 +1 后互相覆盖，
+    攻击者可以用远超阈值的次数绕过锁定。
+    """
+    await db.execute(
+        update(User)
+        .where(User.id == user.id)
+        .values(failed_login_count=User.failed_login_count + 1)
+    )
+    await db.commit()
+    # 拿回自增后的真实值再决定锁定档位
+    await db.refresh(user)
     seconds = lock_seconds_for(user.failed_login_count)
     if seconds:
         user.locked_until = utc_now_naive() + timedelta(seconds=seconds)
-    await db.commit()
+        await db.commit()
 
 
 def _locked_seconds_left(user: User, now: datetime) -> int:
@@ -405,15 +502,19 @@ async def login_with_password(db: AsyncSession, *, password: str) -> tuple[User,
     if not user.password_hash:
         raise BizError(ErrorCode.PASSWORD_NOT_SET)
 
-    if not verify_password(password, user.password_hash):
+    if not await asyncio.to_thread(verify_password, password, user.password_hash):
         await _register_login_failure(db, user)
         raise BizError(ErrorCode.PASSWORD_INVALID)
 
-    await repo.reset_login_failures(db, user)
-    await db.commit()
-
     totp = await repo.get_totp(db, user.id)
-    return user, bool(totp is not None and totp.confirmed)
+    totp_required = bool(totp is not None and totp.confirmed)
+    # 若需第二因子，此时**绝不能**清零失败计数——否则密码泄露后攻击者每试 4 次 TOTP
+    # 就重调一次密码登录接口即可把失败计数归零，彻底绕过 5 次锁定。
+    if not totp_required:
+        await repo.reset_login_failures(db, user)
+        await db.commit()
+
+    return user, totp_required
 
 
 async def change_password(
@@ -424,8 +525,8 @@ async def change_password(
     current_password: str | None = None,
     totp_code: str | None = None,
     keep_session_token: str | None = None,
-) -> int:
-    """修改密码，返回被作废的其它会话数。
+) -> tuple[int, str | None]:
+    """修改密码，返回 ``(被作废的其它会话数, 轮换后的当前会话新 token)``。
 
     已设密码的账号必须证明身份（旧密码或 TOTP 动态码）；未设密码的历史账号
     可直接设置——会话本身已经证明了身份，再要一个不存在的旧密码是死循环。
@@ -435,22 +536,38 @@ async def change_password(
         raise BizError(ErrorCode.PASSWORD_TOO_WEAK, reason)
 
     if user.password_hash:
-        proven = bool(current_password) and verify_password(
-            current_password or "", user.password_hash
-        )
+        proven = False
+        if current_password:
+            left = _locked_seconds_left(user, utc_now_naive())
+            if left > 0:
+                raise BizError(ErrorCode.LOGIN_LOCKED, f"验证尝试过于频繁，请在 {left} 秒后重试")
+            if await asyncio.to_thread(verify_password, current_password, user.password_hash):
+                await repo.reset_login_failures(db, user)
+                proven = True
+            else:
+                await _register_login_failure(db, user)
         if not proven and totp_code:
             await verify_totp_login(db, user, totp_code)
             proven = True
         if not proven:
             raise BizError(ErrorCode.PASSWORD_INVALID, "请填写当前密码，或使用验证器动态码")
 
-    await repo.set_password_hash(db, user, hash_password(new_password))
-    # 密码可能已经泄露给别人，其它会话必须失效；改密码的这台设备保留。
+    await repo.set_password_hash(db, user, await asyncio.to_thread(hash_password, new_password))
+    # 密码可能已经泄露给别人，其它会话必须失效；当前会话保留但轮换 token，
+    # 避免旧 Cookie 曾被截获后继续有效。
     revoked = 0
+    new_token: str | None = None
     if keep_session_token:
-        revoked = await repo.delete_other_sessions(db, user.id, sha256_hex(keep_session_token))
+        current_hash = sha256_hex(keep_session_token)
+        revoked = await repo.delete_other_sessions(db, user.id, current_hash)
+        current_session = await repo.get_session_by_hash(db, current_hash)
+        if current_session is not None:
+            new_token = generate_token(32)
+            await repo.rotate_session_token(
+                db, current_session, sha256_hex(new_token), utc_now_naive()
+            )
     await db.commit()
-    return revoked
+    return revoked, new_token
 
 
 async def _single_user(db: AsyncSession) -> User:
@@ -472,7 +589,14 @@ async def begin_totp_setup(db: AsyncSession, user: User) -> dict[str, Any]:
     """生成并暂存 TOTP secret（未确认），返回 otpauth URI 供扫码。
 
     未确认的 secret 不会影响登录：只有 ``confirmed=True`` 才要求第二因子。
+
+    **已绑定账号必须显式解绑后才能重绑**：早期实现会直接 upsert 覆盖，
+    结果是一个被盗用的会话调一次 ``/totp/setup`` 就能把 2FA 静默关掉。
     """
+    existing = await repo.get_totp(db, user.id)
+    if existing is not None and existing.confirmed:
+        raise BizError(ErrorCode.TOTP_VERIFY_FAILED, "TOTP 已绑定，如需重绑请先解绑")
+
     secret = pyotp.random_base32()
     await repo.upsert_totp(
         db, user_id=user.id, secret_encrypted=_encrypt_secret(secret), confirmed=False
@@ -480,6 +604,64 @@ async def begin_totp_setup(db: AsyncSession, user: User) -> dict[str, Any]:
     await db.commit()
     uri = pyotp.TOTP(secret).provisioning_uri(name=user.username, issuer_name=settings.TOTP_ISSUER)
     return {"secret": secret, "otpauth_uri": uri, "issuer": settings.TOTP_ISSUER}
+
+
+# TOTP 时间片长度（RFC 6238 默认 30 秒）
+_TOTP_INTERVAL = 30
+
+
+def _totp_timestep(now: datetime) -> int:
+    """UTC 时间 → TOTP 时间片编号。"""
+    return int(now.replace(tzinfo=UTC).timestamp()) // _TOTP_INTERVAL
+
+
+def _match_totp_timestep(secret: str, code: str, now: datetime) -> int | None:
+    """返回命中的时间片编号，未命中返回 ``None``。
+
+    ``valid_window=1`` 允许当前片与前后各一片，这里逐片比对是因为重放防护
+    需要知道**具体命中的是哪一片**，而 ``pyotp.verify`` 只返回布尔值。
+    """
+    totp = pyotp.TOTP(secret, interval=_TOTP_INTERVAL)
+    current = _totp_timestep(now)
+    for offset in (-1, 0, 1):
+        step = current + offset
+        if secrets.compare_digest(totp.generate_otp(step), code):
+            return step
+    return None
+
+
+async def _verify_totp_code(db: AsyncSession, user: User, code: str) -> int:
+    """校验动态码并消费该时间片，返回命中的时间片编号。
+
+    三重防护：
+    1. 锁定中直接拒绝（失败计数与密码登录共用一套指数退避锁定）；
+    2. 时间片单调递增——同一验证码在 90 秒有效窗内不能二次使用；
+    3. 校验失败计入登录失败次数，6 位码无法被高速爆破。
+    """
+    now = utc_now_naive()
+    left = _locked_seconds_left(user, now)
+    if left > 0:
+        raise BizError(ErrorCode.LOGIN_LOCKED, f"验证尝试过于频繁，请在 {left} 秒后重试")
+
+    record = await repo.get_totp(db, user.id)
+    if record is None or not record.confirmed:
+        raise BizError(ErrorCode.TOTP_VERIFY_FAILED, "账号未绑定 TOTP")
+
+    secret = _decrypt_secret(record.secret_encrypted)
+    step = _match_totp_timestep(secret, code.strip(), now)
+
+    if step is None:
+        await _register_login_failure(db, user)
+        raise BizError(ErrorCode.TOTP_VERIFY_FAILED)
+
+    if not await repo.claim_totp_timestep(db, record.id, step):
+        await _register_login_failure(db, user)
+        raise BizError(ErrorCode.TOTP_VERIFY_FAILED, "该动态码已被使用，请等待下一个")
+
+    if user.failed_login_count or user.locked_until is not None:
+        await repo.reset_login_failures(db, user)
+    await db.commit()
+    return step
 
 
 async def confirm_totp(db: AsyncSession, user: User, code: str) -> list[str]:
@@ -491,27 +673,71 @@ async def confirm_totp(db: AsyncSession, user: User, code: str) -> list[str]:
         raise BizError(ErrorCode.TOTP_VERIFY_FAILED, "TOTP 已绑定，如需重绑请先解绑")
 
     secret = _decrypt_secret(record.secret_encrypted)
-    if not pyotp.TOTP(secret).verify(code.strip(), valid_window=1):
+    if _match_totp_timestep(secret, code.strip(), utc_now_naive()) is None:
         raise BizError(ErrorCode.TOTP_VERIFY_FAILED)
 
     record.confirmed = True
+    # 刻意**不**记录 last_used_timestep：绑定确认与随后的登录往往发生在同一个
+    # 30 秒时间片里（确认完就退出重登），若在这里消费时间片，用户会莫名其妙
+    # 被「该动态码已被使用」挡在门外。重放防护只作用于登录校验。
     codes = await _issue_recovery_codes(db, user.id)
     await db.commit()
     return codes
 
 
 async def verify_totp_login(db: AsyncSession, user: User, code: str) -> None:
-    """登录第二因子校验。"""
-    record = await repo.get_totp(db, user.id)
-    if record is None or not record.confirmed:
-        raise BizError(ErrorCode.TOTP_VERIFY_FAILED, "账号未绑定 TOTP")
-    secret = _decrypt_secret(record.secret_encrypted)
-    if not pyotp.TOTP(secret).verify(code.strip(), valid_window=1):
-        raise BizError(ErrorCode.TOTP_VERIFY_FAILED)
+    """登录 / 二次验证时的动态码校验（含防重放与失败计数）。"""
+    await _verify_totp_code(db, user, code)
 
 
-async def disable_totp(db: AsyncSession, user: User) -> None:
-    """解绑 TOTP 并作废全部恢复码。"""
+async def require_step_up(
+    db: AsyncSession,
+    user: User,
+    *,
+    password: str | None = None,
+    totp_code: str | None = None,
+) -> None:
+    """敏感操作前的二次身份复核（Step-Up）。
+
+    会话不足以证明「是本人」：被劫持的会话可以关闭 2FA、重发恢复码、补一枚攻击者
+    自己的 Passkey —— 最后一种即使日后改了密码也依然进得来。
+
+    两种凭据二选一：
+    - 密码：校验通过后**清零**失败计数（这是合法用户，不是爆破）；
+      校验失败则计入失败次数并走指数退避锁定，避免这个对话框变成新的爆破入口。
+    - 动态码：复用登录时的 `_verify_totp_code`（含锁定检查、防重放、失败计数）。
+
+    都不给 → 明确告知需要复核，而不是静默放行。
+    """
+    if password:
+        left = _locked_seconds_left(user, utc_now_naive())
+        if left > 0:
+            raise BizError(ErrorCode.LOGIN_LOCKED, f"验证尝试过于频繁，请在 {left} 秒后重试")
+        if not user.password_hash:
+            raise BizError(ErrorCode.PASSWORD_NOT_SET, "该账号未设置密码，请改用动态码验证")
+        if not await asyncio.to_thread(verify_password, password, user.password_hash):
+            await _register_login_failure(db, user)
+            raise BizError(ErrorCode.PASSWORD_INVALID)
+        await repo.reset_login_failures(db, user)
+        await db.commit()
+        return
+
+    if totp_code:
+        await _verify_totp_code(db, user, totp_code)
+        return
+
+    raise BizError(ErrorCode.TOTP_VERIFY_FAILED, "该操作需要再次验证身份：请输入密码或动态码")
+
+
+async def disable_totp(
+    db: AsyncSession,
+    user: User,
+    *,
+    password: str | None = None,
+    totp_code: str | None = None,
+) -> None:
+    """解绑 TOTP 并作废全部恢复码（需 Step-Up）。"""
+    await require_step_up(db, user, password=password, totp_code=totp_code)
     await repo.delete_totp(db, user.id)
     await repo.delete_recovery_codes(db, user.id)
     await db.commit()
@@ -525,19 +751,47 @@ def _new_recovery_code() -> str:
     return "-".join(groups)
 
 
+def _hash_recovery_codes(plain: list[str]) -> list[str]:
+    """同步批量哈希。单独成函数是为了整段丢进线程池。"""
+    return [bcrypt.hashpw(code.encode("utf-8"), bcrypt.gensalt()).decode("utf-8") for code in plain]
+
+
+def _match_recovered_code(normalized: str, rows: list[tuple[int, str]]) -> int | None:
+    """在未使用的恢复码里找一个匹配项，返回其 id。
+
+    同样是同步重活：最多 8 次 bcrypt 比对（每次 ~250ms），不能占着事件循环。
+    """
+    raw = normalized.encode("utf-8")
+    if len(raw) > 72:
+        return None
+    for row_id, code_hash in rows:
+        if bcrypt.checkpw(raw, code_hash.encode("utf-8")):
+            return row_id
+    return None
+
+
 async def _issue_recovery_codes(db: AsyncSession, user_id: int) -> list[str]:
     """作废旧码并生成新码，返回明文列表（调用方负责 commit）。"""
     plain = [_new_recovery_code() for _ in range(RECOVERY_CODE_COUNT)]
-    hashes = [
-        bcrypt.hashpw(code.encode("utf-8"), bcrypt.gensalt()).decode("utf-8") for code in plain
-    ]
+    hashes = await asyncio.to_thread(_hash_recovery_codes, plain)
     await repo.delete_recovery_codes(db, user_id)
     await repo.add_recovery_codes(db, user_id=user_id, code_hashes=hashes)
     return plain
 
 
-async def regenerate_recovery_codes(db: AsyncSession, user: User) -> list[str]:
-    """后台重新生成一批恢复码，旧码立即作废。"""
+async def regenerate_recovery_codes(
+    db: AsyncSession,
+    user: User,
+    *,
+    password: str | None = None,
+    totp_code: str | None = None,
+) -> list[str]:
+    """后台重新生成一批恢复码，旧码立即作废（需 Step-Up）。
+
+    重发恢复码等于「把这把备用钥匙换成新的」：拿到会话的人重发一批，
+    屏幕上就会显示 8 组新码，账号就归他了。
+    """
+    await require_step_up(db, user, password=password, totp_code=totp_code)
     record = await repo.get_totp(db, user.id)
     if record is None or not record.confirmed:
         raise BizError(ErrorCode.TOTP_VERIFY_FAILED, "请先绑定 TOTP 再生成恢复码")
@@ -547,31 +801,59 @@ async def regenerate_recovery_codes(db: AsyncSession, user: User) -> list[str]:
 
 
 async def consume_recovery_code(db: AsyncSession, user: User, code: str) -> None:
-    """校验并消费一个恢复码。已使用的码不再参与匹配。"""
+    """校验并消费一个恢复码。已使用的码不再参与匹配，失败计入锁定。"""
+    now = utc_now_naive()
+    left = _locked_seconds_left(user, now)
+    if left > 0:
+        raise BizError(ErrorCode.LOGIN_LOCKED, f"验证尝试过于频繁，请在 {left} 秒后重试")
+
     normalized = code.strip().upper()
     if not normalized:
+        await _register_login_failure(db, user)
         raise BizError(ErrorCode.RECOVERY_CODE_INVALID)
-    rows = await repo.list_recovery_codes(db, user.id)
-    for row in rows:
-        if row.used:
-            continue
-        if bcrypt.checkpw(normalized.encode("utf-8"), row.code_hash.encode("utf-8")):
-            row.used = True
-            row.used_at = utc_now_naive()
-            await db.commit()
-            return
+    rows = [row for row in await repo.list_recovery_codes(db, user.id) if not row.used]
+    matched_id = await asyncio.to_thread(
+        _match_recovered_code, normalized, [(row.id, row.code_hash) for row in rows]
+    )
+    if matched_id is not None and await repo.claim_recovery_code(db, matched_id, now):
+        if user.failed_login_count or user.locked_until is not None:
+            await repo.reset_login_failures(db, user)
+        await db.commit()
+        return
+    await _register_login_failure(db, user)
     raise BizError(ErrorCode.RECOVERY_CODE_INVALID)
 
 
 # ---------------- 第二因子中间态令牌 ----------------
 
 
-def issue_pending_token(user_id: int) -> str:
+def sign_pending_token(user_id: int) -> str:
+    """生成带随机 jti 的签名挂起令牌（纯函数，落库由 :func:`issue_pending_token` 负责）。"""
     return sign_payload(
-        {"uid": user_id, "scope": "totp"},
+        {"uid": user_id, "scope": "totp", "jti": generate_token(12)},
         _pending_secret(),
         ttl_seconds=PENDING_TOKEN_TTL,
     )
+
+
+async def issue_pending_token(db: AsyncSession, user_id: int) -> str:
+    """签发第二因子挂起令牌并落库记录（支持单次消费与尝试上限）。"""
+    token = sign_pending_token(user_id)
+    now = utc_now_naive()
+    await repo.purge_expired_pending_tokens(db, now)
+    await repo.add_pending_token(
+        db,
+        PendingSecondFactor(
+            user_id=user_id,
+            token_hash=sha256_hex(token),
+            attempts=0,
+            used=False,
+            expires_at=now + timedelta(seconds=PENDING_TOKEN_TTL),
+            created_at=now,
+        ),
+    )
+    await db.commit()
+    return token
 
 
 def parse_pending_token(token: str) -> int | None:
@@ -584,13 +866,55 @@ def parse_pending_token(token: str) -> int | None:
     return uid
 
 
-async def get_user_by_pending_token(db: AsyncSession, token: str) -> User:
+async def _claim_pending_token_attempt(
+    db: AsyncSession, token: str
+) -> tuple[PendingSecondFactor, User]:
+    """校验挂起令牌并原子占用 1 次尝试额度。"""
     user_id = parse_pending_token(token)
     if user_id is None:
         raise BizError(ErrorCode.UNAUTHENTICATED, "第二因子令牌无效或已过期")
+
+    row = await repo.get_pending_token_by_hash(db, sha256_hex(token))
+    now = utc_now_naive()
+    if (
+        row is None
+        or row.user_id != user_id
+        or row.used
+        or row.expires_at <= now
+        or row.attempts >= MAX_PENDING_TOKEN_ATTEMPTS
+    ):
+        raise BizError(ErrorCode.UNAUTHENTICATED, "第二因子令牌无效或已过期")
+
+    claimed = await repo.increment_pending_attempts(
+        db, row.id, max_attempts=MAX_PENDING_TOKEN_ATTEMPTS, now=now
+    )
+    await db.commit()
+    if not claimed:
+        raise BizError(ErrorCode.UNAUTHENTICATED, "第二因子令牌无效或已过期")
+
     user = await repo.get_user(db, user_id)
     if user is None:
         raise BizError(ErrorCode.UNAUTHENTICATED)
+    return row, user
+
+
+async def verify_pending_totp(db: AsyncSession, token: str, code: str) -> User:
+    """用挂起令牌完成 TOTP 登录，成功后原子标记该令牌已消费。"""
+    row, user = await _claim_pending_token_attempt(db, token)
+    await verify_totp_login(db, user, code)
+    if not await repo.mark_pending_token_used(db, row.id):
+        raise BizError(ErrorCode.UNAUTHENTICATED, "第二因子令牌无效或已过期")
+    await db.commit()
+    return user
+
+
+async def verify_pending_recovery(db: AsyncSession, token: str, code: str) -> User:
+    """用挂起令牌完成恢复码登录，成功后原子标记该令牌已消费。"""
+    row, user = await _claim_pending_token_attempt(db, token)
+    await consume_recovery_code(db, user, code)
+    if not await repo.mark_pending_token_used(db, row.id):
+        raise BizError(ErrorCode.UNAUTHENTICATED, "第二因子令牌无效或已过期")
+    await db.commit()
     return user
 
 
@@ -637,12 +961,21 @@ async def rename_passkey(db: AsyncSession, user: User, credential_id: str, name:
     await db.commit()
 
 
-async def delete_passkey(db: AsyncSession, user: User, credential_id: str) -> None:
-    """删除一枚 Passkey。
+async def delete_passkey(
+    db: AsyncSession,
+    user: User,
+    credential_id: str,
+    *,
+    password: str | None = None,
+    totp_code: str | None = None,
+) -> None:
+    """删除一枚 Passkey（需 Step-Up）。
 
     仅剩一枚时拒绝：Passkey 是**必需**的登录方式（见附录 A D50），
     删光就只剩密码一条腿，与初始化时的硬要求矛盾。
     """
+    await require_step_up(db, user, password=password, totp_code=totp_code)
+
     credentials = await SqlCredentialRepository(db).list_by_user(str(user.id))
     if len(credentials) <= 1:
         raise BizError(

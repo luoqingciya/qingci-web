@@ -1,5 +1,5 @@
 /** 博客 API（规划书第八章）。公开接口与后台接口都在这里。 */
-import { http } from './client'
+import { http, toParams } from './client'
 import type {
   ArchiveGroup,
   ArchiveYear,
@@ -12,15 +12,6 @@ import type {
   Tag,
   TaxonomyRow,
 } from './types'
-
-/** 过滤掉空值，避免把 `category=` 这类空参数发给后端。 */
-function toParams(query: ListQuery): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(query).filter(
-      ([, value]) => value !== undefined && value !== null && value !== '',
-    ),
-  )
-}
 
 // ---------------- 公开 ----------------
 

@@ -785,3 +785,17 @@ def test_all_exports_are_available_for_a_trashed_exam(client: TestClient, suffix
     assert content
 
 
+def test_report_pdf_handles_30_plus_questions_without_layout_error(client: TestClient) -> None:
+    """超过 27 道计分题时 PDF 条形图分批渲染，不再因超出 A4 帧高报 LayoutError 500。"""
+    setup_account(client)
+    exam = _create_exam(client, title="大题量报告", mode=2)
+    _import_participants(client, exam["id"])
+    questions = [_question(stem=f"第 {i} 题", answer="A", score=2) for i in range(1, 31)]
+    _import_questions(client, exam["id"], questions)
+    client.patch(f"{EXAMS}/{exam['id']}", json={"status": 1})
+    ids = _question_ids(client, exam["id"])
+    sid = _answer_and_submit(client, exam, answers={ids[0]: "A"})["submission_id"]
+
+    content, disposition = _get_file(client, f"/api/exam/exams/{exam['id']}/report/{sid}/pdf")
+    assert content.startswith(b"%PDF")
+    assert "attachment" in disposition

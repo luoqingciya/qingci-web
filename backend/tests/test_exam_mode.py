@@ -16,7 +16,7 @@ from app.core.utils import utc_now_naive
 from app.modules.exam import submission_service
 from app.modules.exam.models import Exam
 from app.modules.exam.submission_models import ExamSubmission
-from tests.auth_helpers import setup_account
+from tests.auth_helpers import TEST_PASSWORD, login_with_password, setup_account
 from tests.test_exam_admin import EXAMS, _create_exam, _question
 
 PARTICIPANTS_CSV = "姓名,学号\n张三,20260001\n李四,20260002\n".encode()
@@ -542,8 +542,11 @@ async def test_settle_expired_submissions_batch(client: TestClient, db: AsyncSes
     started = _start(client, exam["token"]).json()["data"]
     client.post(
         f"/api/exam/take/{exam['token']}/save",
-        json={"submission_token": started["submission_token"], "question_id": ids[0],
-              "user_answer": "A"},
+        json={
+            "submission_token": started["submission_token"],
+            "question_id": ids[0],
+            "user_answer": "A",
+        },
     )
 
     # 回拨开始时间：已超时，但考生不再交互（惰性判定不会触发）
@@ -577,8 +580,11 @@ async def test_settle_expired_submissions_skips_active(client: TestClient) -> No
     started = _start(client, exam["token"]).json()["data"]
     client.post(
         f"/api/exam/take/{exam['token']}/save",
-        json={"submission_token": started["submission_token"], "question_id": ids[0],
-              "user_answer": "A"},
+        json={
+            "submission_token": started["submission_token"],
+            "question_id": ids[0],
+            "user_answer": "A",
+        },
     )
 
     body = client.post(f"{EXAMS}/{exam['id']}/settle-expired").json()
@@ -698,7 +704,8 @@ def test_result_requires_submission(client: TestClient) -> None:
     _start(client, exam["token"])
 
     response = client.get(
-        f"/api/exam/take/{exam['token']}/result", params={"student_no": "20260001"}
+        f"/api/exam/take/{exam['token']}/result",
+        params={"student_no": "20260001", "name": "张三"},
     )
 
     assert response.status_code == 409
@@ -719,7 +726,8 @@ def test_result_returns_score_without_reference_answers(client: TestClient) -> N
     )
 
     body = client.get(
-        f"/api/exam/take/{exam['token']}/result", params={"student_no": "20260001"}
+        f"/api/exam/take/{exam['token']}/result",
+        params={"student_no": "20260001", "name": "张三"},
     ).json()
 
     assert body["code"] == 0
@@ -743,11 +751,39 @@ def test_result_unknown_student_returns_404(client: TestClient) -> None:
     client.cookies.clear()
 
     response = client.get(
-        f"/api/exam/take/{exam['token']}/result", params={"student_no": "88888888"}
+        f"/api/exam/take/{exam['token']}/result",
+        params={"student_no": "88888888", "name": "不存在"},
     )
 
     assert response.status_code == 404
     assert response.json()["code"] == 33002
+
+
+def test_result_rejects_name_mismatch_and_prevents_enumeration(client: TestClient) -> None:
+    """查分必须姓名与学号双匹配，且「不在名单 / 姓名不符 / 未开考无答卷」报错完全一致防遍历。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对"})
+    client.cookies.clear()
+
+    unknown = client.get(
+        f"/api/exam/take/{exam['token']}/result",
+        params={"student_no": "88888888", "name": "陌生人"},
+    )
+    mismatch = client.get(
+        f"/api/exam/take/{exam['token']}/result",
+        params={"student_no": "20260001", "name": "冒名者"},
+    )
+    not_started = client.get(
+        f"/api/exam/take/{exam['token']}/result",
+        params={"student_no": "20260002", "name": "李四"},
+    )
+
+    for resp in (unknown, mismatch, not_started):
+        assert resp.status_code == 404
+        assert resp.json()["code"] == 33002
+        assert resp.json()["message"] == unknown.json()["message"]
 
 
 # ---------------- 仪表盘接入 ----------------
@@ -802,3 +838,402 @@ def test_submissions_list_includes_participant_info(client: TestClient) -> None:
     assert rows[0]["student_no"] == "20260001"
     assert rows[0]["max_score"] == 8.0
     assert rows[0]["pending_review_count"] == 0
+
+
+# ---------------- 泄题防护 ----------------
+
+
+def test_exam_mode_cannot_fetch_questions_publicly(client: TestClient) -> None:
+    """正式考试的题干不得经公开接口取得。
+
+    否则持有考试链接者无需开考即可拉全量题干，绕过计时与监考。
+    """
+    setup_account(client)
+    exam = _setup_exam(client)
+    client.cookies.clear()
+
+    response = client.get(f"/api/exam/take/{exam['token']}/questions")
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 33006
+
+
+def test_exam_mode_cannot_leak_answers_via_check(client: TestClient) -> None:
+    """正式考试的标准答案不得经刷题判题接口套取。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+
+    response = client.post(
+        f"/api/exam/take/{exam['token']}/check",
+        json={"question_id": ids[0], "user_answer": "A"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 33006
+
+
+def test_exam_mode_questions_are_not_searchable(client: TestClient) -> None:
+    """正式考试的题目不得出现在公开搜索里。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+    client.cookies.clear()
+
+    response = client.get(
+        "/api/search", params={"q": "HTTP", "type": "question", "exam_token": exam["token"]}
+    )
+
+    # 模式校验用 EXAM_STATE_CONFLICT（409）而不是参数错误：
+    # 「这场考试不允许检索」是状态问题，与考生端的同名校验同一口径。
+    assert response.status_code == 409
+    assert response.json()["code"] == 33006
+
+
+def test_answer_cannot_change_after_submission(client: TestClient) -> None:
+    """已有答卷时改答案/分值会让历史成绩与当前标准答案对不上。"""
+    setup_account(client)
+    exam = _setup_exam(client)  # 考试模式，含名单与题目
+    ids = _question_ids(client, exam["id"])
+    _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对"})
+    question = next(
+        item
+        for item in client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"]
+        if item["id"] == ids[0]
+    )
+
+    response = client.put(
+        f"{EXAMS}/{exam['id']}/questions/{ids[0]}",
+        json={
+            "type": question["type"],
+            "stem": question["stem"],
+            "options": question["options"],
+            "answer": "B",  # 改答案
+            "analysis": question["analysis"],
+            "score": question["score"],
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 33006
+
+
+def test_stem_can_still_change_after_submission(client: TestClient) -> None:
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    _answer_and_submit(client, exam, answers={ids[0]: "A", ids[1]: "对"})
+    question = next(
+        item
+        for item in client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"]
+        if item["id"] == ids[0]
+    )
+
+    body = client.put(
+        f"{EXAMS}/{exam['id']}/questions/{ids[0]}",
+        json={
+            "type": question["type"],
+            "stem": "题干修正后的版本",
+            "options": question["options"],
+            "answer": question["answer"],
+            "analysis": question["analysis"],
+            "score": question["score"],
+        },
+    ).json()
+
+    assert body["code"] == 0
+    assert body["data"]["stem"] == "题干修正后的版本"
+
+
+def test_finished_exam_rejects_further_answers(client: TestClient) -> None:
+    """管理员点「结束」后，持有旧 submission_token 的答卷不能再写。
+
+    ``submission.status`` 只说明答卷交没交，不说明考试还开不开。原来这里只查前者，
+    于是「结束考试」对已经开考的考生完全无效——他们可以继续改答案，直到自己点交卷。
+    """
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+    started = _start(client, exam["token"]).json()["data"]
+    token = started["submission_token"]
+
+    first = client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={"submission_token": token, "question_id": ids[0], "user_answer": "A"},
+    )
+    assert first.json()["code"] == 0
+
+    # 管理员手动结束：先回到登录态
+    login_with_password(client, TEST_PASSWORD)
+    assert client.patch(f"{EXAMS}/{exam['id']}", json={"status": 2}).json()["code"] == 0
+    client.cookies.clear()  # 再切回匿名考生
+
+    response = client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={"submission_token": token, "question_id": ids[1], "user_answer": "对"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 33004  # EXAM_ALREADY_SUBMITTED
+    assert "已自动提交" in response.json()["message"]
+
+
+def test_resume_returns_accumulated_time(client: TestClient) -> None:
+    """断线重连要回填「已累计用时」。
+
+    `upsert_answer` 对 `time_spent_sec` 是**覆盖写**。若重连后前端从 0 重新计时，
+    下一次保存就把刷新前的几十秒冲掉了，统计页的平均用时随之失真。
+    """
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+    started = _start(client, exam["token"]).json()["data"]
+    token = started["submission_token"]
+
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={
+            "submission_token": token,
+            "question_id": ids[0],
+            "user_answer": "A",
+            "time_spent_sec": 42,
+        },
+    )
+
+    # 同一个考生重新开考：服务端认出已有答卷，回填作答内容与用时
+    again = _start(client, exam["token"]).json()["data"]
+
+    assert again["saved_answers"][str(ids[0])] == "A"
+    assert again["saved_times"][str(ids[0])] == 42
+
+
+async def test_concurrent_start_creates_single_submission(client: TestClient) -> None:
+    """连点两下「开始作答」只该产生一份答卷，而不是 500。
+
+    两个请求同时走到「查不到答卷 → 插入」，唯一约束
+    `uq_exam_submissions_exam_participant` 只放过一个；剩下的那个
+    必须回滚重查，对考生而言这本来就是幂等操作。
+    """
+    import asyncio
+
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.core.errors import ErrorCode
+    from app.modules.exam import submission_service
+    from app.modules.exam.schemas import StartExamRequest
+    from app.modules.exam.submission_models import ExamSubmission
+    from tests.conftest import new_test_engine
+
+    setup_account(client)
+    exam = _setup_exam(client)
+
+    engine = new_test_engine()
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    payload = StartExamRequest(name="张三", student_no="20260001", consent=True)
+
+    async def attempt() -> dict:
+        async with factory() as session:
+            return await submission_service.start_exam(session, exam["token"], payload)
+
+    results = await asyncio.gather(attempt(), attempt(), return_exceptions=True)
+
+    async with factory() as session:
+        count = await session.scalar(select(func.count()).select_from(ExamSubmission))
+    await engine.dispose()
+
+    assert count == 1
+    successes = [item for item in results if isinstance(item, dict)]
+    failures = [item for item in results if isinstance(item, BizError)]
+    assert len(successes) == 1
+    assert successes[0]["submission_id"] > 0
+    assert len(failures) == 1
+    assert failures[0].code == int(ErrorCode.EXAM_STATE_CONFLICT)
+
+
+def test_save_answer_with_only_time_keeps_existing_answer(client: TestClient) -> None:
+    """只带耗时（不带 user_answer）的保存不能把已答内容冲成 NULL。
+
+    作答保存改成了 `ON DUPLICATE KEY UPDATE`，`None` 表示「这一项不改」；
+    拼错成无条件更新的话，考生答完再改一下停留时间就会丢答案。
+    """
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+    token = _start(client, exam["token"]).json()["data"]["submission_token"]
+
+    def save(payload: dict) -> dict:
+        return client.post(
+            f"/api/exam/take/{exam['token']}/save",
+            json={"submission_token": token, "question_id": ids[0], **payload},
+        ).json()
+
+    assert save({"user_answer": "B", "time_spent_sec": 10})["code"] == 0
+    assert save({"time_spent_sec": 25})["code"] == 0
+
+    again = _start(client, exam["token"]).json()["data"]
+
+    assert again["saved_answers"][str(ids[0])] == "B"
+    assert again["saved_times"][str(ids[0])] == 25
+
+
+def test_other_device_cannot_hijack_in_progress_submission_and_admin_can_reset(
+    client: TestClient,
+) -> None:
+    """无绑定 Cookie 的第二设备不能接管进行中答卷；管理员重置后允许换机续答。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+    client.cookies.clear()
+
+    started = _start(client, exam["token"]).json()["data"]
+    sid = started["submission_id"]
+
+    # 模拟另一台只知道姓名+学号的设备
+    client.cookies.clear()
+    hijack = _start(client, exam["token"])
+    assert hijack.status_code == 409
+    assert hijack.json()["code"] == 33006
+
+    # 监考老师登录并重置该答卷的设备绑定
+    login_with_password(client, TEST_PASSWORD)
+    reset = client.post(f"/api/exam/submissions/{sid}/reset-session")
+    assert reset.status_code == 200
+    assert reset.json()["code"] == 0
+
+    # 换机后的新设备现在可以绑定并继续原答卷
+    client.cookies.clear()
+    resumed = _start(client, exam["token"])
+    assert resumed.status_code == 200
+    assert resumed.json()["data"]["submission_id"] == sid
+
+
+def test_import_rejects_oversized_file_and_excess_rows(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """流式体积限制与 JSON/CSV 行数上限均须生效。"""
+    from app.modules.exam import importers
+    from app.modules.exam import router as exam_router
+
+    setup_account(client)
+    exam = _create_exam(client, mode=2)
+
+    monkeypatch.setattr(exam_router, "MAX_IMPORT_BYTES", 32)
+    too_big = _import_participants(
+        client, exam["id"], "姓名,学号\n张三,20260001\n李四,20260002\n王五,20260003\n".encode()
+    )
+    assert too_big.status_code == 400
+    assert too_big.json()["code"] == 10001
+
+    monkeypatch.setattr(exam_router, "MAX_IMPORT_BYTES", 10 * 1024 * 1024)
+    monkeypatch.setattr(importers, "MAX_PARTICIPANT_ROWS", 2)
+    too_many_csv = _import_participants(
+        client, exam["id"], "姓名,学号\n张三,20260001\n李四,20260002\n王五,20260003\n".encode()
+    )
+    assert too_many_csv.status_code == 400
+    assert too_many_csv.json()["code"] == 33008
+
+    monkeypatch.setattr(importers, "MAX_QUESTION_ROWS", 1)
+    too_many_json = client.post(
+        f"{EXAMS}/{exam['id']}/import/questions/file",
+        files={
+            "file": (
+                "q.json",
+                b'[{"type":1,"stem":"Q1","answer":"A"},{"type":1,"stem":"Q2","answer":"B"}]',
+                "application/json",
+            )
+        },
+    )
+    assert too_many_json.status_code == 400
+    assert too_many_json.json()["code"] == 33008
+
+
+def test_reset_session_invalidates_old_submission_token_on_save(client: TestClient) -> None:
+    """管理员重置答卷会话后，旧设备的 submission_token 必须立即无法继续保存或交卷。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+
+    started = _start(client, exam["token"]).json()["data"]
+    old_token = started["submission_token"]
+    sid = started["submission_id"]
+
+    login_with_password(client, TEST_PASSWORD)
+    assert client.post(f"/api/exam/submissions/{sid}/reset-session").json()["code"] == 0
+    client.cookies.clear()
+
+    stale_save = client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={"submission_token": old_token, "question_id": ids[0], "user_answer": "A"},
+    )
+    assert stale_save.status_code == 409
+    assert stale_save.json()["code"] == 33006
+
+
+def test_settle_expired_submissions_handles_manually_finished_exam(client: TestClient) -> None:
+    """管理员手动结束的不限时考试，进行中的答卷也应能被 settle-expired 收尾。"""
+    setup_account(client)
+    exam = _setup_exam(client, duration_min=None)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+
+    started = _start(client, exam["token"]).json()["data"]
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={
+            "submission_token": started["submission_token"],
+            "question_id": ids[0],
+            "user_answer": "A",
+        },
+    )
+
+    login_with_password(client, TEST_PASSWORD)
+    assert client.patch(f"{EXAMS}/{exam['id']}", json={"status": 2}).json()["code"] == 0
+
+    settled = client.post(f"{EXAMS}/{exam['id']}/settle-expired").json()["data"]
+    assert settled["settled"] == 1
+    rows = client.get(f"{EXAMS}/{exam['id']}/submissions").json()["data"]["items"]
+    assert rows[0]["status"] == 2
+    assert rows[0]["total_score"] == 5.0
+
+
+def test_get_result_rejects_unpublished_and_auto_settles_ended_exam(client: TestClient) -> None:
+    """草稿态禁止查分；已结束考试下未手动交卷的答卷查分时自动结算并返回成绩。"""
+    setup_account(client)
+    exam = _setup_exam(client, duration_min=None)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+
+    started = _start(client, exam["token"]).json()["data"]
+    client.post(
+        f"/api/exam/take/{exam['token']}/save",
+        json={
+            "submission_token": started["submission_token"],
+            "question_id": ids[0],
+            "user_answer": "A",
+        },
+    )
+
+    login_with_password(client, TEST_PASSWORD)
+    assert client.patch(f"{EXAMS}/{exam['id']}", json={"status": 0}).json()["code"] == 0
+    client.cookies.clear()
+
+    draft_res = client.get(
+        f"/api/exam/take/{exam['token']}/result",
+        params={"name": "张三", "student_no": "20260001"},
+    )
+    assert draft_res.status_code == 404
+
+    login_with_password(client, TEST_PASSWORD)
+    assert client.patch(f"{EXAMS}/{exam['id']}", json={"status": 2}).json()["code"] == 0
+    client.cookies.clear()
+
+    ended_res = client.get(
+        f"/api/exam/take/{exam['token']}/result",
+        params={"name": "张三", "student_no": "20260001"},
+    )
+    assert ended_res.status_code == 200
+    assert ended_res.json()["data"]["total_score"] == 5.0

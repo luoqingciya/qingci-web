@@ -10,6 +10,7 @@
  * 站点配置是多处共用的，全量覆盖容易把别处刚改的东西冲掉。
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 
 import { fetchSiteConfig, updateSiteConfig } from '../../api/home'
 import { uploadFile } from '../../api/upload'
@@ -17,13 +18,22 @@ import type { SiteConfig, SiteTheme } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import FileUploader from '../../components/FileUploader.vue'
+import PageState from '../../components/PageState.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
-import { applyThemeVars, buildThemePatch, buildThemeVars } from '../../utils/theme'
+import {
+  DEFAULT_ACCENT,
+  DEFAULT_ACCENT_SECONDARY,
+  applyThemeVars,
+  buildThemePatch,
+  buildThemeVars,
+} from '../../utils/theme'
 import { useToast } from '../../composables/useToast'
 
 const site = useSiteStore()
 const toast = useToast()
+const dialog = useDialog()
 
 const loading = ref(true)
 const saving = ref(false)
@@ -50,6 +60,15 @@ const theme = reactive<SiteTheme>({
 const icp = reactive({ enabled: false, number: '', link: '' })
 const police = reactive({ enabled: false, number: '', link: '', icon: '' })
 
+// ---------------- 首页轮播与页脚社交链接 ----------------
+//
+// 这两块前台早就实现了（首页全屏轮播、页脚社交图标），但后台一直没有入口，
+// 只能改库或改代码。顺序即展示顺序，因此提供上移/下移。
+
+const heroImages = ref<string[]>([])
+const socialLinks = ref<{ name: string; url: string }[]>([])
+const heroUploading = ref(false)
+
 const iconUploading = ref(false)
 const iconError = ref(false)
 const faviconUploading = ref(false)
@@ -62,10 +81,6 @@ function mark(field: string): void {
   dirty.value = next
 }
 
-const DEFAULT_ACCENT = '#d3bc8e'
-const DEFAULT_ACCENT_SECONDARY = '#f4ead0'
-/** 与 utils/theme.ts 的 GRADIENT_MID 保持一致（预览要与实际渲染同一公式） */
-const GRADIENT_MID = '#e8d8ae'
 const PRESET_ACCENTS: { label: string; accent: string; secondary: string }[] = [
   { label: '原神金 · 浅金', accent: '#d3bc8e', secondary: '#f4ead0' },
   { label: '暖橙 · 金', accent: '#ffb178', secondary: '#d3bc8e' },
@@ -73,13 +88,17 @@ const PRESET_ACCENTS: { label: string; accent: string; secondary: string }[] = [
   { label: '薄荷 · 天青', accent: '#7ee7c7', secondary: '#7fd7ff' },
 ]
 
-/* 预览必须用与 `utils/theme.ts` 相同的三色公式。
-   此前这里只拼两端色，而实际渲染是三色——用户看到的预览和保存后的效果不一致。 */
+/**
+ * 预览必须与 `utils/theme.ts` 的 `buildThemeVars` 走**同一个公式**——
+ * 否则「预览和保存后不一样」。直接把变量推给 CSS，预览用的就是真实值。
+ */
 const accentPreview = computed(
   () =>
-    `linear-gradient(120deg, ${theme.accent || DEFAULT_ACCENT} 0%, ${GRADIENT_MID} 48%, ${
-      theme.accent_secondary || DEFAULT_ACCENT_SECONDARY
-    } 100%)`,
+    buildThemeVars({
+      ...theme,
+      accent: theme.accent || DEFAULT_ACCENT,
+      accent_secondary: theme.accent_secondary || DEFAULT_ACCENT_SECONDARY,
+    })['--gradient-accent'],
 )
 
 function applyPreview(): void {
@@ -97,6 +116,13 @@ function clearBackground(): void {
   theme.background_image = null
   mark('theme')
   applyPreview()
+}
+
+/** 颜色选择器回退：null 时显示默认色，选中后写入表单。 */
+function onAccentPicked(event: Event, key: 'accent' | 'accent_secondary'): void {
+  const value = (event.target as HTMLInputElement).value
+  theme[key] = value
+  onThemeChange()
 }
 
 function onThemeChange(): void {
@@ -166,6 +192,53 @@ function clearFavicon(): void {
   mark('favicon')
 }
 
+async function onHeroUpload(files: File[]): Promise<void> {
+  const file = files[0]
+  if (!file) return
+  heroUploading.value = true
+  error.value = null
+  try {
+    const result = await uploadFile(file, 'site_background')
+    heroImages.value = [...heroImages.value, result.url].slice(0, 10)
+    mark('hero_images')
+    toast.success('轮播图已上传，记得保存')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '上传失败'
+  } finally {
+    heroUploading.value = false
+  }
+}
+
+function removeHeroImage(index: number): void {
+  heroImages.value = heroImages.value.filter((_, position) => position !== index)
+  mark('hero_images')
+}
+
+/** 顺序即首页轮播顺序，上移/下移比「删了重加」自然得多。 */
+function moveHeroImage(index: number, delta: number): void {
+  const target = index + delta
+  if (target < 0 || target >= heroImages.value.length) return
+  const next = [...heroImages.value]
+  ;[next[index], next[target]] = [next[target], next[index]]
+  heroImages.value = next
+  mark('hero_images')
+}
+
+function addSocialLink(): void {
+  if (socialLinks.value.length >= 10) return
+  socialLinks.value = [...socialLinks.value, { name: '', url: '' }]
+}
+
+function removeSocialLink(index: number): void {
+  socialLinks.value = socialLinks.value.filter((_, position) => position !== index)
+  mark('social_links')
+}
+
+/** 任何输入都算改动；保存时才过滤掉空行。 */
+function onSocialChange(): void {
+  mark('social_links')
+}
+
 async function save(): Promise<void> {
   const fields = dirty.value
   if (!fields.size) {
@@ -179,6 +252,15 @@ async function save(): Promise<void> {
   if (fields.has('favicon')) payload.favicon = form.favicon.trim() || null
   if (fields.has('footer_text')) payload.footer_text = form.footer_text.trim() || null
   if (fields.has('about_content')) payload.about_content = form.about_content
+  if (fields.has('hero_images')) {
+    payload.hero_images = heroImages.value.map((url) => url.trim()).filter(Boolean)
+  }
+  if (fields.has('social_links')) {
+    // 名称为空或地址为空的半成品行直接丢弃——后端会拒绝空串
+    payload.social_links = socialLinks.value
+      .map((link) => ({ name: link.name.trim(), url: link.url.trim() }))
+      .filter((link) => link.name && link.url)
+  }
   if (fields.has('icp')) {
     payload.icp_enabled = icp.enabled
     payload.icp_number = icp.number.trim() || null
@@ -221,6 +303,11 @@ function fill(config: SiteConfig): void {
   form.tagline = config.tagline ?? ''
   form.favicon = config.favicon ?? ''
   form.footer_text = config.footer_text ?? ''
+  heroImages.value = [...(config.hero_images ?? [])]
+  socialLinks.value = (config.social_links ?? []).map((link) => ({
+    name: link.name,
+    url: link.url,
+  }))
   Object.assign(theme, config.theme)
   icp.enabled = config.icp_enabled
   icp.number = config.icp_number ?? ''
@@ -230,6 +317,9 @@ function fill(config: SiteConfig): void {
   police.link = config.police_link ?? ''
   police.icon = config.police_icon ?? ''
   dirty.value = new Set()
+  // 撤销预览：把页面上的 CSS 变量同步回「已保存」的外观
+  // （「放弃改动」走的就是 load → fill 这条路）
+  applyPreview()
 }
 
 async function load(): Promise<void> {
@@ -255,6 +345,23 @@ onMounted(() => {
   void load()
 })
 
+/**
+ * 未保存就离开时先确认。
+ *
+ * 这一页很长（站点信息 + 外观 + 首页轮播 + 备案），保存按钮原本只在最顶部，
+ * 用户改完底部内容点左侧导航切走，改动就静默消失了。
+ */
+onBeforeRouteLeave(async () => {
+  if (!dirty.value.size || saving.value) return true
+  return dialog.confirm({
+    title: '放弃未保存的改动？',
+    message: `还有 ${dirty.value.size} 项改动没有保存，离开后将丢失。`,
+    confirmText: '放弃并离开',
+    cancelText: '留在此页',
+    tone: 'danger',
+  })
+})
+
 onUnmounted(() => {
   // 离开页面时把预览撤掉，回到已保存的外观
   applyThemeVars(buildThemeVars(site.config?.theme))
@@ -275,10 +382,18 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-if="loading" class="hint">加载中…</p>
+    <PageState v-if="loading" kind="loading" title="正在加载站点设置" />
+    <PageState
+      v-else-if="error && !dirty.size"
+      kind="error"
+      title="设置加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
 
     <template v-else>
+      <p v-if="error" class="hint hint--error">{{ error }}</p>
       <!-- 外观 -->
       <section class="panel">
         <h2 class="panel__title">外观</h2>
@@ -287,13 +402,18 @@ onUnmounted(() => {
         </p>
 
         <div class="bg-preview">
-          <div
-            class="bg-preview__box"
-            :style="{
-              backgroundImage: theme.background_image ? `url('${theme.background_image}')` : 'none',
-              filter: `blur(${Math.min(theme.background_blur, 12)}px)`,
-            }"
-          >
+          <div class="bg-preview__box">
+            <!-- 模糊只作用在这一层：早期把 filter 挂在 .bg-preview__box 上，
+                 「未设置背景图」的提示文字跟着一起糊掉 -->
+            <div
+              class="bg-preview__layer"
+              :style="{
+                backgroundImage: theme.background_image
+                  ? `url('${theme.background_image}')`
+                  : 'none',
+                filter: `blur(${Math.min(theme.background_blur, 12)}px)`,
+              }"
+            />
             <span v-if="!theme.background_image" class="bg-preview__empty">未设置背景图</span>
           </div>
           <div class="bg-preview__actions">
@@ -341,15 +461,6 @@ onUnmounted(() => {
           />
         </label>
 
-        <label class="confirm">
-          <input
-            v-model="theme.background_fixed"
-            type="checkbox"
-            @change="onThemeChange"
-          />
-          <span>背景固定（滚动时不动）</span>
-        </label>
-
         <p class="field__label">主色</p>
         <div class="presets">
           <button
@@ -372,10 +483,10 @@ onUnmounted(() => {
           <label class="field field--inline">
             <span class="field__label">主色</span>
             <input
-              v-model="theme.accent"
+              :value="theme.accent ?? DEFAULT_ACCENT"
               class="field__color"
               type="color"
-              @input="onThemeChange"
+              @input="onAccentPicked($event, 'accent')"
             />
             <input
               v-model="theme.accent"
@@ -388,10 +499,10 @@ onUnmounted(() => {
           <label class="field field--inline">
             <span class="field__label">副色</span>
             <input
-              v-model="theme.accent_secondary"
+              :value="theme.accent_secondary ?? DEFAULT_ACCENT_SECONDARY"
               class="field__color"
               type="color"
-              @input="onThemeChange"
+              @input="onAccentPicked($event, 'accent_secondary')"
             />
             <input
               v-model="theme.accent_secondary"
@@ -404,6 +515,91 @@ onUnmounted(() => {
         </div>
 
         <p class="preview-bar" :style="{ background: accentPreview }">主色渐变预览</p>
+      </section>
+
+      <!-- 首页轮播与页脚社交链接 -->
+      <section class="panel">
+        <h2 class="panel__title">首页与页脚</h2>
+        <p class="panel__desc">
+          首页轮播按此顺序播放；页脚社交链接会出现在每一页底部。两项都可以留空。
+        </p>
+
+        <h3 class="field__label">首页轮播图（最多 10 张）</h3>
+        <div v-if="heroImages.length" class="hero-list">
+          <div v-for="(url, index) in heroImages" :key="url" class="hero-item">
+            <img class="hero-item__img" :src="url" alt="" loading="lazy" />
+            <div class="hero-item__ops">
+              <span class="hero-item__no">{{ index + 1 }}</span>
+              <button
+                class="link"
+                type="button"
+                :disabled="index === 0"
+                @click="moveHeroImage(index, -1)"
+              >
+                左移
+              </button>
+              <button
+                class="link"
+                type="button"
+                :disabled="index === heroImages.length - 1"
+                @click="moveHeroImage(index, 1)"
+              >
+                右移
+              </button>
+              <button class="link link--danger" type="button" @click="removeHeroImage(index)">
+                移除
+              </button>
+            </div>
+          </div>
+        </div>
+        <p v-else class="field__hint">还没有轮播图，首页会显示纯色背景。</p>
+        <FileUploader
+          class="uploader"
+          accept="image/*"
+          :disabled="heroUploading || heroImages.length >= 10"
+          :label="heroUploading ? '上传中…' : '上传一张轮播图'"
+          hint="建议 16:9 横图，单张不超过 5MB"
+          compact
+          @select="onHeroUpload"
+        />
+
+        <h3 class="field__label section-gap">页脚社交链接（最多 10 个）</h3>
+        <div v-if="socialLinks.length" class="social-list">
+          <div v-for="(link, index) in socialLinks" :key="index" class="social-item">
+            <input
+              v-model="link.name"
+              class="input social-item__name"
+              type="text"
+              maxlength="32"
+              placeholder="名称，如 GitHub"
+              @input="onSocialChange"
+            />
+            <input
+              v-model="link.url"
+              class="input"
+              type="text"
+              maxlength="255"
+              placeholder="https://… 或 mailto:…"
+              @input="onSocialChange"
+            />
+            <button class="link link--danger" type="button" @click="removeSocialLink(index)">
+              移除
+            </button>
+          </div>
+        </div>
+        <p v-else class="field__hint">还没有社交链接。</p>
+        <button
+          class="button button--sm"
+          type="button"
+          :disabled="socialLinks.length >= 10"
+          @click="addSocialLink"
+        >
+          + 添加链接
+        </button>
+        <p class="field__hint">
+          链接必须以 <code>http://</code> / <code>https://</code> 开头，邮箱可用
+          <code>mailto:</code>。其他协议（如 <code>javascript:</code>）会被后端拒绝。
+        </p>
       </section>
 
       <!-- 站点信息 -->
@@ -580,8 +776,8 @@ onUnmounted(() => {
             这个地址加载不出图片，请检查是否是可公开访问的图片 URL。
           </p>
           <div class="field__hint field__hint--block">
-            <strong>怎么填：</strong>这里填**图片的网址**（以
-            <code>http</code> 开头）或本站上传后的**路径**（以
+            <strong>怎么填：</strong>这里填<strong>图片的网址</strong>（以
+            <code>http</code> 开头）或本站上传后的<strong>路径</strong>（以
             <code>/uploads/</code> 开头），例如：<br />
             · 点右侧「上传图标」：上传后自动填入 <code>/uploads/…</code>，<strong>推荐</strong>；<br />
             · 公安备案平台提供的官方图标地址：直接粘贴完整网址；<br />
@@ -592,6 +788,22 @@ onUnmounted(() => {
         </div>
       </section>
     </template>
+
+    <!-- 吸底保存栏：页面很长，只靠顶部按钮会让「改完底部内容」的人找不到保存 -->
+    <div v-if="dirty.size" class="savebar">
+      <span class="savebar__count">{{ dirty.size }} 项未保存</span>
+      <button class="button button--sm" type="button" :disabled="saving" @click="load">
+        放弃改动
+      </button>
+      <button
+        class="button button--sm button--primary"
+        type="button"
+        :disabled="saving"
+        @click="save"
+      >
+        {{ saving ? '保存中…' : '保存' }}
+      </button>
+    </div>
   </ContentPage>
 </template>
 
@@ -633,6 +845,7 @@ onUnmounted(() => {
 }
 
 .bg-preview__box {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -641,9 +854,21 @@ onUnmounted(() => {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background-color: var(--color-bg);
+  overflow: hidden;
+}
+
+/* 背景单独一层：blur 只糊它，上面的提示文字保持清晰。
+   稍微放大一点（scale）避免模糊后边缘露出底色。 */
+.bg-preview__layer {
+  position: absolute;
+  inset: -8%;
   background-size: cover;
   background-position: center;
-  overflow: hidden;
+}
+
+.bg-preview__empty {
+  position: relative;
+  z-index: 1;
 }
 
 .bg-preview__empty {
@@ -759,7 +984,7 @@ onUnmounted(() => {
   padding: 0.4rem;
   border-radius: var(--radius-sm);
   font-size: 0.75rem;
-  color: #2a2418;
+  color: var(--color-on-accent);
   text-align: center;
   font-weight: 600;
 }
@@ -780,4 +1005,98 @@ onUnmounted(() => {
   color: var(--color-text-muted);
 }
 
+/* ---------- 首页轮播 ---------- */
+.hero-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.hero-item {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--color-surface-soft);
+}
+
+.hero-item__img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: var(--color-input);
+}
+
+.hero-item__ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  font-size: var(--text-xs);
+}
+
+.hero-item__no {
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.uploader {
+  margin-bottom: 1rem;
+}
+
+.section-gap {
+  display: block;
+  margin-top: 1.25rem;
+}
+
+/* ---------- 社交链接 ---------- */
+.social-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.social-item {
+  display: grid;
+  grid-template-columns: minmax(6rem, 10rem) 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* ---------- 吸底保存栏 ---------- */
+.savebar {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-nav, 40);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1rem;
+  padding: 0.7rem 1rem;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius);
+  background: var(--color-surface-elevated);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.35);
+}
+
+.savebar__count {
+  margin-right: auto;
+  font-size: var(--text-sm);
+  color: var(--color-warn);
+}
+
+@media (max-width: 40rem) {
+  .social-item {
+    grid-template-columns: 1fr auto;
+  }
+
+  .social-item__name {
+    grid-column: 1 / -1;
+  }
+}
 </style>

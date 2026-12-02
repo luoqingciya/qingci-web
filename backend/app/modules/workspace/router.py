@@ -40,7 +40,11 @@ async def get_dashboard(
     db: DbSession,
     tz_offset_minutes: Annotated[
         int,
-        Query(description="客户端时区偏移（分钟，JS getTimezoneOffset 语义），用于算今日到期"),
+        Query(
+            ge=-840,
+            le=840,
+            description="客户端时区偏移（分钟，JS getTimezoneOffset 语义），用于算今日到期",
+        ),
     ] = 0,
 ) -> dict[str, Any]:
     return ok(await service.get_dashboard(db, tz_offset_minutes=tz_offset_minutes))
@@ -56,7 +60,9 @@ async def list_todos(
     db: DbSession,
     status: Annotated[int | None, Query(ge=0, le=2, description="0 待办 1 完成 2 归档")] = None,
     due: Annotated[str | None, Query(description="today 今日到期 / overdue 已逾期")] = None,
-    tz_offset_minutes: Annotated[int, Query(description="客户端时区偏移（分钟）")] = 0,
+    tz_offset_minutes: Annotated[
+        int, Query(ge=-840, le=840, description="客户端时区偏移（分钟）")
+    ] = 0,
 ) -> dict[str, Any]:
     items, total = await service.list_todos(
         db, params, status=status, due=due, tz_offset_minutes=tz_offset_minutes

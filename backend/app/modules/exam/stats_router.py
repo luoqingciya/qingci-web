@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter
@@ -77,7 +78,9 @@ async def export_excel(
     db: DbSession,
 ) -> Response:
     payload = await stats_service.get_full_export(db, exam_id)
-    content = export.build_workbook(payload, site_url=settings.site_url)
+    # openpyxl 生成整本工作簿是纯 CPU 的同步调用；一场 100 人的考试要几百毫秒，
+    # 直接在事件循环里跑会把同 worker 上的其它请求一起挂起。
+    content = await asyncio.to_thread(export.build_workbook, payload, site_url=settings.site_url)
     return _attachment(
         f"{_slug(payload['exam']['title'])}-成绩统计.xlsx", content, export.XLSX_MIME
     )
@@ -115,6 +118,7 @@ async def export_report_pdf(
     db: DbSession,
 ) -> Response:
     report = await stats_service.get_student_report(db, exam_id, submission_id)
-    content = export.build_report_pdf(report, site_url=settings.site_url)
+    # reportlab 绘制 PDF 同样是同步重活（含手绘雷达图）
+    content = await asyncio.to_thread(export.build_report_pdf, report, site_url=settings.site_url)
     name = f"{_slug(report['name'])}-{report['student_no']}-成绩报告.pdf"
     return _attachment(name, content, export.PDF_MIME)

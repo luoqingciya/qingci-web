@@ -12,12 +12,18 @@ import type { SessionUser } from '../api/types'
 
 /** 未登录时后端返回的业务码。 */
 const UNAUTHENTICATED = 20000
+/** 会话过期（Cookie 有效但记录已被清理 / 超期）。 */
+const SESSION_EXPIRED = 20006
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<SessionUser | null>(null)
   const initialized = ref(false)
+  /** 是否已注册过 Passkey（用于「向导停在第二步」时的续做判断） */
+  const hasPasskey = ref(false)
   /** 是否已经向后端确认过一次状态，避免每个路由都重复请求。 */
   const loaded = ref(false)
+  /** 进行中的首次加载（并发去重用）。 */
+  let pendingLoad: Promise<void> | null = null
   /** Passkey 已通过、等待第二因子时的短期令牌。 */
   const pendingToken = ref<string | null>(null)
 
@@ -28,7 +34,8 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       user.value = await fetchMe()
     } catch (error) {
-      if (error instanceof ApiError && error.code === UNAUTHENTICATED) {
+      // 20000 未登录 / 20006 会话过期：都表示「当前没有有效身份」
+      if (error instanceof ApiError && [UNAUTHENTICATED, SESSION_EXPIRED].includes(error.code)) {
         user.value = null
       } else {
         throw error
@@ -40,13 +47,34 @@ export const useAuthStore = defineStore('auth', () => {
   /** 首次进入后台区域时确认初始化状态与登录状态。 */
   async function ensureLoaded(force = false): Promise<void> {
     if (loaded.value && !force) return
-    const status = await fetchSetupStatus()
-    initialized.value = status.initialized
-    if (status.initialized) {
-      await refreshUser()
-    } else {
-      user.value = null
+    // 并发去重：守卫与页面同时触发时只发一轮请求，否则冷启动会重复打两次 setup+me
+    if (pendingLoad && !force) return pendingLoad
+    pendingLoad = (async () => {
+      const status = await fetchSetupStatus()
+      initialized.value = status.initialized
+      hasPasskey.value = status.has_passkey
+      if (status.initialized) {
+        await refreshUser()
+      } else {
+        user.value = null
+      }
+      loaded.value = true
+    })()
+    try {
+      await pendingLoad
+    } finally {
+      pendingLoad = null
     }
+  }
+
+  /**
+   * 全局会话失效（接口返回 20000 / 20006）时清空本地登录态。
+   *
+   * 不清 ``initialized``：账号体系还在，只是这台设备上的会话没了。
+   */
+  function markSessionExpired(): void {
+    user.value = null
+    pendingToken.value = null
     loaded.value = true
   }
 
@@ -67,6 +95,11 @@ export const useAuthStore = defineStore('auth', () => {
     await refreshUser()
   }
 
+  /** 注册好第一枚 Passkey 后调用：让路由守卫知道向导已完成。 */
+  function markPasskeyRegistered(): void {
+    hasPasskey.value = true
+  }
+
   async function logout(): Promise<void> {
     try {
       await logoutApi()
@@ -79,14 +112,17 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     user,
     initialized,
+    hasPasskey,
     loaded,
     pendingToken,
     isAuthenticated,
     ensureLoaded,
     refreshUser,
+    markSessionExpired,
     setPendingToken,
     completeSecondFactor,
     markInitialized,
+    markPasskeyRegistered,
     logout,
   }
 })

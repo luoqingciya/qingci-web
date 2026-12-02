@@ -7,6 +7,7 @@ import { createPostFromShare } from '../../api/blog'
 import { deleteShare, fetchShares } from '../../api/share'
 import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import Pagination from '../../components/Pagination.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -123,10 +124,23 @@ watch(() => route.query.page, load)
       <RouterLink class="button button--primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
     </div>
 
-    <p v-if="error" class="alert">{{ error }}</p>
+    <p v-if="error && shares.length" class="alert">{{ error }}</p>
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!shares.length" class="hint">还没有动态，点右上角发一条。</p>
+    <PageState v-if="loading" kind="loading" title="正在加载动态" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="动态加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
+    <PageState
+      v-else-if="!shares.length"
+      kind="empty"
+      title="还没有动态"
+      description="点右上角「发动态」记录当下想法。"
+    />
 
     <ul v-else class="list">
       <li v-for="share in shares" :key="share.id" class="item">

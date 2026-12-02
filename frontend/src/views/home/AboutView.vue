@@ -9,9 +9,12 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { fetchAbout } from '../../api/home'
+import BackToTop from '../../components/BackToTop.vue'
+import PageState from '../../components/PageState.vue'
 import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { renderMarkdown } from '../../composables/useMarkdown'
+import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
 
 const site = useSiteStore()
@@ -23,8 +26,9 @@ const error = ref<string | null>(null)
 // 因此这里用 v-html 是安全的（见 composables/useMarkdown.ts）
 const html = computed(() => renderMarkdown(content.value))
 
-onMounted(async () => {
-  await site.load()
+async function load(): Promise<void> {
+  loading.value = true
+  error.value = null
   try {
     const data = await fetchAbout()
     content.value = data.about_content
@@ -33,6 +37,12 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+}
+
+onMounted(() => {
+  setPageMeta({ title: '关于', description: '站点与作者介绍。' })
+  void site.load()
+  void load()
 })
 </script>
 
@@ -47,11 +57,21 @@ onMounted(async () => {
       <div class="about__canvas">
         <h1 class="about__title">关于</h1>
 
-        <p v-if="loading" class="about__hint">加载中…</p>
-        <p v-else-if="error" class="about__hint about__hint--error">{{ error }}</p>
-        <p v-else-if="!content.trim()" class="about__hint">
-          还没有填写关于页的内容。可以在后台「站点设置」里补充。
-        </p>
+        <PageState v-if="loading" kind="loading" title="正在加载内容" />
+        <PageState
+          v-else-if="error"
+          kind="error"
+          title="内容加载失败"
+          :description="error"
+          action-label="重试"
+          @action="load"
+        />
+        <PageState
+          v-else-if="!content.trim()"
+          kind="empty"
+          title="暂时还没有关于页内容"
+          description="这里留着一段空白。"
+        />
         <div v-else class="markdown" v-html="html" />
 
         <RouterLink class="about__back" to="/">← 返回首页</RouterLink>
@@ -59,6 +79,7 @@ onMounted(async () => {
     </main>
 
     <SiteFooter :config="site.config" />
+    <BackToTop />
   </div>
 </template>
 

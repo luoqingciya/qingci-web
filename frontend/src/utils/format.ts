@@ -32,3 +32,23 @@ export function formatMonthDay(iso: string | null | undefined): string {
 export function truncate(value: string, limit: number): string {
   return value.length > limit ? `${value.slice(0, limit)}…` : value
 }
+
+/**
+ * ISO 8601（UTC）→ `DateTimeField` 需要的本地 `YYYY-MM-DDTHH:mm`。
+ *
+ * 两端口径不同：``DateTimeField`` 的值是**本地时间、无时区**，而后端统一存 UTC。
+ * 编辑一条已有记录时必须先转本地再填进表单，否则每次打开表单都会把时间
+ * 往前挪一个时区（东八区就是 8 小时），保存后越来越早。
+ *
+ * 保存时反向用 ``new Date(localValue).toISOString()`` 转回 UTC。
+ */
+export function toLocalInput(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  )
+}

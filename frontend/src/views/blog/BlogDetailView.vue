@@ -7,6 +7,7 @@ import { fetchPost } from '../../api/blog'
 import type { PostDetail } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import CoverImage from '../../components/CoverImage.vue'
+import ImageLightbox from '../../components/ImageLightbox.vue'
 import PageState from '../../components/PageState.vue'
 import PostToc from '../../components/PostToc.vue'
 import {
@@ -24,6 +25,7 @@ const router = useRouter()
 const post = ref<PostDetail | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
+const lightbox = ref<{ images: string[]; index: number } | null>(null)
 /**
  * 错误是否属于「这篇不存在」。
  * 404 时给「重试」没有意义——同一个 slug 再请求一次还是 404。
@@ -166,6 +168,25 @@ function handleErrorAction(): void {
   else void load()
 }
 
+function onMarkdownClick(event: MouseEvent): void {
+  const target = event.target
+  if (!(target instanceof HTMLImageElement)) return
+  const clickedSrc = target.getAttribute('src') || target.src
+  if (!clickedSrc) return
+  const root = articleRef.value
+  const images = root
+    ? Array.from(root.querySelectorAll<HTMLImageElement>('.markdown img'))
+        .map((img) => img.getAttribute('src') || img.src)
+        .filter(Boolean)
+    : [clickedSrc]
+  const index = Math.max(0, images.indexOf(clickedSrc))
+  lightbox.value = { images: images.length ? images : [clickedSrc], index }
+}
+
+function onLightboxNavigate(index: number): void {
+  if (lightbox.value) lightbox.value.index = index
+}
+
 watch(slug, load)
 </script>
 
@@ -195,8 +216,21 @@ watch(slug, load)
         <p class="post__meta">
           <span>{{ formatDate(post.published_at) }}</span>
           <span>· 阅读 {{ post.views }}</span>
-          <span v-if="post.category">· {{ post.category.name }}</span>
-          <span v-for="tag in post.tags" :key="tag.id">· #{{ tag.name }}</span>
+          <RouterLink
+            v-if="post.category"
+            class="post__tax"
+            :to="{ path: areaPath('blog', '/'), query: { category: post.category.slug } }"
+          >
+            · {{ post.category.name }}
+          </RouterLink>
+          <RouterLink
+            v-for="tag in post.tags"
+            :key="tag.id"
+            class="post__tax post__tax--tag"
+            :to="{ path: areaPath('blog', '/'), query: { tag: tag.slug } }"
+          >
+            #{{ tag.name }}
+          </RouterLink>
         </p>
       </header>
 
@@ -209,9 +243,10 @@ watch(slug, load)
         eager
       />
 
-      <PostToc :headings="headings" />
-
-      <div class="markdown" v-html="html" />
+      <div class="post__body" :class="{ 'post__body--with-toc': headings.length }">
+        <div class="markdown" v-html="html" @click="onMarkdownClick" />
+        <PostToc v-if="headings.length" class="post__toc" :headings="headings" />
+      </div>
 
       <!-- 相邻文章：与列表顺序一致（prev 在列表上面那篇） -->
       <nav v-if="post.prev || post.next" class="neighbors">
@@ -252,6 +287,14 @@ watch(slug, load)
         ← 返回文章列表
       </RouterLink>
     </article>
+
+    <ImageLightbox
+      v-if="lightbox"
+      :images="lightbox.images"
+      :index="lightbox.index"
+      @navigate="onLightboxNavigate"
+      @close="lightbox = null"
+    />
   </ContentPage>
 </template>
 
@@ -288,10 +331,58 @@ watch(slug, load)
 .post__meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.45rem;
   margin: 0;
   font-size: var(--text-xs);
   color: var(--color-text-dim);
+}
+
+.post__tax {
+  transition: color 0.16s ease;
+}
+
+.post__tax:hover {
+  color: var(--color-accent);
+}
+
+.post__tax--tag {
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-pill);
+}
+
+.post__tax--tag:hover {
+  border-color: var(--color-accent-border);
+}
+
+/* 有目录时默认（窄屏）放文首，宽屏切到右侧吸顶侧栏，阅读长文时可见高亮章节 */
+.post__body--with-toc {
+  display: flex;
+  flex-direction: column;
+}
+
+.post__toc {
+  order: -1;
+}
+
+@media (min-width: 66rem) {
+  .post > .post__body--with-toc {
+    max-width: calc(var(--content-read) + 15.5rem);
+    display: grid;
+    grid-template-columns: minmax(0, var(--content-read)) 14rem;
+    gap: 1.5rem;
+    align-items: start;
+  }
+
+  .post__toc {
+    order: 0;
+    position: sticky;
+    top: 5.5rem;
+    max-height: calc(100vh - 7rem);
+    overflow-y: auto;
+    margin-bottom: 0;
+  }
 }
 
 /* 保留宽幅展示；宽高比与圆角由 CoverImage 承担。 */
@@ -318,7 +409,7 @@ watch(slug, load)
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 40;
+  z-index: var(--z-nav, 30);
   width: 100%;
   height: 2px;
   background: var(--gradient-accent);

@@ -63,9 +63,7 @@ class Searcher:
 
         # located the segment index block based on the vector index
         s_ptr, e_ptr, i0, i1 = 0, 0, ip_bytes[0], ip_bytes[1]
-        idx = (
-            i0 * util.VectorIndexCols * util.VectorIndexSize + i1 * util.VectorIndexSize
-        )
+        idx = i0 * util.VectorIndexCols * util.VectorIndexSize + i1 * util.VectorIndexSize
         if self.vector_index is not None:
             s_ptr = util.le_get_uint32(self.vector_index, idx)
             e_ptr = util.le_get_uint32(self.vector_index, idx + 4)
@@ -129,9 +127,7 @@ class Searcher:
             self.__handle.close()
 
     def __str__(self) -> str:
-        return (
-            f'{{"version": {self.version.name}, "db_path": "{self.__db_path}", "v_index": {None if self.vector_index is None else len(self.vector_index)}, "c_buffer": {None if self.c_buffer is None else len(self.c_buffer)}}}'
-        )
+        return f'{{"version": {self.version.name}, "db_path": "{self.__db_path}", "v_index": {None if self.vector_index is None else len(self.vector_index)}, "c_buffer": {None if self.c_buffer is None else len(self.c_buffer)}}}'
 
 
 # ---

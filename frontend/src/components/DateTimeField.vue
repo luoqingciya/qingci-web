@@ -8,7 +8,7 @@
  * 对外值格式：`YYYY-MM-DDTHH:mm`（**本地时间、无时区**），
  * 与原生 `datetime-local` 的 `value` 完全一致，因此调用方无需改解析逻辑。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 const props = withDefaults(
   defineProps<{
@@ -24,6 +24,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
 const open = ref(false)
 const rootRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
 
 /** 视图所在月份（只看年月，日由 modelValue 决定） */
 const viewYear = ref(new Date().getFullYear())
@@ -76,10 +77,33 @@ function syncFromValue(): void {
   }
 }
 
+/**
+ * 面板是否改为右对齐。
+ *
+ * 面板固定宽 17.5rem、默认 `left: 0`。字段若靠近视口右边缘（文章编辑页右侧那一列
+ * 就是），展开后直接冲出屏幕——用户看不到「确定」按钮，只能盲点。
+ * 打开时量一次位置，没空间就翻到右边。
+ */
+const alignRight = ref(false)
+const panelRef = ref<HTMLElement | null>(null)
+
+function positionPanel(): void {
+  const anchor = rootRef.value
+  const panel = panelRef.value
+  if (!anchor || !panel) return
+  const anchorRect = anchor.getBoundingClientRect()
+  const panelWidth = panel.offsetWidth || 280
+  const overflow = anchorRect.left + panelWidth > window.innerWidth - 12
+  alignRight.value = overflow
+}
+
 function toggle(): void {
   if (props.disabled) return
   open.value = !open.value
-  if (open.value) syncFromValue()
+  if (open.value) {
+    syncFromValue()
+    void nextTick(positionPanel)
+  }
 }
 
 /** 当月网格：周一为一周之首，前置补空格。 */
@@ -119,7 +143,11 @@ function isToday(date: Date): boolean {
 
 function pickDay(date: Date): void {
   emit('update:modelValue', toValue(date, hour.value, minute.value))
+}
+
+function confirmClose(): void {
   open.value = false
+  triggerRef.value?.focus()
 }
 
 function quickPick(offsetDays: number): void {
@@ -143,19 +171,34 @@ function clear(): void {
   open.value = false
 }
 
+/** Esc 关闭面板并把焦点交回触发器（否则焦点停在已消失的面板里）。 */
+function onKeydown(event: KeyboardEvent): void {
+  if (!open.value || event.key !== 'Escape') return
+  event.preventDefault()
+  open.value = false
+  triggerRef.value?.focus()
+}
+
 function onDocumentClick(event: MouseEvent): void {
   if (!open.value) return
   if (rootRef.value && !rootRef.value.contains(event.target as Node)) open.value = false
 }
 
-onMounted(() => document.addEventListener('click', onDocumentClick))
-onUnmounted(() => document.removeEventListener('click', onDocumentClick))
+onMounted(() => {
+  document.addEventListener('click', onDocumentClick)
+  document.addEventListener('keydown', onKeydown)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocumentClick)
+  document.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
   <div ref="rootRef" class="dt">
     <button
       :id="id"
+      ref="triggerRef"
       class="dt__trigger"
       type="button"
       :disabled="disabled"
@@ -164,11 +207,32 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
     >
       <span v-if="displayText" class="dt__value">{{ displayText }}</span>
       <span v-else class="dt__placeholder">{{ placeholder }}</span>
-      <span class="dt__calendar-icon" aria-hidden="true">▤</span>
+      <svg
+        class="dt__calendar-icon"
+        width="14"
+        height="14"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="2" y="3" width="12" height="11" rx="2" />
+        <path d="M5 1.5v3M11 1.5v3M2 6.5h12" />
+      </svg>
     </button>
 
     <transition name="dt-pop">
-      <div v-if="open" class="dt__panel" role="dialog" aria-label="选择日期与时间">
+      <div
+        v-if="open"
+        ref="panelRef"
+        class="dt__panel"
+        :class="{ 'dt__panel--right': alignRight }"
+        role="dialog"
+        aria-label="选择日期与时间"
+      >
         <div class="dt__head">
           <button class="dt__nav" type="button" aria-label="上个月" @click="shiftMonth(-1)">‹</button>
           <span class="dt__month">{{ monthLabel }}</span>
@@ -226,6 +290,9 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
           <button class="dt__quick-btn dt__quick-btn--muted" type="button" @click="clear">
             清除
           </button>
+          <button class="dt__quick-btn dt__quick-btn--confirm" type="button" @click="confirmClose">
+            确定
+          </button>
         </div>
       </div>
     </transition>
@@ -246,7 +313,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   color: var(--color-text);
   font-family: inherit;
   font-size: 0.9375rem;
@@ -284,16 +351,24 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 
 .dt__panel {
   position: absolute;
-  z-index: 30;
+  z-index: var(--z-dropdown, 40);
   top: calc(100% + 0.35rem);
   left: 0;
   width: 17.5rem;
+  /* 手机上 17.5rem = 280px 加两侧内边距可能仍然超宽，兜一个上限 */
+  max-width: calc(100vw - 2rem);
   padding: 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-glass-nav-strong, var(--color-bg));
   backdrop-filter: blur(var(--glass-blur, 14px)) saturate(var(--glass-saturate, 1.4));
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* 贴右侧展开：字段靠近视口右边缘时翻过来，否则面板会冲出屏幕 */
+.dt__panel--right {
+  left: auto;
+  right: 0;
 }
 
 .dt__head {
@@ -365,8 +440,8 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 
 .dt__day.is-selected {
   background: var(--color-accent);
-  /* 与主按钮的深字同源（#2a2418）：金色底上必须用深暖棕，白字对比度不足 */
-  color: #2a2418;
+  /* 与主按钮同源：跟随 --color-on-accent（默认金底深棕字，深色主色时自动转白字） */
+  color: var(--color-on-accent);
   font-weight: 600;
 }
 
@@ -422,6 +497,12 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 .dt__quick-btn--muted:hover {
   color: var(--color-danger);
   border-color: var(--color-danger-soft);
+}
+
+.dt__quick-btn--confirm {
+  margin-left: auto;
+  color: var(--color-accent);
+  border-color: var(--color-accent-border);
 }
 
 .dt-pop-enter-active,

@@ -207,3 +207,41 @@ def test_config_is_cached_between_reads(client: TestClient) -> None:
     service.clear_config_cache()
     assert len(service._config_cache) == 0
     clear_all_caches()
+
+
+# ---------------- 存储型 XSS 防护 ----------------
+
+
+def test_javascript_link_is_rejected(client: TestClient) -> None:
+    """``javascript:`` 链接会变成存储型 XSS：前台页脚直接渲染成 ``<a href>``。"""
+    setup_account(client)
+
+    for payload in (
+        {"icp_link": "javascript:alert(1)"},
+        {"police_link": "JavaScript:alert(1)"},
+        {"social_links": [{"name": "x", "url": "javascript:alert(1)"}]},
+    ):
+        response = client.put("/api/home/config", json=payload)
+        assert response.status_code == 400, payload
+        assert response.json()["code"] == 10001
+
+
+def test_protocol_relative_image_is_rejected(client: TestClient) -> None:
+    """``//evil.com/x.png`` 前缀是 ``/``，会被「站内路径」判断放行。"""
+    setup_account(client)
+
+    response = client.put("/api/home/config", json={"hero_images": ["//evil.example.com/x.webp"]})
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 10001
+
+
+def test_image_url_cannot_break_out_of_css_url(client: TestClient) -> None:
+    """``"`` / ``)`` / ``;`` 可以把值从 CSS ``url(...)`` 里闭合并注入声明。"""
+    setup_account(client)
+    payload = '/uploads/a.webp");background:url(//evil.example.com/x'
+
+    response = client.put("/api/home/config", json={"favicon": payload})
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 10001

@@ -24,11 +24,13 @@ async def get_share(db: AsyncSession, share_id: int) -> Share | None:
     return result.scalar_one_or_none()
 
 
-def build_share_query(*, keyword: str | None = None) -> Select[Any]:
+def build_share_query(*, keyword: str | None = None, mood: str | None = None) -> Select[Any]:
     """构造分享查询。"""
     stmt = select(Share)
     if keyword:
         stmt = stmt.where(Share.content.like(f"%{keyword}%"))
+    if mood:
+        stmt = stmt.where(Share.mood == mood)
     return stmt
 
 

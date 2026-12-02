@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
 from app.core.config import settings
 from app.core.errors import BizError, ErrorCode
+
+if TYPE_CHECKING:
+    import httpx
 
 # 提示词集中在此，便于调整
 PARSE_TODO_SYSTEM = (
@@ -51,7 +54,10 @@ class AIProvider(Protocol):
 
 
 class OpenAICompatibleProvider:
-    """兼容 OpenAI ``/chat/completions`` 协议的 provider。"""
+    """兼容 OpenAI ``/chat/completions`` 协议的 provider。
+
+    惰性构造并复用单个 ``httpx.AsyncClient``，由 ``app.main`` lifespan 退出时关闭。
+    """
 
     def __init__(
         self,
@@ -65,27 +71,38 @@ class OpenAICompatibleProvider:
         self._api_key = api_key
         self._model = model
         self._timeout = timeout
+        self._client: httpx.AsyncClient | None = None
 
-    async def chat(self, messages: list[dict[str, str]], *, temperature: float = 0.2) -> str:
+    def _get_client(self) -> httpx.AsyncClient:
         import httpx
 
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=self._timeout)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
+
+    async def chat(self, messages: list[dict[str, str]], *, temperature: float = 0.2) -> str:
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "temperature": temperature,
         }
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                response = await client.post(
-                    f"{self._base_url}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {self._api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                )
-                response.raise_for_status()
-                data = response.json()
+            client = self._get_client()
+            response = await client.post(
+                f"{self._base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
         except Exception as exc:
             logger.warning("AI 上游调用失败: {}", exc)
             raise BizError(ErrorCode.AI_UPSTREAM_ERROR) from exc
@@ -194,6 +211,7 @@ def _coerce_priority(value: Any) -> int:
 
 # 测试注入点：设置后 build_ai_service 会直接使用它，绕过配置构造
 _provider_override: AIProvider | None = None
+_cached_provider: tuple[tuple[str, str, str, float], OpenAICompatibleProvider] | None = None
 
 
 def set_provider_override(provider: AIProvider | None) -> None:
@@ -204,17 +222,36 @@ def set_provider_override(provider: AIProvider | None) -> None:
 
 def _provider_from_settings() -> AIProvider | None:
     """按配置构造 provider；开关关闭或缺配置时返回 ``None``。"""
+    global _cached_provider
     if not settings.AI_ENABLED:
         return None
     if not (settings.AI_API_KEY and settings.AI_BASE_URL and settings.AI_MODEL):
         logger.warning("AI_ENABLED 为 true 但缺少 API_KEY / BASE_URL / MODEL，AI 功能不可用")
         return None
-    return OpenAICompatibleProvider(
-        base_url=settings.AI_BASE_URL,
-        api_key=settings.AI_API_KEY,
-        model=settings.AI_MODEL,
-        timeout=settings.AI_TIMEOUT,
-    )
+    key = (settings.AI_BASE_URL, settings.AI_API_KEY, settings.AI_MODEL, float(settings.AI_TIMEOUT))
+    if _cached_provider is None or _cached_provider[0] != key:
+        _cached_provider = (
+            key,
+            OpenAICompatibleProvider(
+                base_url=settings.AI_BASE_URL,
+                api_key=settings.AI_API_KEY,
+                model=settings.AI_MODEL,
+                timeout=settings.AI_TIMEOUT,
+            ),
+        )
+    return _cached_provider[1]
+
+
+async def close_provider() -> None:
+    """应用退出时关闭 AI 客户端连接池。"""
+    global _cached_provider
+    if _cached_provider is not None:
+        _, provider = _cached_provider
+        _cached_provider = None
+        try:
+            await provider.aclose()
+        except Exception:  # pragma: no cover - 退出路径，失败无补救意义
+            logger.warning("关闭 AI 客户端失败", exc_info=True)
 
 
 def build_ai_service() -> AIService:

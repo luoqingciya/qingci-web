@@ -21,6 +21,7 @@ import {
 } from '../../api/auth'
 import { createPasskey, describePasskeyError } from '../../composables/usePasskey'
 import { useDialog } from '../../composables/useDialog'
+import { useStepUp } from '../../composables/useStepUp'
 import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useAuthStore } from '../../stores/auth'
@@ -36,6 +37,7 @@ const router = useRouter()
 
 const dialog = useDialog()
 const toast = useToast()
+const stepUp = useStepUp()
 const auth = useAuthStore()
 
 const passkeys = ref<PasskeyCredential[]>([])
@@ -101,6 +103,7 @@ async function submitPasswordChange(): Promise<void> {
     })
     resetPasswordForm()
     await auth.refreshUser()
+    await load()
     toast.success(
       result.sessions_revoked
         ? `密码已更新，同时下线了 ${result.sessions_revoked} 个其它会话`
@@ -166,9 +169,13 @@ async function revokeDevice(session: LoginSession): Promise<void> {
 }
 
 async function addPasskey(): Promise<void> {
+  // 补注册第二枚起必须复核身份：这一页必然已有 ≥1 枚（删最后一枚会被后端拒绝），
+  // 所以这里无条件先问一次。初始化向导里的首枚不受影响（走 SetupView）。
+  const stepUpCredential = await stepUp.request('添加新的 Passkey')
+  if (!stepUpCredential) return
   busy.value = true
   try {
-    const { publicKey, state } = await beginPasskeyRegistration()
+    const { publicKey, state } = await beginPasskeyRegistration(stepUpCredential)
     const credential = await createPasskey(publicKey)
     await finishPasskeyRegistration({
       credential,
@@ -215,9 +222,11 @@ async function remove(item: PasskeyCredential): Promise<void> {
       }))
     )
       return
+  const credential = await stepUp.request(`删除 Passkey「${item.name}」`)
+  if (!credential) return
   busy.value = true
   try {
-    await deletePasskey(item.credential_id)
+    await deletePasskey(item.credential_id, credential)
     toast.success('已删除该 Passkey')
     await load()
   } catch (err) {
@@ -238,9 +247,11 @@ async function turnOffTotp(): Promise<void> {
       }))
     )
       return
+  const credential = await stepUp.request('关闭两步验证')
+  if (!credential) return
   busy.value = true
   try {
-    await disableTotp()
+    await disableTotp(credential)
     toast.success('TOTP 已解绑')
     await auth.refreshUser()
   } catch (err) {
@@ -260,9 +271,11 @@ async function regenerate(): Promise<void> {
       }))
     )
       return
+  const credential = await stepUp.request('重新生成恢复码')
+  if (!credential) return
   busy.value = true
   try {
-    const data = await regenerateRecoveryCodes()
+    const data = await regenerateRecoveryCodes(credential)
     freshRecoveryCodes.value = data.recovery_codes
     await auth.refreshUser()
   } catch (err) {
@@ -484,7 +497,7 @@ onMounted(() => {
 
       <div v-if="freshRecoveryCodes.length" class="codes">
         <p class="block__hint">
-          新的恢复码**仅显示这一次**，旧码已立即作废。请立即保存。
+          新的恢复码<strong>仅显示这一次</strong>，旧码已立即作废。请立即保存。
         </p>
         <ul class="codes__list">
           <li v-for="code in freshRecoveryCodes" :key="code">{{ code }}</li>

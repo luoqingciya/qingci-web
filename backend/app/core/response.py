@@ -32,9 +32,13 @@ def ok(data: Any = None, message: str = SUCCESS_MESSAGE) -> dict[str, Any]:
 
 
 def fail(code: int, message: str, detail: Any = None) -> dict[str, Any]:
-    """构造失败响应体。"""
+    """构造失败响应体。
+
+    ``detail`` 是否输出由 ``settings.expose_error_detail`` 决定——早期实现写成
+    ``not settings.is_production``，导致 ``EXPOSE_ERROR_DETAIL`` 环境变量失效。
+    """
     body: dict[str, Any] = {"code": int(code), "message": message, "data": None}
-    if detail is not None and not settings.is_production:
+    if detail is not None and settings.expose_error_detail:
         body["detail"] = detail
     return body
 

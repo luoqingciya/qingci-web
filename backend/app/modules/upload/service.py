@@ -9,14 +9,16 @@
 
 from __future__ import annotations
 
-import re
+import asyncio
 import uuid
 from collections.abc import Callable
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
+from defusedxml import ElementTree as DefusedET
 from fastapi import UploadFile
 from loguru import logger
 from PIL import Image, UnidentifiedImageError
@@ -32,46 +34,141 @@ from app.modules.upload.scenes import (
     format_size,
 )
 
+# 「解压炸弹」防护：Pillow 在像素数超过该值时抛 DecompressionBombError
+# （超过一半只告警）。
+# 定在 6400 万像素：4800 万像素的手机原图（8000×6000）要能正常传，
+# 而 10000×10000 这种「几 KB 的文件解出 3 亿像素」的炸弹会被挡下。
+MAX_IMAGE_PIXELS = 64_000_000
+# 动图帧数上限：每帧都要解码 + 缩放 + 编码，几百帧的 GIF 足以把 worker 拖住几十秒
+MAX_ANIMATED_FRAMES = 60
+
+# 这个上限是进程级设置，放在模块加载时设置一次
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
+
 WEBP_MIME = "image/webp"
 _CHUNK_SIZE = 64 * 1024
 _SVG_MARKERS = (b"<svg", b"<?xml")
 
 # SVG 是 XML 文本，浏览器会按 SVG 文档执行其中的脚本——直接以 image/svg+xml
-# 原样落盘 + 直服，等于给站点 origin 开了存储型 XSS。这里不引入 sanitizer 依赖，
-# 用四条正则把已知的脚本载体剥掉：<script>、<foreignObject>（可内嵌 HTML）、
-# on* 事件属性、javascript:/data: 危险 URL。配合 main.py 给 /uploads 响应
-# 加的 CSP（sandbox 禁脚本）形成双保险；上传面仅限登录管理员，此深度足够。
-_SVG_SCRIPT_RE = re.compile(r"<script\b[^>]*>.*?</script\s*>|<script\b[^>]*/>", re.IGNORECASE | re.DOTALL)
-_SVG_FOREIGN_RE = re.compile(r"<foreignobject\b[^>]*>.*?</foreignobject\s*>", re.IGNORECASE | re.DOTALL)
-_SVG_EVENT_RE = re.compile(r"\son[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE)
-_SVG_DANGEROUS_URL_RE = re.compile(
-    r"\b(?:xlink:)?href\s*=\s*(?:\"[^\"]*(?:javascript:|data:text/html)[^\"]*\""
-    r"|'[^']*(?:javascript:|data:text/html)[^']*')",
-    re.IGNORECASE,
+# 原样落盘 + 直服，等于给站点 origin 开了存储型 XSS。
+#
+# 早期用四条正则剥 `<script>` / `<foreignObject>` / `on*` / `javascript:`，
+# 但正则读不懂 XML：`<svg/onload=...>`、命名空间前缀、`<set attributeName="onload">`
+# 都能绕过去。现在改成**解析后按白名单重建**：
+#
+#   * 解析走 defusedxml（禁 DTD / 实体 / 外部引用，顺手挡掉 XXE 与实体膨胀）；
+#   * 元素只留「画图形」需要的，脚本、外链、动画、样式表一律不进白名单；
+#   * 属性逐个过滤：`on*` 全部丢弃，href 只允许 `#文档内引用` 与 `data:image/*`。
+#
+# 解析失败直接拒收：浏览器按 XML 解析 `image/svg+xml`，解不开的文件本来也显示不出来。
+_SVG_NS = "http://www.w3.org/2000/svg"
+_XLINK_NS = "http://www.w3.org/1999/xlink"
+
+# 保留常见的命名空间写法，避免把 xlink:href 输出成 ns0:href
+ET.register_namespace("", _SVG_NS)
+ET.register_namespace("xlink", _XLINK_NS)
+
+#: 允许保留的元素。刻意不含：script / foreignObject / style / animate / set /
+#: animateTransform / animateMotion / handler —— 后三者能改写 href 与事件属性，
+#: 等于从侧面绕过下面的属性白名单。
+_SVG_ALLOWED_TAGS = frozenset(
+    {
+        "svg",
+        "g",
+        "defs",
+        "symbol",
+        "use",
+        "a",
+        "image",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "textPath",
+        "title",
+        "desc",
+        "clipPath",
+        "mask",
+        "pattern",
+        "marker",
+        "linearGradient",
+        "radialGradient",
+        "stop",
+    }
 )
 
 
-def _sanitize_svg(data: bytes) -> bytes:
-    """剥离 SVG 中的脚本载体，返回清洗后的字节。
+def _local_name(tag: object) -> str:
+    """去掉命名空间前缀；注释 / 处理指令的 tag 不是字符串，返回空串。"""
+    if not isinstance(tag, str):
+        return ""
+    return tag.rsplit("}", 1)[-1]
 
-    单遍删除有「删完拼出新标签」的理论绕过（如 ``<scr<script>ipt>`` 一类嵌套），
-    因此循环清洗直到结果不再变化；上限 5 轮防构造出超长嵌套拖慢请求。
-    """
+
+_SAFE_DATA_IMAGE_PREFIXES = (
+    "data:image/png;",
+    "data:image/jpeg;",
+    "data:image/jpg;",
+    "data:image/webp;",
+    "data:image/gif;",
+)
+
+
+def _clean_attributes(element: Any) -> None:
+    for name in list(element.attrib):
+        value = element.attrib[name]
+        lowered = value.strip().lower()
+        local = _local_name(name).lower()
+
+        if local.startswith("on"):
+            del element.attrib[name]
+            continue
+        # href / xlink:href：只允许文档内引用与内嵌光栅位图（排除 data:image/svg+xml），
+        # 外链会让「一张图标」变成可追踪的信标（还能借 svg 的 MIME 做钓鱼）
+        if local == "href":
+            if not (lowered.startswith("#") or lowered.startswith(_SAFE_DATA_IMAGE_PREFIXES)):
+                del element.attrib[name]
+            continue
+        if local == "style" and any(
+            bad in lowered for bad in ("javascript:", "expression(", "@import", "url(")
+        ):
+            del element.attrib[name]
+            continue
+        if "javascript:" in lowered:
+            del element.attrib[name]
+
+
+def _prune(element: Any) -> None:
+    for child in list(element):
+        if _local_name(child.tag) not in _SVG_ALLOWED_TAGS:
+            # 连同子树一起丢掉：script / foreignObject 的危害都在子节点里
+            element.remove(child)
+            continue
+        _clean_attributes(child)
+        _prune(child)
+
+
+def _sanitize_svg(data: bytes) -> bytes:
+    """按白名单重建 SVG，返回清洗后的字节；无法解析则抛 400。"""
     try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        # 非 UTF-8 的「SVG」本就过不了 _valid_raw_content 的语义校验，
-        # 这里按 latin-1 兜底解码，正则照样能剥掉 ASCII 形态的脚本
-        text = data.decode("latin-1")
-    for _ in range(5):
-        cleaned = _SVG_SCRIPT_RE.sub("", text)
-        cleaned = _SVG_FOREIGN_RE.sub("", cleaned)
-        cleaned = _SVG_EVENT_RE.sub("", cleaned)
-        cleaned = _SVG_DANGEROUS_URL_RE.sub("", cleaned)
-        if cleaned == text:
-            break
-        text = cleaned
-    return text.encode("utf-8")
+        root = DefusedET.fromstring(data)
+    except Exception as exc:  # 解析失败含 defusedxml 的安全异常
+        raise BizError(ErrorCode.PARAM_INVALID, "SVG 无法解析，请检查文件是否完整") from exc
+
+    if _local_name(root.tag) != "svg":
+        raise BizError(ErrorCode.PARAM_INVALID, "文件不是 SVG")
+
+    _clean_attributes(root)
+    _prune(root)
+
+    body = ET.tostring(root, encoding="unicode")
+    return f'<?xml version="1.0" encoding="UTF-8"?>{body}'.encode()
 
 
 def _extension(filename: str | None) -> str:
@@ -80,7 +177,7 @@ def _extension(filename: str | None) -> str:
     return filename.rsplit(".", 1)[-1].lower()
 
 
-async def _read_limited(upload: UploadFile, max_bytes: int) -> bytes:
+async def read_limited(upload: UploadFile, max_bytes: int) -> bytes:
     """分块读取，超限立即中断，避免把超大文件整体读进内存。"""
     chunks: list[bytes] = []
     total = 0
@@ -95,6 +192,9 @@ async def _read_limited(upload: UploadFile, max_bytes: int) -> bytes:
     if total == 0:
         raise BizError(ErrorCode.PARAM_INVALID, "文件为空")
     return b"".join(chunks)
+
+
+_read_limited = read_limited
 
 
 def _normalize_mode(image: Image.Image) -> Image.Image:
@@ -119,9 +219,9 @@ def _resize_to_edge(image: Image.Image, max_edge: int) -> Image.Image:
     )
 
 
-def _encode_webp(image: Image.Image, quality: int) -> bytes:
+def _encode_webp(image: Image.Image, quality: int, *, method: int = 6) -> bytes:
     buffer = BytesIO()
-    image.save(buffer, format="WEBP", quality=quality, method=6)
+    image.save(buffer, format="WEBP", quality=quality, method=method)
     return buffer.getvalue()
 
 
@@ -213,6 +313,10 @@ def _valid_raw_content(extension: str, data: bytes) -> bool:
     try:
         with Image.open(BytesIO(data)) as image:
             image.load()
+    except Image.DecompressionBombError as exc:
+        raise BizError(
+            ErrorCode.PARAM_INVALID, "图片像素过多（疑似解压炸弹），请缩小后再上传"
+        ) from exc
     except (UnidentifiedImageError, OSError):
         return False
     return True
@@ -255,7 +359,13 @@ def _store_image(
     try:
         with Image.open(BytesIO(data)) as image:
             image.load()
-            animated = bool(getattr(image, "is_animated", False)) and _frame_count(image) > 1
+            frames = _frame_count(image)
+            if frames > MAX_ANIMATED_FRAMES:
+                raise BizError(
+                    ErrorCode.PARAM_INVALID,
+                    f"动图帧数过多（{frames} 帧），上限 {MAX_ANIMATED_FRAMES} 帧",
+                )
+            animated = bool(getattr(image, "is_animated", False)) and frames > 1
 
             if animated:
                 try:
@@ -269,7 +379,11 @@ def _store_image(
                     return _store_raw(directory, stem, extension, data)
             else:
                 encoded, used_quality = _encode_with_ladder(
-                    lambda q: _encode_webp(_resize_to_edge(_normalize_mode(image), max_edge), q),
+                    lambda q: _encode_webp(
+                        _resize_to_edge(_normalize_mode(image), max_edge),
+                        q,
+                        method=spec.webp_method,
+                    ),
                     spec=spec,
                     base_quality=quality,
                 )
@@ -282,10 +396,16 @@ def _store_image(
                     image.seek(0)
                     thumb_source = _normalize_mode(image.copy())
                 thumb_bytes = _encode_webp(
-                    _resize_to_edge(thumb_source, THUMBNAIL_MAX_EDGE), used_quality
+                    _resize_to_edge(thumb_source, THUMBNAIL_MAX_EDGE),
+                    used_quality,
+                    method=spec.webp_method,
                 )
-    except UnidentifiedImageError as exc:
-        raise BizError(ErrorCode.PARAM_INVALID, "文件不是有效的图片") from exc
+    except Image.DecompressionBombError as exc:
+        raise BizError(
+            ErrorCode.PARAM_INVALID, "图片像素过多（疑似解压炸弹），请缩小后再上传"
+        ) from exc
+    except (UnidentifiedImageError, OSError) as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, "文件不是有效的图片或图片已损坏") from exc
 
     target = directory / f"{stem}.webp"
     target.write_bytes(encoded)
@@ -335,14 +455,18 @@ async def save_upload(
 
     now = utc_now()
     directory = _resolve_directory(spec, now, context)
-    directory.mkdir(parents=True, exist_ok=True)
     stem = uuid.uuid4().hex
 
-    if spec.kind is UploadKind.IMAGE:
-        return _store_image(spec, data, directory, stem, extension)
+    # 下面每一步都是**阻塞**的：mkdir、Pillow 解码/编码、SVG 正则、写盘。
+    # 一次 4MB 的 JPEG 转 WebP 在弱一点的机器上要 300~800ms，直接在事件循环里跑
+    # 会把这台 worker 上所有请求（包括别人的考试心跳）一起卡住——必须丢进线程池。
+    await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
 
-    if not _valid_raw_content(extension, data):
+    if spec.kind is UploadKind.IMAGE:
+        return await asyncio.to_thread(_store_image, spec, data, directory, stem, extension)
+
+    if not await asyncio.to_thread(_valid_raw_content, extension, data):
         raise BizError(ErrorCode.PARAM_INVALID, f"文件内容与 .{extension} 格式不符")
     if extension == "svg":
-        data = _sanitize_svg(data)
-    return _store_raw(directory, stem, extension, data)
+        data = await asyncio.to_thread(_sanitize_svg, data)
+    return await asyncio.to_thread(_store_raw, directory, stem, extension, data)

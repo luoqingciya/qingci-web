@@ -7,13 +7,14 @@ import { deletePost, fetchAdminPosts, setPostStatus } from '../../api/blog'
 import { ApiError } from '../../api/client'
 import { POST_STATUS, type PostBrief } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import Pagination from '../../components/Pagination.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
-import { areaPath } from '../../utils/nav'
+import { areaPath, areaUrl } from '../../utils/nav'
 
 const route = useRoute()
 const router = useRouter()
@@ -67,8 +68,20 @@ function editPath(id: number): string {
   return areaPath('admin', `/posts/${id}`)
 }
 
+/**
+ * 前台文章地址。
+ *
+ * 必须是**跨子域绝对地址**：admin. 与 blog. 是两个子域，用相对路径
+ * `/slug` 会在 admin. 上打开 `https://admin.域名/<slug>`，命中 404 白屏。
+ */
 function publicPath(slug: string): string {
-  return areaPath('blog', `/${slug}`)
+  return areaUrl('blog', `/${slug}`)
+}
+
+/** 已发布但发布时间还没到：由定时任务在到点后切成真正可见。 */
+function isScheduled(post: PostBrief): boolean {
+  if (post.status !== POST_STATUS.PUBLISHED || !post.published_at) return false
+  return new Date(post.published_at).getTime() > Date.now()
 }
 
 async function load(): Promise<void> {
@@ -143,12 +156,16 @@ function applyStatusLocally(next: PostBrief): void {
 async function toggleStatus(post: PostBrief): Promise<void> {
   const next =
     post.status === POST_STATUS.PUBLISHED ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
+  const prevPosts = [...posts.value]
+  const prevTotal = total.value
   // 乐观更新：发布/转草稿是单个字段的状态翻转，不需要等一次列表请求
   applyStatusLocally({ ...post, status: next })
   try {
     await setPostStatus(post.id, next)
   } catch (err) {
-    applyStatusLocally(post)
+    // 筛选视图下刚才移出的文章已不在 posts 里，applyStatusLocally(post) 找不到索引会彻底丢掉
+    posts.value = prevPosts
+    total.value = prevTotal
     error.value = err instanceof Error ? err.message : '操作失败'
   }
 }
@@ -252,11 +269,21 @@ watch(() => route.query, () => {
       </span>
     </div>
 
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="unauthenticated" class="hint hint--error">
-      未登录或会话已过期，请先登录后台。
-    </p>
-    <p v-else-if="error" class="hint hint--error">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载文章列表" />
+    <PageState
+      v-else-if="unauthenticated"
+      kind="error"
+      title="未登录或会话已过期"
+      description="请先登录后台后再查看文章列表。"
+    />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="文章列表加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
 
     <div v-else-if="posts.length" class="table-wrap">
       <table class="table">
@@ -279,6 +306,9 @@ watch(() => route.query, () => {
             <td class="col-status">
               <span class="badge" :class="post.status === POST_STATUS.PUBLISHED ? 'badge--on' : ''">
                 {{ post.status === POST_STATUS.PUBLISHED ? '已发布' : '草稿' }}
+              </span>
+              <span v-if="isScheduled(post)" class="badge badge--warn" :title="formatDateTime(post.published_at)">
+                定时发布
               </span>
             </td>
             <td class="col-time table__time">{{ formatDateTime(post.updated_at) }}</td>
@@ -314,9 +344,12 @@ watch(() => route.query, () => {
       </table>
     </div>
 
-    <p v-if="!loading && !error && !posts.length" class="hint">
-      {{ keywordQuery ? `没有匹配「${keywordQuery}」的文章。` : '还没有文章，点右上角开始写。' }}
-    </p>
+    <PageState
+      v-if="!loading && !error && !unauthenticated && !posts.length"
+      kind="empty"
+      :title="keywordQuery ? `没有匹配「${keywordQuery}」的文章` : '还没有文章'"
+      :description="keywordQuery ? '换个关键词试试，或清除筛选条件。' : '点右上角「写文章」开始创作。'"
+    />
 
     <Pagination
       :page="page"

@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import affected_rows
@@ -114,6 +115,12 @@ async def get_submission_by_participant(
     return result.scalar_one_or_none()
 
 
+async def count_submissions(db: AsyncSession, exam_id: int) -> int:
+    """该场考试的答卷数（判「是否已有成绩依赖」时的轻量判断，不要拉全表）。"""
+    stmt = select(func.count()).select_from(ExamSubmission).where(ExamSubmission.exam_id == exam_id)
+    return int((await db.execute(stmt)).scalar_one())
+
+
 async def list_submissions(db: AsyncSession, exam_id: int) -> list[ExamSubmission]:
     """取该场考试的全部答卷。
 
@@ -171,6 +178,39 @@ async def add_submission(db: AsyncSession, submission: ExamSubmission) -> ExamSu
     db.add(submission)
     await db.flush()
     return submission
+
+
+async def lock_submission(db: AsyncSession, submission_id: int) -> None:
+    """对答卷行加排他行锁（避免 REPEATABLE READ 下计数并发越界）。"""
+    await db.execute(
+        select(ExamSubmission.id).where(ExamSubmission.id == submission_id).with_for_update()
+    )
+
+
+async def claim_session_nonce(db: AsyncSession, submission_id: int, nonce_hash: str) -> bool:
+    """仅当 ``session_nonce`` 尚为空时原子绑定新设备摘要。"""
+    result = await db.execute(
+        update(ExamSubmission)
+        .where(
+            ExamSubmission.id == submission_id,
+            ExamSubmission.session_nonce.is_(None),
+        )
+        .values(session_nonce=nonce_hash)
+    )
+    return affected_rows(result) > 0
+
+
+async def reset_session_nonce(db: AsyncSession, submission_id: int) -> bool:
+    """管理员重置进行中答卷的设备绑定，允许考生换机继续作答。"""
+    result = await db.execute(
+        update(ExamSubmission)
+        .where(
+            ExamSubmission.id == submission_id,
+            ExamSubmission.status == int(SubmissionStatus.IN_PROGRESS),
+        )
+        .values(session_nonce=None)
+    )
+    return affected_rows(result) > 0
 
 
 async def count_pending_review_submissions(db: AsyncSession) -> int:
@@ -285,24 +325,33 @@ async def upsert_answer(
     question_id: int,
     user_answer: str | None = None,
     time_spent_sec: int | None = None,
-) -> ExamAnswer:
-    """写入或更新某题的作答（作答阶段只存答案，判分在提交时进行）。"""
-    existing = await get_answer_by_question(db, submission_id, question_id)
-    if existing is None:
-        existing = build_answer(
-            submission_id=submission_id,
-            question_id=question_id,
-            user_answer=user_answer,
-            time_spent_sec=time_spent_sec,
-        )
-        db.add(existing)
-    else:
-        if user_answer is not None:
-            existing.user_answer = user_answer
-        if time_spent_sec is not None:
-            existing.time_spent_sec = time_spent_sec
-    await db.flush()
-    return existing
+) -> None:
+    """写入或更新某题的作答（作答阶段只存答案，判分在提交时进行）。
+
+    走 MySQL 原生 ``ON DUPLICATE KEY UPDATE``，不用「先查后插」：自动保存
+    每秒可能来好几次，多标签页或网络重试并发时会撞
+    ``uq_exam_answers_submission_question`` 直接 500。
+    只更新**实际传了**的字段——传 ``None`` 表示「这一项不改」，
+    否则一次只带耗时的保存会把答案冲成 NULL。
+    """
+    updates: dict[str, Any] = {}
+    if user_answer is not None:
+        updates["user_answer"] = user_answer
+    if time_spent_sec is not None:
+        updates["time_spent_sec"] = time_spent_sec
+
+    statement = mysql_insert(ExamAnswer).values(
+        submission_id=submission_id,
+        question_id=question_id,
+        user_answer=user_answer,
+        time_spent_sec=time_spent_sec,
+        score=0,
+        auto_scored=False,
+        needs_manual_review=False,
+    )
+    # 没有要更新的字段时给一个空操作，避免拼出非法的 UPDATE 子句
+    statement = statement.on_duplicate_key_update(**(updates or {"id": ExamAnswer.id}))
+    await db.execute(statement)
 
 
 async def count_pending_reviews_for_submission(db: AsyncSession, submission_id: int) -> int:

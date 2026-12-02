@@ -18,6 +18,7 @@ const emit = defineEmits<{ bound: [codes: string[]] }>()
 const secret = ref('')
 const qrDataUrl = ref('')
 const code = ref('')
+const codeInput = ref<HTMLInputElement | null>(null)
 const busy = ref(false)
 
 async function start(): Promise<void> {
@@ -48,7 +49,11 @@ async function submit(): Promise<void> {
   }
 }
 
-onMounted(start)
+onMounted(() => {
+  void start()
+  // 面板一出现就聚焦：绑定时只有一个输入框，多一次点击没有意义
+  codeInput.value?.focus()
+})
 </script>
 
 <template>
@@ -70,12 +75,15 @@ onMounted(start)
     <label class="field">
       <span class="label">验证器中的 6 位动态码</span>
       <input
+        ref="codeInput"
         v-model="code"
         class="input"
         type="text"
         inputmode="numeric"
         maxlength="8"
         placeholder="000000"
+        autocomplete="one-time-code"
+        @keydown.enter.prevent="submit"
       />
     </label>
 

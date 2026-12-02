@@ -10,7 +10,14 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
-import { activeDialog, dialogQueueLength, settleDialog, type DialogField } from '../composables/useDialog'
+import {
+  activeDialog,
+  dialogQueueLength,
+  isDialogConfirmDisabled,
+  settleDialog,
+  validateDialogFields,
+  type DialogField,
+} from '../composables/useDialog'
 
 const dialogRef = ref<HTMLElement | null>(null)
 const firstFieldRef = ref<HTMLInputElement | HTMLTextAreaElement | null>(null)
@@ -27,11 +34,23 @@ function fieldInputRef(el: unknown, index: number): void {
   if (index === 0) firstFieldRef.value = el as HTMLInputElement | HTMLTextAreaElement | null
 }
 
-/** 打开新对话框时初始化字段值并聚焦。 */
+/** 打开新对话框时初始化字段值并聚焦；关闭时把焦点还给触发它的元素。 */
+let previousFocus: HTMLElement | null = null
+
 watch(
   () => activeDialog.value,
   async (item) => {
-    if (!item) return
+    document.body.style.overflow = item ? 'hidden' : ''
+    if (!item) {
+      // 焦点归还：否则关闭后焦点落在 <body>，键盘用户要重新 Tab 一遍
+      await nextTick()
+      const target = previousFocus
+      previousFocus = null
+      if (target && document.contains(target)) target.focus()
+      return
+    }
+    // 只有第一层对话框记录来源焦点（排队弹窗不应覆盖它）
+    previousFocus ??= document.activeElement as HTMLElement | null
     const next: Record<string, string> = {}
     for (const field of item.options.fields ?? []) next[field.key] = field.value ?? ''
     values.value = next
@@ -47,36 +66,10 @@ watch(
   { immediate: true },
 )
 
-/** 是否所有字段都没改过（用于 `requireChange` 时禁用确认按钮）。 */
-const unchanged = computed(() => {
-  const fields = options.value?.fields
-  if (!fields?.length) return false
-  return fields.every((field) => (values.value[field.key] ?? '') === (field.value ?? ''))
-})
-
-const confirmDisabled = computed(() => {
-  if (!options.value) return false
-  if (options.value.requireChange && unchanged.value) return true
-  // 表单为空也禁用（避免提交空值）
-  const fields = options.value.fields
-  if (fields?.length && fields.some((f) => !f.multiline && !(values.value[f.key] ?? '').trim())) {
-    return true
-  }
-  return false
-})
+const confirmDisabled = computed(() => isDialogConfirmDisabled(options.value, values.value))
 
 function validateFields(): boolean {
-  const fields = options.value?.fields ?? []
-  const errors: Record<string, string> = {}
-  for (const field of fields) {
-    const value = values.value[field.key] ?? ''
-    if (!field.multiline && !value.trim()) {
-      errors[field.key] = '不能为空'
-      continue
-    }
-    const message = field.validate?.(value)
-    if (message) errors[field.key] = message
-  }
+  const errors = validateDialogFields(options.value, values.value)
   fieldErrors.value = errors
   return Object.keys(errors).length === 0
 }
@@ -120,6 +113,10 @@ function focusables(): HTMLElement[] {
 function onKeydown(event: KeyboardEvent): void {
   if (!activeDialog.value) return
 
+  // 中文 / 日文输入法选词时按回车，key 同样是 Enter，但那是「上屏」不是「提交」。
+  // 不排除会在选词瞬间把整个表单提交掉（keyCode 229 是 IME 处理中的兼容标记）。
+  if (event.isComposing || event.keyCode === 229) return
+
   if (event.key === 'Escape') {
     event.preventDefault()
     onCancel()
@@ -128,7 +125,11 @@ function onKeydown(event: KeyboardEvent): void {
 
   const multiline = options.value?.fields?.some((f) => f.multiline)
   const isEnter = event.key === 'Enter'
-  if (isEnter && (!multiline || event.ctrlKey || event.metaKey)) {
+  // 焦点在按钮上时**放行原生行为**：Tab 到「取消」再回车必须执行取消。
+  // 早期实现挂在捕获阶段且无条件 onConfirm()，于是「取消」按钮的回车
+  // 反而执行了删除——这是最危险的一处键盘交互 bug。
+  const onButton = event.target instanceof HTMLButtonElement
+  if (isEnter && !onButton && (!multiline || event.ctrlKey || event.metaKey)) {
     event.preventDefault()
     onConfirm()
     return
@@ -148,11 +149,6 @@ function onKeydown(event: KeyboardEvent): void {
     }
   }
 }
-
-/** 打开期间锁定背景滚动。 */
-watch(activeDialog, (item) => {
-  document.body.style.overflow = item ? 'hidden' : ''
-})
 
 onMounted(() => window.addEventListener('keydown', onKeydown, true))
 onUnmounted(() => {
@@ -198,7 +194,10 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
             :ref="(el) => fieldInputRef(el, index)"
             v-model="values[field.key]"
             class="field__input"
-            type="text"
+            :type="field.secret ? 'password' : 'text'"
+            :inputmode="field.inputmode"
+            :maxlength="field.maxlength"
+            :autocomplete="field.secret ? 'current-password' : 'off'"
             :placeholder="field.placeholder"
             @input="delete fieldErrors[field.key]"
           />
@@ -239,14 +238,22 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-dialog, 70);
   display: flex;
   align-items: flex-start;
   justify-content: center;
+  /* 小屏 + 长表单时对话框会超出视口，遮罩必须可滚动，否则底部按钮点不到 */
+  overflow-y: auto;
   padding: 14vh 1.25rem 2rem;
   background: rgba(6, 5, 14, 0.6);
   backdrop-filter: blur(4px);
   animation: overlay-in 0.16s ease-out;
+}
+
+@media (max-height: 40rem) {
+  .overlay {
+    padding-top: 1.5rem;
+  }
 }
 
 @keyframes overlay-in {
@@ -261,7 +268,9 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
   padding: 1.25rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
-  background: var(--color-bg-elevated, var(--color-bg));
+  /* 此前引用的是从未定义过的 --color-bg-elevated，回落到 --color-bg 后
+     对话框与画布同色，只剩一圈边框。改用语义变量 --color-surface-elevated。 */
+  background: var(--color-surface-elevated, var(--color-bg));
   background-image: linear-gradient(
     180deg,
     var(--color-sheen) 0%,
@@ -339,8 +348,20 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
    此前是改版前樱粉体系的 #ff8fae→#ff7c9c，在黑金主题的确认对话框里
    是全站唯一残留的高饱和粉色。 */
 .button--danger {
+  border-color: transparent;
   background: linear-gradient(120deg, #c9686f 0%, #e08a8f 100%);
   color: #2a1214;
+  box-shadow: 0 10px 24px rgba(201, 104, 111, 0.22);
+}
+
+/* 必须补上 hover：global.css 的 `.button--danger:hover:not(:disabled)`
+   特异性高于此处的 scoped 规则，不覆盖的话悬停瞬间会由实红变透明空心框。 */
+.dialog .button--danger:hover:not(:disabled) {
+  border-color: transparent;
+  background: linear-gradient(120deg, #d4767d 0%, #e89a9f 100%);
+  color: #2a1214;
+  filter: none;
+  box-shadow: 0 12px 28px rgba(201, 104, 111, 0.3);
 }
 
 .dialog__queue {

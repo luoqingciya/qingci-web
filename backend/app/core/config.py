@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     APP_ENV: Literal["development", "production"] = "development"
     APP_NAME: str = "清辞"
     SECRET_KEY: str = Field(..., min_length=16, description="会话签名密钥")
+    #: 初始化站点的引导口令。设置后 ``POST /api/auth/setup`` 必须带上它。
+    #:
+    #: 刚部署、还没建账号的实例是**完全开放**的：任何人先访问到
+    #: ``/auth/setup`` 就能把这个站据为己有。首次部署时在 ``.env`` 里设一个
+    #: 随机串、建完账号再删掉即可。留空则不校验（默认，便于本地开发）。
+    SETUP_TOKEN: str = ""
     LOG_LEVEL: str = "INFO"
 
     # 日志时间的显示时区（IANA 名）。
@@ -47,6 +53,10 @@ class Settings(BaseSettings):
     # ⚠️ **只影响日志显示**：容器默认是 UTC，日志时间会比北京时间少 8 小时，排查时
     # 很容易看错。业务时间**一律存 UTC**（见 `core.utils.utc_now_naive`），与这项无关。
     LOG_TIMEZONE: str = "Asia/Shanghai"
+    #: 是否额外把日志写入 ``logs/app.log``。
+    #: 留空 → 生产关、开发开。生产``--workers 2`` 下两个进程共写一个文件，
+    #: 午夜轮转没有跨进程锁会丢日志，交给容器日志驱动更稳。
+    LOG_TO_FILE: bool | None = None
     #: 错误响应是否包含 detail（规划书 3.1：生产环境可关闭）。
     #: 留空则跟随环境：开发开、生产关；需要时用环境变量显式覆盖。
     EXPOSE_ERROR_DETAIL: bool | None = None
@@ -66,13 +76,15 @@ class Settings(BaseSettings):
         description="WebAuthn Origin：生产 https://admin.example.com，本地 http://localhost:5173",
     )
     SESSION_EXPIRE_DAYS: int = 7
+    #: 会话绝对生命周期上限（天）：即使持续活跃滑动续期，超过该天数也必须重新登录
+    SESSION_MAX_AGE_DAYS: int = 30
     #: 验证器 App 里显示的发行方名称。
     TOTP_ISSUER: str = "清辞"
     FERNET_KEY: str = Field(..., description="TOTP secret 加密密钥")
 
     # ---------- 搜索 ----------
     MEILI_URL: str = "http://127.0.0.1:7700"
-    MEILI_MASTER_KEY: str = Field(..., description="Meilisearch master key")
+    MEILI_MASTER_KEY: str = ""
     MEILI_ENABLED: bool = True
     #: 单次请求超时（秒）。搜索是锦上添花，不能让它拖慢或拖垮主流程。
     MEILI_TIMEOUT: int = 5
@@ -105,9 +117,7 @@ class Settings(BaseSettings):
 
     @property
     def smtp_ready(self) -> bool:
-        return bool(
-            self.SMTP_HOST and self.SMTP_USER and self.SMTP_PASSWORD and self.NOTIFY_EMAIL
-        )
+        return bool(self.SMTP_HOST and self.SMTP_USER and self.SMTP_PASSWORD and self.NOTIFY_EMAIL)
 
     @property
     def smtp_from(self) -> str:
@@ -120,7 +130,7 @@ class Settings(BaseSettings):
 
     # ---------- 上传 ----------
     UPLOAD_DIR: str = "./uploads"
-    UPLOAD_MAX_SIZE_MB: int = 10
+    UPLOAD_MAX_SIZE_MB: int = 12
     IMAGE_MAX_EDGE: int = 1920
     IMAGE_QUALITY: int = 80
     SNAPSHOT_RETAIN_DAYS: int = 30
@@ -130,7 +140,9 @@ class Settings(BaseSettings):
     SITE_URL: str | None = None
 
     # ---------- CORS ----------
-    CORS_ORIGINS: str = DEFAULT_CORS_ORIGINS
+    # 留空即「不需要 CORS」：开发环境下由 ``cors_origin_list`` 自动补上本地默认值，
+    # 生产环境保持空——各子域都经 OpenResty 同域反代 /api/，本就同源。
+    CORS_ORIGINS: str = ""
 
     # ---------- 校验 ----------
     @model_validator(mode="before")
@@ -173,6 +185,28 @@ class Settings(BaseSettings):
     def _normalize_log_level(cls, value: str) -> str:
         return value.upper()
 
+    @model_validator(mode="after")
+    def _validate_search_and_production_secrets(self) -> Settings:
+        """校验搜索密钥及生产环境禁止继续使用仓库 ``.env.dev`` 里的公开示例密钥。"""
+        if self.MEILI_ENABLED and not self.MEILI_MASTER_KEY.strip():
+            raise ValueError("启用 Meilisearch（MEILI_ENABLED=true）时必须配置 MEILI_MASTER_KEY")
+
+        if not self.is_production:
+            return self
+        dev_defaults = {
+            "SECRET_KEY": "Y7GzZOIHzLd6uFjAC5z5gTflZsMcDhkSBhE0ptnEFk6vK73kid42ioLXLvYWmLvV",
+            "FERNET_KEY": "OwWohHO7AW8hfA0TK6RM8Z_SmJuXkTTjaT14RLqUzB4=",
+            "MEILI_MASTER_KEY": "fZdpIvYKmVCU-BMwMEXKp7H1uvA-oqS3",
+        }
+        exposed = [
+            name for name, dev_value in dev_defaults.items() if getattr(self, name) == dev_value
+        ]
+        if exposed:
+            raise ValueError(
+                f"生产环境禁止使用 .env.dev 默认密钥（{', '.join(exposed)}），请重新生成后再启动"
+            )
+        return self
+
     # ---------- 派生属性 ----------
     @property
     def is_production(self) -> bool:
@@ -194,7 +228,16 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        """允许的跨源列表。
+
+        空值在**开发环境**回落为 ``DEFAULT_CORS_ORIGINS``（Vite 5173 端口），
+        生产环境保持为空——生产不需要 CORS，也**不应该**为了省事把公开子域
+        列进来：同站 Cookie 会随请求一起发出，那样等于给每个子域开后台权限。
+        """
+        raw = self.CORS_ORIGINS
+        if not raw.strip() and not self.is_production:
+            raw = DEFAULT_CORS_ORIGINS
+        return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
     @property
     def upload_path(self) -> Path:
@@ -205,6 +248,13 @@ class Settings(BaseSettings):
     @property
     def log_dir(self) -> Path:
         return BACKEND_DIR / "logs"
+
+    @property
+    def log_to_file(self) -> bool:
+        """是否落盘。生产默认关：多 worker 共写同一文件会在午夜轮转时丢日志。"""
+        if self.LOG_TO_FILE is not None:
+            return self.LOG_TO_FILE
+        return not self.is_production
 
     @property
     def site_url(self) -> str:

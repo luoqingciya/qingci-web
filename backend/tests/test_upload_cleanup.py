@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import os
+import time
+
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +19,17 @@ from tests.test_upload import _disk_path, _image_bytes, _upload
 
 POSTS = "/api/blog/admin/posts"
 SHARES = "/api/share/admin/shares"
+
+
+def _age_file(url: str, *, hours: int = 48) -> None:
+    """把文件 mtime 往前拨，绕开「新文件 24 小时宽限期」。
+
+    宽限期是给「刚上传还没保存进正文」的图片用的，不拨时间的话
+    刚上传的文件永远不会被判成孤儿。
+    """
+    path = _disk_path(url)
+    stamp = time.time() - hours * 3600
+    os.utime(path, (stamp, stamp))
 
 
 def _upload_image(client: TestClient, name: str, scene: str = "blog_cover") -> str:
@@ -143,6 +157,7 @@ async def test_purge_orphans_finds_unreferenced(client: TestClient, db: AsyncSes
     used = _upload_image(client, "used.jpg")
     _create_post(client, title="用了图", cover=used)
     orphan = _upload_image(client, "orphan.jpg")  # 上传了却没用在任何地方
+    _age_file(orphan)  # 越过 24 小时宽限期，才参与孤儿判定
 
     # 跨会话：先结束本会话事务，否则读不到 HTTP 侧刚提交的数据
     await db.rollback()
@@ -157,6 +172,7 @@ async def test_purge_orphans_finds_unreferenced(client: TestClient, db: AsyncSes
 async def test_purge_orphans_force_deletes(client: TestClient, db: AsyncSession) -> None:
     setup_account(client)
     orphan = _upload_image(client, "to-delete.jpg")
+    _age_file(orphan)
 
     await db.rollback()
     result = await cleanup.purge_orphans(db, dry_run=False)
@@ -165,9 +181,7 @@ async def test_purge_orphans_force_deletes(client: TestClient, db: AsyncSession)
     assert not _disk_path(orphan).exists()
 
 
-async def test_purge_orphans_never_touches_proctor(
-    client: TestClient, db: AsyncSession
-) -> None:
+async def test_purge_orphans_never_touches_proctor(client: TestClient, db: AsyncSession) -> None:
     """考试抓拍有独立的 30 天策略，巡检**不能**碰它——否则两套策略会打架。"""
     setup_account(client)
     snapshot = settings.upload_path / "proctor" / "1" / "2" / "snap.webp"
@@ -230,3 +244,39 @@ async def test_purge_orphans_never_touches_site_appearance_files(
     assert _disk_path(police_icon).is_file()
     for url in (background, favicon, police_icon):
         assert url.removeprefix("/uploads/") not in result["files"]
+
+
+def test_double_slash_proctor_static_is_blocked(client: TestClient) -> None:
+    """`/uploads//proctor/...` 双斜杠不得绕过拦截路由落入 StaticFiles。"""
+    snapshot = settings.upload_path / "proctor" / "1" / "2" / "secret.webp"
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_bytes(b"secret-webp")
+
+    resp = client.get("/uploads//proctor/1/2/secret.webp")
+    assert resp.status_code == 404
+
+
+async def test_remove_unreferenced_ignores_traversal_and_proctor(
+    client: TestClient, db: AsyncSession
+) -> None:
+    """remove_unreferenced 绝不允许删除 proctor 目录或路径穿越目标。"""
+    setup_account(client)
+    snapshot = settings.upload_path / "proctor" / "1" / "2" / "keep.webp"
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_bytes(b"keep-snapshot")
+    outside = settings.upload_path.parent / ".pytest_outside_keep.txt"
+    outside.write_text("keep", encoding="utf-8")
+
+    try:
+        removed = await cleanup.remove_unreferenced(
+            db,
+            [
+                "/uploads/proctor/1/2/keep.webp",
+                f"/uploads/../{outside.name}",
+            ],
+        )
+        assert removed == []
+        assert snapshot.is_file()
+        assert outside.is_file()
+    finally:
+        outside.unlink(missing_ok=True)

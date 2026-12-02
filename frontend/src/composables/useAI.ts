@@ -40,6 +40,17 @@ export function resetAIStatus(): void {
   inflight = null
 }
 
+/** 判断异常是否为主动取消请求（AbortController）。 */
+export function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; code?: unknown }
+  return (
+    candidate.name === 'AbortError' ||
+    candidate.name === 'CanceledError' ||
+    candidate.code === 'ERR_CANCELED'
+  )
+}
+
 /** 把 AI 相关错误转成可读文案。 */
 export function describeAIError(error: unknown): string {
   if (error instanceof ApiError) {
@@ -54,7 +65,7 @@ export interface UseAIReturn {
   enabled: Ref<boolean>
   loaded: Ref<boolean>
   ensureStatus: () => Promise<void>
-  summarize: (text: string, mode: 'summary' | 'rewrite') => Promise<string>
+  summarize: (text: string, mode: 'summary' | 'rewrite', signal?: AbortSignal) => Promise<string>
 }
 
 export function useAI(): UseAIReturn {
@@ -63,8 +74,12 @@ export function useAI(): UseAIReturn {
     await loadStatus()
   }
 
-  async function summarize(text: string, mode: 'summary' | 'rewrite'): Promise<string> {
-    const data = await aiSummarize(text, mode)
+  async function summarize(
+    text: string,
+    mode: 'summary' | 'rewrite',
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const data = await aiSummarize(text, mode, { signal })
     return data.result
   }
 

@@ -11,6 +11,9 @@
  */
 import { computed, ref } from 'vue'
 
+import { useToast } from '../composables/useToast'
+import { formatFileSize, matchesAccept } from '../utils/file'
+
 const props = withDefaults(
   defineProps<{
     accept?: string
@@ -22,11 +25,18 @@ const props = withDefaults(
     hint?: string
     /** 紧凑模式（用于表单里的小型选择） */
     compact?: boolean
+    /**
+     * 体积上限（字节）。`<input accept>` 只约束系统文件选择器，
+     * **拖拽完全不经过它**——不在这里校验，用户会拖进一个 50MB 的图，
+     * 等上传接口报错才知道不行。
+     */
+    maxSize?: number
   }>(),
   { label: '点击选择文件，或拖拽到此处', disabled: false, compact: false },
 )
 
-const emit = defineEmits<{ select: [files: File[]] }>()
+const emit = defineEmits<{ select: [files: File[]]; reject: [message: string] }>()
+const toast = useToast()
 
 const inputRef = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
@@ -39,9 +49,37 @@ function openPicker(): void {
 
 function emitFiles(files: FileList | null): void {
   if (!files?.length) return
-  const list = Array.from(files)
-  pickedNames.value = list.map((f) => f.name)
-  emit('select', list)
+  const accepted: File[] = []
+  const problems: string[] = []
+
+  for (const file of Array.from(files)) {
+    if (!matchesAccept(file, props.accept)) {
+      problems.push(`${file.name}：格式不支持`)
+      continue
+    }
+    if (props.maxSize && file.size > props.maxSize) {
+      problems.push(`${file.name}：超过 ${formatFileSize(props.maxSize)}`)
+      continue
+    }
+    accepted.push(file)
+  }
+
+  if (problems.length) {
+    const message = problems.join('；')
+    emit('reject', message)
+    toast.error(message)
+  }
+  if (!accepted.length) return
+
+  // 非多选场景只收第一个：拖进来一叠文件时，静默只传第一个比
+  // 「传上去一堆再被调用方截断」要清楚
+  const selected = props.multiple ? accepted : accepted.slice(0, 1)
+  if (!props.multiple && accepted.length > 1) {
+    toast.error('这里一次只能选一个文件，已取第一个')
+  }
+
+  pickedNames.value = selected.map((file) => file.name)
+  emit('select', selected)
 }
 
 function onChange(event: Event): void {

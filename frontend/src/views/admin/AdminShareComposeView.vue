@@ -106,9 +106,14 @@ async function onPickImages(files: File[]): Promise<void> {
 
   uploading.value = true
   error.value = null
+  let skipped = 0
   try {
     for (const file of files) {
-      if (form.images.length >= MAX_IMAGES) break
+      // 超限时不再静默截断：用户选 12 张只会看到 9 张，还以为是上传失败
+      if (form.images.length >= MAX_IMAGES) {
+        skipped += 1
+        continue
+      }
       const result = await uploadFile(file, 'share_image')
       form.images.push(result.url)
       dirty.value = true
@@ -117,6 +122,9 @@ async function onPickImages(files: File[]): Promise<void> {
     handleError(err, '图片上传失败')
   } finally {
     uploading.value = false
+    if (skipped) {
+      toast.error(`一条动态最多 ${MAX_IMAGES} 张图，已忽略多出的 ${skipped} 张`)
+    }
   }
 }
 
@@ -137,6 +145,9 @@ function switchToBlog(): void {
   } catch {
     // 隐私模式下不可用，仍允许跳转后手动粘贴
   }
+  // 内容已经交接给博客编辑器，这里不再算「未保存」——
+  // 否则 onBeforeRouteLeave 会弹「内容将丢失」的误导性确认框。
+  dirty.value = false
   void router.push(areaPath('admin', '/posts/new'))
 }
 
@@ -287,7 +298,7 @@ watch(form, () => {
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   color: var(--color-text);
   font-size: 0.9375rem;
   line-height: 1.7;

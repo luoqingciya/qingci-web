@@ -132,7 +132,7 @@ def test_blank_numeric_with_default_falls_back() -> None:
 @pytest.mark.parametrize("field", sorted(REQUIRED))
 def test_blank_required_field_reports_missing(field: str) -> None:
     """必填项留空时报 ``missing``，比 ``bool_parsing`` 之类的类型错误好懂。"""
-    data = {**REQUIRED, field: ""}
+    data = {"MEILI_ENABLED": True, **REQUIRED, field: ""}
 
     with pytest.raises(ValidationError) as excinfo:
         Settings(**data)  # type: ignore[arg-type]
@@ -166,3 +166,24 @@ def test_production_env_with_blanks_loads_entirely() -> None:
     # SITE_URL 留空 → 由 SITE_DOMAIN 推导出 https 地址（生产）
     assert settings.site_url == "https://admin.example.com"
     assert settings.cors_origin_list == ["https://admin.example.com"]
+
+
+@pytest.mark.parametrize(
+    ("field", "dev_value"),
+    [
+        ("SECRET_KEY", "Y7GzZOIHzLd6uFjAC5z5gTflZsMcDhkSBhE0ptnEFk6vK73kid42ioLXLvYWmLvV"),
+        ("FERNET_KEY", "OwWohHO7AW8hfA0TK6RM8Z_SmJuXkTTjaT14RLqUzB4="),
+        ("MEILI_MASTER_KEY", "fZdpIvYKmVCU-BMwMEXKp7H1uvA-oqS3"),
+    ],
+)
+def test_production_rejects_dev_default_secrets(field: str, dev_value: str) -> None:
+    """生产环境禁止直接使用 .env.dev 中的公开默认密钥。"""
+    with pytest.raises(ValidationError, match="默认密钥"):
+        _make(APP_ENV="production", **{field: dev_value})
+
+
+def test_blank_meili_master_key_allowed_when_meili_disabled() -> None:
+    """关闭搜索（MEILI_ENABLED=false）时，MEILI_MASTER_KEY 留空可以正常启动。"""
+    settings = _make(MEILI_ENABLED="false", MEILI_MASTER_KEY="")
+    assert settings.MEILI_ENABLED is False
+    assert settings.MEILI_MASTER_KEY == ""

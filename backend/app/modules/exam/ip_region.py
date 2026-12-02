@@ -16,14 +16,15 @@ from pathlib import Path
 
 from loguru import logger
 
-from app.core.config import settings
+from app.core.config import BACKEND_DIR, settings
 
 #: 明确无归属地的标记串（内网 / 保留地址 / 未知）
 _NONE_MARKERS = {"0", "", "内网IP", "保留IP", "Reserved"}
 
 
 def xdb_path() -> Path:
-    return Path(settings.IP2REGION_XDB)
+    path = Path(settings.IP2REGION_XDB)
+    return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
 
 
 @lru_cache(maxsize=1)

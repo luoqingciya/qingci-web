@@ -677,7 +677,9 @@ def test_report_numeric_fields_are_numbers(client: TestClient) -> None:
 
 
 def _submission_id(client: TestClient, exam_id: int, index: int = 0) -> int:
-    return client.get(f"{EXAMS}/{exam_id}/submissions").json()["data"]["items"][index]["submission_id"]
+    return client.get(f"{EXAMS}/{exam_id}/submissions").json()["data"]["items"][index][
+        "submission_id"
+    ]
 
 
 def test_student_report_requires_login(client: TestClient) -> None:

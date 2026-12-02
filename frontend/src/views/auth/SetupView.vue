@@ -12,10 +12,16 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { beginPasskeyRegistration, createAccount, finishPasskeyRegistration } from '../../api/auth'
+import {
+  beginPasskeyRegistration,
+  createAccount,
+  fetchSetupStatus,
+  finishPasskeyRegistration,
+} from '../../api/auth'
 import TotpBindPanel from '../../components/TotpBindPanel.vue'
 import { createPasskey, describePasskeyError, isWebAuthnAvailable } from '../../composables/usePasskey'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useStepUp } from '../../composables/useStepUp'
 import { useAuthStore } from '../../stores/auth'
 import { areaPath } from '../../utils/nav'
 
@@ -26,12 +32,16 @@ const MIN_PASSWORD_LENGTH = 10
 
 const router = useRouter()
 const auth = useAuthStore()
+const stepUp = useStepUp()
 
 const step = ref<Step>('account')
 const username = ref('')
 const displayName = ref('')
 const password = ref('')
 const passwordConfirm = ref('')
+// 服务端配了 SETUP_TOKEN 才显示；见 fetchSetupStatus 的 requires_token
+const setupToken = ref('')
+const requiresToken = ref(false)
 const deviceName = ref('')
 const passkeyCount = ref(0)
 const recoveryCodes = ref<string[]>([])
@@ -59,7 +69,8 @@ const canCreateAccount = computed(
     username.value.trim().length >= 3 &&
     displayName.value.trim().length > 0 &&
     password.value.length >= MIN_PASSWORD_LENGTH &&
-    password.value === passwordConfirm.value,
+    password.value === passwordConfirm.value &&
+    (!requiresToken.value || setupToken.value.trim().length > 0),
 )
 
 async function submitAccount(): Promise<void> {
@@ -70,6 +81,7 @@ async function submitAccount(): Promise<void> {
       username: username.value.trim(),
       display_name: displayName.value.trim(),
       password: password.value,
+      setup_token: requiresToken.value ? setupToken.value.trim() : undefined,
     })
     await auth.markInitialized()
     deviceName.value = suggestedDeviceName.value
@@ -83,9 +95,19 @@ async function submitAccount(): Promise<void> {
 
 async function registerPasskey(): Promise<void> {
   error.value = null
+  let stepUpCred: { password?: string; totp_code?: string } | undefined
+  if (passkeyCount.value > 0) {
+    if (password.value) {
+      stepUpCred = { password: password.value }
+    } else {
+      const requested = await stepUp.request('添加 Passkey')
+      if (!requested) return
+      stepUpCred = requested
+    }
+  }
   busy.value = true
   try {
-    const { publicKey, state } = await beginPasskeyRegistration()
+    const { publicKey, state } = await beginPasskeyRegistration(stepUpCred)
     const credential = await createPasskey(publicKey)
     await finishPasskeyRegistration({
       credential,
@@ -93,6 +115,8 @@ async function registerPasskey(): Promise<void> {
       device_name: deviceName.value.trim() || suggestedDeviceName.value,
     })
     passkeyCount.value += 1
+    // 告诉路由守卫「向导已过第二步」，否则再进 /setup 会被当成已完成
+    auth.markPasskeyRegistered()
   } catch (err) {
     error.value = describePasskeyError(err)
   } finally {
@@ -128,7 +152,21 @@ async function finish(): Promise<void> {
   await router.push(areaPath('admin'))
 }
 
-onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
+onMounted(async () => {
+  setPageMeta({ title: '初始化 · 清辞' })
+  // 部署时设了引导口令的话，这里要知道——否则用户会撞一个 403 却看不到输入框
+  try {
+    const status = await fetchSetupStatus()
+    requiresToken.value = status.requires_token
+    // 账号已建、Passkey 还没绑：说明向导停在第二步（换了设备、清了 Cookie 等）。
+    // 直接从第二步接上，不用再走一遍「创建账号」——那一步这时只会 409。
+    if (status.initialized && !status.has_passkey) {
+      step.value = 'passkey'
+    }
+  } catch {
+    // 拿不到状态不影响初始化本身，真有问题提交时会报出来
+  }
+})
 </script>
 
 <template>
@@ -156,6 +194,19 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
         <label class="field">
           <span class="field__label">显示名</span>
           <input v-model="displayName" class="field__input" type="text" placeholder="清辞" />
+        </label>
+        <label v-if="requiresToken" class="field">
+          <span class="field__label">引导口令</span>
+          <input
+            v-model="setupToken"
+            class="field__input"
+            type="password"
+            autocomplete="off"
+            placeholder="部署时写进 .env 的 SETUP_TOKEN"
+          />
+          <span class="field__hint">
+            防止刚部署、还没建账号的实例被陌生人抢先占为己有。建完账号即可从 .env 删掉。
+          </span>
         </label>
         <label class="field">
           <span class="field__label">密码</span>
@@ -243,7 +294,7 @@ onMounted(() => setPageMeta({ title: '初始化 · 清辞' }))
       <!-- 4 恢复码 -->
       <section v-else class="section">
         <p class="section__hint">
-          以下 8 组恢复码**仅显示这一次**。当 Passkey 与验证器都不可用时，可用其中一组登录。
+          以下 8 组恢复码<strong>仅显示这一次</strong>。当 Passkey 与验证器都不可用时，可用其中一组登录。
           请立即保存到密码管理器或离线位置。
         </p>
         <ul class="codes">

@@ -8,6 +8,7 @@ export interface SearchQuery {
   /** 检索题目时必填：考题按考试隔离，不允许跨考试搜 */
   examToken?: string
   limit?: number
+  offset?: number
 }
 
 export function search({
@@ -15,12 +16,14 @@ export function search({
   type = 'all',
   examToken,
   limit,
+  offset,
 }: SearchQuery): Promise<SearchResult> {
   return http.get<SearchResult>('/search', {
     params: {
       q,
       type,
       limit,
+      ...(offset ? { offset } : {}),
       ...(examToken ? { exam_token: examToken } : {}),
     },
   })

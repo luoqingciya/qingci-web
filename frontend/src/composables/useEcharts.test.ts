@@ -1,29 +1,127 @@
-import { describe, expect, it } from 'vitest'
+import { effectScope, nextTick, ref } from 'vue'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { describeDiscrimination } from './useEcharts'
+vi.mock('vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue')>()
+  return {
+    ...actual,
+    onMounted: (fn: () => void) => fn(),
+    onBeforeUnmount: () => {},
+  }
+})
 
-describe('describeDiscrimination', () => {
-  it('按教育测量学惯例分档（输入为百分数，内部换算成小数）', () => {
-    expect(describeDiscrimination(100).label).toBe('优秀')
-    expect(describeDiscrimination(40).label).toBe('优秀')
-    expect(describeDiscrimination(35).label).toBe('良好')
-    expect(describeDiscrimination(25).label).toBe('尚可')
-    expect(describeDiscrimination(10).label).toBe('偏低')
-    expect(describeDiscrimination(0).label).toBe('偏低')
+vi.mock('echarts/core', () => ({
+  use: vi.fn(),
+  init: vi.fn(() => ({
+    setOption: vi.fn(),
+    resize: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}))
+
+import { init } from 'echarts/core'
+import { CHART_THEME, readChartTheme, useChart } from './useEcharts'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+describe('useChart', () => {
+  it('容器在 v-if 中延后挂载时也会初始化 ResizeObserver', async () => {
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = observe
+        disconnect = disconnect
+      },
+    )
+
+    const container = ref<HTMLElement | null>(null)
+    const option = ref({ series: [] })
+    const scope = effectScope()
+
+    scope.run(() => {
+      useChart(container, option)
+    })
+
+    // 挂载时容器尚未渲染（v-if 为假），不能注册监听
+    expect(observe).not.toHaveBeenCalled()
+
+    const fakeEl = {} as HTMLElement
+    container.value = fakeEl
+    await nextTick()
+
+    expect(observe).toHaveBeenCalledTimes(1)
+    expect(observe).toHaveBeenCalledWith(fakeEl)
+    scope.stop()
   })
 
-  it('负区分度说明题目有歧义，单独标记', () => {
-    expect(describeDiscrimination(-20).label).toBe('题目存疑')
-    expect(describeDiscrimination(-20).tone).toBe('danger')
+  it('容器在重新计算卸载后重新挂载时会释放旧实例并重绘', async () => {
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = observe
+        disconnect = disconnect
+      },
+    )
+
+    const el1 = { id: 1 } as unknown as HTMLElement
+    const el2 = { id: 2 } as unknown as HTMLElement
+    const container = ref<HTMLElement | null>(el1)
+    const option = ref({ series: [] })
+    const scope = effectScope()
+
+    scope.run(() => {
+      useChart(container, option)
+    })
+
+    expect(init).toHaveBeenCalledTimes(1)
+    expect(init).toHaveBeenLastCalledWith(el1, undefined, { renderer: 'canvas' })
+    const firstInstance = vi.mocked(init).mock.results[0].value
+
+    container.value = null
+    await nextTick()
+    expect(firstInstance.dispose).toHaveBeenCalledTimes(1)
+    expect(disconnect).toHaveBeenCalled()
+
+    container.value = el2
+    await nextTick()
+    expect(init).toHaveBeenCalledTimes(2)
+    expect(init).toHaveBeenLastCalledWith(el2, undefined, { renderer: 'canvas' })
+    expect(observe).toHaveBeenLastCalledWith(el2)
+    scope.stop()
+  })
+})
+
+describe('readChartTheme', () => {
+  it('无 DOM 环境时回落到默认 CHART_THEME', () => {
+    const theme = readChartTheme()
+    expect(theme.accent).toBe(CHART_THEME.accent)
+    expect(theme.muted).toBe(CHART_THEME.muted)
+    expect(theme.accentArea).toBe('rgba(211, 188, 142, 0.2)')
   })
 
-  it('样本不足时不给结论', () => {
-    expect(describeDiscrimination(null)).toEqual({ label: '样本不足', tone: 'muted' })
-  })
-
-  it('分档边界不重叠：每个取值只有一个结论', () => {
-    for (const value of [-50, -1, 0, 19.99, 20, 29.99, 30, 39.99, 40, 99]) {
-      expect(describeDiscrimination(value).label).toBeTruthy()
+  it('读取自定义 CSS 主色变量并推导 accentArea', () => {
+    const vars: Record<string, string> = {
+      '--color-accent': '#4a7',
+      '--color-text': '#ffffff',
+      '--color-border': 'rgba(68, 170, 119, 0.3)',
     }
+    vi.stubGlobal('document', { documentElement: {} })
+    vi.stubGlobal('getComputedStyle', () => ({
+      getPropertyValue: (name: string) => vars[name] ?? '',
+    }))
+
+    const theme = readChartTheme()
+    expect(theme.accent).toBe('#4a7')
+    expect(theme.accentArea).toBe('rgba(68, 170, 119, 0.2)')
+    expect(theme.text).toBe('#ffffff')
+    expect(theme.border).toBe('rgba(68, 170, 119, 0.3)')
+    expect(theme.ok).toBe(CHART_THEME.ok)
   })
 })

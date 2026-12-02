@@ -14,17 +14,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import secrets
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.database import affected_rows
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams
-from app.core.security import derive_subkey, sign_payload, verify_payload
+from app.core.security import (
+    derive_subkey,
+    generate_token,
+    sha256_hex,
+    sign_payload,
+    verify_payload,
+)
 from app.core.utils import to_iso8601, utc_now_naive
 from app.modules.exam import repository as repo
 from app.modules.exam import submission_repository as sub_repo
@@ -60,19 +71,25 @@ def _issue_submission_token(exam: Exam, submission: ExamSubmission) -> str:
         exam.duration_min + _TOKEN_SLACK_MINUTES if exam.duration_min else _TOKEN_DEFAULT_MINUTES
     )
     return sign_payload(
-        {"sid": submission.id, "eid": exam.id, "scope": "exam"},
+        {
+            "sid": submission.id,
+            "eid": exam.id,
+            "scope": "exam",
+            "nonce": submission.session_nonce or "",
+        },
         _token_secret(),
         ttl_seconds=minutes * 60,
     )
 
 
-def _parse_submission_token(token: str, exam: Exam) -> int:
+def _parse_submission_token(token: str, exam: Exam) -> tuple[int, str]:
     payload = verify_payload(token, _token_secret())
     if payload is None or payload.get("scope") != "exam":
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷凭证无效或已过期")
     if int(payload.get("eid", 0)) != exam.id:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷凭证与考试不匹配")
-    return int(payload["sid"])
+    nonce = payload.get("nonce")
+    return int(payload["sid"]), str(nonce) if nonce is not None else ""
 
 
 # ---------------- 时限 ----------------
@@ -109,11 +126,16 @@ async def import_participants_from_file(
     if exam is None or exam.deleted_at is not None:
         raise BizError(ErrorCode.EXAM_NOT_FOUND)
 
-    rows = parse_participants(filename, data)
+    rows = await asyncio.to_thread(parse_participants, filename, data)
     if not rows:
         raise BizError(ErrorCode.EXAM_IMPORT_INVALID, "文件里没有可导入的考生")
 
     if replace:
+        if await sub_repo.count_submissions(db, exam_id) > 0:
+            raise BizError(
+                ErrorCode.EXAM_STATE_CONFLICT,
+                "该场考试已有答卷记录，不能清空重建名单（会连带删除考生答卷与抓拍）",
+            )
         await sub_repo.clear_participants(db, exam_id)
 
     existing = await sub_repo.list_student_nos(db, exam_id)
@@ -207,10 +229,22 @@ def ensure_exam_open(exam: Exam) -> None:
         raise BizError(ErrorCode.EXAM_NOT_FOUND)
 
 
-async def start_exam(db: AsyncSession, token: str, payload: StartExamRequest) -> dict[str, Any]:
-    """校验名单并开始（或继续）作答。
+def exam_session_cookie_name(exam_id: int) -> str:
+    """进行中答卷的设备绑定 Cookie 名（按考试隔离）。"""
+    return f"qingci_exam_{exam_id}"
 
-    重复进入是**幂等**的：未提交则返回原答卷继续作答；已提交则明确提示。
+
+async def start_exam_session(
+    db: AsyncSession,
+    token: str,
+    payload: StartExamRequest,
+    *,
+    cookies: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Any], str, str | None]:
+    """校验名单并开始（或继续）作答，返回 ``(响应载荷, Cookie 名, 需写入的 nonce)``。
+
+    同设备重连携带匹配的 HttpOnly Cookie 时幂等恢复作答；无有效 Cookie 尝试进入
+    已有进行中答卷将被拒绝，防止仅凭公开链接与同学姓名/学号中途劫持答卷。
     """
     exam = await require_exam_for_take(db, token)
     if int(exam.mode) != int(ExamMode.EXAM):
@@ -222,16 +256,80 @@ async def start_exam(db: AsyncSession, token: str, payload: StartExamRequest) ->
     if participant is None or participant.name != payload.name:
         raise BizError(ErrorCode.EXAM_PARTICIPANT_NOT_FOUND)
 
+    cookie_name = exam_session_cookie_name(exam.id)
+    session_cookie = cookies.get(cookie_name) if cookies else None
+    cookie_to_set: str | None = None
+
     submission = await sub_repo.get_submission_by_participant(db, exam.id, participant.id)
     if submission is None:
-        submission = await sub_repo.add_submission(
-            db,
-            sub_repo.build_submission(exam_id=exam.id, participant_id=participant.id),
+        # 「开始作答」被点两下（网络重试、开两个标签页）时，唯一约束
+        # (exam_id, participant_id) 只放过一个。用 ON DUPLICATE KEY UPDATE id = id
+        # 防止并发下 async rollback 撞上 MissingGreenlet。
+        raw_nonce = generate_token(24)
+        nonce_hash = sha256_hex(raw_nonce)
+        candidate = sub_repo.build_submission(exam_id=exam.id, participant_id=participant.id)
+        await db.execute(
+            mysql_insert(ExamSubmission)
+            .values(
+                exam_id=candidate.exam_id,
+                participant_id=candidate.participant_id,
+                started_at=candidate.started_at,
+                submitted_at=candidate.submitted_at,
+                total_score=candidate.total_score,
+                status=candidate.status,
+                session_nonce=nonce_hash,
+            )
+            .on_duplicate_key_update(id=ExamSubmission.id)
         )
         await db.commit()
-        await db.refresh(submission)
+        submission = await sub_repo.get_submission_by_participant(db, exam.id, participant.id)
+        if submission is None:  # pragma: no cover - 插入后立刻查不到只可能是数据被删
+            raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷创建失败，请重试")
+        if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
+            raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "你的答卷已提交，不能重复作答")
+        if submission.session_nonce == nonce_hash:
+            cookie_to_set = raw_nonce
+        elif submission.session_nonce is None:
+            if await sub_repo.claim_session_nonce(db, submission.id, nonce_hash):
+                await db.commit()
+                submission.session_nonce = nonce_hash
+                cookie_to_set = raw_nonce
+            else:
+                submission = await sub_repo.get_submission(db, submission.id)
+                if submission is None or not _nonce_matches(
+                    session_cookie, submission.session_nonce
+                ):
+                    raise BizError(
+                        ErrorCode.EXAM_STATE_CONFLICT,
+                        "该考生的答卷已在其他设备进行中，如需更换设备请联系监考老师重置会话",
+                    )
+        elif not _nonce_matches(session_cookie, submission.session_nonce):
+            raise BizError(
+                ErrorCode.EXAM_STATE_CONFLICT,
+                "该考生的答卷已在其他设备进行中，如需更换设备请联系监考老师重置会话",
+            )
     elif int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "你的答卷已提交，不能重复作答")
+    elif submission.session_nonce is None:
+        # 历史记录或管理员已重置会话：原子绑定当前设备
+        raw_nonce = generate_token(24)
+        nonce_hash = sha256_hex(raw_nonce)
+        if await sub_repo.claim_session_nonce(db, submission.id, nonce_hash):
+            await db.commit()
+            submission.session_nonce = nonce_hash
+            cookie_to_set = raw_nonce
+        else:
+            submission = await sub_repo.get_submission(db, submission.id)
+            if submission is None or not _nonce_matches(session_cookie, submission.session_nonce):
+                raise BizError(
+                    ErrorCode.EXAM_STATE_CONFLICT,
+                    "该考生的答卷已在其他设备进行中，如需更换设备请联系监考老师重置会话",
+                )
+    elif not _nonce_matches(session_cookie, submission.session_nonce):
+        raise BizError(
+            ErrorCode.EXAM_STATE_CONFLICT,
+            "该考生的答卷已在其他设备进行中，如需更换设备请联系监考老师重置会话",
+        )
 
     if _is_expired(exam, submission, utc_now_naive()):
         await _finalize_submission(db, exam, submission)
@@ -239,46 +337,99 @@ async def start_exam(db: AsyncSession, token: str, payload: StartExamRequest) ->
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "已超时，系统已自动提交")
 
     questions = await repo.list_questions(db, exam.id)
-    saved = {
-        item.question_id: item.user_answer
-        for item in await sub_repo.list_answers(db, submission.id)
+    answer_rows = await sub_repo.list_answers(db, submission.id)
+    saved = {item.question_id: item.user_answer for item in answer_rows}
+    # 已累计的答题用时。**必须一起回填**：`upsert_answer` 是覆盖写，
+    # 刷新后前端若从 0 重新计时，下一次保存就会把之前累计的几十秒覆盖掉，
+    # 统计页的「平均用时」随之失真。
+    saved_times = {
+        item.question_id: int(item.time_spent_sec) for item in answer_rows if item.time_spent_sec
     }
-    return {
+    data = {
         "submission_token": _issue_submission_token(exam, submission),
         "submission_id": submission.id,
         "started_at": to_iso8601(submission.started_at),
         "deadline": to_iso8601(_deadline(exam, submission)),
+        # 前端据此计算与本机时钟的偏移：考生设备快 5 分钟时，只用 Date.now()
+        # 算倒计时会在进场瞬间得到 0 并被「自动交白卷」。
+        "server_now": to_iso8601(utc_now_naive()),
         "duration_min": exam.duration_min,
         "name": participant.name,
         "student_no": participant.student_no,
         "questions": [question_payload(item, include_answer=False) for item in questions],
-        # 断线重连时回填已作答内容
+        # 断线重连时回填已作答内容与已累计用时
         "saved_answers": saved,
+        "saved_times": saved_times,
     }
+    return data, cookie_name, cookie_to_set
+
+
+def _nonce_matches(session_cookie: str | None, expected_hash: str | None) -> bool:
+    if not session_cookie or not expected_hash:
+        return False
+    return secrets.compare_digest(sha256_hex(session_cookie), expected_hash)
+
+
+async def start_exam(
+    db: AsyncSession,
+    token: str,
+    payload: StartExamRequest,
+    *,
+    cookies: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """兼容直接调用的开考入口（返回响应载荷）。"""
+    data, _cookie_name, _raw_nonce = await start_exam_session(db, token, payload, cookies=cookies)
+    return data
+
+
+async def reset_submission_session(db: AsyncSession, submission_id: int) -> None:
+    """管理员重置进行中答卷的设备会话绑定（考生死机换机时使用）。"""
+    submission = await sub_repo.get_submission(db, submission_id)
+    if submission is None:
+        raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷不存在")
+    if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "仅进行中的答卷可重置设备会话")
+    await sub_repo.reset_session_nonce(db, submission_id)
+    await db.commit()
 
 
 async def load_submission(db: AsyncSession, exam: Exam, submission_token: str) -> ExamSubmission:
-    submission_id = _parse_submission_token(submission_token, exam)
+    submission_id, token_nonce = _parse_submission_token(submission_token, exam)
     submission = await sub_repo.get_submission(db, submission_id)
     if submission is None or submission.exam_id != exam.id:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷不存在")
+    expected_nonce = submission.session_nonce or ""
+    if not secrets.compare_digest(token_nonce, expected_nonce):
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "当前答题会话已重置或失效，请重新进入考试")
     return submission
 
 
 async def ensure_active(db: AsyncSession, exam: Exam, submission: ExamSubmission) -> None:
-    """答卷可继续作答；超时则自动提交并拒绝。"""
+    """答卷可继续作答；考试已结束或超时则结算并拒绝。
+
+    ``submission.status`` 只说明「这份答卷交没交」，不说明「这场考试还开不开」。
+    管理员手动点「结束」后 ``exam.status`` 变为 FINISHED，而持有旧
+    ``submission_token`` 的考生原来仍能继续写答卷、继续上报监考事件——
+    等于把「结束」当成了摆设。这里补上状态校验，并顺手结算，
+    否则这条答卷会永远停在「进行中」，统计页也统计不到。
+    """
     if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "答卷已提交，不能继续作答")
-    if _is_expired(exam, submission, utc_now_naive()):
+    if int(exam.status) != int(ExamStatus.RUNNING) or _is_expired(
+        exam, submission, utc_now_naive()
+    ):
         await _finalize_submission(db, exam, submission)
         await db.commit()
-        raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "已超时，系统已自动提交")
+        raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "考试已结束，系统已自动提交")
 
 
 async def save_answer(db: AsyncSession, token: str, payload: SaveAnswerRequest) -> dict[str, Any]:
     """保存单题作答（不判分）。"""
     exam = await require_exam_for_take(db, token)
     submission = await load_submission(db, exam, payload.submission_token)
+    # 先对答卷加行锁并刷新状态，消除并发保存与交卷/超时结算之间的竞态
+    await sub_repo.lock_submission(db, submission.id)
+    await db.refresh(submission)
     await ensure_active(db, exam, submission)
 
     question = await repo.get_question(db, payload.question_id)
@@ -306,6 +457,8 @@ async def submit_exam(db: AsyncSession, token: str, payload: SubmitExamRequest) 
     exam = await require_exam_for_take(db, token)
     submission = await load_submission(db, exam, payload.submission_token)
 
+    await sub_repo.lock_submission(db, submission.id)
+    await db.refresh(submission)
     if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "答卷已提交")
 
@@ -323,6 +476,7 @@ async def submit_exam(db: AsyncSession, token: str, payload: SubmitExamRequest) 
 
 async def _finalize_submission(db: AsyncSession, exam: Exam, submission: ExamSubmission) -> None:
     """逐题判分、汇总总分并落定状态。提交与超时自动提交共用。"""
+    await sub_repo.lock_submission(db, submission.id)
     questions = await repo.list_questions(db, exam.id)
     existing = {item.question_id: item for item in await sub_repo.list_answers(db, submission.id)}
 
@@ -374,7 +528,7 @@ async def _finalize_submission(db: AsyncSession, exam: Exam, submission: ExamSub
             ),
         )
     )
-    if claimed.rowcount == 0:
+    if affected_rows(claimed) == 0:
         raise BizError(ErrorCode.EXAM_ALREADY_SUBMITTED, "答卷已提交")
     await db.flush()
     # 分数与提交状态变了，统计缓存必须失效（调用方随后 commit；
@@ -433,21 +587,41 @@ def _answer_row(
     return row
 
 
-async def get_result(db: AsyncSession, token: str, student_no: str) -> dict[str, Any]:
-    """考生凭原 token + 学号查看本人成绩与评语。
+async def get_result(db: AsyncSession, token: str, *, student_no: str, name: str) -> dict[str, Any]:
+    """考生凭原 token + 姓名与学号查看本人成绩与评语。
 
+    **双字段校验 + 统一错误文案**：避免仅靠学号遍历花名册与成绩；
     **不返回标准答案**，避免考完就把题目答案传出去。
     """
     exam = await require_exam_for_take(db, token)
+    if int(exam.status) == int(ExamStatus.UNPUBLISHED):
+        raise BizError(ErrorCode.EXAM_NOT_FOUND)
     participant = await sub_repo.get_participant_by_student_no(db, exam.id, student_no.strip())
-    if participant is None:
-        raise BizError(ErrorCode.EXAM_PARTICIPANT_NOT_FOUND)
-
+    if participant is None or participant.name != name.strip():
+        raise BizError(ErrorCode.EXAM_PARTICIPANT_NOT_FOUND, "未找到匹配的考生或暂无可查询成绩")
     submission = await sub_repo.get_submission_by_participant(db, exam.id, participant.id)
     if submission is None:
-        raise BizError(ErrorCode.EXAM_NOT_FOUND, "没有你的答卷记录")
+        raise BizError(ErrorCode.EXAM_PARTICIPANT_NOT_FOUND, "未找到匹配的考生或暂无可查询成绩")
     if int(submission.status) == int(SubmissionStatus.IN_PROGRESS):
-        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "答卷尚未提交，暂无成绩")
+        if int(exam.status) != int(ExamStatus.RUNNING) or _is_expired(
+            exam, submission, utc_now_naive()
+        ):
+            try:
+                await _finalize_submission(db, exam, submission)
+                await db.commit()
+                await db.refresh(submission)
+            except BizError:
+                await db.rollback()
+                exam = await require_exam_for_take(db, token)
+                submission = await sub_repo.get_submission_by_participant(
+                    db, exam.id, participant.id
+                )
+                if submission is None or int(submission.status) == int(
+                    SubmissionStatus.IN_PROGRESS
+                ):
+                    raise
+        else:
+            raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "答卷尚未提交，暂无成绩")
 
     questions = {item.id: item for item in await repo.list_questions(db, exam.id)}
     answers = await sub_repo.list_answers(db, submission.id)
@@ -552,6 +726,12 @@ async def score_answer(
     if answer is None:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "作答记录不存在")
 
+    submission = await sub_repo.get_submission(db, answer.submission_id)
+    if submission is None:
+        raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷不存在")
+    if int(submission.status) == int(SubmissionStatus.IN_PROGRESS):
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "答卷尚未提交，不能评分")
+
     question = await repo.get_question(db, answer.question_id)
     if question is None:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "题目不存在")
@@ -565,10 +745,6 @@ async def score_answer(
     answer.needs_manual_review = False
     answer.auto_scored = False
     await db.flush()
-
-    submission = await sub_repo.get_submission(db, answer.submission_id)
-    if submission is None:
-        raise BizError(ErrorCode.EXAM_NOT_FOUND, "答卷不存在")
 
     answers = await sub_repo.list_answers(db, submission.id)
     submission.total_score = sum(((item.score or Decimal("0")) for item in answers), Decimal("0"))
@@ -604,18 +780,27 @@ async def settle_expired_submissions(db: AsyncSession, exam_id: int) -> dict[str
     settled = 0
     skipped = 0
 
-    for submission in await sub_repo.list_submissions(db, exam_id):
-        if int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
-            continue
-        if not _is_expired(exam, submission, now):
+    submission_ids = [
+        item.id
+        for item in await sub_repo.list_submissions(db, exam_id)
+        if int(item.status) == int(SubmissionStatus.IN_PROGRESS)
+        and (int(exam.status) != int(ExamStatus.RUNNING) or _is_expired(exam, item, now))
+    ]
+    for submission_id in submission_ids:
+        submission = await sub_repo.get_submission(db, submission_id)
+        if submission is None or int(submission.status) != int(SubmissionStatus.IN_PROGRESS):
             continue
         try:
             await _finalize_submission(db, exam, submission)
             await db.commit()
             settled += 1
         except BizError:
-            # 并发下已被别的请求结算（条件 UPDATE 未命中），跳过即可
+            # 并发下已被别的请求结算（条件 UPDATE 未命中），回滚后需重查 exam 以免 ORM 过期触发 MissingGreenlet
             await db.rollback()
+            refreshed_exam = await repo.get_exam(db, exam_id)
+            if refreshed_exam is None:
+                break
+            exam = refreshed_exam
             skipped += 1
 
     return {"settled": settled, "skipped": skipped}

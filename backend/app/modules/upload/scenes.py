@@ -51,6 +51,8 @@ class SceneSpec:
     quality_ladder: tuple[int, ...] = field(default_factory=tuple)
     #: 目标输出体积（字节）
     max_output_bytes: int | None = None
+    #: WebP 编码压缩档位（0–6，抓拍高频并发场景用 4 减半 CPU 耗时）
+    webp_method: int = 6
 
 
 SCENES: dict[str, SceneSpec] = {
@@ -114,6 +116,7 @@ SCENES: dict[str, SceneSpec] = {
         thumbnail=False,
         quality_ladder=(50, 40, 35),
         max_output_bytes=30 * _KB,
+        webp_method=4,
     ),
 }
 

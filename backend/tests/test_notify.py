@@ -100,9 +100,12 @@ def _exam_with_submission(client: TestClient) -> dict:
 
     start = _start(client, exam["token"]).json()["data"]
     assert start is not None and "submission_token" in start, start
-    response = client.post(f"/api/exam/take/{exam['token']}/submit", json={
-        "submission_token": start["submission_token"],
-    })
+    response = client.post(
+        f"/api/exam/take/{exam['token']}/submit",
+        json={
+            "submission_token": start["submission_token"],
+        },
+    )
     assert response.json()["code"] == 0, response.text
     return {"exam_title": exam["title"], **response.json()["data"]}
 
@@ -137,8 +140,9 @@ async def test_todo_digest_skips_when_empty(
 ) -> None:
     setup_account(client)
     # 三天后的待办不在「今日到期 + 已逾期」范围内
-    _create_todo(client, title="远期事项",
-                 due_at=(utc_now_naive() + timedelta(days=3)).isoformat() + "Z")
+    _create_todo(
+        client, title="远期事项", due_at=(utc_now_naive() + timedelta(days=3)).isoformat() + "Z"
+    )
     await db.rollback()  # 结束本会话事务，读到 HTTP 侧已提交的数据
 
     assert await notify_service.send_todo_digest(db) is False
@@ -151,12 +155,9 @@ async def test_todo_digest_lists_due_and_overdue(
     setup_account(client)
     now = utc_now_naive()
     # 今日到期（今天之内、尚未过点）与已逾期各一条；未来三天的不到期不发
-    _create_todo(client, title="今天到期事项",
-                 due_at=(now + timedelta(hours=1)).isoformat() + "Z")
-    _create_todo(client, title="逾期事项",
-                 due_at=(now - timedelta(hours=2)).isoformat() + "Z")
-    _create_todo(client, title="未来事项",
-                 due_at=(now + timedelta(days=3)).isoformat() + "Z")
+    _create_todo(client, title="今天到期事项", due_at=(now + timedelta(hours=1)).isoformat() + "Z")
+    _create_todo(client, title="逾期事项", due_at=(now - timedelta(hours=2)).isoformat() + "Z")
+    _create_todo(client, title="未来事项", due_at=(now + timedelta(days=3)).isoformat() + "Z")
     await db.rollback()
 
     assert await notify_service.send_todo_digest(db) is True
@@ -180,8 +181,7 @@ async def test_todo_digest_skips_when_smtp_not_configured(
 ) -> None:
     setup_account(client)
     now = utc_now_naive()
-    _create_todo(client, title="今天到期事项",
-                 due_at=(now + timedelta(hours=1)).isoformat() + "Z")
+    _create_todo(client, title="今天到期事项", due_at=(now + timedelta(hours=1)).isoformat() + "Z")
     monkeypatch.setattr(settings, "SMTP_HOST", "")
     await db.rollback()
 

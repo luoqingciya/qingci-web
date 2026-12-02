@@ -277,7 +277,8 @@ def test_svg_upload_is_sanitized(client: TestClient) -> None:
     """SVG 里的脚本载体必须在落盘前剥掉（存储型 XSS 收口）。"""
     setup_account(client)
     svg = (
-        b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg">'
+        b'<?xml version="1.0"?>'
+        b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
         b"<script>alert(1)</script>"
         b'<rect width="10" height="10" onload="alert(2)" />'
         b'<a xlink:href="javascript:alert(3)"><text>x</text></a>'
@@ -299,7 +300,7 @@ def test_svg_upload_is_sanitized(client: TestClient) -> None:
 def test_uploads_responses_carry_csp(client: TestClient) -> None:
     """/uploads 静态响应必须带 CSP：即便清洗有遗漏，sandbox 也禁掉脚本执行。"""
     setup_account(client)
-    svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
     url = _upload(client, scene="beian_icon", filename="c.svg", data=svg).json()["data"]["url"]
 
     response = client.get(url)
@@ -311,13 +312,145 @@ def test_uploads_responses_carry_csp(client: TestClient) -> None:
     assert response.headers["x-content-type-options"] == "nosniff"
 
 
-def test_svg_sanitizer_is_idempotent_against_nested_tags() -> None:
-    """剥掉一层标签后拼出来的「新标签」也要被剥掉。"""
+def test_svg_sanitizer_is_idempotent() -> None:
+    """清洗结果再洗一遍不变（白名单重建天然收敛）。"""
     from app.modules.upload.service import _sanitize_svg
 
-    payload = b"<scr<script>ipt>alert(1)</script><svg></svg>"
+    payload = (
+        b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script>'
+        b'<rect width="4" height="4" onmouseover="alert(2)"/></svg>'
+    )
     cleaned = _sanitize_svg(payload)
 
     assert b"<script" not in cleaned
-    # 再清一遍结果不变（幂等），循环版清洗已收敛
+    assert b"onmouseover" not in cleaned
     assert _sanitize_svg(cleaned) == cleaned
+
+
+def test_svg_upload_rejects_malformed_xml(client: TestClient) -> None:
+    """拼不出来的「标签」不是合法 XML，直接拒收——浏览器按 XML 解析也显示不出来。"""
+    setup_account(client)
+
+    body = _upload(
+        client,
+        scene="beian_icon",
+        filename="broken.svg",
+        data=b"<scr<script>ipt>alert(1)</script><svg></svg>",
+    ).json()
+
+    assert body["code"] == 10001
+
+
+def test_svg_upload_strips_script_vectors_regex_would_miss(client: TestClient) -> None:
+    """正则挡不住的几类写法（自闭合事件、foreignObject、<set>、DOCTYPE）。"""
+    setup_account(client)
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">'
+        b"<foreignObject><body><script>alert(2)</script></body></foreignObject>"
+        b'<set attributeName="onload" to="alert(3)"/>'
+        b'<rect width="2" height="2"/>'
+        b"</svg>"
+    )
+
+    body = _upload(client, scene="beian_icon", filename="evil2.svg", data=svg).json()
+
+    assert body["code"] == 0
+    stored = _disk_path(body["data"]["url"]).read_text()
+    assert "script" not in stored.lower()
+    assert "onload" not in stored.lower()
+    assert "foreignobject" not in stored.lower()
+    assert "<rect" in stored
+
+
+def test_svg_upload_rejects_doctype_entity(client: TestClient) -> None:
+    """DOCTYPE 实体是 XXE / 实体膨胀的载体，defusedxml 直接拒绝。"""
+    setup_account(client)
+    svg = (
+        b'<?xml version="1.0"?>'
+        b'<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+        b'<svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>'
+    )
+
+    body = _upload(client, scene="beian_icon", filename="xxe.svg", data=svg).json()
+
+    assert body["code"] == 10001
+    assert "SVG" in body["message"]
+
+
+def test_svg_strips_data_svg_href_and_style_url(client: TestClient) -> None:
+    """``data:image/svg+xml`` 嵌套载体与 ``style="...url(...)"`` 必须剥离。"""
+    setup_account(client)
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+        b'<image xlink:href="data:image/svg+xml;base64,PHN2Zy8+" width="10" height="10"/>'
+        b'<rect width="10" height="10" style="background:url(https://evil.example/a)"/>'
+        b'<image xlink:href="data:image/png;base64,iVBORw0KGgo=" width="4" height="4"/>'
+        b"</svg>"
+    )
+
+    body = _upload(client, scene="beian_icon", filename="nested.svg", data=svg).json()
+
+    assert body["code"] == 0
+    stored = _disk_path(body["data"]["url"]).read_text()
+    assert "data:image/svg+xml" not in stored
+    assert "url(" not in stored
+    assert "data:image/png;base64" in stored
+
+
+# ---------------- 解压炸弹 / 动图帧数 / 超大图 ----------------
+
+
+def _gif_bytes(frames: int, size: int = 16) -> bytes:
+    """构造多帧 GIF。
+
+    用 RGB 而不是 P 模式：P 模式下 Pillow 会按调色板比较相邻帧，
+    内容"看起来一样"时会被合并掉，帧数对不上。
+    """
+    images = [
+        Image.new("RGB", (size, size), (index * 7 % 256, index * 13 % 256, index * 29 % 256))
+        for index in range(frames)
+    ]
+    buffer = io.BytesIO()
+    images[0].save(
+        buffer, format="GIF", save_all=True, append_images=images[1:], duration=40, loop=0
+    )
+    return buffer.getvalue()
+
+
+def test_animated_gif_over_frame_cap_is_rejected(client: TestClient) -> None:
+    """几百帧的动图能占满一个 worker：每帧都要解码 + 缩放 + 编码。"""
+    from app.modules.upload.service import MAX_ANIMATED_FRAMES
+
+    setup_account(client)
+    response = _upload(
+        client,
+        scene="blog_image",
+        filename="big.gif",
+        data=_gif_bytes(MAX_ANIMATED_FRAMES + 2),
+        content_type="image/gif",
+    )
+
+    assert response.status_code == 400
+    assert "动图帧数过多" in response.json()["message"]
+
+
+def test_oversized_image_is_rejected(client: TestClient, monkeypatch) -> None:
+    """像素数超过 MAX_IMAGE_PIXELS 时返回 400 而不是 500。
+
+    构造一张真·上亿像素的图不现实（内存先炸），把上限调到 1 像素验证分支即可。
+    """
+    from app.modules.upload import service
+
+    monkeypatch.setattr(service.Image, "MAX_IMAGE_PIXELS", 1)
+    setup_account(client)
+
+    response = _upload(
+        client,
+        scene="blog_cover",
+        filename="bomb.png",
+        data=_image_bytes("PNG", (64, 64)),
+        content_type="image/png",
+    )
+
+    assert response.status_code == 400
+    assert "像素过多" in response.json()["message"]

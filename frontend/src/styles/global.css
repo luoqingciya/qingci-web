@@ -95,6 +95,30 @@
   --color-warn-soft: rgba(227, 192, 127, 0.42);
   --color-danger: #dd7f86;
   --color-danger-soft: rgba(221, 127, 134, 0.42);
+  /* 低透明度底纹：语义色只做文字/描边时，铺在深底上会「发光」过头。
+     行级高亮（监控异常行、判题结果块）用这一档。 */
+  --color-danger-bg: rgba(221, 127, 134, 0.14);
+  --color-ok-bg: rgba(158, 211, 166, 0.12);
+  --color-warn-bg: rgba(227, 192, 127, 0.12);
+  /* 通用 hover 底：语义化，避免各处再写一遍 rgba 金 */
+  --color-hover: rgba(211, 188, 142, 0.08);
+  /* 悬浮面板（对话框、下拉、Toast）的承载面：比卡片再亮一档 */
+  --color-surface-elevated: #1b1e26;
+
+  /* 主色实底上的文字色。默认金配深棕；自定义深色主色时由 utils/theme.ts
+     按相对亮度重算，保证对比度不跌破 4.5:1。 */
+  --color-on-accent: #2a2418;
+
+  /* ---------- 层级（z-index）---------- */
+  /* 收敛为一条单调递增的梯子。此前是各组件随手写 30/40/70/100，
+     出现「下拉(30) 被导航(40) 盖住」「Lightbox(100) 盖住 Toast(70)」的倒挂。 */
+  --z-nav: 30;
+  --z-dropdown: 40;
+  --z-modal: 60;
+  --z-dialog: 70;
+  --z-lightbox: 80;
+  /* Toast 在最上层：删除/失败提示被图片灯箱盖住等于没提示 */
+  --z-toast: 90;
 
   /* ---------- 圆角 ---------- */
   /* 整体收敛一档。改版前 --radius-lg 是 1.35rem（21.6px），导航、卡片、
@@ -334,19 +358,20 @@ button {
   cursor: not-allowed;
 }
 
-/* 主按钮：主色渐变实底。文字用深色——渐变三段都很亮，
-   深字对比度 6.0~10.0，白字反而只有 1.7~2.6（实测）。 */
+/* 主按钮：主色渐变实底。字色由 --color-on-accent 决定——
+   默认可乐金底是深棕字（白字对比度只有 1.7~2.6），管理员换成深蓝/深紫后
+   会自动切成白字，不再出现「深字压深底」看不见的情况。 */
 .button--primary {
   border-color: transparent;
   background: var(--gradient-accent);
-  color: #2a2418;
+  color: var(--color-on-accent);
   font-weight: 600;
   box-shadow: var(--shadow-primary);
 }
 
 .button--primary:hover:not(:disabled) {
   border-color: transparent;
-  color: #2a2418;
+  color: var(--color-on-accent);
   background: var(--gradient-accent);
   filter: brightness(1.07);
   box-shadow: var(--shadow-primary-hover);
@@ -360,7 +385,7 @@ button {
 
 .button--danger:hover:not(:disabled) {
   border-color: var(--color-danger);
-  background: rgba(255, 143, 174, 0.1);
+  background: var(--color-danger-bg);
   box-shadow: none;
 }
 
@@ -646,6 +671,13 @@ input[type='radio'] {
   color: var(--color-accent);
 }
 
+/* 提醒型徽章（定时发布、待评判）：与主色区分，避免和「已发布」混为一谈 */
+.badge--warn {
+  border-color: var(--color-warn-soft);
+  background: var(--color-warn-bg);
+  color: var(--color-warn);
+}
+
 /* 首页轮播：真实按钮扩大点击区，小圆点仅负责视觉，不向外扩展命中区域。 */
 .hero__dot {
   border: none;
@@ -767,14 +799,14 @@ input[type='radio'] {
 .notice {
   border: 1px solid var(--color-danger-soft);
   border-radius: var(--radius-sm);
-  background: rgba(255, 143, 174, 0.1);
+  background: var(--color-danger-bg);
   font-size: 0.8125rem;
   color: var(--color-danger);
 }
 
 .notice {
   border-color: var(--color-warn-soft);
-  background: rgba(255, 208, 138, 0.1);
+  background: var(--color-warn-bg);
   color: var(--color-warn);
 }
 
@@ -800,11 +832,25 @@ input[type='radio'] {
 .table-wrap {
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
-  overflow: hidden;
+  /*
+   * 全尺寸可横向滚动，不是只在窄屏才开。
+   * 之前是 `overflow: hidden` + 仅在 <=48rem 时改 auto，于是 769–1200px 的
+   * 平板/笔记本上，12 列的监控表被**直接裁掉且无法滚动**——用户看不到后面的列，
+   * 也不知道有内容被切了。圆角靠 border-radius 即可，不需要 hidden 来裁剪。
+   */
+  overflow-x: auto;
   background: var(--color-surface);
 }
 
 .table-wrap .table {
+  background: transparent;
+}
+
+/* 已经坐在 .panel 里时不要再套一层边框与底色——否则会出现双层框。
+   这类用法需要的是「能横向滚动」，不是「再画一个容器」。 */
+.table-wrap--flush {
+  border: 0;
+  border-radius: 0;
   background: transparent;
 }
 
@@ -818,6 +864,94 @@ input[type='radio'] {
 
 .table td {
   border-bottom: 1px solid var(--color-border);
+}
+
+/* ---------- 答题选项与判题结果（刷题 / 错题本共用） ----------
+ *
+ * PracticePanel 的模板早就在绑定 `.option.is-correct` / `.is-wrong` 与
+ * `.result--ok/--bad/--manual`，但这些类此前只在 WrongBookView 的 scoped
+ * 样式里定义过——刷题页提交后没有任何红绿区分，答案卡片也是裸文字。
+ *
+ * 放在全局而不是各视图内：考试端两个页面要用同一套语义，且它们都懒加载，
+ * 写在视图里会出现「先打开刷题页时样式缺失」的时序问题。
+ */
+.option.is-correct {
+  border-color: var(--color-ok-soft);
+  background: var(--color-ok-bg);
+}
+
+.option.is-correct .option__key {
+  color: var(--color-ok);
+}
+
+.option.is-wrong {
+  border-color: var(--color-danger-soft);
+  background: var(--color-danger-bg);
+}
+
+.option.is-wrong .option__key {
+  color: var(--color-danger);
+}
+
+.option:disabled {
+  cursor: default;
+}
+
+.result {
+  margin-top: 0.9rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--color-border-soft);
+  border-left-width: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  font-size: 0.875rem;
+  line-height: 1.7;
+}
+
+.result--ok {
+  border-color: var(--color-ok-soft);
+  background: var(--color-ok-bg);
+}
+
+.result--bad {
+  border-color: var(--color-danger-soft);
+  background: var(--color-danger-bg);
+}
+
+.result--manual {
+  border-color: var(--color-warn-soft);
+  background: var(--color-warn-bg);
+}
+
+.result__verdict {
+  margin: 0 0 0.4rem;
+  font-weight: 600;
+}
+
+.result--ok .result__verdict {
+  color: var(--color-ok);
+}
+
+.result--bad .result__verdict {
+  color: var(--color-danger);
+}
+
+.result--manual .result__verdict {
+  color: var(--color-warn);
+}
+
+.result__answer,
+.result__analysis,
+.result__stage {
+  margin: 0.2rem 0 0;
+  color: var(--color-text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.result__stage {
+  margin-top: 0.5rem;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Markdown 正文（v-html 注入的内容） ---------- */
@@ -838,6 +972,18 @@ input[type='radio'] {
   margin: 2rem 0 0.75rem;
   font-weight: 600;
   line-height: 1.4;
+  /* 点目录跳转后标题会贴到视口顶端，被吸顶导航盖住。
+     留出导航高度（约 5.5rem），窄屏导航更高，单独再加。 */
+  scroll-margin-top: 5.5rem;
+}
+
+/* 窄屏顶栏更高（导航可横向滚动，占两行高度），留更多让位 */
+@media (max-width: 34rem) {
+  .markdown h2,
+  .markdown h3,
+  .markdown h4 {
+    scroll-margin-top: 6.5rem;
+  }
 }
 
 .markdown h2 {
@@ -878,6 +1024,7 @@ input[type='radio'] {
 .markdown img {
   border-radius: var(--radius);
   margin: 0.5rem 0;
+  cursor: zoom-in;
 }
 
 .markdown code {
@@ -982,13 +1129,13 @@ img {
 
 /* 选中色与滚动条也换成主题色，避免默认蓝破坏整体感 */
 ::selection {
-  background: rgba(211, 188, 142, 0.3);
-  color: #fff;
+  background: var(--color-accent-soft);
+  color: var(--color-text);
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(211, 188, 142, 0.32) transparent;
+  scrollbar-color: var(--color-accent-soft) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -1004,11 +1151,11 @@ img {
   border: 3px solid transparent;
   border-radius: var(--radius-pill);
   background-clip: content-box;
-  background-color: rgba(211, 188, 142, 0.32);
+  background-color: var(--color-accent-soft);
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(211, 188, 142, 0.52);
+  background-color: var(--color-accent-border);
 }
 
 /* 键盘焦点环统一成主色，且只在键盘导航时出现 */
@@ -1118,6 +1265,16 @@ pre,
     --bg-attachment: scroll;
     --glass-blur: 10px;
   }
+
+  /*
+   * 上面那行 `--bg-attachment: scroll` 有个前提失效的情况：
+   * 后台开了「背景固定」时，JS 会把变量写成 documentElement 的**内联样式**，
+   * 内联优先级高于本媒体查询 → 移动端照样是 fixed，降级优化被击穿。
+   * 自定义属性改不动，就在消费端兜住。
+   */
+  .app-bg__image {
+    background-attachment: scroll !important;
+  }
 }
 
 /* 尊重系统的「减少动态效果」偏好 */
@@ -1127,5 +1284,82 @@ pre,
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- 打印样式（博客文章 / 成绩报告） ---------- */
+@media print {
+  :root {
+    color-scheme: light;
+    --color-bg: #fff;
+    --color-canvas: #fff;
+    --color-canvas-admin: #fff;
+    --color-surface: #fff;
+    --color-surface-soft: #f7f7f7;
+    --color-text: #111;
+    --color-text-muted: #444;
+    --color-text-dim: #555;
+    --color-border: #d0d0d0;
+    --color-border-soft: #e4e4e4;
+  }
+
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  .app-bg,
+  .site-header,
+  .admin-nav,
+  .footer,
+  .progress,
+  .back-to-top,
+  .toc,
+  .neighbors,
+  .post__back,
+  .head__actions,
+  .code-block__copy,
+  button.link {
+    display: none !important;
+  }
+
+  .shell,
+  .shell--admin {
+    padding: 0 !important;
+  }
+
+  .shell__main,
+  .shell--admin .shell__main,
+  .about__canvas,
+  .take {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .panel,
+  .card,
+  .table-wrap,
+  .result {
+    background: #fff !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+
+  .table th,
+  .table td,
+  .markdown th,
+  .markdown td {
+    background: transparent !important;
+    border-color: #ccc !important;
+    color: #111 !important;
+  }
+
+  .markdown pre {
+    border: 1px solid #ccc;
+    white-space: pre-wrap;
   }
 }

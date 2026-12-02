@@ -17,6 +17,7 @@ import { search } from '../../api/search'
 import type { SearchHit, SearchResult } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
+import Pagination from '../../components/Pagination.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDate } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -36,6 +37,7 @@ const error = ref<string | null>(null)
 const SEARCH_LIMIT = 20
 
 const query = computed(() => String(route.query.q ?? '').trim())
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 
 /**
  * 请求序号：连续改关键词时旧请求可能后到，直接写入会让**旧结果覆盖新结果**。
@@ -43,10 +45,12 @@ const query = computed(() => String(route.query.q ?? '').trim())
  */
 let requestId = 0
 
-const posts = computed<SearchHit[]>(() => {
-  const group = result.value?.groups.find((item) => item.type === 'post')
-  return group?.items ?? []
-})
+const postGroup = computed(
+  () => result.value?.groups.find((item) => item.type === 'post') ?? null,
+)
+const posts = computed<SearchHit[]>(() => postGroup.value?.items ?? [])
+const postTotal = computed(() => postGroup.value?.total ?? result.value?.total ?? 0)
+const totalPages = computed(() => Math.max(1, Math.ceil(postTotal.value / SEARCH_LIMIT)))
 
 /** 只放行高亮标签，防止片段原文里的脚本被当作 HTML 执行。 */
 function highlight(value: string): string {
@@ -70,7 +74,12 @@ async function run(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const data = await search({ q: text, type: 'post', limit: SEARCH_LIMIT })
+    const data = await search({
+      q: text,
+      type: 'post',
+      limit: SEARCH_LIMIT,
+      offset: (page.value - 1) * SEARCH_LIMIT,
+    })
     if (current !== requestId) return
     result.value = data
   } catch (err) {
@@ -84,8 +93,15 @@ async function run(): Promise<void> {
 
 function submit(): void {
   const text = keyword.value.trim()
-  if (!text) return
-  void router.push({ path: areaPath('blog', '/search'), query: { q: text } })
+  // 清空关键词后按回车也要生效：否则旧结果一直挂在页面上，
+  // 用户会以为「清空」没起作用
+  void router.push({ path: areaPath('blog', '/search'), query: text ? { q: text } : {} })
+}
+
+function goToPage(next: number): void {
+  void router.push({
+    query: { ...route.query, page: next > 1 ? next : undefined },
+  })
 }
 
 onMounted(() => {
@@ -96,7 +112,7 @@ onMounted(() => {
   void run()
 })
 
-watch(query, (value) => {
+watch([query, page], ([value]) => {
   keyword.value = value
   void run()
 })
@@ -123,25 +139,42 @@ watch(query, (value) => {
     <PageState v-else-if="error" kind="error" title="搜索失败" :description="error" action-label="重试" @action="run" />
 
     <template v-else-if="result">
+      <p v-if="result.degraded" class="degraded">
+        全文检索服务暂未启用，当前按标题、摘要与正文直接匹配文章，结果可能不全。
+      </p>
       <p class="count">
-        关键词「{{ result.query }}」共找到 <strong>{{ result.total }}</strong> 条结果<template
-          v-if="result.total > posts.length"
-        >，当前显示前 {{ posts.length }} 条，可用更精确的关键词缩小范围</template>
+        关键词「{{ result.query }}」，共找到 <strong>{{ postTotal }}</strong> 条结果
       </p>
 
-      <PageState v-if="!posts.length" kind="empty" title="没有匹配的文章" description="试试更短的关键词，或者检查错别字。" action-label="清除关键词" @action="router.push({ query: {} })" />
+      <PageState
+        v-if="!posts.length"
+        kind="empty"
+        :title="page > 1 && postTotal > 0 ? '这一页没有结果' : '没有匹配的文章'"
+        :description="page > 1 && postTotal > 0 ? '可以回到第一页查看全部命中结果。' : '试试更短的关键词，或者检查错别字。'"
+        :action-label="page > 1 && postTotal > 0 ? '回到第 1 页' : '清除关键词'"
+        @action="page > 1 && postTotal > 0 ? goToPage(1) : router.push({ query: {} })"
+      />
 
-      <ul v-else class="list">
-        <li v-for="hit in posts" :key="hit.id" class="item">
-          <RouterLink class="item__title" :to="hitPath(hit)" v-html="highlight(hit.title)" />
-          <p v-if="hit.snippet" class="item__snippet" v-html="highlight(hit.snippet)" />
-          <p class="item__meta">
-            <span v-if="hit.category_name">{{ hit.category_name }}</span>
-            <span v-for="tag in hit.tags" :key="tag" class="tag">{{ tag }}</span>
-            <span>{{ formatDate(hit.published_at) }}</span>
-          </p>
-        </li>
-      </ul>
+      <template v-else>
+        <ul class="list">
+          <li v-for="hit in posts" :key="hit.id" class="item">
+            <RouterLink class="item__title" :to="hitPath(hit)" v-html="highlight(hit.title)" />
+            <p v-if="hit.snippet" class="item__snippet" v-html="highlight(hit.snippet)" />
+            <p class="item__meta">
+              <span v-if="hit.category_name">{{ hit.category_name }}</span>
+              <span v-for="tag in hit.tags" :key="tag" class="tag">{{ tag }}</span>
+              <span>{{ formatDate(hit.published_at) }}</span>
+            </p>
+          </li>
+        </ul>
+
+        <Pagination
+          :page="page"
+          :total-pages="totalPages"
+          :info="`共 ${postTotal} 条`"
+          @change="goToPage"
+        />
+      </template>
     </template>
 
     <p v-else class="hint">输入关键词开始搜索。</p>
@@ -178,6 +211,17 @@ watch(query, (value) => {
   min-width: 12rem;
   padding: 0.65rem 0.9rem;
   font-size: 1rem;
+}
+
+/* 降级提示：不要做成红色告警——搜索仍然可用，只是覆盖面变小 */
+.degraded {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 2px solid var(--color-warn, #d9a441);
+  background: var(--color-surface-alt, rgba(217, 164, 65, 0.08));
+  border-radius: var(--radius-sm, 4px);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
 }
 
 .count {

@@ -52,14 +52,19 @@ function imageSizes(count: number): string {
   return '(max-width: 46rem) 33vw, 160px'
 }
 
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
+const activeMood = computed(() => String(route.query.mood ?? '').trim())
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const data = await fetchShares({ page: page.value, page_size: PAGE_SIZE })
+    const data = await fetchShares({
+      page: page.value,
+      page_size: PAGE_SIZE,
+      mood: activeMood.value || undefined,
+    })
     shares.value = data.items
     total.value = data.total
   } catch (err) {
@@ -67,6 +72,15 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false
   }
+}
+
+function toggleMood(mood: string): void {
+  const next = activeMood.value === mood ? undefined : mood
+  void router.push({ query: { ...route.query, mood: next, page: undefined } })
+}
+
+function clearMood(): void {
+  void router.push({ query: { ...route.query, mood: undefined, page: undefined } })
 }
 
 function goToPage(next: number): void {
@@ -78,16 +92,29 @@ onMounted(() => {
   void load()
 })
 
-watch(() => route.query.page, load)
+watch(() => [route.query.page, route.query.mood], load)
 </script>
 
 <template>
   <ContentPage area="share">
-    <h1 class="title">生活分享</h1>
+    <div class="head">
+      <h1 class="title">生活分享</h1>
+      <div v-if="activeMood" class="mood-filter">
+        <span class="mood-filter__label">心情筛选：{{ activeMood }}</span>
+        <button class="chip" type="button" @click="clearMood">查看全部</button>
+      </div>
+    </div>
 
     <PageState v-if="loading" kind="loading" title="正在加载动态" />
     <PageState v-else-if="error" kind="error" title="动态加载失败" :description="error" action-label="重试" @action="load" />
-    <PageState v-else-if="!shares.length" kind="empty" title="还没有动态" description="新的生活记录会显示在这里。" />
+    <PageState
+      v-else-if="!shares.length"
+      kind="empty"
+      :title="activeMood ? '没有匹配的动态' : '还没有动态'"
+      :description="activeMood ? `心情「${activeMood}」下暂无记录。` : '新的生活记录会显示在这里。'"
+      :action-label="activeMood ? '查看全部动态' : undefined"
+      @action="clearMood"
+    />
 
     <ol v-else class="timeline">
       <li v-for="share in shares" :key="share.id" class="entry">
@@ -95,7 +122,17 @@ watch(() => route.query.page, load)
         <div class="entry__body">
           <div class="entry__meta">
             <time>{{ formatDateTime(share.created_at) }}</time>
-            <span v-if="share.mood" class="mood">{{ share.mood }}</span>
+            <button
+              v-if="share.mood"
+              class="mood"
+              :class="{ 'is-active': activeMood === share.mood }"
+              type="button"
+              :aria-pressed="activeMood === share.mood"
+              :title="activeMood === share.mood ? '点击取消心情筛选' : `只看「${share.mood}」心情`"
+              @click="toggleMood(share.mood)"
+            >
+              {{ share.mood }}
+            </button>
           </div>
 
           <p v-if="share.content" class="entry__text">{{ share.content }}</p>
@@ -145,10 +182,31 @@ watch(() => route.query.page, load)
 </template>
 
 <style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
 .title {
-  margin: 0 0 1.5rem;
+  margin: 0;
   font-size: 1.5rem;
   font-weight: 600;
+}
+
+.mood-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.mood-filter__label {
+  color: var(--color-accent);
 }
 
 .hint {
@@ -187,7 +245,7 @@ watch(() => route.query.page, load)
   border-radius: 50%;
   background: var(--color-accent);
   /* 外圈让点与竖线之间有一层「晕」，避免看起来像线上的一个缺口 */
-  box-shadow: 0 0 0 3px rgba(211, 188, 142, 0.12);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
 .entry__meta {
@@ -205,6 +263,25 @@ watch(() => route.query.page, load)
   padding: 0.1rem 0.5rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    color 0.16s ease,
+    background 0.16s ease;
+}
+
+.mood:hover {
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
+}
+
+.mood.is-active {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .entry__text {

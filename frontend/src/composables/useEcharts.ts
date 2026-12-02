@@ -40,6 +40,66 @@ export const CHART_THEME = {
   surface: '#0f1117',
 } as const
 
+export interface ChartThemeColors {
+  text: string
+  muted: string
+  accent: string
+  accentSecondary: string
+  accentArea: string
+  ok: string
+  warn: string
+  danger: string
+  border: string
+  surface: string
+}
+
+function hexToRgba(hex: string, alpha: number): string | null {
+  const clean = hex.trim().replace(/^#/, '')
+  const normalized =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((ch) => ch + ch)
+          .join('')
+      : clean
+  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) return null
+  const r = Number.parseInt(normalized.slice(0, 2), 16)
+  const g = Number.parseInt(normalized.slice(2, 4), 16)
+  const b = Number.parseInt(normalized.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+/**
+ * 运行时从 `:root` 读取当前生效的 CSS 主题变量，让 ECharts 图表随管理员自定义主色联动。
+ * 在 SSR 或无样式的单元测试环境里安全回落到 `CHART_THEME`。
+ */
+export function readChartTheme(): ChartThemeColors {
+  const fallback: ChartThemeColors = {
+    ...CHART_THEME,
+    accentArea: 'rgba(211, 188, 142, 0.2)',
+  }
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return fallback
+  }
+  const styles = getComputedStyle(document.documentElement)
+  const pick = (name: string, defaultVal: string): string =>
+    styles.getPropertyValue(name).trim() || defaultVal
+
+  const accent = pick('--color-accent', fallback.accent)
+  return {
+    text: pick('--color-text', fallback.text),
+    muted: pick('--color-text-muted', fallback.muted),
+    accent,
+    accentSecondary: pick('--color-accent-2', fallback.accentSecondary),
+    accentArea: hexToRgba(accent, 0.2) ?? fallback.accentArea,
+    ok: pick('--color-ok', fallback.ok),
+    warn: pick('--color-warn', fallback.warn),
+    danger: pick('--color-danger', fallback.danger),
+    border: pick('--color-border', fallback.border),
+    surface: pick('--color-input', fallback.surface),
+  }
+}
+
 /** 分数段配色：由低到高从红过渡到绿（语义色，不参与主色相）。 */
 export const BAND_COLORS = ['#dd7f86', '#e3a87f', '#e3c07f', '#c4c48a', '#9ed3a6'] as const
 
@@ -75,31 +135,42 @@ export function useChart(container: Ref<HTMLElement | null>, option: Ref<ChartOp
 
   function render(): void {
     if (!container.value) return
+    if (instance && typeof instance.getDom === 'function' && instance.getDom() !== container.value) {
+      instance.dispose()
+      instance = null
+    }
     if (!instance) {
       instance = echarts.init(container.value, undefined, { renderer: 'canvas' })
     }
     instance.setOption(option.value, true)
   }
 
+  function bindObserver(element: HTMLElement): void {
+    observer?.disconnect()
+    observer = null
+    if (typeof ResizeObserver === 'undefined') return
+    observer = new ResizeObserver(() => instance?.resize())
+    observer.observe(element)
+  }
+
   onMounted(() => {
     render()
-    if (container.value && typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => instance?.resize())
-      observer.observe(container.value)
-    }
+    if (container.value) bindObserver(container.value)
   })
 
   watch(option, render, { deep: true })
   // 容器常位于 v-if 分支里：加载完成前是 null，挂载时初始化不了，
-  // 因此还要盯住容器本身，等它出现再补一次初始化。
+  // 且重新加载时容器会被卸载再重建，需要在置空时释放旧实例。
   watch(container, (element) => {
-    if (!element) return
-    render()
-    if (observer) {
-      observer.disconnect()
-      observer = new ResizeObserver(() => instance?.resize())
-      observer.observe(element)
+    if (!element) {
+      observer?.disconnect()
+      observer = null
+      instance?.dispose()
+      instance = null
+      return
     }
+    render()
+    bindObserver(element)
   })
 
   onBeforeUnmount(() => {

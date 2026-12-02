@@ -62,13 +62,19 @@ function runAction(item: ToastItem): void {
 </script>
 
 <template>
-  <div class="toasts" role="status" aria-live="polite">
+  <!--
+    实时区域放在**每条提示**上，不放在容器上：
+    错误要用 role="alert"（立即播报），成功用 role="status"（等当前朗读结束）。
+    容器再套一层 aria-live 的话，错误提示会被播报两次。
+  -->
+  <div class="toasts">
     <TransitionGroup name="toast">
       <div
         v-for="item in activeToasts"
         :key="item.id"
         class="toast"
         :class="`toast--${item.tone}`"
+        :role="item.tone === 'error' ? 'alert' : 'status'"
       >
         <span class="toast__text">{{ item.message }}</span>
         <button
@@ -97,8 +103,8 @@ function runAction(item: ToastItem): void {
   position: fixed;
   top: 1rem;
   right: 1rem;
-  /* 高于 DialogHost 的 60：对话框打开时提示也要看得见 */
-  z-index: 70;
+  /* 高于 DialogHost 与 ImageLightbox：对话框与灯箱打开时提示也要看得见 */
+  z-index: var(--z-toast, 90);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;

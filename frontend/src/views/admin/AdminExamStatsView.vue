@@ -21,17 +21,20 @@ import { fetchExamStats } from '../../api/exam'
 import type { ExamStatistics } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import {
   BAND_COLORS,
-  CHART_THEME,
   describeDiscrimination,
+  readChartTheme,
   useChart,
   type ChartOption,
 } from '../../composables/useEcharts'
+import { useSiteStore } from '../../stores/site'
 import { areaPath } from '../../utils/nav'
 
 const route = useRoute()
+const site = useSiteStore()
 const examId = computed(() => Number(route.params.id))
 
 const data = ref<ExamStatistics | null>(null)
@@ -71,8 +74,11 @@ const cards = computed(() => {
 
 const bandRef = ref<HTMLElement | null>(null)
 const knowledgeRef = ref<HTMLElement | null>(null)
+const knowledgeChartHeight = computed(() => Math.max(240, knowledge.value.length * 36 + 56))
 
 const bandOption = computed<ChartOption>(() => {
+  void site.config?.theme
+  const theme = readChartTheme()
   const bands = summary.value?.score_distribution ?? []
   return {
     backgroundColor: 'transparent',
@@ -81,15 +87,15 @@ const bandOption = computed<ChartOption>(() => {
     xAxis: {
       type: 'category',
       data: bands.map((band) => band.label),
-      axisLabel: { color: CHART_THEME.muted, fontSize: 11 },
-      axisLine: { lineStyle: { color: CHART_THEME.border } },
+      axisLabel: { color: theme.muted, fontSize: 11 },
+      axisLine: { lineStyle: { color: theme.border } },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
-      axisLabel: { color: CHART_THEME.muted, fontSize: 11 },
-      splitLine: { lineStyle: { color: CHART_THEME.border } },
+      axisLabel: { color: theme.muted, fontSize: 11 },
+      splitLine: { lineStyle: { color: theme.border } },
     },
     series: [
       {
@@ -97,12 +103,12 @@ const bandOption = computed<ChartOption>(() => {
         barMaxWidth: 46,
         data: bands.map((band, index) => ({
           value: band.count,
-          itemStyle: { color: BAND_COLORS[index] ?? CHART_THEME.accent },
+          itemStyle: { color: BAND_COLORS[index] ?? theme.accent },
         })),
         label: {
           show: true,
           position: 'top',
-          color: CHART_THEME.text,
+          color: theme.text,
           fontSize: 11,
         },
       },
@@ -111,6 +117,8 @@ const bandOption = computed<ChartOption>(() => {
 })
 
 const knowledgeOption = computed<ChartOption>(() => {
+  void site.config?.theme
+  const theme = readChartTheme()
   // ECharts 的类目轴自下而上绘制，倒序后最薄弱的才会出现在最上方
   const rows = [...knowledge.value].reverse()
   return {
@@ -120,18 +128,18 @@ const knowledgeOption = computed<ChartOption>(() => {
       axisPointer: { type: 'shadow' },
       valueFormatter: (value: unknown) => `${value}%`,
     },
-    grid: { left: 96, right: 44, top: 16, bottom: 26 },
+    grid: { left: 16, right: 48, top: 16, bottom: 26, containLabel: true },
     xAxis: {
       type: 'value',
       max: 100,
-      axisLabel: { formatter: '{value}%', color: CHART_THEME.muted, fontSize: 11 },
-      splitLine: { lineStyle: { color: CHART_THEME.border } },
+      axisLabel: { formatter: '{value}%', color: theme.muted, fontSize: 11 },
+      splitLine: { lineStyle: { color: theme.border } },
     },
     yAxis: {
       type: 'category',
       data: rows.map((row) => row.tag),
-      axisLabel: { color: CHART_THEME.muted, fontSize: 11 },
-      axisLine: { lineStyle: { color: CHART_THEME.border } },
+      axisLabel: { color: theme.muted, fontSize: 11 },
+      axisLine: { lineStyle: { color: theme.border } },
       axisTick: { show: false },
     },
     series: [
@@ -141,14 +149,14 @@ const knowledgeOption = computed<ChartOption>(() => {
         data: rows.map((row) => ({
           value: row.mastery ?? 0,
           itemStyle: {
-            color: (row.mastery ?? 0) >= 60 ? CHART_THEME.ok : CHART_THEME.warn,
+            color: (row.mastery ?? 0) >= 60 ? theme.ok : theme.warn,
           },
         })),
         label: {
           show: true,
           position: 'right',
           formatter: '{c}%',
-          color: CHART_THEME.muted,
+          color: theme.muted,
           fontSize: 11,
         },
       },
@@ -213,8 +221,15 @@ onMounted(() => {
       </div>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="loading" class="hint">加载中…</p>
+    <PageState v-if="loading" kind="loading" title="正在加载统计分析" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="统计加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
 
     <template v-else-if="data && summary">
       <p v-if="isProvisional" class="notice">
@@ -234,7 +249,12 @@ onMounted(() => {
         </li>
       </ul>
 
-      <p v-if="!summary.submitted_count" class="hint">还没有已交卷的答卷，暂时没有可分析的数据。</p>
+      <PageState
+        v-if="!summary.submitted_count"
+        kind="empty"
+        title="还没有可分析的数据"
+        description="考生交卷后会显示分数段与知识点掌握度图表。"
+      />
 
       <template v-else>
         <div class="panels">
@@ -245,12 +265,18 @@ onMounted(() => {
           <section class="panel">
             <h2 class="panel__title">知识点掌握度</h2>
             <p v-if="!knowledge.length" class="hint">题目未标注知识点。</p>
-            <div v-else ref="knowledgeRef" class="chart"></div>
+            <div
+              v-else
+              ref="knowledgeRef"
+              class="chart"
+              :style="{ height: `${knowledgeChartHeight}px` }"
+            ></div>
           </section>
         </div>
 
         <section class="panel">
           <h2 class="panel__title">题目分析</h2>
+          <div class="table-wrap table-wrap--flush">
           <table class="table">
             <thead>
               <tr>
@@ -281,6 +307,7 @@ onMounted(() => {
               </tr>
             </tbody>
           </table>
+          </div>
           <p class="footnote">
             正确率的分母是已交卷人数（漏答算没答对）；区分度 = 高分组得分率 − 低分组得分率，两组各取 27%。
           </p>
@@ -288,6 +315,7 @@ onMounted(() => {
 
         <section v-if="knowledge.length" class="panel">
           <h2 class="panel__title">知识点分析</h2>
+          <div class="table-wrap table-wrap--flush">
           <table class="table">
             <thead>
               <tr>
@@ -310,6 +338,7 @@ onMounted(() => {
               </tr>
             </tbody>
           </table>
+          </div>
           <p class="footnote">
             多标签题目的满分在每个标签下都完整计入，因此「满分合计」会大于卷面总分；掌握度是比率，不受影响。
           </p>
@@ -410,7 +439,9 @@ onMounted(() => {
 
 .panels {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  /* min() 兜住小屏：20rem=320px 在 360px 宽的手机上加上内边距就撑出横向滚动，
+     取 min(20rem, 100%) 后窄屏自动退化成单列。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
   gap: 1rem;
   margin-bottom: 1rem;
 }

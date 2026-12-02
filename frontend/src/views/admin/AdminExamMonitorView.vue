@@ -15,18 +15,29 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
-import { fetchExam, fetchMonitorOverview, fetchSubmissionSnapshots, snapshotFileUrl } from '../../api/exam'
+import {
+  fetchExam,
+  fetchMonitorOverview,
+  fetchSubmissionSnapshots,
+  resetSubmissionSession,
+  snapshotFileUrl,
+} from '../../api/exam'
 import type { Exam, MonitorOverview, MonitorRow, SubmissionSnapshot } from '../../api/types'
 import { SCREEN_SHARE_LABELS } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
+import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
 const POLL_INTERVAL_MS = 10_000
 
 const route = useRoute()
+const dialog = useDialog()
+const toast = useToast()
 const examId = computed(() => Number(route.params.id))
 
 const exam = ref<Exam | null>(null)
@@ -125,6 +136,28 @@ function openSnapshot(id: number): void {
   window.open(snapshotFileUrl(id), '_blank', 'noopener')
 }
 
+const resettingId = ref<number | null>(null)
+
+async function onResetSession(row: MonitorRow): Promise<void> {
+  const confirmed = await dialog.confirm({
+    title: `重置 ${row.name}（${row.student_no}）的设备会话？`,
+    message: '重置后当前设备将失效，考生可在新设备上重新输入姓名与学号续答，已保存作答保留。',
+    confirmText: '确认重置',
+    tone: 'warn',
+  })
+  if (!confirmed) return
+  resettingId.value = row.submission_id
+  try {
+    await resetSubmissionSession(row.submission_id)
+    toast.success(`已重置 ${row.name} 的设备会话，可换机续答`)
+    await load()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '重置失败')
+  } finally {
+    resettingId.value = null
+  }
+}
+
 onMounted(() => {
   setPageMeta({ title: '实时监控' })
   void load(true)
@@ -158,10 +191,18 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-if="loading" class="hint">加载中…</p>
+    <PageState v-if="loading && !overview" kind="loading" title="正在加载实时监控" />
+    <PageState
+      v-else-if="error && !overview"
+      kind="error"
+      title="监控数据加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load(true)"
+    />
 
     <template v-else-if="overview">
+      <p v-if="error" class="hint hint--error">{{ error }}</p>
       <ul class="cards">
         <li
           v-for="card in summaryCards"
@@ -174,7 +215,12 @@ onUnmounted(() => {
         </li>
       </ul>
 
-      <p v-if="!rows.length" class="hint">还没有考生开始作答。</p>
+      <PageState
+        v-if="!rows.length"
+        kind="empty"
+        title="还没有考生开始作答"
+        description="考生进入考试后会实时出现在这里。"
+      />
 
       <div v-else class="table-wrap">
       <table class="table">
@@ -218,7 +264,16 @@ onUnmounted(() => {
               <td class="mono">{{ row.snapshot_count }}</td>
               <td>{{ screenShareLabel(row) }}</td>
               <td class="mono cell--muted">{{ formatDateTime(row.last_heartbeat_at) || '—' }}</td>
-              <td>
+              <td class="row-actions">
+                <button
+                  v-if="row.status === 0"
+                  class="link"
+                  type="button"
+                  :disabled="resettingId === row.submission_id"
+                  @click="onResetSession(row)"
+                >
+                  {{ resettingId === row.submission_id ? '重置中…' : '重置会话' }}
+                </button>
                 <button class="link" type="button" @click="toggleRow(row)">
                   {{ expanded === row.submission_id ? '收起' : '详情' }}
                 </button>
@@ -284,6 +339,12 @@ onUnmounted(() => {
   gap: 0.6rem;
 }
 
+.row-actions {
+  display: flex;
+  gap: 0.6rem;
+  white-space: nowrap;
+}
+
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
@@ -340,7 +401,9 @@ onUnmounted(() => {
 }
 
 .table tr.is-anomaly td {
-  background: var(--color-danger-soft);
+  /* 用 14% 的低透明度底纹，不是 42%：同一条规则里文字是 --color-danger，
+     底色一浓，红底红字的对比度只剩 ~2.5:1，远低于 WCAG AA 的 4.5:1。 */
+  background: var(--color-danger-bg);
 }
 
 .table tr.is-open td {

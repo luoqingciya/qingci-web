@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ from app.core.config import settings
 UPLOAD_URL_PREFIX = "/uploads/"
 PROCTOR_DIR = "proctor"
 THUMB_SUFFIX = "_thumb.webp"
+#: 新文件的宽限期（小时）。编辑器里刚上传、正文尚未保存的图片不能被判成孤儿。
+ORPHAN_GRACE_HOURS = 24
 
 #: 正文里出现的站内上传 URL。字符类里排除 `)` `]` `"` `'` 与空白，
 #: 这样 Markdown 的 `![](/uploads/a.webp)` 与 JSON 里的字符串都能正确截断。
@@ -37,11 +40,19 @@ _UPLOAD_URL_RE = re.compile(r"/uploads/[^\s\"')\]]+")
 
 
 def url_to_relative(url: str | None) -> str | None:
-    """``/uploads/a/b.webp`` → ``a/b.webp``；不是站内路径返回 ``None``（外链等）。"""
+    """``/uploads/a/b.webp`` → ``a/b.webp``；不是合法站内非监考路径返回 ``None``。"""
     if not url or not url.startswith(UPLOAD_URL_PREFIX):
         return None
     relative = url[len(UPLOAD_URL_PREFIX) :]
-    return relative or None
+    if not relative or "\\" in relative or relative.startswith("/"):
+        return None
+    parts = [part for part in relative.split("/") if part]
+    if not parts or ".." in parts or "." in parts:
+        return None
+    normalized = "/".join(parts)
+    if normalized == PROCTOR_DIR or normalized.startswith(f"{PROCTOR_DIR}/"):
+        return None
+    return normalized
 
 
 def collect_urls_from(*values: Any) -> set[str]:
@@ -70,9 +81,9 @@ def collect_urls_from(*values: Any) -> set[str]:
 async def collect_referenced(db: AsyncSession) -> set[str]:
     """全站被引用的上传文件（相对 ``uploads/`` 的路径集合）。
 
-    扫描范围：文章封面与正文、动态配图、站点配置（图标 / 首屏图 / 备案图标 /
-    **主题背景图** / 关于页正文）、题目（题干 / 选项 / 解析）。**考试抓拍不在此列**，
-    它有独立策略。
+    扫描范围：文章封面与正文、动态配图**与动态正文**、笔记正文、站点配置
+    （图标 / 首屏图 / 备案图标 / **主题背景图** / 关于页正文）、题目（题干 / 选项 /
+    解析）。**考试抓拍不在此列**，它有独立策略。
     """
     # 延迟导入：这些模块的业务层会反向依赖本模块（删除时调清理），
     # 放在函数内可彻底避免循环导入。
@@ -80,6 +91,7 @@ async def collect_referenced(db: AsyncSession) -> set[str]:
     from app.modules.exam.models import ExamQuestion
     from app.modules.home.models import SiteConfig
     from app.modules.share.models import Share
+    from app.modules.workspace.models import Note
 
     referenced: set[str] = set()
 
@@ -89,22 +101,34 @@ async def collect_referenced(db: AsyncSession) -> set[str]:
             if relative:
                 referenced.add(relative)
 
-    for cover, content in (await db.execute(select(Post.cover, Post.content))).all():
+    # 三张正文表都**流式**读：`execute().all()` 会把全站文章的 LONGTEXT 一次性
+    # 搬进内存，几百篇就是几十 MB，几千篇直接顶到 worker 的内存上限。
+    # `stream()` 逐行回读，峰值只跟单篇大小有关。
+    async for cover, content in await db.stream(select(Post.cover, Post.content)):
         absorb(cover, content)
 
-    for (images,) in (await db.execute(select(Share.images))).all():
-        absorb(images)
+    # 动态与笔记的**正文**里也可能插图（博客编辑器与笔记编辑器共用富文本）。
+    # 早期只扫了动态的 images 列，正文插图会被判成孤儿直接删掉。
+    async for images, content in await db.stream(select(Share.images, Share.content)):
+        absorb(images, content)
+
+    async for (content,) in await db.stream(select(Note.content)):
+        absorb(content)
 
     config = (await db.execute(select(SiteConfig))).scalars().first()
     if config is not None:
         # theme 里的 background_image 是上传的背景图 URL——漏掉它，每周巡检会把
         # 背景图当孤儿删掉（Ctrl+强刷绕过浏览器缓存后就是 404，「背景丢失」）
-        absorb(config.favicon, config.hero_images, config.police_icon, config.theme, config.about_content)
+        absorb(
+            config.favicon,
+            config.hero_images,
+            config.police_icon,
+            config.theme,
+            config.about_content,
+        )
 
     for stem, options, analysis in (
-        await db.execute(
-            select(ExamQuestion.stem, ExamQuestion.options, ExamQuestion.analysis)
-        )
+        await db.execute(select(ExamQuestion.stem, ExamQuestion.options, ExamQuestion.analysis))
     ).all():
         absorb(stem, options, analysis)
 
@@ -115,6 +139,18 @@ def _is_ignored(path: Path) -> bool:
     """隐藏文件与 `.gitkeep` 之类的占位文件不参与孤儿判定（删了会破坏目录结构）。"""
     name = path.name
     return name.startswith(".")
+
+
+def iter_proctor_files() -> list[Path]:
+    """``uploads/proctor/`` 下的所有文件。
+
+    与 :func:`iter_upload_files` 正好互补：一个是「除抓拍外的全部」，
+    一个是「只有抓拍」。测试需要断言「抓拍目录里一张都没多出来」时用它。
+    """
+    root = settings.upload_path / PROCTOR_DIR
+    if not root.is_dir():
+        return []
+    return [path for path in root.rglob("*") if path.is_file()]
 
 
 def iter_upload_files() -> list[Path]:
@@ -149,28 +185,51 @@ def expand_with_thumbs(relatives: Iterable[str]) -> set[str]:
 
 def _remove_files(paths: Iterable[Path]) -> list[str]:
     """同步删除（由 `asyncio.to_thread` 调用）。删不掉的记日志跳过，不中断整批。"""
+    root = settings.upload_path.resolve()
+    proctor_root = (root / PROCTOR_DIR).resolve()
     removed: list[str] = []
     for path in paths:
         try:
-            path.unlink()
-            removed.append(path.relative_to(settings.upload_path).as_posix())
+            resolved = path.resolve()
+            if not resolved.is_relative_to(root) or resolved.is_relative_to(proctor_root):
+                logger.warning("拒绝删除越界或受保护上传路径 {}", path)
+                continue
+            resolved.unlink()
+            removed.append(resolved.relative_to(root).as_posix())
         except OSError as exc:
             logger.warning("删除上传文件失败 {}: {}", path, exc)
     return removed
+
+
+def _scan_orphans(protected: set[str]) -> list[str]:
+    """同步扫描（由 `asyncio.to_thread` 调用）：未被引用且已过宽限期的文件。
+
+    新上传的文件有 24 小时宽限期：编辑器里刚传上去、正文还没保存的图片在数据库
+    里当然没有引用，若清理任务正好撞上就会被删掉，用户一保存就是一片 404。
+    """
+    root = settings.upload_path
+    cutoff = time.time() - ORPHAN_GRACE_HOURS * 3600
+    orphans: list[str] = []
+    for path in iter_upload_files():
+        relative = path.relative_to(root).as_posix()
+        if relative in protected:
+            continue
+        try:
+            if path.stat().st_mtime > cutoff:
+                continue
+        except OSError:
+            # 取不到时间就别删，宁可多留一个文件
+            continue
+        orphans.append(relative)
+    return sorted(orphans)
 
 
 async def find_orphans(db: AsyncSession) -> tuple[list[str], int]:
     """返回 ``(孤儿文件相对路径列表, 被引用的文件数)``。"""
     referenced = await collect_referenced(db)
     protected = expand_with_thumbs(referenced)
-
-    files = await asyncio.to_thread(iter_upload_files)
-    orphans = [
-        path.relative_to(settings.upload_path).as_posix()
-        for path in files
-        if path.relative_to(settings.upload_path).as_posix() not in protected
-    ]
-    return sorted(orphans), len(referenced)
+    orphans = await asyncio.to_thread(_scan_orphans, protected)
+    return orphans, len(referenced)
 
 
 async def purge_orphans(db: AsyncSession, *, dry_run: bool = True) -> dict[str, Any]:

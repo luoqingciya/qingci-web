@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -17,6 +18,8 @@ from app.modules.exam.proctor_models import ProctorEventType
 
 #: 一次批量上报的事件条数上限：前端用 sendBeacon 攒包，给足余量即可
 MAX_EVENTS_PER_REPORT = 50
+#: 单条事件 payload 序列化后的最大字节数
+MAX_EVENT_PAYLOAD_BYTES = 4096
 
 
 class ClientInfoRequest(BaseModel):
@@ -51,6 +54,16 @@ class ProctorEventIn(BaseModel):
         if normalized not in ProctorEventType.ALL_TYPES:
             raise ValueError(f"未知的事件类型：{value}")
         return normalized
+
+    @field_validator("payload")
+    @classmethod
+    def _limit_payload_size(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError(f"事件载荷过大，上限 {MAX_EVENT_PAYLOAD_BYTES} 字节")
+        return value
 
     @field_validator("occurred_at")
     @classmethod

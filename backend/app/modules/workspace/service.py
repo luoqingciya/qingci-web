@@ -240,9 +240,7 @@ async def get_dashboard(db: AsyncSession, *, tz_offset_minutes: int = 0) -> dict
         "recent_posts": recent_posts,
         "recent_shares": recent_shares,
         # 三个数字合并成一条条件聚合（原来三次独立 count，各扫一遍同样的行）
-        "todos": await repo.todo_dashboard_stats(
-            db, now=now, day_start=day_start, day_end=day_end
-        ),
+        "todos": await repo.todo_dashboard_stats(db, now=now, day_start=day_start, day_end=day_end),
         "notes_count": await repo.count_notes(db),
         # 待评判答卷数（规划书 10.4 的红点）
         "pending_reviews": await submission_repo.count_pending_review_submissions(db),

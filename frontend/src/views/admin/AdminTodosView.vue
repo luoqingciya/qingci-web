@@ -21,6 +21,7 @@ import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import DateTimeField from '../../components/DateTimeField.vue'
+import PageState from '../../components/PageState.vue'
 import SelectField from '../../components/SelectField.vue'
 import { describeAIError, useAI } from '../../composables/useAI'
 import { useDelayedDelete } from '../../composables/useDelayedDelete'
@@ -211,28 +212,36 @@ function applyStatusLocally(next: Todo): void {
   }
 }
 
-async function toggleDone(todo: Todo): Promise<void> {
-  const next = todo.status === TODO_STATUS.DONE ? TODO_STATUS.PENDING : TODO_STATUS.DONE
-  // 乐观更新：勾选是高频操作，不能每次都等一次列表请求
+/**
+ * 乐观改状态 + 真正的回滚。
+ *
+ * 回滚**不能**复用 `applyStatusLocally(todo)`：条目已经被移出数组，
+ * 那里 `findIndex` 返回 -1 就直接 return 了，界面会永久少一行、计数也对不上。
+ * 这里在改动前拍一份快照（一页最多几十条），失败时整份还原。
+ */
+async function mutateStatus(todo: Todo, next: number): Promise<void> {
+  const snapshotItems = [...todos.value]
+  const snapshotTotal = total.value
   applyStatusLocally({ ...todo, status: next })
   try {
     await setTodoStatus(todo.id, next)
   } catch (err) {
-    applyStatusLocally(todo)
+    todos.value = snapshotItems
+    total.value = snapshotTotal
     toast.error(err instanceof Error ? err.message : '操作失败')
   }
+}
+
+async function toggleDone(todo: Todo): Promise<void> {
+  const next = todo.status === TODO_STATUS.DONE ? TODO_STATUS.PENDING : TODO_STATUS.DONE
+  // 乐观更新：勾选是高频操作，不能每次都等一次列表请求
+  await mutateStatus(todo, next)
 }
 
 async function archive(todo: Todo): Promise<void> {
   const next =
     todo.status === TODO_STATUS.ARCHIVED ? TODO_STATUS.PENDING : TODO_STATUS.ARCHIVED
-  applyStatusLocally({ ...todo, status: next })
-  try {
-    await setTodoStatus(todo.id, next)
-  } catch (err) {
-    applyStatusLocally(todo)
-    toast.error(err instanceof Error ? err.message : '操作失败')
-  }
+  await mutateStatus(todo, next)
 }
 
 async function remove(todo: Todo): Promise<void> {
@@ -359,9 +368,22 @@ watch(() => route.query, load)
       </button>
     </div>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-if="loading" class="hint">加载中…</p>
-    <p v-else-if="!todos.length" class="hint">没有符合条件的待办。</p>
+    <p v-if="error && todos.length" class="hint hint--error">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载待办" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="待办加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
+    <PageState
+      v-else-if="!todos.length"
+      kind="empty"
+      title="没有符合条件的待办"
+      description="可以在上方快速创建新待办，或切换筛选状态。"
+    />
 
     <ul v-else class="list">
       <li
@@ -375,6 +397,11 @@ watch(() => route.query, load)
           type="checkbox"
           :checked="todo.status === TODO_STATUS.DONE"
           :disabled="busy"
+          :aria-label="
+            todo.status === TODO_STATUS.DONE
+              ? `把「${todo.title}」标记为未完成`
+              : `把「${todo.title}」标记为已完成`
+          "
           @change="toggleDone(todo)"
         />
         <div class="item__main">

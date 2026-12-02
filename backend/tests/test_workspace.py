@@ -424,3 +424,29 @@ def test_dashboard_recent_posts_limited_to_five(client: TestClient) -> None:
     data = client.get(DASHBOARD).json()["data"]
 
     assert len(data["recent_posts"]) == 5
+
+
+def test_dashboard_and_todos_reject_out_of_range_tz_offset(client: TestClient) -> None:
+    setup_account(client)
+
+    for bad_offset in (-900, 900):
+        dash = client.get(DASHBOARD, params={"tz_offset_minutes": bad_offset})
+        assert dash.status_code == 400
+        assert dash.json()["code"] == 10001
+
+        todos = client.get(TODOS, params={"tz_offset_minutes": bad_offset})
+        assert todos.status_code == 400
+        assert todos.json()["code"] == 10001
+
+
+def test_dashboard_due_today_excludes_exact_day_end(client: TestClient) -> None:
+    setup_account(client)
+    now = utc_now_naive()
+    _, day_end = client_day_bounds(0, now=now)
+    # 精确落在次日 00:00:00 的待办属于明天，不应计入「今日到期」
+    _create_todo(client, title="次日零点", due_at=day_end.isoformat() + "Z")
+
+    data = client.get(DASHBOARD, params={"tz_offset_minutes": 0}).json()["data"]
+
+    assert data["todos"]["pending"] == 1
+    assert data["todos"]["due_today"] == 0

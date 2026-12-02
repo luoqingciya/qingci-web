@@ -17,6 +17,10 @@ import bcrypt
 # 最短长度。12 位对单账号个人站略显苛刻，10 位是长度与体验的折中。
 MIN_PASSWORD_LENGTH = 10
 MAX_PASSWORD_LENGTH = 128
+# bcrypt 只处理前 72 字节，``bcrypt>=5.0`` 对更长的输入直接抛 ``ValueError``。
+# 128 个字符按 UTF-8 最坏情况可到 512 字节，因此必须按**字节数**单独兜底：
+# 72 字节约等于 24 个汉字或 72 个 ASCII 字符。
+MAX_PASSWORD_BYTES = 72
 
 # 常见弱口令。**这是最小集合，不是完整字典**——完整方案要接
 # HaveIBeenPwned 的 k-anonymity 接口，本项目未接入（见 docs/dev-guide.md）。
@@ -79,6 +83,8 @@ def validate_password_strength(password: str, *, username: str) -> str | None:
         return f"密码至少需要 {MIN_PASSWORD_LENGTH} 位"
     if len(password) > MAX_PASSWORD_LENGTH:
         return f"密码最长 {MAX_PASSWORD_LENGTH} 位"
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        return f"密码过长：UTF-8 编码后不能超过 {MAX_PASSWORD_BYTES} 字节（约 24 个汉字）"
     if password.strip() != password:
         return "密码首尾不能有空白字符"
     if username and password.lower() == username.lower():
@@ -93,8 +99,16 @@ def validate_password_strength(password: str, *, username: str) -> str | None:
 
 
 def hash_password(password: str) -> str:
-    """bcrypt 哈希。与恢复码用同一套算法，不额外引入依赖。"""
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    """bcrypt 哈希。与恢复码用同一套算法，不额外引入依赖。
+
+    超过 72 字节的输入会被 bcrypt 拒绝（``ValueError``），因此这里显式断言：
+    正常调用链先经 :func:`validate_password_strength` 拦截，不会走到这里；
+    真走到了说明校验被绕过，宁可报错也不要静默截断。
+    """
+    raw = password.encode("utf-8")
+    if len(raw) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"密码 UTF-8 编码后不能超过 {MAX_PASSWORD_BYTES} 字节")
+    return bcrypt.hashpw(raw, bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str | None) -> bool:
@@ -105,8 +119,13 @@ def verify_password(password: str, password_hash: str | None) -> bool:
     """
     if not password_hash:
         return False
+    raw = password.encode("utf-8")
+    # 超长输入不可能是已存密码的原文（存进去时就被 MAX_PASSWORD_BYTES 拦下），
+    # 直接判失败，避免 bcrypt 抛 ValueError 变成 500。
+    if len(raw) > MAX_PASSWORD_BYTES:
+        return False
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+        return bcrypt.checkpw(raw, password_hash.encode("utf-8"))
     except ValueError:
         # 哈希串格式非法（例如列被手工改坏）——当作校验失败，不要抛 500
         return False

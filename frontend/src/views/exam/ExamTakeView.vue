@@ -13,6 +13,7 @@ import { fetchTakeInfo } from '../../api/exam'
 import type { TakeInfo } from '../../api/types'
 import { EXAM_MODE } from '../../api/types'
 import { setPageMeta } from '../../composables/usePageMeta'
+import PageState from '../../components/PageState.vue'
 import ExamPanel from './ExamPanel.vue'
 import PracticePanel from './PracticePanel.vue'
 
@@ -24,7 +25,10 @@ const loading = ref(true)
 const unavailable = ref<string | null>(null)
 const error = ref<string | null>(null)
 
-onMounted(async () => {
+async function load(): Promise<void> {
+  loading.value = true
+  unavailable.value = null
+  error.value = null
   try {
     const data = await fetchTakeInfo(token.value)
     info.value = data
@@ -39,22 +43,40 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+}
+
+onMounted(() => {
+  void load()
 })
 </script>
 
 <template>
   <div class="take">
-    <p v-if="loading" class="state">加载中…</p>
+    <PageState v-if="loading" kind="loading" title="正在加载试卷" />
 
-    <div v-else-if="unavailable" class="state">
-      <p class="state__title">{{ unavailable }}</p>
-      <p class="state__hint">请向出题人确认链接是否仍然有效。</p>
-    </div>
+    <PageState
+      v-else-if="unavailable"
+      kind="empty"
+      :title="unavailable"
+      description="请向出题人确认链接是否仍然有效。"
+    />
 
-    <div v-else-if="error || !info" class="state">
-      <p class="state__title">加载失败</p>
-      <p class="state__hint">{{ error }}</p>
-    </div>
+    <PageState
+      v-else-if="error || !info"
+      kind="error"
+      title="加载失败"
+      :description="error || '无法获取试卷信息'"
+      action-label="重试"
+      @action="load"
+    />
+
+    <!-- 刷题已结束：没有查分场景，直接说明；考试模式的「已结束」由 ExamPanel 自己处理 -->
+    <PageState
+      v-else-if="info.ended && info.mode === EXAM_MODE.PRACTICE"
+      kind="empty"
+      title="这个刷题已经结束了"
+      description="请联系出题人获取新的链接。"
+    />
 
     <PracticePanel
       v-else-if="info.mode === EXAM_MODE.PRACTICE"
@@ -78,7 +100,9 @@ onMounted(async () => {
      下方会空出近半屏，看起来像加载失败。内容多时画布自然被撑高。 */
   min-height: 34rem;
   margin: 1.5rem auto;
-  padding: 1.5rem 1.5rem 2.5rem;
+  /* 左右不留 padding：内层面板（ExamPanel / PracticePanel）自己已有 1.25rem，
+     两层相加会在小屏上白吃掉约 76px 的可视宽度。 */
+  padding: 1.5rem 0 2rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-canvas);
@@ -106,7 +130,7 @@ onMounted(async () => {
   .take {
     width: calc(100% - 1rem);
     margin: 0.5rem auto;
-    padding: 1rem 1rem 2rem;
+    padding: 0.75rem 0 1.5rem;
   }
 }
 </style>

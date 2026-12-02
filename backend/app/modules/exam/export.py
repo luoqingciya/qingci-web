@@ -118,6 +118,34 @@ def _number(value: Any) -> str:
     return "—" if value is None else str(value)
 
 
+# 会被 Excel / WPS 当成公式起始的字符
+_FORMULA_PREFIXES = frozenset("=+-@\t\r")
+
+
+def _neutralize(value: Any) -> Any:
+    """中和电子表格公式注入（CSV / Excel DDE Injection）。
+
+    考生姓名、学号、浏览器名、指纹、知识点标签都可能来自**未鉴权**的公开接口，
+    以 ``=``、``+``、``-``、``@`` 开头的单元格会被 Excel / WPS 当作公式执行
+    （可触发外部请求甚至命令）。加前导单引号是最通用的中和方式。
+
+    纯数字（如区分度 ``-0.25``）保持原样：加引号会失去数值形态，
+    影响排序与二次计算。
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] not in _FORMULA_PREFIXES:
+        return value
+    if value[0] in "+-":
+        try:
+            float(value)
+        except ValueError:
+            pass
+        else:
+            return value
+    return "'" + value
+
+
 def score_rows(payload: dict[str, Any]) -> list[list[Any]]:
     """Sheet1 / CSV 的数据行。"""
     return [
@@ -204,8 +232,13 @@ def _write_sheet(
     sheet: Any, headers: list[str], rows: list[list[Any]], *, widths: list[int] | None = None
 ) -> None:
     sheet.append(headers)
-    for row in rows:
-        sheet.append(row)
+    for row_index, row in enumerate(rows, start=2):
+        for column_index, value in enumerate(row, start=1):
+            safe = _neutralize(value)
+            cell = sheet.cell(row=row_index, column=column_index, value=safe)
+            if isinstance(safe, str) and safe.startswith("'"):
+                # 显式标成文本，避免 openpyxl 猜成公式
+                cell.data_type = "s"
 
     header_fill = PatternFill("solid", fgColor="E8EEF9")
     for index, _ in enumerate(headers, start=1):
@@ -291,7 +324,9 @@ def _append_summary_block(sheet: Any, exam: dict[str, Any], summary: dict[str, A
     sheet.cell(row=start, column=1, value="统计摘要").font = Font(bold=True)
     for offset, (label, value) in enumerate(lines, start=1):
         sheet.cell(row=start + offset, column=1, value=label)
-        sheet.cell(row=start + offset, column=2, value=value)
+        cell = sheet.cell(row=start + offset, column=2, value=_neutralize(value))
+        if isinstance(cell.value, str) and cell.value.startswith("'"):
+            cell.data_type = "s"
 
     # 摘要块要排除在筛选范围之外，否则筛选会把它一起藏掉
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(SCORE_HEADERS))}{data_last_row}"
@@ -305,7 +340,7 @@ def build_scores_csv(payload: dict[str, Any]) -> bytes:
     buffer = StringIO(newline="")
     writer = csv.writer(buffer)
     writer.writerow(SCORE_HEADERS)
-    writer.writerows(score_rows(payload))
+    writer.writerows([_neutralize(value) for value in row] for row in score_rows(payload))
     return (_UTF8_BOM + buffer.getvalue()).encode("utf-8")
 
 
@@ -476,7 +511,7 @@ def build_report_pdf(report: dict[str, Any], *, site_url: str = "") -> bytes:
 
     story: list[Any] = []
     exam = report.get("exam", {})
-    story.append(Paragraph(str(exam.get("title") or "成绩报告"), title_style))
+    story.append(Paragraph(_escape(exam.get("title")) or "成绩报告", title_style))
     story.append(Paragraph("成绩报告", heading_style))
     story.append(Spacer(1, 4 * mm))
 
@@ -529,9 +564,7 @@ def build_report_pdf(report: dict[str, Any], *, site_url: str = "") -> bytes:
         mine_index = next(
             (index for index, item in enumerate(distribution) if item.get("mine")), None
         )
-        mine_label = (
-            distribution[mine_index]["segment"] if mine_index is not None else None
-        )
+        mine_label = distribution[mine_index]["segment"] if mine_index is not None else None
         story.append(Paragraph("班级得分段分布", heading_style))
         story.append(
             _bar_chart(
@@ -541,32 +574,33 @@ def build_report_pdf(report: dict[str, Any], *, site_url: str = "") -> bytes:
             )
         )
         if mine_label:
-            story.append(
-                Paragraph(f"你的得分率位于「{mine_label}」档。", body_style)
-            )
+            story.append(Paragraph(f"你的得分率位于「{_escape(mine_label)}」档。", body_style))
         story.append(Spacer(1, 6 * mm))
 
     objective = [
-        item
-        for item in (report.get("answers") or [])
-        if float(item.get("score") or 0) > 0
+        item for item in (report.get("answers") or []) if float(item.get("score") or 0) > 0
     ]
     if objective:
         story.append(Paragraph("逐题得分率", heading_style))
-        story.append(
-            _bar_chart(
-                [f"第{item['order_no']}题" for item in objective],
-                [
-                    min(
-                        100.0,
-                        float(item.get("earned", 0)) / float(item["score"]) * 100,
-                    )
-                    for item in objective
-                ],
-                max_value=100.0,
+        # 单张 Drawing 不可分页，A4 可用帧高最多容纳 ~25 道题；超过 20 题按批次拆分多张图
+        chart_batch = 20
+        for start in range(0, len(objective), chart_batch):
+            chunk = objective[start : start + chart_batch]
+            story.append(
+                _bar_chart(
+                    [f"第{item['order_no']}题" for item in chunk],
+                    [
+                        min(
+                            100.0,
+                            float(item.get("earned", 0)) / float(item["score"]) * 100,
+                        )
+                        for item in chunk
+                    ],
+                    max_value=100.0,
+                )
             )
-        )
-        story.append(Spacer(1, 6 * mm))
+            story.append(Spacer(1, 4 * mm))
+        story.append(Spacer(1, 2 * mm))
 
     proctor = report.get("proctor") or {}
     story.append(Paragraph("监考数据", heading_style))
@@ -610,8 +644,10 @@ def build_report_pdf(report: dict[str, Any], *, site_url: str = "") -> bytes:
 
 
 def _facts_table(rows: list[list[Any]], cell_style: ParagraphStyle) -> Table:
+    # ReportLab 的 Paragraph 按 XML 解析文本：姓名 / 学号 / 知识点里出现
+    # ``&`` 或 ``<``（如 ``C++ & STL``）会直接抛异常让整份报告 500，必须逐个转义。
     table = Table(
-        [[Paragraph(str(cell), cell_style) for cell in row] for row in rows],
+        [[Paragraph(_escape(cell), cell_style) for cell in row] for row in rows],
         colWidths=[22 * mm, 52 * mm, 22 * mm, 52 * mm],
     )
     table.setStyle(
@@ -637,8 +673,8 @@ def _answers_table(answers: list[dict[str, Any]], cell_style: ParagraphStyle) ->
     for item in answers:
         rows.append(
             [
-                Paragraph(str(item.get("order_no", "")), cell_style),
-                Paragraph(str(item.get("type_label") or ""), cell_style),
+                Paragraph(_escape(item.get("order_no", "")), cell_style),
+                Paragraph(_escape(item.get("type_label")), cell_style),
                 Paragraph(f"{item.get('earned', 0)} / {item.get('score', 0)}", cell_style),
                 Paragraph(_duration(item.get("time_spent_sec")), cell_style),
                 Paragraph(_escape(item.get("user_answer")) or "（未作答）", cell_style),

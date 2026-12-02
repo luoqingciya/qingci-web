@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 from collections.abc import Sequence
 from typing import Any, Literal
 
@@ -34,17 +36,19 @@ from app.core.database import SessionLocal
 from app.core.errors import BizError, ErrorCode
 from app.modules.blog import repository as blog_repo
 from app.modules.blog import service as blog_service
-from app.modules.blog.models import PostStatus
+from app.modules.blog.models import Post, PostStatus
 from app.modules.exam import repository as exam_repo
+from app.modules.exam.models import Exam
 from app.modules.search import indexes
 from app.modules.search.provider import get_provider, require_provider
 from app.modules.share import repository as share_repo
 
 SearchKind = Literal["all", "post", "question", "share"]
 
-#: 单次检索每类最多返回多少条
+#: 单次检索每类最多返回多少条与分页最大偏移量
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
+MAX_OFFSET = 1000
 
 #: 推送后等待任务落地的最长时间（毫秒）。后台任务里等，不阻塞响应。
 TASK_WAIT_MS = 3000
@@ -194,6 +198,14 @@ async def _run_post_job(post_id: int) -> None:
         await sync_post(session, post_id)
 
 
+async def _run_posts_job(post_ids: list[int]) -> None:
+    if not post_ids:
+        return
+    async with SessionLocal() as session:
+        for post_id in post_ids:
+            await sync_post(session, post_id)
+
+
 async def _run_question_job(exam_id: int, question_id: int | None) -> None:
     async with SessionLocal() as session:
         if question_id is not None:
@@ -216,6 +228,13 @@ def schedule_post_sync(background: BackgroundTasks, post_id: int) -> None:
     if not _enabled():
         return
     background.add_task(_run_post_job, post_id)
+
+
+def schedule_posts_sync(background: BackgroundTasks, post_ids: list[int]) -> None:
+    """批量同步多篇文章（如分类/标签改名或合并后重推关联文章）。"""
+    if not _enabled() or not post_ids:
+        return
+    background.add_task(_run_posts_job, list(dict.fromkeys(post_ids)))
 
 
 def schedule_question_sync(
@@ -251,17 +270,28 @@ def _clamp(limit: int) -> int:
     return max(1, min(int(limit), MAX_LIMIT))
 
 
+def _clamp_offset(offset: int) -> int:
+    return max(0, min(int(offset), MAX_OFFSET))
+
+
 async def _query_index(
-    index: str, keyword: str, *, limit: int, filter: str | None = None
-) -> list[dict[str, Any]]:
-    """查一个索引。
+    index: str, keyword: str, *, limit: int, offset: int = 0, filter: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """查一个索引，返回 ``(命中列表, 总命中数)``。
 
     引擎挂了要返回业务错误（``SEARCH_UNAVAILABLE``）而不是 500：
     搜索是锦上添花的功能，它坏了不该让前端看到「服务端错误」这种无从下手的提示。
     """
     provider = require_provider()
     try:
-        return await provider.search(index, keyword, limit=limit, filter=filter)
+        search_page = getattr(provider, "search_page", None)
+        if callable(search_page):
+            hits, total = await search_page(
+                index, keyword, limit=limit, offset=offset, filter=filter
+            )
+            return list(hits), int(total)
+        hits = await provider.search(index, keyword, limit=limit, filter=filter)
+        return hits, len(hits)
     except Exception as exc:
         logger.warning("检索索引 {} 失败", index, exc_info=True)
         raise BizError(ErrorCode.SEARCH_UNAVAILABLE, "搜索服务暂不可用") from exc
@@ -308,39 +338,65 @@ async def search(
     kind: SearchKind = "all",
     exam_token: str | None = None,
     limit: int = DEFAULT_LIMIT,
+    offset: int = 0,
 ) -> dict[str, Any]:
     """聚合搜索（规划书第十二章）。
 
     ``kind=question`` 时必须给 ``exam_token``：考题在开考前保密，
     不允许跨考试检索（附录 A 的 D37）。
+
+    **引擎不可用时降级到 SQL**：Meilisearch 是可选组件（默认关闭时
+    ``require_provider()`` 直接 503），整站搜索因此完全不能用——对个人博客
+    来说，「搜不到」比「结果排序不够聪明」严重得多。降级只搜文章标题/摘要/正文，
+    响应里带 ``degraded: true`` 让前端把话说清楚。
     """
-    require_provider()
     keyword = query.strip()
     if not keyword:
         raise BizError(ErrorCode.PARAM_INVALID, "搜索关键词不能为空")
     size = _clamp(limit)
+    clamped_offset = _clamp_offset(offset)
 
-    groups: list[dict[str, Any]] = []
-
-    if kind in ("all", "post"):
-        hits = await _query_index(
-            indexes.POSTS_INDEX,
-            keyword,
-            limit=size,
-            filter=f"status = {int(PostStatus.PUBLISHED)}",
+    try:
+        groups = await _search_via_index(
+            db, keyword, kind=kind, exam_token=exam_token, size=size, offset=clamped_offset
         )
-        groups.append(
-            {
-                "type": "post",
-                "label": "博客文章",
-                "total": len(hits),
-                "items": [_hit(item) for item in hits],
-            }
+        degraded = False
+    except BizError as exc:
+        # BizError 把 code 归一成 int，不能用 `is` 比枚举成员
+        if int(exc.code) != int(ErrorCode.SEARCH_UNAVAILABLE):
+            raise
+        # 题目与动态没有对应的 SQL 检索口径（题目必须按考试隔离），降级只覆盖文章
+        groups = (
+            await _search_posts_via_sql(db, keyword, size=size, offset=clamped_offset)
+            if kind in ("all", "post")
+            else []
         )
+        degraded = True
 
+    return {
+        "query": keyword,
+        "kind": kind,
+        "limit": size,
+        "offset": clamped_offset,
+        "total": sum(group["total"] for group in groups),
+        "groups": [group for group in groups if group["items"]],
+        "degraded": degraded,
+    }
+
+
+async def _search_via_index(
+    db: AsyncSession,
+    keyword: str,
+    *,
+    kind: SearchKind,
+    exam_token: str | None,
+    size: int,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """走 Meilisearch 的正常路径；引擎不可用时抛 ``SEARCH_UNAVAILABLE``。"""
+    exam: Exam | None = None
     if kind in ("all", "question"):
-        # type=all 时题目是「附加项」：给了 token 就一并搜，没给就只搜文章。
-        # 只有显式 type=question 才强制要求 token——否则默认搜索会直接报错。
+        # 先做参数与考试权限校验，再看引擎是否可用——否则引擎关闭时会把非法请求错走成降级
         if kind == "question" and not exam_token:
             raise BizError(
                 ErrorCode.PARAM_INVALID,
@@ -348,38 +404,58 @@ async def search(
             )
         if exam_token:
             exam = await _require_open_exam(db, exam_token)
-            hits = await _query_index(
-                indexes.QUESTIONS_INDEX,
-                keyword,
-                limit=size,
-                filter=f"exam_id = {exam.id}",
-            )
-            groups.append(
-                {
-                    "type": "question",
-                    "label": f"题目（{exam.title}）",
-                    "total": len(hits),
-                    "items": [_hit(item) for item in hits],
-                }
-            )
 
-    if kind in ("all", "share") and settings.SEARCH_INDEX_SHARES:
-        hits = await _query_index(indexes.SHARES_INDEX, keyword, limit=size)
+    require_provider()
+    groups: list[dict[str, Any]] = []
+
+    if kind in ("all", "post"):
+        hits, total_hits = await _query_index(
+            indexes.POSTS_INDEX,
+            keyword,
+            limit=size,
+            offset=offset,
+            filter=f"status = {int(PostStatus.PUBLISHED)}",
+        )
         groups.append(
             {
-                "type": "share",
-                "label": "生活分享",
-                "total": len(hits),
+                "type": "post",
+                "label": "博客文章",
+                "total": total_hits,
                 "items": [_hit(item) for item in hits],
             }
         )
 
-    return {
-        "query": keyword,
-        "kind": kind,
-        "total": sum(group["total"] for group in groups),
-        "groups": [group for group in groups if group["items"]],
-    }
+    if kind in ("all", "question") and exam is not None:
+        hits, total_hits = await _query_index(
+            indexes.QUESTIONS_INDEX,
+            keyword,
+            limit=size,
+            offset=offset,
+            filter=f"exam_id = {exam.id}",
+        )
+        groups.append(
+            {
+                "type": "question",
+                "label": f"题目（{exam.title}）",
+                "total": total_hits,
+                "items": [_hit(item) for item in hits],
+            }
+        )
+
+    if kind in ("all", "share") and settings.SEARCH_INDEX_SHARES:
+        hits, total_hits = await _query_index(
+            indexes.SHARES_INDEX, keyword, limit=size, offset=offset
+        )
+        groups.append(
+            {
+                "type": "share",
+                "label": "生活分享",
+                "total": total_hits,
+                "items": [_hit(item) for item in hits],
+            }
+        )
+
+    return groups
 
 
 async def _require_open_exam(db: AsyncSession, token: str) -> Any:
@@ -387,11 +463,17 @@ async def _require_open_exam(db: AsyncSession, token: str) -> Any:
 
     两道校验都要：``require_exam_for_take`` 只查存在与软删除，
     ``ensure_exam_open`` 才查未发布 / 未开始 / 已结束。
+    另需限制仅刷题模式：正式考试的题干不得经公开搜索接口取得。
     """
     from app.modules.exam import submission_service
+    from app.modules.exam.models import ExamMode
 
     exam = await submission_service.require_exam_for_take(db, token)
     submission_service.ensure_exam_open(exam)
+    if int(exam.mode) != int(ExamMode.PRACTICE):
+        # 用 EXAM_STATE_CONFLICT 而不是 PARAM_INVALID：这不是「参数写错了」，
+        # 而是「这场考试的状态不允许这个操作」，与考生端的同名校验保持同一口径。
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "仅刷题模式支持题目检索")
     return exam
 
 
@@ -463,3 +545,104 @@ async def status() -> dict[str, Any]:
         "indexes": stats.get("indexes", {}),
         "index_shares": settings.SEARCH_INDEX_SHARES,
     }
+
+
+# ---------------- 降级：不依赖引擎的文章检索 ----------------
+
+
+def _highlight(text: str, keyword: str) -> str:
+    """把命中词包成 ``<em>``，其余部分转义。
+
+    前端只用 DOMPurify 放行 ``<em>``，所以必须**先转义再插入标记**——
+    反过来就等于把正文里的脚本原样送回浏览器。
+    """
+    escaped = html.escape(text or "")
+    if not keyword:
+        return escaped
+    pattern = re.compile(re.escape(html.escape(keyword)), re.IGNORECASE)
+    return pattern.sub(lambda match: f"<em>{match.group(0)}</em>", escaped)
+
+
+def _snippet(content: str, keyword: str, *, width: int = 160) -> str:
+    """取命中位置附近的一段纯文本（换行压成空格）。"""
+    text = " ".join((content or "").split())
+    if not text:
+        return ""
+    if not keyword:
+        return text[:width]
+    position = text.lower().find(keyword.lower())
+    if position < 0:
+        return text[:width]
+    start = max(0, position - width // 3)
+    return text[start : start + width]
+
+
+async def _search_posts_via_sql(
+    db: AsyncSession, keyword: str, *, size: int, offset: int = 0
+) -> list[dict[str, Any]]:
+    """没有 Meilisearch 时的文章检索：标题 / 摘要 / 正文三处 LIKE。
+
+    只覆盖文章：题目必须按考试隔离、动态的分组口径也依赖索引，
+    在 SQL 里各写一套等于维护第二份语义。降级时把这件事如实告诉前端
+    （响应里的 ``degraded``），而不是假装搜索结果完整。
+    """
+    from sqlalchemy import func, or_, select
+
+    from app.core.utils import to_iso8601
+
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
+    where_clause = (
+        *blog_repo.published_conditions(),
+        or_(
+            Post.title.like(pattern, escape="\\"),
+            Post.summary.like(pattern, escape="\\"),
+            Post.content.like(pattern, escape="\\"),
+        ),
+    )
+    total = int(
+        (await db.execute(select(func.count()).select_from(Post).where(*where_clause))).scalar_one()
+    )
+    statement = (
+        select(Post)
+        .where(*where_clause)
+        .order_by(Post.published_at.desc(), Post.id.desc())
+        .offset(offset)
+        .limit(size)
+    )
+    posts = (await db.execute(statement)).scalars().all()
+
+    items: list[dict[str, Any]] = []
+    for post in posts:
+        snippet_source = post.summary or post.content or ""
+        items.append(
+            {
+                "id": post.id,
+                "title": _highlight(post.title, keyword),
+                "snippet": _highlight(_snippet(snippet_source, keyword), keyword),
+                "slug": post.slug,
+                # 降级模式下不装配标签与分类：要走额外的关联查询，
+                # 而这一档的价值在于「还能搜到」，不在于卡片信息完整。
+                "tags": [],
+                "category_name": "",
+                "published_at": to_iso8601(post.published_at),
+                "exam_id": None,
+                "exam_title": None,
+                "order_no": None,
+                "type": None,
+                "type_label": None,
+                "stem": None,
+                "score": None,
+                "created_at": to_iso8601(post.created_at),
+                "mood": None,
+            }
+        )
+
+    return [
+        {
+            "type": "post",
+            "label": "博客文章",
+            "total": total,
+            "items": items,
+        }
+    ]

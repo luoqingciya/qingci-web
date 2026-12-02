@@ -225,20 +225,28 @@ async def admin_list_categories(user: CurrentUser, db: DbSession) -> dict[str, A
 async def admin_update_category(
     category_id: int,
     body: CategoryUpdate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.update_category(db, category_id, body))
+    updated = await service.update_category(db, category_id, body)
+    if body.name is not None:
+        post_ids = await service.list_published_post_ids_for_category(db, category_id)
+        search_service.schedule_posts_sync(background, post_ids)
+    return ok(updated)
 
 
 @router.delete("/admin/categories/{category_id}", summary="删除分类")
 async def admin_delete_category(
     category_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
     force: Annotated[bool, Query(description="该分类下有文章时是否仍然删除")] = False,
 ) -> dict[str, Any]:
+    post_ids = await service.list_published_post_ids_for_category(db, category_id)
     await service.delete_category(db, category_id, force=force)
+    search_service.schedule_posts_sync(background, post_ids)
     return ok(None)
 
 
@@ -251,20 +259,28 @@ async def admin_list_tags(user: CurrentUser, db: DbSession) -> dict[str, Any]:
 async def admin_update_tag(
     tag_id: int,
     body: TagUpdate,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.update_tag(db, tag_id, body))
+    updated = await service.update_tag(db, tag_id, body)
+    if body.name is not None:
+        post_ids = await service.list_published_post_ids_for_tag(db, tag_id)
+        search_service.schedule_posts_sync(background, post_ids)
+    return ok(updated)
 
 
 @router.delete("/admin/tags/{tag_id}", summary="删除标签")
 async def admin_delete_tag(
     tag_id: int,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
     force: Annotated[bool, Query(description="该标签仍被文章使用时是否仍然删除")] = False,
 ) -> dict[str, Any]:
+    post_ids = await service.list_published_post_ids_for_tag(db, tag_id)
     await service.delete_tag(db, tag_id, force=force)
+    search_service.schedule_posts_sync(background, post_ids)
     return ok(None)
 
 
@@ -272,7 +288,11 @@ async def admin_delete_tag(
 async def admin_merge_tag(
     tag_id: int,
     body: TagMerge,
+    background: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.merge_tag(db, tag_id, body.target_id))
+    post_ids = await service.list_published_post_ids_for_tag(db, tag_id)
+    merged = await service.merge_tag(db, tag_id, body.target_id)
+    search_service.schedule_posts_sync(background, post_ids)
+    return ok(merged)

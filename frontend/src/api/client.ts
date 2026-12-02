@@ -20,6 +20,31 @@ export interface ApiEnvelope<T> {
 /** 网络层失败的伪业务码 */
 export const NETWORK_ERROR_CODE = -1
 
+/** 未登录 / 会话过期：需要全局跳登录页 */
+const SESSION_INVALID_CODES = new Set([20000, 20006])
+
+/** 默认超时：普通接口 15 秒足够。 */
+export const DEFAULT_TIMEOUT_MS = 15_000
+/**
+ * 长任务超时：AI 生成、文件上传、Excel 导入/导出。
+ *
+ * 后端 ``AI_TIMEOUT`` 是 30 秒，导入大文件与生成 PDF 报告更慢；沿用 15 秒
+ * 会让正常请求在前端被提前掐断，用户看到「网络异常」而后端其实成功了。
+ */
+export const LONG_TIMEOUT_MS = 90_000
+
+type SessionInvalidHandler = () => void
+let sessionInvalidHandler: SessionInvalidHandler | null = null
+
+/**
+ * 注册「会话已失效」的全局处理（登录态被清、跳登录页）。
+ *
+ * 用回调而不是直接 import store：client 是 store 的依赖，反向引用会形成环。
+ */
+export function onSessionInvalid(handler: SessionInvalidHandler): void {
+  sessionInvalidHandler = handler
+}
+
 export class ApiError extends Error {
   readonly code: number
   readonly detail?: unknown
@@ -40,16 +65,27 @@ export class ApiError extends Error {
 
 const instance = axios.create({
   baseURL: import.meta.env.VITE_API_BASE ?? '/api',
-  timeout: 15000,
+  timeout: DEFAULT_TIMEOUT_MS,
   // 会话依赖 HttpOnly Cookie，必须携带凭证
   withCredentials: true,
 })
+
+/** 认证接口自己会处理 20000/20006（登录页要展示原因），不触发全局跳转。 */
+function isAuthEndpoint(url: string | undefined): boolean {
+  return Boolean(url && url.startsWith('/auth/'))
+}
+
+function notifySessionInvalid(url: string | undefined, code: number): void {
+  if (!SESSION_INVALID_CODES.has(code) || isAuthEndpoint(url) || !sessionInvalidHandler) return
+  sessionInvalidHandler()
+}
 
 instance.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiEnvelope<unknown>>) => {
     const body = error.response?.data
     if (body && typeof body.code === 'number' && body.code !== 0) {
+      notifySessionInvalid(error.config?.url, body.code)
       return Promise.reject(
         new ApiError(body.message || '请求失败', body.code, {
           detail: body.detail,
@@ -75,12 +111,22 @@ export async function request<T>(config: AxiosRequestConfig): Promise<T> {
     })
   }
   if (body.code !== 0) {
+    notifySessionInvalid(config.url, body.code)
     throw new ApiError(body.message || '请求失败', body.code, {
       detail: body.detail,
       status: response.status,
     })
   }
   return body.data
+}
+
+/** 过滤掉空查询参数，避免把 `category=` 这类空值发给后端。 */
+export function toParams(query: object): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(query).filter(
+      ([, value]) => value !== undefined && value !== null && value !== '',
+    ),
+  )
 }
 
 export const http = {

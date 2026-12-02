@@ -209,9 +209,7 @@ async def get_neighbor_posts(db: AsyncSession, post: Post) -> tuple[Post | None,
     async def pick(condition: Any, *order: Any) -> Post | None:
         # 相邻文章只取 slug/title 做跳转，正文不必加载
         result = await db.execute(
-            _defer_content(
-                select(Post).where(*published, Post.id != post.id, condition)
-            )
+            _defer_content(select(Post).where(*published, Post.id != post.id, condition))
             .order_by(*order)
             .limit(1)
         )
@@ -404,6 +402,22 @@ async def count_posts_for_tag(db: AsyncSession, tag_id: int) -> int:
     return int(result.scalar_one())
 
 
+async def list_published_post_ids_for_category(db: AsyncSession, category_id: int) -> list[int]:
+    result = await db.execute(
+        select(Post.id).where(Post.category_id == category_id, *published_conditions())
+    )
+    return [int(pid) for pid in result.scalars().all()]
+
+
+async def list_published_post_ids_for_tag(db: AsyncSession, tag_id: int) -> list[int]:
+    result = await db.execute(
+        select(Post.id)
+        .join(post_tags, post_tags.c.post_id == Post.id)
+        .where(post_tags.c.tag_id == tag_id, *published_conditions())
+    )
+    return [int(pid) for pid in result.scalars().all()]
+
+
 async def list_category_usage_counts(db: AsyncSession) -> dict[int, int]:
     """一次查出全部分类的文章数，供管理页列表用（避免逐行查询）。"""
     rows = await db.execute(
@@ -411,7 +425,9 @@ async def list_category_usage_counts(db: AsyncSession) -> dict[int, int]:
         .where(Post.category_id.is_not(None))
         .group_by(Post.category_id)
     )
-    return {int(category_id): int(count) for category_id, count in rows.all()}
+    return {
+        int(category_id): int(count) for category_id, count in rows.all() if category_id is not None
+    }
 
 
 async def list_tag_usage_counts(db: AsyncSession) -> dict[int, int]:

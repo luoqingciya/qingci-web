@@ -84,10 +84,7 @@ async def todo_dashboard_stats(
     due_today = func.sum(
         case(
             (
-                is_pending
-                & has_due
-                & (Todo.due_at >= day_start)
-                & (Todo.due_at <= day_end),
+                is_pending & has_due & (Todo.due_at >= day_start) & (Todo.due_at < day_end),
                 1,
             ),
             else_=0,

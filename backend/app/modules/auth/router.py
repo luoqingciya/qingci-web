@@ -17,13 +17,16 @@ from app.modules.auth import service
 from app.modules.auth.cookies import clear_session_cookie, set_session_cookie
 from app.modules.auth.dependencies import CurrentUser, DbSession, SessionToken
 from app.modules.auth.schemas import (
+    CredentialDeleteRequest,
     CredentialRenameRequest,
     PasskeyLoginFinishRequest,
+    PasskeyRegisterBeginRequest,
     PasskeyRegisterFinishRequest,
     PasswordChangeRequest,
     PasswordLoginRequest,
     RecoveryVerifyRequest,
     SetupRequest,
+    StepUpRequest,
     TotpConfirmRequest,
     TotpVerifyRequest,
 )
@@ -52,6 +55,7 @@ async def setup(
         username=body.username,
         display_name=body.display_name,
         password=body.password,
+        setup_token=body.setup_token,
     )
     # 初始化者即所有者，直接签发会话，便于紧接着注册第一枚 Passkey
     token = await service.create_session(db, user, request=request)
@@ -71,8 +75,15 @@ async def setup(
 
 
 @router.post("/passkey/register/begin", summary="开始注册 Passkey")
-async def passkey_register_begin(user: CurrentUser, db: DbSession) -> dict[str, Any]:
-    options, state = await service.begin_passkey_registration(db, user)
+async def passkey_register_begin(
+    user: CurrentUser, db: DbSession, body: PasskeyRegisterBeginRequest | None = None
+) -> dict[str, Any]:
+    options, state = await service.begin_passkey_registration(
+        db,
+        user,
+        password=body.password if body else None,
+        totp_code=body.totp_code if body else None,
+    )
     return ok({"publicKey": options, "state": state})
 
 
@@ -100,8 +111,19 @@ async def passkey_rename(
 
 
 @router.delete("/passkey/credentials/{credential_id}", summary="删除 Passkey 设备")
-async def passkey_delete(credential_id: str, user: CurrentUser, db: DbSession) -> dict[str, Any]:
-    await service.delete_passkey(db, user, credential_id)
+async def passkey_delete(
+    credential_id: str,
+    user: CurrentUser,
+    db: DbSession,
+    body: CredentialDeleteRequest | None = None,
+) -> dict[str, Any]:
+    await service.delete_passkey(
+        db,
+        user,
+        credential_id,
+        password=body.password if body else None,
+        totp_code=body.totp_code if body else None,
+    )
     return ok(None)
 
 
@@ -150,7 +172,7 @@ async def password_login(
         return ok(
             {
                 "status": "totp_required",
-                "pending_token": service.issue_pending_token(user.id),
+                "pending_token": await service.issue_pending_token(db, user.id),
                 "methods": ["totp", "recovery_code"],
             }
         )
@@ -167,9 +189,13 @@ async def password_login(
 
 @router.post("/password/change", summary="修改密码（需登录）")
 async def password_change(
-    body: PasswordChangeRequest, user: CurrentUser, db: DbSession, token: SessionToken = None
+    body: PasswordChangeRequest,
+    response: Response,
+    user: CurrentUser,
+    db: DbSession,
+    token: SessionToken = None,
 ) -> dict[str, Any]:
-    revoked = await service.change_password(
+    revoked, new_token = await service.change_password(
         db,
         user,
         new_password=body.new_password,
@@ -177,6 +203,8 @@ async def password_change(
         totp_code=body.totp_code,
         keep_session_token=token,
     )
+    if new_token is not None:
+        set_session_cookie(response, new_token)
     return ok({"sessions_revoked": revoked})
 
 
@@ -200,8 +228,7 @@ async def totp_confirm(
 async def totp_verify(
     body: TotpVerifyRequest, response: Response, request: Request, db: DbSession
 ) -> dict[str, Any]:
-    user = await service.get_user_by_pending_token(db, body.pending_token)
-    await service.verify_totp_login(db, user, body.code)
+    user = await service.verify_pending_totp(db, body.pending_token, body.code)
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     return ok(
@@ -213,9 +240,16 @@ async def totp_verify(
     )
 
 
-@router.post("/totp/disable", summary="解绑 TOTP 并作废恢复码（需登录）")
-async def totp_disable(user: CurrentUser, db: DbSession) -> dict[str, Any]:
-    await service.disable_totp(db, user)
+@router.post("/totp/disable", summary="解绑 TOTP 并作废恢复码（需登录 + 二次验证）")
+async def totp_disable(
+    user: CurrentUser, db: DbSession, body: StepUpRequest | None = None
+) -> dict[str, Any]:
+    await service.disable_totp(
+        db,
+        user,
+        password=body.password if body else None,
+        totp_code=body.totp_code if body else None,
+    )
     return ok(None)
 
 
@@ -229,8 +263,7 @@ async def recovery_verify(
     request: Request,
     db: DbSession,
 ) -> dict[str, Any]:
-    user = await service.get_user_by_pending_token(db, body.pending_token)
-    await service.consume_recovery_code(db, user, body.code)
+    user = await service.verify_pending_recovery(db, body.pending_token, body.code)
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     state = await service.get_account_state(db, user)
@@ -244,9 +277,16 @@ async def recovery_verify(
     )
 
 
-@router.post("/recovery/regenerate", summary="重新生成恢复码（需登录，旧码作废）")
-async def recovery_regenerate(user: CurrentUser, db: DbSession) -> dict[str, Any]:
-    codes = await service.regenerate_recovery_codes(db, user)
+@router.post("/recovery/regenerate", summary="重新生成恢复码（需登录 + 二次验证）")
+async def recovery_regenerate(
+    user: CurrentUser, db: DbSession, body: StepUpRequest | None = None
+) -> dict[str, Any]:
+    codes = await service.regenerate_recovery_codes(
+        db,
+        user,
+        password=body.password if body else None,
+        totp_code=body.totp_code if body else None,
+    )
     return ok({"recovery_codes": codes, "recovery_codes_notice": "恢复码仅显示这一次，请立即保存"})
 
 
@@ -254,9 +294,7 @@ async def recovery_regenerate(user: CurrentUser, db: DbSession) -> dict[str, Any
 
 
 @router.get("/sessions", summary="列出已登录设备")
-async def sessions(
-    user: CurrentUser, db: DbSession, token: SessionToken = None
-) -> dict[str, Any]:
+async def sessions(user: CurrentUser, db: DbSession, token: SessionToken = None) -> dict[str, Any]:
     items = await service.list_sessions(db, user, current_token=token)
     return ok({"items": items})
 

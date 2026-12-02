@@ -15,11 +15,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -78,11 +80,12 @@ async def report_client_info(
         exclude_none=False,
     )
     # UA 以请求头为准：前端字段是解析结果，原始 UA 头更可信且前端可能漏报
-    fields["user_agent"] = user_agent or fields.get("user_agent") or None
+    raw_ua = user_agent or fields.get("user_agent") or None
+    fields["user_agent"] = str(raw_ua)[:512] if raw_ua else None
     fields["ip"] = ip
     # ip_region 由本地 ip2region 离线库解析（见 app/modules/exam/ip_region.py）；
-    # 数据文件缺失或内网地址时为空，不影响上报
-    fields["ip_region"] = ip_region.resolve_region(ip) if ip else None
+    # 首次加载约 11MB xdb 会读盘，放到线程池避免阻塞事件循环
+    fields["ip_region"] = await asyncio.to_thread(ip_region.resolve_region, ip) if ip else None
 
     info = await proctor_repo.upsert_client_info(db, submission.id, **fields)
     await proctor_repo.add_events(
@@ -139,6 +142,14 @@ async def report_events(
     }
 
 
+def _remove_snapshot_file(relative_path: str) -> None:
+    """删除刚落盘但没能写库的抓拍（阻塞调用，由调用方丢进线程）。"""
+    try:
+        (settings.upload_path / relative_path).unlink(missing_ok=True)
+    except OSError:  # 文件已被别人删掉 / 权限问题：都不该让请求变成 500
+        logger.warning("清理未入库的抓拍失败：{}", relative_path)
+
+
 async def save_snapshot(
     db: AsyncSession,
     token: str,
@@ -164,36 +175,52 @@ async def save_snapshot(
         context={"exam_id": exam.id, "submission_id": submission.id},
     )
 
-    snapshot = await proctor_repo.add_snapshot(
-        db,
-        submission_id=submission.id,
-        file_path=stored["path"],
-        file_size=stored.get("size"),
-        ip=ip,
-    )
-    await proctor_repo.add_events(
-        db,
-        [
-            proctor_repo.build_event(
-                submission_id=submission.id,
-                event_type=ProctorEventType.SNAPSHOT,
-                payload={
-                    "snapshot_id": snapshot.id,
-                    "reason": reason if reason in SNAPSHOT_REASONS else "interval",
-                    "size": stored.get("size"),
-                    "quality": stored.get("quality"),
-                },
+    try:
+        # 锁住答卷行并用当前读计数：避免 InnoDB REPEATABLE READ 下两个并发请求
+        # 在快照读里都数出 29/30 并双双提交，突破 PROCTOR_SNAPSHOT_LIMIT。
+        await sub_repo.lock_submission(db, submission.id)
+        current = await proctor_repo.count_snapshots(db, submission.id, for_update=True)
+        if current >= PROCTOR_SNAPSHOT_LIMIT:
+            raise BizError(
+                ErrorCode.PROCTOR_SNAPSHOT_LIMIT,
+                f"抓拍已达 {PROCTOR_SNAPSHOT_LIMIT} 张上限，不再接收",
             )
-        ],
-    )
-    await db.commit()
+        snapshot = await proctor_repo.add_snapshot(
+            db,
+            submission_id=submission.id,
+            file_path=stored["path"],
+            file_size=stored.get("size"),
+            ip=ip,
+        )
+        await proctor_repo.add_events(
+            db,
+            [
+                proctor_repo.build_event(
+                    submission_id=submission.id,
+                    event_type=ProctorEventType.SNAPSHOT,
+                    payload={
+                        "snapshot_id": snapshot.id,
+                        "reason": reason if reason in SNAPSHOT_REASONS else "interval",
+                        "size": stored.get("size"),
+                        "quality": stored.get("quality"),
+                    },
+                )
+            ],
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        # 写库失败必须把刚落盘的文件删掉：`proctor/` 被孤儿清理刻意排除
+        # （它有独立的 30 天保留策略），留着就是永远没人回收的垃圾。
+        await asyncio.to_thread(_remove_snapshot_file, stored["path"])
+        raise
 
     return {
         "id": snapshot.id,
         "url": snapshot_file_url(snapshot.id),
         "size": snapshot.file_size,
         "captured_at": to_iso8601(snapshot.captured_at),
-        "used": used + 1,
+        "used": current + 1,
         "limit": PROCTOR_SNAPSHOT_LIMIT,
     }
 
@@ -342,16 +369,17 @@ async def get_monitor_overview(db: AsyncSession, exam_id: int) -> dict[str, Any]
     now = utc_now_naive()
     online_before = now - timedelta(seconds=OFFLINE_AFTER_SECONDS)
 
+    counts_by_submission: dict[int, dict[str, int]] = {}
+    for (submission_id, event_type), count in event_counts.items():
+        counts_by_submission.setdefault(submission_id, {})[event_type] = count
+
     rows: list[dict[str, Any]] = []
     for submission in submissions:
         participant = participants.get(submission.participant_id)
         status = int(submission.status)
         in_progress = status == int(SubmissionStatus.IN_PROGRESS)
 
-        counts: dict[str, int] = {}
-        for (submission_id, event_type), count in event_counts.items():
-            if submission_id == submission.id:
-                counts[event_type] = count
+        counts = counts_by_submission.get(submission.id, {})
         anomaly_count = sum(
             count
             for event_type, count in counts.items()

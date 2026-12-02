@@ -7,12 +7,35 @@ const props = defineProps<{ config: SiteConfig | null }>()
 
 const DEFAULT_ICP_LINK = 'https://beian.miit.gov.cn/'
 
+/**
+ * 链接协议白名单。
+ *
+ * 后端已在校验层拦掉 ``javascript:``，这里再兜一层：历史数据（校验上线前
+ * 存进库里的值）仍可能带危险协议，而页脚是**公开渲染**的，一条就够用。
+ */
+const SAFE_SCHEMES = ['http:', 'https:', 'mailto:']
+
+function safeLink(value: string | null | undefined): string | null {
+  const candidate = (value ?? '').trim()
+  if (!candidate) return null
+  try {
+    const url = new URL(candidate, window.location.origin)
+    return SAFE_SCHEMES.includes(url.protocol) ? candidate : null
+  } catch {
+    return null
+  }
+}
+
 const showIcp = computed(() => Boolean(props.config?.icp_enabled && props.config?.icp_number))
 const showPolice = computed(() =>
   Boolean(props.config?.police_enabled && props.config?.police_number),
 )
 const socialLinks = computed(() => props.config?.social_links ?? [])
 const footerText = computed(() => props.config?.footer_text ?? '')
+
+const icpHref = computed(() => safeLink(props.config?.icp_link) ?? DEFAULT_ICP_LINK)
+/** 公安备案链接允许留空：留空时渲染成纯文本，不要给一个点了没反应的 `#`。 */
+const policeHref = computed(() => safeLink(props.config?.police_link))
 </script>
 
 <template>
@@ -23,7 +46,7 @@ const footerText = computed(() => props.config?.footer_text ?? '')
       <a
         v-if="showIcp"
         class="footer__link"
-        :href="config?.icp_link || DEFAULT_ICP_LINK"
+        :href="icpHref"
         target="_blank"
         rel="noopener noreferrer"
       >
@@ -31,9 +54,9 @@ const footerText = computed(() => props.config?.footer_text ?? '')
       </a>
 
       <a
-        v-if="showPolice"
+        v-if="showPolice && policeHref"
         class="footer__link footer__link--police"
-        :href="config?.police_link || '#'"
+        :href="policeHref"
         target="_blank"
         rel="noopener noreferrer"
       >
@@ -45,19 +68,30 @@ const footerText = computed(() => props.config?.footer_text ?? '')
         />
         <span>{{ config?.police_number }}</span>
       </a>
+      <span v-else-if="showPolice" class="footer__link footer__link--police">
+        <img
+          v-if="config?.police_icon"
+          class="footer__icon"
+          :src="config.police_icon"
+          alt="公安备案图标"
+        />
+        <span>{{ config?.police_number }}</span>
+      </span>
     </div>
 
     <div v-if="socialLinks.length" class="footer__row">
-      <a
-        v-for="link in socialLinks"
-        :key="link.url"
-        class="footer__link"
-        :href="link.url"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        {{ link.name }}
-      </a>
+      <template v-for="link in socialLinks" :key="link.url">
+        <a
+          v-if="safeLink(link.url)"
+          class="footer__link"
+          :href="safeLink(link.url) ?? undefined"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {{ link.name }}
+        </a>
+        <span v-else class="footer__text">{{ link.name }}</span>
+      </template>
     </div>
   </footer>
 </template>

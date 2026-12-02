@@ -21,7 +21,9 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     LargeBinary,
+    SmallInteger,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.mysql import VARBINARY
@@ -39,8 +41,15 @@ class User(Base):
     """
 
     __tablename__ = "users"
+    # 「单账号站」用库级唯一约束钉死：所有行这一列都是 1，第二行插不进来。
+    # 只靠应用层的「先 count 再 insert」在并发下必然漏。
+    __table_args__ = (UniqueConstraint("singleton", name="uq_users_singleton"),)
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    #: 恒为 1，仅用于唯一约束（MySQL 没有「只允许一行」的语法糖）
+    singleton: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)
     password_hash: Mapped[str | None] = mapped_column(String(255))
@@ -94,6 +103,9 @@ class TotpSecret(Base):
     )
     secret_encrypted: Mapped[bytes] = mapped_column(VARBINARY(255), nullable=False)
     confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 最近一次成功校验所用的时间片（TOTP 30 秒一格）。用于拒绝同一验证码的重放：
+    # 没有它，截获一次动态码就能在 valid_window 的 90 秒内反复签发会话。
+    last_used_timestep: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
@@ -112,6 +124,57 @@ class RecoveryCode(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class PasskeyChallenge(Base):
+    """WebAuthn 挑战的一次性消费记录。
+
+    挑战本身由 ``StatelessChallengeStore`` 以签名令牌承载（跨 worker 可用），
+    但签名令牌**无法标记已用**：该库的进程内去重只在单实例内有效，
+    ``--workers 2`` 时截获的 ``{state, credential}`` 可以在另一个进程上重放，
+    直到令牌过期（5 分钟）。同步型 Passkey（iCloud / Google / Windows Hello）
+    的 ``sign_count`` 恒为 0，计数器检查也拦不住。
+
+    因此这里落一行「已签发的句柄摘要」，``consume`` 用条件 UPDATE 原子置位——
+    跨进程、跨重启都只有第一次能成功。
+    """
+
+    __tablename__ = "passkey_challenges"
+    __table_args__ = (UniqueConstraint("challenge_hash", name="uq_passkey_challenges_hash"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    #: 句柄（签名令牌）的 SHA-256 十六进制摘要；句柄本身很长，用定长摘要做唯一键
+    challenge_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    used: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class PendingSecondFactor(Base):
+    """第二因子中间态令牌的一次性消费与防爆破记录。
+
+    密码通过但尚未完成 2FA（TOTP 或恢复码）时签发 ``pending_token``。
+    仅靠无状态 HMAC 令牌无法限制单个令牌的尝试次数或阻止成功后的重放，
+    因此入库记录摘要、尝试次数与已用标记。
+    """
+
+    __tablename__ = "pending_2fa_tokens"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    used: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class Session(Base):
     """登录会话。库内只存 token 的 SHA-256 哈希。
 
@@ -126,7 +189,8 @@ class Session(Base):
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # 过期清理与每次鉴权都按时间列过滤，缺索引会退化成全表扫描
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     # 设备信息：三者都可空，以兼容加字段之前就已存在的会话行
     user_agent: Mapped[str | None] = mapped_column(String(400))

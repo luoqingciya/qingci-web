@@ -169,6 +169,10 @@ export interface ListQuery {
   status?: number
 }
 
+export interface ShareListQuery extends ListQuery {
+  mood?: string
+}
+
 // ---------------- 认证 ----------------
 
 export interface SessionUser {
@@ -199,6 +203,10 @@ export interface LoginSession {
 
 export interface SetupStatus {
   initialized: boolean
+  /** 账号已建但还没有任何 Passkey：初始化向导停在第二步 */
+  has_passkey: boolean
+  /** 服务端配置了 SETUP_TOKEN 时为 true，初始化表单要显示口令输入框 */
+  requires_token: boolean
 }
 
 export interface PasskeyCredential {
@@ -472,6 +480,8 @@ export interface TakeInfo {
   duration_min: number | null
   question_count: number
   total_score: number
+  /** 考试已结束：仍允许查分，但不再显示开考表单 */
+  ended: boolean
 }
 
 export interface JudgeResult {
@@ -514,11 +524,25 @@ export interface WrongBookItem {
   last_wrong_at: string
 }
 
+export interface WrongBookCounts {
+  due: number
+  upcoming: number
+  mastered: number
+}
+
 export interface WrongBookData {
-  counts: { due: number; upcoming: number; mastered: number }
+  counts: WrongBookCounts
   due: WrongBookItem[]
   upcoming: WrongBookItem[]
   mastered: WrongBookItem[]
+}
+
+/** 错题解析：只读，不推进复习阶段（用于「先看解析再自评」）。 */
+export interface WrongSolution {
+  question_id: number
+  type: number
+  answer: string | null
+  analysis: string | null
 }
 
 /** 复习作答结果：判卷信息 + 错题本状态推进。 */
@@ -556,11 +580,15 @@ export interface StartExamResult {
   submission_id: number
   started_at: string | null
   deadline: string | null
+  /** 服务端当前时间：前端用它算时钟偏移，避免考生设备时钟不准导致误判超时 */
+  server_now: string | null
   duration_min: number | null
   name: string
   student_no: string
   questions: ExamQuestion[]
   saved_answers: Record<string, string>
+  /** 断线重连回填：每题已累计的答题秒数（覆盖写，必须先回填再累加） */
+  saved_times: Record<string, number>
 }
 
 export interface SubmissionSummary {
@@ -913,6 +941,10 @@ export interface SearchGroup {
 export interface SearchResult {
   query: string
   kind: SearchKind
+  limit?: number
+  offset?: number
   total: number
   groups: SearchGroup[]
+  /** true = 全文引擎不可用，后端用标题/摘要/正文的 LIKE 兜底（结果不完整） */
+  degraded: boolean
 }

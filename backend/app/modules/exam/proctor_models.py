@@ -103,7 +103,8 @@ class ProctorSnapshot(Base):
     )
     file_path: Mapped[str] = mapped_column(String(255), nullable=False)
     file_size: Mapped[int | None] = mapped_column(Integer)
-    captured_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # 过期抓拍清理按时间范围扫描，缺索引会退化成全表扫描
+    captured_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     ip: Mapped[str | None] = mapped_column(String(64))
 
 

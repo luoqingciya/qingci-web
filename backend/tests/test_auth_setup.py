@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,3 +139,63 @@ def test_logout_is_idempotent_when_not_logged_in(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json()["code"] == 0
+
+
+async def test_concurrent_setup_creates_only_one_account(db: AsyncSession) -> None:
+    """两个并发请求同时初始化，只能有一个成功。
+
+    单账号站的前提是 users 表最多一行；只靠「先 count 后 insert」，
+    两个请求会各建一个账号（username 唯一约束挡不住不同名）。
+    """
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.core.errors import BizError, ErrorCode
+    from app.modules.auth import service
+    from tests.conftest import new_test_engine
+
+    engine = new_test_engine()
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def attempt(username: str) -> str:
+        async with factory() as session:
+            try:
+                await service.create_initial_user(
+                    session,
+                    username=username,
+                    display_name=username,
+                    password=TEST_PASSWORD,
+                )
+            except BizError as exc:
+                return str(exc.code.value if hasattr(exc.code, "value") else exc.code)
+            return "created"
+
+    results = await asyncio.gather(attempt("first"), attempt("second"))
+    await engine.dispose()
+
+    assert results.count("created") == 1
+    assert str(ErrorCode.SETUP_ALREADY_DONE.value) in results
+
+    rows = (await db.execute(select(User))).scalars().all()
+    assert len(rows) == 1
+
+
+def test_setup_token_is_enforced_when_configured(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """配了 SETUP_TOKEN 就必须带对，否则刚部署的实例谁先到谁拿走。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "SETUP_TOKEN", "guide-me-please")
+
+    missing = client.post("/api/auth/setup", json=SETUP_PAYLOAD)
+    assert missing.status_code == 403
+    assert missing.json()["code"] == 20005
+
+    wrong = client.post("/api/auth/setup", json={**SETUP_PAYLOAD, "setup_token": "nope"})
+    assert wrong.status_code == 403
+
+    ok = client.post("/api/auth/setup", json={**SETUP_PAYLOAD, "setup_token": "guide-me-please"})
+    assert ok.status_code == 201
+    assert ok.json()["code"] == 0

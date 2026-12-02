@@ -122,14 +122,4 @@ const emit = defineEmits<{
 .proctor__retry {
   margin-left: auto;
 }
-
-/* 与答题面板里同名的工具类一致：无边框、主色的文字按钮 */
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
 </style>

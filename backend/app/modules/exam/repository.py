@@ -99,9 +99,16 @@ async def get_question(db: AsyncSession, question_id: int) -> ExamQuestion | Non
 
 
 async def list_all_questions(db: AsyncSession) -> list[ExamQuestion]:
-    """取全部题目（跨考试），供搜索索引全量重建使用。"""
-    stmt = select(ExamQuestion).order_by(
-        ExamQuestion.exam_id, ExamQuestion.order_no, ExamQuestion.id
+    """取全部题目（跨考试），供搜索索引全量重建使用。
+
+    **必须联表过滤回收站里的考试**：否则重建一次就会把已删除考试的题目
+    重新刷回索引，考生搜索时又能看到它们。
+    """
+    stmt = (
+        select(ExamQuestion)
+        .join(Exam, Exam.id == ExamQuestion.exam_id)
+        .where(Exam.deleted_at.is_(None))
+        .order_by(ExamQuestion.exam_id, ExamQuestion.order_no, ExamQuestion.id)
     )
     return list((await db.execute(stmt)).scalars().all())
 
@@ -114,6 +121,12 @@ async def list_exams(db: AsyncSession) -> list[Exam]:
 async def count_questions(db: AsyncSession, exam_id: int) -> int:
     stmt = select(func.count()).select_from(ExamQuestion).where(ExamQuestion.exam_id == exam_id)
     return int((await db.execute(stmt)).scalar_one())
+
+
+async def max_question_order_no(db: AsyncSession, exam_id: int) -> int:
+    stmt = select(func.max(ExamQuestion.order_no)).where(ExamQuestion.exam_id == exam_id)
+    val = (await db.execute(stmt)).scalar_one_or_none()
+    return int(val or 0)
 
 
 async def count_questions_by_exam(db: AsyncSession, exam_ids: Sequence[int]) -> dict[int, int]:

@@ -54,3 +54,6 @@ desktop.ini
 # ---------------- 工具工作区状态（非项目源码） ----------------
 .workbuddy-ai/
 .workbuddy
+
+# uv 的临时解析产物（本项目用 requirements.lock，不用 uv 项目管理）
+uv.lock

@@ -11,17 +11,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 
 import { checkAnswer, fetchTakeQuestions, fetchWrongBook } from '../../api/exam'
-import { search } from '../../api/search'
+import type { WrongBookCounts } from '../../api/types'
 import { useToast } from '../../composables/useToast'
 import { areaPath } from '../../utils/nav'
 import { getLearnerKey } from '../../utils/learner'
-import type {
-  ExamQuestion,
-  JudgeResult,
-  QuestionOption,
-  SearchHit,
-  TakeInfo,
-} from '../../api/types'
+import type { ExamQuestion, JudgeResult, QuestionOption, TakeInfo } from '../../api/types'
 
 const props = defineProps<{ info: TakeInfo; token: string }>()
 
@@ -37,11 +31,18 @@ const learnerKey = getLearnerKey()
 
 const answers = ref<Record<number, string>>({})
 const results = ref<Record<number, JudgeResult>>({})
-/** 错题本「今日待复习」数（服务端数据，答错/复习后刷新） */
-const wrongbookDue = ref<number | null>(null)
+/** 错题本分组计数（服务端数据，答错/复习后刷新） */
+const wrongbookCounts = ref<WrongBookCounts | null>(null)
 
-/** 错题本在同板块内跳转：本地 `/exam/wrongbook`，生产 `exam.域名/wrongbook` */
-const wrongBookPath = areaPath('exam', '/wrongbook')
+/** 错题本在同板块内跳转：本地 `/exam/wrongbook`，生产 `exam.域名/wrongbook`。
+ *  带上 `from=<token>`，错题本的「返回刷题」才能回到这一场，而不是 exam 根路径（404）。 */
+const wrongBookPath = computed(
+  () => `${areaPath('exam', '/wrongbook')}?from=${encodeURIComponent(props.token)}`,
+)
+const wrongbookTotal = computed(() => {
+  const counts = wrongbookCounts.value
+  return counts ? counts.due + counts.upcoming + counts.mastered : 0
+})
 const selectedKeys = ref<string[]>([])
 const textAnswer = ref('')
 
@@ -52,6 +53,21 @@ const isChoice = computed(() => [1, 2, 3].includes(currentType.value))
 const currentResult = computed<JudgeResult | null>(() =>
   current.value ? (results.value[current.value.id] ?? null) : null,
 )
+
+/**
+ * 正确选项集合。
+ *
+ * 多选题的答案形如 ``"A,C"``，早期实现直接用 ``option.key === answer`` 判高亮，
+ * 多选题永远不成立（没有任何单个 key 等于整串），提交后看不到哪几个是对的。
+ */
+const correctKeys = computed<string[]>(() => {
+  const answer = currentResult.value?.answer
+  if (!answer) return []
+  return answer
+    .split(/[,，\s]+/)
+    .map((key) => key.trim())
+    .filter(Boolean)
+})
 
 /** 判断题在没给选项时提供「对 / 错」两个按钮。 */
 const displayOptions = computed<QuestionOption[]>(() => {
@@ -77,40 +93,29 @@ const canSubmit = computed(() =>
   isChoice.value ? selectedKeys.value.length > 0 : textAnswer.value.trim().length > 0,
 )
 
-// ---------------- 题内搜索（规划书第十二章：type=question） ----------------
+// ---------------- 题内搜索 ----------------
 //
-// 题目检索必须带 exam_token：考题按考试隔离，后端会校验这场考试处于开放状态。
-// 命中结果只用于**定位到题**，不展示答案——答案仍然只能靠提交作答拿到。
+// 题目**已经全量拉到了前端**，因此在本地过滤即可：零延迟、不受限流影响、
+// 也不依赖 Meilisearch（未启用时原先会直接报 503，搜索框形同废件）。
+// 只匹配题干与选项文字——答案与解析不在题目接口里，本就不可能被搜出来。
 const searchText = ref('')
-const searchHits = ref<SearchHit[]>([])
-const searching = ref(false)
-const searchError = ref<string | null>(null)
 
-async function runSearch(): Promise<void> {
-  const text = searchText.value.trim()
-  if (!text) {
-    searchHits.value = []
-    return
-  }
-  searching.value = true
-  searchError.value = null
-  try {
-    const data = await search({ q: text, type: 'question', examToken: props.token, limit: 20 })
-    searchHits.value = data.groups.find((group) => group.type === 'question')?.items ?? []
-  } catch (err) {
-    searchError.value = err instanceof Error ? err.message : '搜索失败'
-    searchHits.value = []
-  } finally {
-    searching.value = false
-  }
-}
+/** 命中题号（0 基），用于「第 N 题」定位。 */
+const searchHits = computed(() => {
+  const keyword = searchText.value.trim().toLowerCase()
+  if (!keyword) return []
+  return questions.value
+    .map((question, position) => ({ question, position }))
+    .filter(({ question }) => {
+      if (question.stem.toLowerCase().includes(keyword)) return true
+      return question.options.some((option) => option.text.toLowerCase().includes(keyword))
+    })
+})
 
-function jumpToHit(hit: SearchHit): void {
-  const position = questions.value.findIndex((item) => String(item.id) === hit.id)
-  if (position >= 0) {
-    index.value = position
-  }
-  searchHits.value = []
+const searchHasKeyword = computed(() => searchText.value.trim().length > 0)
+
+function jumpToHit(position: number): void {
+  index.value = position
   searchText.value = ''
 }
 
@@ -126,10 +131,10 @@ async function load(): Promise<void> {
   }
 }
 
-/** 拉取错题本计数（今日待复习数）。失败静默：错题本不该影响答题。 */
+/** 拉取错题本计数。失败静默：错题本不该影响答题。 */
 async function refreshWrongbook(): Promise<void> {
   try {
-    wrongbookDue.value = (await fetchWrongBook(learnerKey)).counts.due
+    wrongbookCounts.value = (await fetchWrongBook(learnerKey)).counts
   } catch {
     /* 保持原值或 null */
   }
@@ -243,34 +248,41 @@ watch(questions, syncForm)
       </header>
 
       <!-- 错题本：刷题模式无身份，错题按本机随机标识归属，服务端持久化 -->
-      <p v-if="wrongbookDue !== null" class="wrongbook">
-        错题本 · 今日待复习 {{ wrongbookDue }} 道
+      <p v-if="wrongbookCounts" class="wrongbook">
+        错题本 · 共 {{ wrongbookTotal }} 道 · 今日待复习 {{ wrongbookCounts.due }} 道
         <RouterLink class="wrongbook__link" :to="wrongBookPath">进入错题本 →</RouterLink>
       </p>
 
       <p v-if="!questions.length" class="state">这场刷题还没有题目。</p>
 
       <template v-else-if="current">
-        <form class="search" @submit.prevent="runSearch">
+        <div class="search">
           <input
             v-model="searchText"
             class="search__input"
             type="search"
             maxlength="100"
-            placeholder="在本场题目里搜索关键词…"
+            placeholder="在本场题目里搜索题干或选项…"
           />
-          <button class="button button--sm" type="submit" :disabled="searching">
-            {{ searching ? '搜索中…' : '搜索题目' }}
+          <button
+            v-if="searchHasKeyword"
+            class="button button--sm"
+            type="button"
+            @click="searchText = ''"
+          >
+            清除
           </button>
-        </form>
-        <p v-if="searchError" class="state">{{ searchError }}</p>
-        <ul v-else-if="searchHits.length" class="search__hits">
-          <li v-for="hit in searchHits" :key="hit.id">
-            <button class="link" type="button" @click="jumpToHit(hit)">
-              第 {{ hit.order_no }} 题 · {{ hit.type_label }} · {{ hit.stem }}
+        </div>
+        <ul v-if="searchHits.length" class="search__hits">
+          <li v-for="hit in searchHits" :key="hit.question.id">
+            <button class="link" type="button" @click="jumpToHit(hit.position)">
+              第 {{ hit.position + 1 }} 题 · {{ hit.question.type_label }} · {{ hit.question.stem }}
             </button>
           </li>
         </ul>
+        <p v-else-if="searchHasKeyword" class="state state--inline">
+          没有匹配「{{ searchText.trim() }}」的题目。
+        </p>
 
         <main class="card">
           <p class="card__meta">
@@ -287,10 +299,12 @@ watch(questions, syncForm)
               :key="option.key"
               class="option"
               :class="{
-                'is-picked': selectedKeys.includes(option.key),
-                'is-correct': currentResult && option.key === currentResult.answer,
+                'is-picked': !currentResult && selectedKeys.includes(option.key),
+                'is-correct': Boolean(currentResult) && correctKeys.includes(option.key),
                 'is-wrong':
-                  currentResult?.correct === false && selectedKeys.includes(option.key),
+                  currentResult?.correct === false &&
+                  selectedKeys.includes(option.key) &&
+                  !correctKeys.includes(option.key),
               }"
               type="button"
               :disabled="Boolean(currentResult)"
@@ -385,6 +399,13 @@ watch(questions, syncForm)
   color: var(--color-text-muted);
 }
 
+/* 「没有匹配的题目」这类行内空态：不该占三行高度 */
+.state--inline {
+  padding: 0.75rem 0;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
 .bar {
   display: flex;
   flex-wrap: wrap;
@@ -426,7 +447,7 @@ watch(questions, syncForm)
   padding: 0.45rem 0.7rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  background: var(--color-input);
   color: var(--color-text);
   font-size: 0.875rem;
 }
@@ -527,13 +548,7 @@ watch(questions, syncForm)
 }
 
 .link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
   text-align: left;
-  cursor: pointer;
 }
 
 .dots {

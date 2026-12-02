@@ -31,6 +31,7 @@
  */
 import { computed } from 'vue'
 
+import BackToTop from './BackToTop.vue'
 import SiteFooter from './SiteFooter.vue'
 import SiteHeader from './SiteHeader.vue'
 import QuickNoteDialog from './QuickNoteDialog.vue'
@@ -58,6 +59,7 @@ const isAdmin = computed(() => props.area === 'admin')
     <!-- 后台不显示前台页脚：页脚属于「对外站点」的收尾，放在工具型界面里
          既没有信息价值，又会在左侧栏让位后偏到内容区中间，看着像错位。 -->
     <SiteFooter v-if="!isAdmin" :config="site.config" />
+    <BackToTop v-if="!isAdmin" />
   </div>
 </template>
 
@@ -111,16 +113,26 @@ const isAdmin = computed(() => props.area === 'admin')
     padding: 1.25rem 1rem 2rem;
   }
 
+  /*
+   * 窄屏下后台**改成通栏**：
+   *
+   * 后台导航是 sticky 的横向条，它渲染在 <main> 里面。只要 main 有外边距、
+   * 边框与圆角，这根条就会左右各缩进 1.5rem，滚动时内容从两侧的缝里漏出来，
+   * 看着像「页面漏了」。手机上那张卡片的观感远不如一条齐边导航重要。
+   *
+   * 导航自己再用负外边距抵消 main 的 1rem 横向内边距（见 AdminNav.vue），
+   * 最终条带与视口同宽。
+   */
   .shell--admin {
-    padding-left: 0.5rem;
-    padding-right: 0.5rem;
+    padding-left: 0;
+    padding-right: 0;
   }
 
-  /* 窄屏下后台导航是 sticky 的横向条，必须贴住视口顶部；
-     留着 1.5rem 上内边距会让它看起来「悬空」，滚动时还多一条缝。 */
   .shell--admin .shell__main {
-    margin: 0.5rem auto 1rem;
+    margin: 0;
     padding: 1rem 1rem 1.5rem;
+    border: 0;
+    border-radius: 0;
   }
 }
 </style>

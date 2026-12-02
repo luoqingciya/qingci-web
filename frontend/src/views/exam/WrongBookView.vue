@@ -10,15 +10,24 @@
  * 由学习者对照解析自评。作答提交前不下发答案。
  */
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 
 import {
   fetchWrongBook,
+  fetchWrongSolution,
   removeWrongBookEntry,
   submitWrongReview,
 } from '../../api/exam'
-import type { WrongBookItem, WrongBookData, WrongReviewResult } from '../../api/types'
+import type {
+  WrongBookCounts,
+  WrongBookItem,
+  WrongBookData,
+  WrongReviewResult,
+  WrongSolution,
+} from '../../api/types'
 import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
+import PageState from '../../components/PageState.vue'
 import { formatDateTime } from '../../utils/format'
 import { getLearnerKey } from '../../utils/learner'
 import { areaPath } from '../../utils/nav'
@@ -26,6 +35,7 @@ import { areaPath } from '../../utils/nav'
 type Tab = 'due' | 'upcoming' | 'mastered'
 
 const toast = useToast()
+const route = useRoute()
 /** 匿名学习者标识：本地随机 UUID（见 utils/learner.ts） */
 const learnerKey = getLearnerKey()
 
@@ -37,10 +47,28 @@ const activeTab = ref<Tab>('due')
 /** 每题的作答与复习结果（question_id 为键） */
 const answers = ref<Record<number, string>>({})
 const results = ref<Record<number, WrongReviewResult>>({})
+/** 已「查看解析」的题目（自评前先看答案，不推进复习阶段） */
+const solutions = ref<Record<number, WrongSolution>>({})
+/** 每道题当前计入的分组，防止「再做一次」重复扣减或已掌握页签错乱计数 */
+const itemBucket = ref<Record<number, Tab>>({})
 const submitting = ref<Set<number>>(new Set())
+const revealing = ref<Set<number>>(new Set())
 
-/** 刷题首页在 exam 板块的根路径；本地是 `/exam`，生产是 `exam.域名/` */
-const backPath = areaPath('exam')
+/**
+ * 返回刷题页的地址。
+ *
+ * 早期实现固定跳 `areaPath('exam')`（即 `exam.域名/`），而 exam 根路径本身
+ * 是一条 404 路由——「返回刷题」直接把人送进 404，404 页的「返回首页」又指回
+ * 同域根路径，形成死循环。现在用刷题页带过来的 `?from=<token>` 精确回到那一场；
+ * 直接打开错题本（没有来源信息）时不显示该按钮，避免把人送进 404。
+ */
+const backPath = computed(() => {
+  const from = route.query.from
+  const token = Array.isArray(from) ? from[0] : from
+  return typeof token === 'string' && token
+    ? areaPath('exam', `/${encodeURIComponent(token)}`)
+    : ''
+})
 
 const TABS: { key: Tab; label: (data: WrongBookData) => string }[] = [
   { key: 'due', label: (d) => `今日待复习 ${d.counts.due}` },
@@ -69,7 +97,13 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    data.value = await fetchWrongBook(learnerKey)
+    const loaded = await fetchWrongBook(learnerKey)
+    data.value = loaded
+    const buckets: Record<number, Tab> = {}
+    for (const item of loaded.due) buckets[item.question_id] = 'due'
+    for (const item of loaded.upcoming) buckets[item.question_id] = 'upcoming'
+    for (const item of loaded.mastered) buckets[item.question_id] = 'mastered'
+    itemBucket.value = buckets
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
@@ -93,6 +127,26 @@ function isPicked(item: WrongBookItem, key: string): boolean {
   return (answers.value[item.question_id] ?? '').split(',').includes(key)
 }
 
+/**
+ * 目测更新分组计数。
+ *
+ * 提交后**不再整页重新拉取**：那会让页面闪回加载态，刚拿到的答案与解析
+ * 在几十毫秒内被冲掉（原始反馈就是「解析闪一下就不见了」）。
+ * 这里只把计数按本地结果挪一格，用户切换分组或点「刷新」时再与服务端对齐。
+ */
+function adjustCountsAfterReview(questionId: number, result: WrongReviewResult): void {
+  const current = data.value
+  if (!current) return
+  const prevBucket = itemBucket.value[questionId]
+  const nextBucket: Tab = result.mastered ? 'mastered' : 'upcoming'
+  if (!prevBucket || prevBucket === nextBucket) return
+  const counts: WrongBookCounts = { ...current.counts }
+  counts[prevBucket] = Math.max(0, counts[prevBucket] - 1)
+  counts[nextBucket] += 1
+  itemBucket.value = { ...itemBucket.value, [questionId]: nextBucket }
+  data.value = { ...current, counts }
+}
+
 async function submitReview(item: WrongBookItem, passed?: boolean): Promise<void> {
   const userAnswer = answers.value[item.question_id] ?? null
   if (!userAnswer && passed === undefined) return
@@ -105,8 +159,7 @@ async function submitReview(item: WrongBookItem, passed?: boolean): Promise<void
       passed,
     })
     results.value = { ...results.value, [item.question_id]: result }
-    // 阶段推进后分组会变（可能毕业 / 回到待复习），重新拉取保持计数准确
-    void load()
+    adjustCountsAfterReview(item.question_id, result)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '提交失败')
   } finally {
@@ -116,14 +169,25 @@ async function submitReview(item: WrongBookItem, passed?: boolean): Promise<void
   }
 }
 
-/** 主观题自评：先拿到答案与解析再标记是否答对。 */
-async function submitSelfGrade(item: WrongBookItem, passed: boolean): Promise<void> {
-  const already = results.value[item.question_id]
-  if (!already) {
-    toast.error('先提交一次作答（可随意填写），再对照解析自评')
-    return
+/**
+ * 查看解析：只读，不推进复习阶段。
+ *
+ * 主观题（填空 / 简答 / 代码）无法自动判卷，必须「先看解析再自评」。
+ * 早期实现要求先提交一次作答才能自评，而主观题又没有「提交作答」按钮，
+ * 于是自评永远点不动——整类题型在错题本里是完全死锁的。
+ */
+async function reveal(item: WrongBookItem): Promise<void> {
+  revealing.value = new Set(revealing.value).add(item.question_id)
+  try {
+    const solution = await fetchWrongSolution(item.question_id, learnerKey)
+    solutions.value = { ...solutions.value, [item.question_id]: solution }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '解析加载失败')
+  } finally {
+    const next = new Set(revealing.value)
+    next.delete(item.question_id)
+    revealing.value = next
   }
-  await submitReview(item, passed)
 }
 
 async function removeItem(item: WrongBookItem): Promise<void> {
@@ -140,7 +204,17 @@ function retry(item: WrongBookItem): void {
   const next = { ...results.value }
   delete next[item.question_id]
   results.value = next
+  const nextSolutions = { ...solutions.value }
+  delete nextSolutions[item.question_id]
+  solutions.value = nextSolutions
   answers.value = { ...answers.value, [item.question_id]: '' }
+}
+
+/** 切换分组时与服务端对齐（提交后本地只挪了计数，列表未刷新）。 */
+function switchTab(key: Tab): void {
+  if (activeTab.value === key) return
+  activeTab.value = key
+  void load()
 }
 
 function stageText(result: WrongReviewResult): string {
@@ -164,11 +238,23 @@ onMounted(() => {
           数据按本机随机标识归属服务端存储——换设备或清理浏览数据后无法找回。
         </p>
       </div>
-      <RouterLink class="button" :to="backPath">返回刷题</RouterLink>
+      <div class="head__actions">
+        <RouterLink v-if="backPath" class="button" :to="backPath">返回刷题</RouterLink>
+        <button class="button" type="button" :disabled="loading" @click="load()">
+          刷新列表
+        </button>
+      </div>
     </header>
 
-    <p v-if="loading" class="state">加载中…</p>
-    <p v-else-if="error" class="alert">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载错题本" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="错题本加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load()"
+    />
 
     <template v-else-if="data">
       <nav class="tabs">
@@ -178,15 +264,18 @@ onMounted(() => {
           class="tab"
           :class="{ 'is-active': activeTab === tab.key }"
           type="button"
-          @click="activeTab = tab.key"
+          @click="switchTab(tab.key)"
         >
           {{ tab.label(data) }}
         </button>
       </nav>
 
-      <p v-if="!currentItems.length" class="state">
-        {{ activeTab === 'due' ? '今天没有待复习的错题，去刷题页写两道吧。' : '这个分组还没有内容。' }}
-      </p>
+      <PageState
+        v-if="!currentItems.length"
+        kind="empty"
+        :title="activeTab === 'due' ? '今天没有待复习的错题' : '这个分组还没有内容'"
+        :description="activeTab === 'due' ? '去刷题页写两道题吧。' : undefined"
+      />
 
       <ul v-else class="list">
         <li v-for="item in currentItems" :key="item.question_id" class="card">
@@ -222,7 +311,7 @@ onMounted(() => {
               placeholder="凭记忆作答，提交后对照答案与解析"
             />
 
-            <!-- 客观题：服务端判卷；主观题：先提交任意作答拿到解析，再自评 -->
+            <!-- 客观题：服务端判卷；主观题：先看解析，再自评 -->
             <div v-if="isObjective(item)" class="actions">
               <button
                 class="button button--sm button--primary"
@@ -233,24 +322,47 @@ onMounted(() => {
                 {{ submitting.has(item.question_id) ? '提交中…' : '提交复习' }}
               </button>
             </div>
-            <div v-else class="actions">
-              <button
-                class="button button--sm"
-                type="button"
-                :disabled="submitting.has(item.question_id)"
-                @click="submitSelfGrade(item, true)"
-              >
-                对照解析自评：答对了
-              </button>
-              <button
-                class="button button--sm"
-                type="button"
-                :disabled="submitting.has(item.question_id)"
-                @click="submitSelfGrade(item, false)"
-              >
-                没答对
-              </button>
-            </div>
+            <template v-else>
+              <!-- 解析块（只读，不推进阶段） -->
+              <div v-if="solutions[item.question_id]" class="result result--manual">
+                <p class="result__verdict">参考答案</p>
+                <p v-if="solutions[item.question_id].answer" class="result__answer">
+                  标准答案：{{ solutions[item.question_id].answer }}
+                </p>
+                <p v-if="solutions[item.question_id].analysis" class="result__analysis">
+                  解析：{{ solutions[item.question_id].analysis }}
+                </p>
+              </div>
+              <div class="actions">
+                <button
+                  v-if="!solutions[item.question_id]"
+                  class="button button--sm button--primary"
+                  type="button"
+                  :disabled="revealing.has(item.question_id)"
+                  @click="reveal(item)"
+                >
+                  {{ revealing.has(item.question_id) ? '加载中…' : '查看解析后自评' }}
+                </button>
+                <template v-else>
+                  <button
+                    class="button button--sm button--primary"
+                    type="button"
+                    :disabled="submitting.has(item.question_id)"
+                    @click="submitReview(item, true)"
+                  >
+                    对照解析：答对了
+                  </button>
+                  <button
+                    class="button button--sm"
+                    type="button"
+                    :disabled="submitting.has(item.question_id)"
+                    @click="submitReview(item, false)"
+                  >
+                    没答对
+                  </button>
+                </template>
+              </div>
+            </template>
           </template>
 
           <!-- 复习结果 -->
@@ -301,6 +413,15 @@ onMounted(() => {
   max-width: var(--content-read);
   margin: 0 auto;
   padding: 2rem 1.25rem 3rem;
+  /* 错题本原本直接浮在背景图上，卡片边界与文字对比度都随背景图亮度漂移。
+     与其它内容页一致，坐到画布上。 */
+  background: var(--color-canvas);
+}
+
+.head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
 }
 
 .head {
@@ -446,47 +567,9 @@ onMounted(() => {
 }
 
 .result {
+  /* 判题结果的配色与排版统一在 global.css（与刷题页共用），
+     这里只保留与本题卡片相关的一点内边距微调。 */
   margin-top: 0.9rem;
-  padding: 0.75rem 0.9rem;
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-sm);
-  font-size: 0.875rem;
-  line-height: 1.7;
-}
-
-.result--ok {
-  border-color: var(--color-ok-soft);
-}
-
-.result--bad {
-  border-color: var(--color-danger-soft);
-}
-
-.result__verdict {
-  margin: 0 0 0.4rem;
-  font-weight: 600;
-}
-
-.result--ok .result__verdict {
-  color: var(--color-ok);
-}
-
-.result--bad .result__verdict {
-  color: var(--color-danger);
-}
-
-.result__answer,
-.result__analysis,
-.result__stage {
-  margin: 0.2rem 0 0;
-  color: var(--color-text-muted);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.result__stage {
-  margin-top: 0.5rem;
-  font-variant-numeric: tabular-nums;
 }
 
 .card__foot {
@@ -494,18 +577,5 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 1rem;
   margin-top: 0.6rem;
-}
-
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
-.link--danger {
-  color: var(--color-danger);
 }
 </style>

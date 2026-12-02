@@ -1,5 +1,5 @@
 /** 工作台 API（规划书第十章）：待办、笔记、仪表盘、AI。 */
-import { http } from './client'
+import { http, LONG_TIMEOUT_MS, toParams } from './client'
 import type {
   AIParsedTodo,
   AIStatus,
@@ -12,14 +12,6 @@ import type {
   TodoListQuery,
   TodoWritePayload,
 } from './types'
-
-function toParams(query: object): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(query).filter(
-      ([, value]) => value !== undefined && value !== null && value !== '',
-    ),
-  )
-}
 
 /** 客户端时区偏移（分钟，JS getTimezoneOffset 语义），用于服务端计算「今日」。 */
 export function clientTzOffsetMinutes(): number {
@@ -91,12 +83,18 @@ export function fetchAIStatus(): Promise<AIStatus> {
 }
 
 export function aiParseTodo(text: string): Promise<{ enabled: boolean; parsed: AIParsedTodo }> {
-  return http.post('/ws/ai/parse-todo', { text })
+  // AI 上游最长 30 秒（后端 AI_TIMEOUT），前端必须给足余量
+  return http.post('/ws/ai/parse-todo', { text }, { timeout: LONG_TIMEOUT_MS })
 }
 
 export function aiSummarize(
   text: string,
   mode: 'summary' | 'rewrite' = 'summary',
+  options: { signal?: AbortSignal } = {},
 ): Promise<{ enabled: boolean; result: string }> {
-  return http.post('/ws/ai/summarize', { text, mode })
+  return http.post(
+    '/ws/ai/summarize',
+    { text, mode },
+    { timeout: LONG_TIMEOUT_MS, signal: options.signal },
+  )
 }

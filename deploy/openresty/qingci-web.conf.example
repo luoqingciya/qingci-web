@@ -4,7 +4,7 @@
 #    1Panel 会自动生成 listen / ssl / server_name / root / include 这些框架行。
 #    实际要做的是：建「反向代理」站点（目标 http://127.0.0.1:8000），
 #    再把 qingci-locations.conf 的 location 片段补进站点配置。
-#    **逐步操作见 docs/deploy-guide.md 第 13 步**，本文件用于对照理解。
+#    **逐步操作见 docs/deploy-guide.md 第 11 步**，本文件用于对照理解。
 #
 # 五个子域名服务**同一份**前端产物：前端按 window.location.hostname 决定挂哪组路由
 # （见 frontend/src/router/index.ts），因此不需要为每个子域名单独构建。
@@ -28,7 +28,7 @@ server {
 # 只需替换 server_name 与证书路径）。
 #
 # 注意：1Panel 的 OpenResty 是 **host 网络**，故 proxy_pass 的 127.0.0.1 就是宿主机。
-# 前提是后端容器做了端口映射 `127.0.0.1:8000 → 8000`（见 docs/deploy-guide.md 第 10 步）。
+# 前提是后端容器做了端口映射 `127.0.0.1:8000 → 8000`（见 docs/deploy-guide.md 第 9 步）。
 # 若 OpenResty 不是 host 网络而是 bridge，则 127.0.0.1 指向它自己，需改用容器名
 # （qingci-web:8000，要求两容器同网络）。
 server {
@@ -39,6 +39,10 @@ server {
     ssl_certificate     /opt/1panel/www/sites/admin.example.com/ssl/fullchain.pem;
     ssl_certificate_key /opt/1panel/www/sites/admin.example.com/ssl/privkey.pem;
 
+    # ★ 80 → 443：只监听 80 的请求一律跳转，避免明文传输会话 Cookie。
+    #   1Panel 站点设置里勾选「强制 HTTPS」等价于下面这行；两者选其一。
+    if ($scheme = http) { return 301 https://$host$request_uri; }
+
     # 1Panel 自带的占位 root（我们的前端在 /opt/qingci-web/frontend/dist，
     # 由 qingci-locations.conf 里的 location 各自指定 root，不依赖这一行）
     root /opt/1panel/www/sites/admin.example.com/index;
@@ -48,10 +52,10 @@ server {
         return 404;
     }
 
-    # 安全响应头
-    add_header X-Content-Type-Options nosniff always;
-    add_header X-Frame-Options SAMEORIGIN always;
-    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    # ⚠️ 这里**不要**再写 add_header —— 只要 qingci-locations.conf 里的任何
+    #    location 自己写了 add_header，server 级的就会对那个 location 整体失效。
+    #    安全响应头统一由 deploy/openresty/qingci-security-headers.conf 在每个
+    #    location 内 include（含 HSTS / nosniff / X-Frame-Options / Referrer-Policy）。
 
     gzip on;
     gzip_min_length 1k;
@@ -63,18 +67,21 @@ server {
     #   和一份默认 `proxy/root.conf`（内容是 `location ~ / { proxy_pass ... }`）。
     #   项目片段必须**整体替换**那份 root.conf，不能新增 qingci.conf —— 因为
     #   正则 `location ~ /` 优先于 `/api/`、`/assets/` 等前缀 location，会全部抢走。
-    #   具体命令见 docs/deploy-guide.md 第 13.3。
+    #   具体命令见 docs/deploy-guide.md 第 11 步。
     #   片段内已含 /api/、/uploads/proctor/、/uploads/、/assets/、/index.html、/ 六段
     #   location，**不含 upstream**（upstream 不能写在 server 块里）。
 }
 
 # 考试站点建议额外收紧：考生只应看到答题界面，不需要被搜索引擎收录。
-# 在 exam 站点里追加：
+# 在 exam 站点里追加（注意同样要写在**每个**给出了 add_header 的 location 里，
+# 或直接加到 qingci-security-headers.conf 的一份 exam 专用副本中）：
 #
 #     add_header X-Robots-Tag "noindex, nofollow" always;
 #
-# （robots.txt 由后端按子域名返回，无需在此处理。）
+# robots.txt 由后端按 Host 区分：www/blog/share 返回 Allow，admin/exam 返回
+# Disallow（见 backend/app/modules/blog/seo.py）。
 #
 # ⚠️ 别忘了：OpenResty 是容器，必须把宿主 /opt/qingci-web 挂进容器
 #    （`-v /opt/qingci-web:/opt/qingci-web:ro`），否则 location 里的
-#    root / alias 全部 404。见 docs/deploy-guide.md 第 13.1。
+#    root / alias 以及 `include .../qingci-security-headers.conf` 全部失效。
+#    见 docs/deploy-guide.md 第 11 步。

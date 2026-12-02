@@ -48,7 +48,21 @@ const router = useRouter()
 
 const dialog = useDialog()
 
-const postId = computed(() => String(route.params.id ?? 'new'))
+/**
+ * 新建文章「保存成功」后拿到的 id。
+ *
+ * 不能在保存后立刻 `router.replace`：`App.vue` 用 `:key="route.path"` 渲染
+ * RouterView，换路径会**重建整个组件**。于是「新建 → 直接点发布」时，
+ * 发布请求会落在一个已卸载的实例上——按钮的 loading 不动、状态不刷新，
+ * 更糟的是新实例的 `load()` 可能把刚发布的状态读回成草稿，
+ * 用户以为没成功又点一次，反而把它切回草稿。
+ *
+ * 所以先用本地 id 把「新建中」平滑切成「编辑中」，路由切换推迟到整个流程结束。
+ */
+const createdId = ref<number | null>(null)
+const postId = computed(() =>
+  createdId.value !== null ? String(createdId.value) : String(route.params.id ?? 'new'),
+)
 const isNew = computed(() => postId.value === 'new')
 const storageKey = computed(() => `qingci:post-draft:${postId.value}`)
 
@@ -208,6 +222,9 @@ async function load(): Promise<void> {
         dirty.value = true
         toast.success('已从「发动态」带入内容，请补充标题后保存')
       }
+      // 新建页同样要检查本地草稿：否则写了一半关掉页面，30 秒一次的自动落盘
+      // 虽然存在，但下一次进「新建」时没有任何恢复入口，草稿等于白存。
+      checkLocalDraft(null)
     }
   } catch (err) {
     handleApiError(err, '加载失败')
@@ -216,8 +233,16 @@ async function load(): Promise<void> {
   }
 }
 
-/** 保存。`silent` 为 true 时不弹提示（自动保存用）。 */
-async function save(silent = false): Promise<void> {
+/**
+ * 保存。`silent` 为 true 时不弹提示（自动保存用）。
+ *
+ * `deferNavigation` 供「新建后立刻发布」使用：先把 id 记下来继续走发布流程，
+ * 路由切换留到流程结束（见 togglePublish）。
+ */
+async function save(
+  silent = false,
+  options: { deferNavigation?: boolean } = {},
+): Promise<void> {
   if (!form.title.trim()) {
     if (!silent) error.value = '标题不能为空'
     return
@@ -241,7 +266,10 @@ async function save(silent = false): Promise<void> {
     }
     if (isNew.value) {
       // 新文章创建后切到编辑态，后续自动保存走 PATCH
-      await router.replace(areaPath('admin', `/posts/${saved.id}`))
+      createdId.value = saved.id
+      if (!options.deferNavigation) {
+        await router.replace(areaPath('admin', `/posts/${saved.id}`))
+      }
     }
   } catch (err) {
     handleApiError(err, '保存失败')
@@ -251,7 +279,8 @@ async function save(silent = false): Promise<void> {
 }
 
 async function togglePublish(): Promise<void> {
-  if (dirty.value) await save(true)
+  const wasNew = isNew.value
+  if (dirty.value) await save(true, { deferNavigation: true })
   if (!form.title.trim()) return
   if (isNew.value) {
     error.value = '请先保存后再发布'
@@ -285,6 +314,11 @@ async function togglePublish(): Promise<void> {
     handleApiError(err, '操作失败')
   } finally {
     saving.value = false
+    // 新建的文章在发布流程**结束后**才切路由：此时切换只是让地址栏与刷新
+    // 行为正确，不再影响已经完成的发布请求
+    if (wasNew && !isNew.value) {
+      await router.replace(areaPath('admin', `/posts/${postId.value}`))
+    }
   }
 }
 
@@ -414,6 +448,14 @@ function restoreLocal(): void {
   toast.success('已恢复本地草稿，记得保存')
 }
 
+/** Ctrl/⌘ + S 保存。浏览器的「另存网页」抢在这个键上，必须 preventDefault。 */
+function onKeydown(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
+  event.preventDefault()
+  if (saving.value) return
+  void save()
+}
+
 function beforeUnload(event: BeforeUnloadEvent): void {
   if (!dirty.value) return
   event.preventDefault()
@@ -427,11 +469,13 @@ onMounted(async () => {
     if (dirty.value && form.title.trim()) void save(true)
   }, AUTOSAVE_INTERVAL_MS)
   window.addEventListener('beforeunload', beforeUnload)
+  window.addEventListener('keydown', onKeydown)
 })
 
 onUnmounted(() => {
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
   window.removeEventListener('beforeunload', beforeUnload)
+  window.removeEventListener('keydown', onKeydown)
 })
 
 onBeforeRouteLeave(async () => {
@@ -507,10 +551,14 @@ watch(form, () => {
           <span class="field__label">slug（留空自动生成）</span>
           <input v-model="form.slug" class="field__input" type="text" maxlength="255" />
         </label>
-        <label class="field">
-          <span class="field__label">分类</span>
+        <!-- 不用 <label> 包住整块：里面同时有下拉与「新建」按钮，
+             隐式关联会指向前者，屏幕阅读器读到的名字也不稳定。
+             改成显式 for + id。 -->
+        <div class="field">
+          <label class="field__label" for="post-category">分类</label>
           <div class="field__inline">
             <SelectField
+              id="post-category"
               v-model="form.categoryId"
               class="field__select"
               :options="categoryOptions"
@@ -518,7 +566,7 @@ watch(form, () => {
             />
             <button class="link" type="button" @click="addCategory">新建</button>
           </div>
-        </label>
+        </div>
       </div>
 
       <label class="field">

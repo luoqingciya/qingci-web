@@ -136,3 +136,35 @@ def test_lock_grows_exponentially_then_caps() -> None:
     # 封顶 15 分钟，否则长期暴力尝试会把账号永久锁死
     assert lock_seconds_for(LOCK_AFTER_FAILURES + 10) == 900
     assert lock_seconds_for(999) == 900
+
+
+# ---------------- bcrypt 72 字节上限 ----------------
+
+
+def test_password_over_72_bytes_is_rejected_by_strength_check() -> None:
+    """``bcrypt>=5.0`` 对超过 72 字节的输入直接抛 ValueError。
+
+    128 个字符按 UTF-8 最坏情况可到 512 字节，必须按**字节数**单独兜底，
+    否则「24 个以上汉字」的密码会在哈希时变成 500。
+    """
+    # 72 个 ASCII 字符 = 72 字节，正好卡在上限
+    exact = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()["
+    exact = exact[:72]
+    assert len(exact.encode("utf-8")) == 72
+    assert validate_password_strength(exact, username="luoqingci") is None
+    # 24 个汉字 + 1 = 73 字节，超限
+    reason = validate_password_strength("汉" * 24 + "a", username="luoqingci")
+    assert reason is not None
+    assert "字节" in reason
+
+
+def test_hash_password_raises_instead_of_truncating() -> None:
+    """校验被绕过时宁可报错，也不要静默截断（截断会让两个不同密码等价）。"""
+    with pytest.raises(ValueError):
+        hash_password("汉" * 25)
+
+
+def test_verify_password_rejects_overlong_input_without_raising() -> None:
+    """超长输入不可能是已存密码的原文，直接判失败，不要变成 500。"""
+    stored = hash_password(GOOD)
+    assert verify_password("汉" * 25, stored) is False

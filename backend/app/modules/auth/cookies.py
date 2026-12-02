@@ -14,11 +14,11 @@ from app.core.security import SESSION_COOKIE_NAME
 _SECONDS_PER_DAY = 86_400
 
 
-def set_session_cookie(response: Response, token: str) -> None:
+def set_session_cookie(response: Response, token: str, *, max_age: int | None = None) -> None:
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,
-        max_age=settings.SESSION_EXPIRE_DAYS * _SECONDS_PER_DAY,
+        max_age=max_age if max_age is not None else settings.SESSION_EXPIRE_DAYS * _SECONDS_PER_DAY,
         httponly=True,
         secure=settings.is_production,
         samesite="lax",

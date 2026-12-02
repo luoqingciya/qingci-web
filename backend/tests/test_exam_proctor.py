@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.utils import utc_now_naive
-from app.modules.exam import proctor_service
+from app.modules.exam import ip_region, proctor_service
 from app.modules.exam.proctor_models import OFFLINE_AFTER_SECONDS, ProctorEventType
 from app.modules.exam.proctor_repository import get_snapshot
 from app.modules.upload.scenes import PROCTOR_SNAPSHOT_LIMIT, SCENES, SceneSpec, UploadKind
@@ -545,9 +545,7 @@ async def test_purge_snapshots_removes_record_when_file_already_gone(
     assert await get_snapshot(db, snapshot_id) is None
 
 
-async def test_purge_snapshots_rejects_negative_days(
-    client: TestClient, db: AsyncSession
-) -> None:
+async def test_purge_snapshots_rejects_negative_days(client: TestClient, db: AsyncSession) -> None:
     """负天数会把 cutoff 推到未来、一次删光所有抓拍——必须挡住。"""
     setup_account(client)
 
@@ -879,9 +877,7 @@ def test_anomaly_types_exclude_heartbeat_and_snapshot() -> None:
         ("", None),
     ],
 )
-def test_resolve_client_ip_takes_last_forwarded_segment(
-    header: str, expected: str | None
-) -> None:
+def test_resolve_client_ip_takes_last_forwarded_segment(header: str, expected: str | None) -> None:
     from app.core.utils import resolve_client_ip
 
     headers = {"x-forwarded-for": header} if header else {}
@@ -905,6 +901,10 @@ def test_resolve_client_ip_prefers_real_ip_over_forgeable_forwarded() -> None:
     assert resolve_client_ip(headers, "127.0.0.1") == "198.51.100.9"
 
 
+@pytest.mark.skipif(
+    not ip_region.xdb_path().exists(),
+    reason="ip2region 的 ip2region_v4.xdb（约 11MB）不入库，按 ip_region.py 说明自行下载后才会跑",
+)
 def test_client_info_resolves_ip_region(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -948,3 +948,82 @@ def test_client_info_resolves_ip_region(
     # ip_region 在监控面板的环境信息里可见
     row = _row(_monitor(client, exam["id"]), "20260001")
     assert row["client"]["ip_region"] == "江苏省"
+
+
+def test_snapshot_file_is_removed_when_db_write_fails(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写库失败时必须把刚落盘的文件删掉。
+
+    `proctor/` 被孤儿清理刻意排除（走独立的 30 天保留策略），
+    所以「落盘成功、入库失败」的那张图没有任何人会回收——除非这里删。
+    """
+    from app.modules.exam import proctor_repository, proctor_service
+    from app.modules.upload import cleanup
+
+    setup_account(client)
+    exam = _setup_exam(client)
+    started = _started(client, exam)
+
+    before = set(cleanup.iter_proctor_files())
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("模拟写库失败")
+
+    monkeypatch.setattr(proctor_repository, "add_snapshot", boom)
+
+    # TestClient 默认把服务端异常重新抛出，所以这里直接接住 RuntimeError，
+    # 而不是断言 500 响应
+    with pytest.raises(RuntimeError, match="模拟写库失败"):
+        _upload_snapshot(client, exam["token"], started["submission_token"])
+
+    # 抓拍目录里不该多出任何文件
+    assert set(cleanup.iter_proctor_files()) == before
+    assert proctor_service  # 保持导入，避免被 lint 当作未使用
+
+
+def test_client_info_report_is_idempotent(client: TestClient) -> None:
+    """刷新页面会重新上报环境信息：同一答卷只保留一行，且取最后一次的值。
+
+    改写成原生 upsert 后，两个标签页同时上报不会再撞
+    `uq_exam_client_info_submission` 变成 500。
+    """
+    setup_account(client)
+    exam = _setup_exam(client)
+    started = _started(client, exam)
+    payload = {
+        "submission_token": started["submission_token"],
+        "os_name": "Windows",
+        "browser_name": "Chrome",
+        "screen": "1920x1080",
+    }
+
+    first = client.post(f"{TAKE}/{exam['token']}/client-info", json=payload)
+    second = client.post(
+        f"{TAKE}/{exam['token']}/client-info",
+        json={**payload, "os_name": "Linux", "screen": "2560x1440"},
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+
+    row = _row(_monitor(client, exam["id"]), "20260001")
+    assert row["client"]["os_name"] == "Linux"
+    assert row["client"]["screen"] == "2560x1440"
+
+
+def test_proctor_event_rejects_oversized_payload(client: TestClient) -> None:
+    """单条监考事件 payload 超过 4KB 应被参数校验挡下。"""
+    setup_account(client)
+    exam = _setup_exam(client)
+    started = _started(client, exam)
+
+    response = _events(
+        client,
+        exam["token"],
+        started["submission_token"],
+        [{"event_type": "heartbeat", "payload": {"blob": "x" * 5000}}],
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == 10001

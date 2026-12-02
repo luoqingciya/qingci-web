@@ -23,6 +23,7 @@ export function createAccount(payload: {
   username: string
   display_name: string
   password: string
+  setup_token?: string
 }): Promise<SessionUser> {
   return http.post<SessionUser>('/auth/setup', payload)
 }
@@ -49,11 +50,23 @@ export function changePassword(payload: {
 
 // ---------------- Passkey 注册（需登录） ----------------
 
-export function beginPasskeyRegistration(): Promise<{
+/**
+ * 敏感操作的二次身份复核凭据（对应后端 `require_step_up`）。
+ *
+ * 二选一：密码，或 TOTP 动态码。删除 / 新增 Passkey、关闭 2FA、重发恢复码
+ * 都必须带上它——只凭会话不足以证明是本人。
+ */
+export interface StepUpCredential {
+  password?: string
+  totp_code?: string
+}
+
+/** 补注册第二枚起的 Passkey 需要 `credential`；首枚不需要（后端会忽略）。 */
+export function beginPasskeyRegistration(credential?: StepUpCredential): Promise<{
   publicKey: RegistrationOptionsJSON
   state: string
 }> {
-  return http.post('/auth/passkey/register/begin')
+  return http.post('/auth/passkey/register/begin', credential ?? null)
 }
 
 export function finishPasskeyRegistration(payload: {
@@ -75,9 +88,15 @@ export function renamePasskey(credentialId: string, name: string): Promise<null>
   )
 }
 
-export function deletePasskey(credentialId: string): Promise<null> {
+export function deletePasskey(
+  credentialId: string,
+  credential?: StepUpCredential,
+): Promise<null> {
+  // DELETE 带 body：axios 用 `data` 传（`params` 会拼进 URL，
+  // 密码进 URL 就会落到 nginx access_log 里）
   return http.delete<null>(
     `/auth/passkey/credentials/${encodeURIComponent(credentialId)}`,
+    { data: credential ?? {} },
   )
 }
 
@@ -120,8 +139,8 @@ export function verifyTotp(
   })
 }
 
-export function disableTotp(): Promise<null> {
-  return http.post<null>('/auth/totp/disable')
+export function disableTotp(credential?: StepUpCredential): Promise<null> {
+  return http.post<null>('/auth/totp/disable', credential ?? {})
 }
 
 // ---------------- 恢复码 ----------------
@@ -141,11 +160,11 @@ export function verifyRecoveryCode(
   })
 }
 
-export function regenerateRecoveryCodes(): Promise<{
+export function regenerateRecoveryCodes(credential?: StepUpCredential): Promise<{
   recovery_codes: string[]
   recovery_codes_notice: string
 }> {
-  return http.post('/auth/recovery/regenerate')
+  return http.post('/auth/recovery/regenerate', credential ?? {})
 }
 
 // ---------------- 会话 ----------------

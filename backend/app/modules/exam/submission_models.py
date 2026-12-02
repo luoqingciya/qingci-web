@@ -96,6 +96,8 @@ class ExamSubmission(Base):
     status: Mapped[int] = mapped_column(
         TINYINT, nullable=False, default=SubmissionStatus.IN_PROGRESS, index=True
     )
+    #: 进行中答卷的设备绑定摘要（SHA-256）；为空表示历史记录或管理员已重置，允许新设备绑定
+    session_nonce: Mapped[str | None] = mapped_column(String(64))
 
 
 class ExamAnswer(Base):

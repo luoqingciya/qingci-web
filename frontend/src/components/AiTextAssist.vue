@@ -11,9 +11,9 @@
  * - **处理哪段文本由父组件决定**（选中内容优先、没有选中则整篇），
  *   因为只有父组件知道编辑器里有没有选区。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { describeAIError, useAI } from '../composables/useAI'
+import { describeAIError, isAbortError, useAI } from '../composables/useAI'
 
 const props = defineProps<{
   /** 待处理文本；空串表示没有可处理的内容 */
@@ -33,20 +33,35 @@ const { enabled, ensureStatus, summarize } = useAI()
 const busy = ref<'summary' | 'rewrite' | null>(null)
 const result = ref<{ text: string; mode: 'summary' | 'rewrite' } | null>(null)
 const error = ref<string | null>(null)
+let controller: AbortController | null = null
 
 const canRun = computed(() => props.text.trim().length > 0)
 
+function cancel(): void {
+  controller?.abort()
+  controller = null
+  busy.value = null
+}
+
 async function run(mode: 'summary' | 'rewrite'): Promise<void> {
   if (!canRun.value || busy.value) return
+  controller?.abort()
+  const active = new AbortController()
+  controller = active
   busy.value = mode
   error.value = null
   try {
-    result.value = { text: await summarize(props.text, mode), mode }
+    const output = await summarize(props.text, mode, active.signal)
+    if (controller === active) result.value = { text: output, mode }
   } catch (err) {
+    if (active.signal.aborted || isAbortError(err)) return
     error.value = describeAIError(err)
     result.value = null
   } finally {
-    busy.value = null
+    if (controller === active) {
+      controller = null
+      busy.value = null
+    }
   }
 }
 
@@ -59,6 +74,8 @@ function apply(): void {
 onMounted(() => {
   void ensureStatus()
 })
+
+onBeforeUnmount(cancel)
 </script>
 
 <template>
@@ -80,6 +97,14 @@ onMounted(() => {
         @click="run('rewrite')"
       >
         {{ busy === 'rewrite' ? '改写中…' : '改写' }}
+      </button>
+      <button
+        v-if="busy !== null"
+        class="link link--danger"
+        type="button"
+        @click="cancel"
+      >
+        取消
       </button>
       <span v-if="!canRun && emptyHint" class="ai__hint">{{ emptyHint }}</span>
       <span v-else-if="canRun" class="ai__hint">将处理 {{ text.trim().length }} 字</span>
@@ -165,19 +190,5 @@ onMounted(() => {
 .button {
   padding: 0.35rem 0.85rem;
   font-size: 0.75rem;
-}
-
-.link {
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 0.8125rem;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
-.link:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 </style>

@@ -1,12 +1,27 @@
 <script setup lang="ts">
-/** 前台 404（规划书 3.10：前台、后台、考试端各自 404）。 */
+/**
+ * 前台 404（规划书 3.10：前台、后台、考试端各自 404）。
+ *
+ * 「返回首页」必须是**跨区域**的绝对地址：生产环境各板块在不同子域，
+ * 用 ``to="/"`` 会在 exam. 子域原地打转，点几次都还是 404。
+ */
+import { computed } from 'vue'
+import { homeUrl, resolveArea } from '../../utils/nav'
+
+const area = computed(() => resolveArea(window.location.hostname))
+const backUrl = computed(() => homeUrl('/'))
+const backLabel = computed(() => (area.value === 'home' ? '返回首页' : '返回主站'))
 </script>
 
 <template>
   <div class="not-found">
     <p class="not-found__code" aria-hidden="true">404</p>
     <p class="not-found__text">这个页面不存在，或者已经被移走了。</p>
-    <RouterLink class="button" to="/">返回首页</RouterLink>
+    <div class="not-found__actions">
+      <a v-if="area !== 'home'" class="button" :href="backUrl">{{ backLabel }}</a>
+      <RouterLink v-else class="button" to="/">{{ backLabel }}</RouterLink>
+      <button class="button" type="button" @click="$router.back()">返回上一页</button>
+    </div>
   </div>
 </template>
 
@@ -20,6 +35,13 @@
   min-height: 100vh;
   padding: 2rem;
   text-align: center;
+}
+
+.not-found__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: center;
 }
 
 /* 404 是装饰而不是内容：用主色渐变 + 低透明度，让它退成背景的一部分。

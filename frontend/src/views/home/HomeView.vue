@@ -22,7 +22,7 @@ import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
 import { formatDate } from '../../utils/format'
-import { areaUrl, homeUrl } from '../../utils/nav'
+import { areaUrl } from '../../utils/nav'
 
 // 规划书 7.2：轮播间隔 5–8 秒，取 6 秒
 const ROTATE_INTERVAL_MS = 6000
@@ -149,7 +149,7 @@ onUnmounted(() => {
         <!-- 两个出口：改版前首页没有任何可点的下一步 -->
         <div class="hero__actions">
           <a class="button button--primary" :href="blogHome">阅读文章</a>
-          <a class="button" :href="homeUrl('/about')">关于我</a>
+          <RouterLink class="button" to="/about">关于我</RouterLink>
         </div>
 
         <div v-if="heroImages.length > 1" class="hero__controls">

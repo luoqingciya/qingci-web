@@ -6,8 +6,11 @@ import re
 
 import pyotp
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.auth.password import LOCK_AFTER_FAILURES
 from tests.auth_helpers import (
+    TEST_PASSWORD,
     bind_totp,
     login_with_passkey,
     login_with_password,
@@ -206,7 +209,9 @@ def test_recovery_code_accepts_lowercase_input(client: TestClient) -> None:
 def test_regenerate_invalidates_old_codes(client: TestClient) -> None:
     _authenticator, _secret, old_codes = prepare_account(client)
 
-    regenerated = client.post("/api/auth/recovery/regenerate").json()["data"]["recovery_codes"]
+    regenerated = client.post(
+        "/api/auth/recovery/regenerate", json={"password": TEST_PASSWORD}
+    ).json()["data"]["recovery_codes"]
     assert len(regenerated) == 8
     assert set(regenerated).isdisjoint(old_codes)
 
@@ -221,9 +226,10 @@ def test_regenerate_invalidates_old_codes(client: TestClient) -> None:
 
 
 def test_regenerate_requires_totp_bound(client: TestClient) -> None:
+    """过了 Step-Up 之后才轮到「没绑 TOTP 就别要恢复码」。"""
     setup_account(client)
 
-    response = client.post("/api/auth/recovery/regenerate")
+    response = client.post("/api/auth/recovery/regenerate", json={"password": TEST_PASSWORD})
 
     assert response.status_code == 401
     assert response.json()["code"] == 20002
@@ -232,7 +238,9 @@ def test_regenerate_requires_totp_bound(client: TestClient) -> None:
 def test_disable_totp_removes_second_factor(client: TestClient) -> None:
     authenticator, _secret, _codes = prepare_account(client)
 
-    assert client.post("/api/auth/totp/disable").json()["code"] == 0
+    assert (
+        client.post("/api/auth/totp/disable", json={"password": TEST_PASSWORD}).json()["code"] == 0
+    )
     assert client.get("/api/auth/me").json()["data"]["totp_enabled"] is False
     assert client.get("/api/auth/me").json()["data"]["recovery_codes_remaining"] == 0
 
@@ -240,3 +248,161 @@ def test_disable_totp_removes_second_factor(client: TestClient) -> None:
     body = login_with_passkey(client, authenticator)
 
     assert body["data"]["status"] == "authenticated"
+
+
+# ---------------- 加固：覆盖绑定 / 重放 / 爆破计数 ----------------
+
+
+def test_totp_setup_rejects_when_already_bound(client: TestClient) -> None:
+    """已生效的 2FA 不能被一次 ``/totp/setup`` 静默关掉。
+
+    早期实现会直接 upsert 覆盖并把 ``confirmed`` 置回 False——被盗用的会话
+    只要调一次这个接口就能把 2FA 关掉，等于第二因子形同虚设。
+    """
+    prepare_account(client)
+
+    response = client.post("/api/auth/totp/setup")
+
+    assert response.status_code == 401
+    assert response.json()["code"] == 20002
+    # 2FA 仍然生效
+    assert client.get("/api/auth/me").json()["data"]["totp_enabled"] is True
+
+
+def test_totp_verify_rejects_replayed_code(client: TestClient) -> None:
+    """同一时间片的验证码只能用一次（``valid_window=1`` 有 90 秒有效窗）。"""
+    _authenticator, secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    code = pyotp.TOTP(secret).now()
+
+    first = client.post(
+        "/api/auth/totp/verify",
+        json={"pending_token": pending_token_via_password(client), "code": code},
+    ).json()
+    assert first["code"] == 0
+
+    client.post("/api/auth/logout")
+    second = client.post(
+        "/api/auth/totp/verify",
+        json={"pending_token": pending_token_via_password(client), "code": code},
+    )
+
+    assert second.status_code == 401
+    assert second.json()["code"] == 20002
+    assert "已被使用" in second.json()["message"]
+
+
+def test_totp_failures_count_toward_lockout(client: TestClient) -> None:
+    """6 位码可爆破，必须与密码共用同一套失败计数与锁定。"""
+    _authenticator, _secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    pending = pending_token_via_password(client)
+
+    for _ in range(LOCK_AFTER_FAILURES):
+        client.post("/api/auth/totp/verify", json={"pending_token": pending, "code": "000000"})
+
+    # 达到阈值后，正确的密码登录也应被锁定挡下
+    body = login_with_password(client)
+
+    assert body["code"] == 20009  # LOGIN_LOCKED
+
+
+def test_pending_token_cannot_be_replayed_after_success(client: TestClient) -> None:
+    """同一个 pending_token 消费一次后立即失效，不得再次签发会话。"""
+    _authenticator, secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    pending = pending_token_via_password(client)
+
+    first = client.post(
+        "/api/auth/totp/verify",
+        json={"pending_token": pending, "code": pyotp.TOTP(secret).now()},
+    )
+    assert first.status_code == 200
+    client.post("/api/auth/logout")
+
+    replay = client.post(
+        "/api/auth/totp/verify",
+        json={"pending_token": pending, "code": pyotp.TOTP(secret).now()},
+    )
+    assert replay.status_code == 401
+    assert replay.json()["code"] == 20000
+
+
+async def test_pending_token_invalidated_after_five_failures(
+    client: TestClient, db: AsyncSession
+) -> None:
+    """单个 pending_token 最多尝试 5 次，第 6 次起即使已解锁也不得再使用。"""
+    from sqlalchemy import select
+
+    from app.modules.auth import repository as repo
+    from app.modules.auth.models import User
+
+    _authenticator, secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    pending = pending_token_via_password(client)
+
+    for _ in range(5):
+        client.post("/api/auth/totp/verify", json={"pending_token": pending, "code": "000000"})
+
+    # 即使运维解锁账号，超限的 pending_token 仍必须作废
+    user = (await db.execute(select(User).order_by(User.id).limit(1))).scalar_one()
+    await repo.reset_login_failures(db, user)
+    await db.commit()
+
+    sixth = client.post(
+        "/api/auth/totp/verify",
+        json={"pending_token": pending, "code": pyotp.TOTP(secret).now()},
+    )
+    assert sixth.status_code == 401
+    assert sixth.json()["code"] == 20000
+
+
+def test_recovery_code_failures_trigger_lockout(client: TestClient) -> None:
+    """恢复码接口同样计入失败计数与锁定。"""
+    _authenticator, _secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    pending = pending_token_via_password(client)
+
+    for _ in range(LOCK_AFTER_FAILURES):
+        resp = client.post(
+            "/api/auth/recovery/verify", json={"pending_token": pending, "code": "AAAA-BBBB"}
+        )
+        assert resp.status_code == 401
+        assert resp.json()["code"] == 20003
+
+    # 已锁定：即使用新的密码登录或正确恢复码都会被 429 挡下
+    locked_login = login_with_password(client)
+    assert locked_login["code"] == 20009  # LOGIN_LOCKED
+
+
+def test_password_login_does_not_reset_failures_when_totp_required(client: TestClient) -> None:
+    """密码通过但需 TOTP 时，绝不能重置 failed_login_count，否则可无限 4 次试错爆破 2FA。"""
+    _authenticator, _secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+
+    for _ in range(LOCK_AFTER_FAILURES - 1):
+        pending = pending_token_via_password(client)
+        resp = client.post(
+            "/api/auth/totp/verify", json={"pending_token": pending, "code": "000000"}
+        )
+        assert resp.status_code == 401
+
+    # 再拿一次 pending_token，若密码阶段清零了计数这里就不会触发锁定
+    pending = pending_token_via_password(client)
+    fifth = client.post("/api/auth/totp/verify", json={"pending_token": pending, "code": "000000"})
+    assert fifth.status_code == 401
+    assert login_with_password(client)["code"] == 20009
+
+
+def test_recovery_code_over_72_utf8_bytes_returns_401_not_500(client: TestClient) -> None:
+    """bcrypt 超过 72 UTF-8 字节会抛 ValueError，必须拦截为普通无效恢复码而非 500。"""
+    _authenticator, _secret, _codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    pending = pending_token_via_password(client)
+
+    resp = client.post(
+        "/api/auth/recovery/verify",
+        json={"pending_token": pending, "code": "一" * 25},
+    )
+    assert resp.status_code == 401
+    assert resp.json()["code"] == 20003

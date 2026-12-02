@@ -14,22 +14,25 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from starlette.datastructures import MutableHeaders
 
 from app import __version__
 from app.core.config import settings
+from app.core.csrf import SameOriginWriteMiddleware
 from app.core.database import check_database, dispose_engine
 from app.core.errors import BizError, ErrorCode
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
-from app.core.response import ok
+from app.core.response import fail, ok
 from app.core.utils import to_iso8601, utc_now
 from app.modules import ROOT_ROUTERS, ROUTERS
 from app.modules.search.provider import close_provider as close_search_provider
+from app.modules.workspace.ai import close_provider as close_ai_provider
 
 API_PREFIX = "/api"
 
@@ -53,8 +56,21 @@ class UploadsStaticHeadersMiddleware:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or not scope["path"].startswith("/uploads"):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
+            return
+
+        # 规范化分段，防止 `/uploads//proctor/...` 或 `/uploads/x/../proctor/...` 绕过拦截路由
+        segments = [seg for seg in scope["path"].split("/") if seg and seg != "."]
+        if not segments or segments[0] != "uploads":
+            await self.app(scope, receive, send)
+            return
+        if ".." in segments or (len(segments) >= 2 and segments[1] == "proctor"):
+            resp = JSONResponse(
+                status_code=404,
+                content=fail(int(ErrorCode.RESOURCE_NOT_FOUND), "抓拍图片需通过监控接口鉴权访问"),
+            )
+            await resp(scope, receive, send)
             return
 
         async def send_with_headers(message: Any) -> None:
@@ -79,7 +95,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         __version__,
     )
     yield
-    # 搜索是可选依赖：未启用时 close_provider 是空操作
+    # 搜索与 AI 均是可选依赖：未启用时 close_* 为空操作
+    await close_ai_provider()
     await close_search_provider()
     await dispose_engine()
     logger.info("{} 已停止", settings.APP_NAME)
@@ -103,14 +120,22 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json" if docs_enabled else None,
     )
 
+    # 中间件顺序：后 add 的更靠外层。CORS 放最外层，保证错误响应（含下面的
+    # CSRF 403）也能带上跨源头，否则浏览器只会给一个看不懂的 CORS 报错。
+    #
+    # 同站跨子域 CSRF：SameSite=Lax 挡不住 www/blog/exam → admin 的跨子域写请求
+    app.add_middleware(SameOriginWriteMiddleware)
+    app.add_middleware(UploadsStaticHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
+        # Cookie 鉴权下 ``allow_origins=["*"]`` 会被浏览器直接忽略，必须列白名单；
+        # 生产环境应让 CORS_ORIGINS 留空——各子域都经 OpenResty 同域反代 /api/，
+        # 浏览器视角下永远是同源请求，根本不需要 CORS。
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept"],
     )
-    app.add_middleware(UploadsStaticHeadersMiddleware)
 
     register_exception_handlers(app)
 
@@ -170,13 +195,18 @@ def create_app() -> FastAPI:
         )
 
     @app.get(f"{API_PREFIX}/health/db", tags=["system"], summary="数据库连通性检查")
-    async def health_db() -> dict[str, Any]:
+    async def health_db(response: Response) -> dict[str, Any]:
         available, detail = await check_database()
+        # 宕机必须返回 503：探针通常是 ``curl -f``，200 会被判成健康，
+        # 故障期间流量继续打进来，排障时也看不出异常。
+        if not available:
+            response.status_code = 503
         return ok(
             {
                 "status": "ok" if available else "error",
                 "database": "up" if available else "down",
-                "detail": detail,
+                # 异常原文含 MySQL 版本等内部信息，生产环境默认不返回
+                "detail": detail if settings.expose_error_detail else None,
             }
         )
 

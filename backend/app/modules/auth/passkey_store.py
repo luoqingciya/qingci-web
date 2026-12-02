@@ -14,11 +14,11 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-from typing import Any
+from datetime import datetime, timedelta
 
 from fastapi_passkeys import (
     AuthenticationService,
+    CredentialAlreadyExists,
     NullAuditSink,
     PasskeyConfig,
     PasskeyUser,
@@ -28,23 +28,35 @@ from fastapi_passkeys import (
 )
 from fastapi_passkeys.contrib.stateless import StatelessChallengeStore
 from fastapi_passkeys.domain.enums import SignCountPolicy, Transport, UserVerification
-from fastapi_passkeys.domain.models import Credential
-from sqlalchemy import select
+from fastapi_passkeys.domain.models import (
+    AuthenticationChallenge,
+    Credential,
+    RegistrationChallenge,
+)
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.security import derive_subkey
+from app.core.database import affected_rows
+from app.core.security import derive_subkey, sha256_hex
 from app.core.utils import to_db_utc, utc_now_naive
-from app.modules.auth.models import PasskeyCredential, User
+from app.modules.auth.models import PasskeyChallenge, PasskeyCredential, User
 
-# 挑战有效期：规划书未规定，取 5 分钟（库默认值）。无状态存储下挑战在过期前
-# 理论上可重放，故保持较短；重放会被 sign_count 单调性检查或凭据去重检查拦下。
+# 挑战有效期：规划书未规定，取 5 分钟（库默认值）。
 CHALLENGE_TTL_SECONDS = 300
 
 # 签名计数器策略：严格拒绝未推进的计数器（0/0 视为认证器不实现计数器，放行）。
 # 这是该库的安全默认值。若将来遇到同步型 Passkey（多设备共享凭据）导致计数器
 # 回退而被误判为克隆，可改为 SignCountPolicy.FLAG_DISABLE 或放宽此处。
 SIGN_COUNT_POLICY = SignCountPolicy.STRICT_REJECT
+
+# 用户验证强度：**必须**验 PIN / 生物识别。
+#
+# 取 PREFERRED 时，认证器可以「不验证用户」就完成断言；而本项目让 Passkey
+# 跳过 TOTP（附录 A D50）的前提正是「Passkey 本身包含设备持有 + 用户验证」
+# 两道。降级成 PREFERRED 会让这个前提失效——只要拿到设备，无需解锁即可登录。
+USER_VERIFICATION = UserVerification.REQUIRED
 
 
 def _as_user_id(value: str | int) -> int | None:
@@ -133,7 +145,10 @@ class SqlCredentialRepository:
             last_used_at=to_db_utc(credential.last_used_at) if credential.last_used_at else None,
         )
         self._db.add(row)
-        await self._db.flush()
+        try:
+            await self._db.flush()
+        except IntegrityError as exc:
+            raise CredentialAlreadyExists() from exc
 
     async def get_by_credential_id(self, credential_id: bytes) -> Credential | None:
         row = await self._fetch(credential_id)
@@ -151,13 +166,20 @@ class SqlCredentialRepository:
         return [_to_domain(row) for row in result.scalars().all()]
 
     async def update_usage(
-        self, credential_id: bytes, *, sign_count: int, last_used_at: Any
+        self,
+        credential_id: bytes,
+        *,
+        sign_count: int,
+        last_used_at: datetime,
+        backup_state: bool | None = None,
     ) -> None:
         row = await self._fetch(credential_id)
         if row is None:
             return
         row.sign_count = sign_count
         row.last_used_at = to_db_utc(last_used_at)
+        if backup_state is not None:
+            row.backup_state = backup_state
         await self._db.flush()
 
     async def rename(self, credential_id: bytes, user_id: str, name: str) -> None:
@@ -184,7 +206,7 @@ def build_passkey_config() -> PasskeyConfig:
         rp_id=settings.RP_ID,
         rp_name=settings.RP_NAME,
         expected_origins=[settings.RP_ORIGIN],
-        user_verification=UserVerification.PREFERRED,
+        user_verification=USER_VERIFICATION,
         sign_count_policy=SIGN_COUNT_POLICY,
         challenge_ttl=timedelta(seconds=CHALLENGE_TTL_SECONDS),
     )
@@ -192,6 +214,69 @@ def build_passkey_config() -> PasskeyConfig:
 
 def build_challenge_store() -> StatelessChallengeStore:
     return StatelessChallengeStore(derive_subkey(settings.SECRET_KEY, "passkey-challenge"))
+
+
+class SqlChallengeStore:
+    """签名令牌 + 数据库一次性消费。
+
+    ``put`` 先让 ``StatelessChallengeStore`` 签发令牌（保证完整性与过期），
+    再落一行摘要；``consume`` 在验签成功之后用**条件 UPDATE** 原子置 ``used``，
+    ``affected_rows == 0`` 即视为重放。
+
+    为什么不能只用无状态存储：那个去重集合在进程内存里，``--workers 2`` 时
+    第二个进程根本没有记录，截获的断言可以在另一个 worker 上重放；
+    容器重启后集合也会清空。
+    """
+
+    def __init__(self, db: AsyncSession, tokens: StatelessChallengeStore) -> None:
+        self._db = db
+        self._tokens = tokens
+
+    async def put(self, challenge: RegistrationChallenge | AuthenticationChallenge) -> str:
+        handle = await self._tokens.put(challenge)
+        # 顺手清掉过期行：表里只保留「还在有效窗口内」的挑战，规模天然很小
+        await self._db.execute(
+            delete(PasskeyChallenge).where(PasskeyChallenge.expires_at < utc_now_naive())
+        )
+        self._db.add(
+            PasskeyChallenge(
+                challenge_hash=sha256_hex(handle),
+                expires_at=to_db_utc(challenge.expires_at),
+                used=False,
+                created_at=utc_now_naive(),
+            )
+        )
+        await self._db.flush()
+        return handle
+
+    async def consume(self, handle: str) -> RegistrationChallenge | AuthenticationChallenge | None:
+        challenge = await self._tokens.consume(handle)
+        if challenge is None:
+            # 验签失败 / 已过期 / 本进程已消费——不必再查库
+            return None
+        result = await self._db.execute(
+            update(PasskeyChallenge)
+            .where(
+                PasskeyChallenge.challenge_hash == sha256_hex(handle),
+                PasskeyChallenge.used.is_(False),
+                PasskeyChallenge.expires_at > utc_now_naive(),
+            )
+            .values(used=True)
+        )
+        if affected_rows(result) == 0:
+            return None
+        return challenge
+
+
+async def mark_challenge_used(db: AsyncSession, handle: str) -> None:
+    """在主事务回滚后仍把已消费的挑战句柄置为已用，防止失败重试重放。"""
+    if not handle:
+        return
+    await db.execute(
+        update(PasskeyChallenge)
+        .where(PasskeyChallenge.challenge_hash == sha256_hex(handle))
+        .values(used=True)
+    )
 
 
 def build_passkey_services(
@@ -204,7 +289,7 @@ def build_passkey_services(
     """
     config = build_passkey_config()
     credentials = SqlCredentialRepository(db)
-    challenges = build_challenge_store()
+    challenges = SqlChallengeStore(db, build_challenge_store())
     engine = PyWebAuthnEngine()
     clock = SystemClock()
     audit = NullAuditSink()

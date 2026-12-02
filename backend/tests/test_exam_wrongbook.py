@@ -18,8 +18,9 @@ LEARNER = "learner-11111111"
 LEARNER2 = "learner-22222222"
 
 
-def _check(client: TestClient, exam: dict, question_id: int,
-           answer: str, learner: str = LEARNER) -> dict:
+def _check(
+    client: TestClient, exam: dict, question_id: int, answer: str, learner: str = LEARNER
+) -> dict:
     response = client.post(
         f"/api/exam/take/{exam['token']}/check",
         json={"question_id": question_id, "user_answer": answer, "learner_key": learner},
@@ -34,8 +35,13 @@ def _wrongbook(client: TestClient, learner: str = LEARNER) -> dict:
     return response.json()["data"]
 
 
-def _review(client: TestClient, question_id: int, answer: str | None,
-            learner: str = LEARNER, passed: bool | None = None) -> dict:
+def _review(
+    client: TestClient,
+    question_id: int,
+    answer: str | None,
+    learner: str = LEARNER,
+    passed: bool | None = None,
+) -> dict:
     body: dict = {"learner_key": learner, "question_id": question_id}
     if answer is not None:
         body["user_answer"] = answer
@@ -104,7 +110,9 @@ def test_correct_review_advances_stage(client: TestClient) -> None:
     # next_review_at 落在 2 天后（第 2 档间隔），允许 1 分钟时钟偏差
     assert result["next_review_at"] is not None
     expected = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=2)
-    actual = datetime.fromisoformat(result["next_review_at"].replace("Z", "+00:00")).replace(tzinfo=None)
+    actual = datetime.fromisoformat(result["next_review_at"].replace("Z", "+00:00")).replace(
+        tzinfo=None
+    )
     assert abs((actual - expected).total_seconds()) < 60
 
 
@@ -154,7 +162,13 @@ def test_learners_are_isolated(client: TestClient) -> None:
 
 
 def test_exam_mode_does_not_record(client: TestClient) -> None:
-    """错题本仅刷题模式参与（规划书十八章）；考试模式错题归属答卷。"""
+    """考试模式不参与错题本，且**不开放**匿名判题接口。
+
+    规划书十八章：错题本仅刷题模式参与，考试模式的错题归属答卷。
+    同时守住 2026-11 修的漏洞：``/check`` 原先在考试模式下也能调，
+    而判题响应里带 ``correct``——任何拿到 token 的人可以逐题试出标准答案。
+    现在它仅刷题模式可用，考试模式直接 33006。
+    """
     setup_account(client)
     exam = _create_exam(client, mode=2)
     client.patch(f"{EXAMS}/{exam['id']}", json={"status": 1})
@@ -162,10 +176,14 @@ def test_exam_mode_does_not_record(client: TestClient) -> None:
     question_id = client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"][0]["id"]
     client.cookies.clear()
 
-    result = _check(client, exam, question_id, "B")
+    response = client.post(
+        f"/api/exam/take/{exam['token']}/check",
+        json={"question_id": question_id, "user_answer": "B", "learner_key": LEARNER},
+    )
 
-    assert result["correct"] is False
-    assert "wrongbook" not in result
+    assert response.status_code == 409
+    assert response.json()["code"] == 33006
+    # 拒绝是一回事，更重要的是没有留下任何错题本记录
     assert _wrongbook(client)["counts"]["due"] == 0
 
 
@@ -203,9 +221,7 @@ def test_remove_wrong_question(client: TestClient) -> None:
     exam = _published_practice(client)
     question_id, _ = _wrong_question(client, exam)
 
-    response = client.delete(
-        f"/api/exam/wrongbook/{question_id}", params={"learner_key": LEARNER}
-    )
+    response = client.delete(f"/api/exam/wrongbook/{question_id}", params={"learner_key": LEARNER})
     assert response.json()["code"] == 0
 
     data = _wrongbook(client)
@@ -213,9 +229,7 @@ def test_remove_wrong_question(client: TestClient) -> None:
     assert data["counts"]["due"] == 0
 
     # 再删一次：已经没有了
-    response = client.delete(
-        f"/api/exam/wrongbook/{question_id}", params={"learner_key": LEARNER}
-    )
+    response = client.delete(f"/api/exam/wrongbook/{question_id}", params={"learner_key": LEARNER})
     assert response.status_code == 404
 
 
@@ -224,3 +238,84 @@ def test_invalid_learner_key_is_rejected(client: TestClient) -> None:
     # 校验错误由全局处理器归一为 400 / 10001
     assert response.status_code == 400
     assert response.json()["code"] == 10001
+
+
+# ---------------- 已删 / 已转正式考试的题目不再可见 ----------------
+
+
+def test_deleted_exam_hides_its_wrong_questions(client: TestClient) -> None:
+    """考试进回收站后，错题本不该再给出它的题干、答案与解析。"""
+    setup_account(client)
+    exam = _published_practice(client)
+    _import(client, exam["id"], [_question()])
+    question_id = client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"][0]["id"]
+    _check(client, exam, question_id, "B")
+    # 新错题的第一档间隔是「明天」，所以此刻落在「稍后复习」
+    assert _wrongbook(client)["counts"]["upcoming"] == 1
+
+    # 进行中的考试不允许删除，先收回未发布状态（规划书 11.9）
+    client.patch(f"{EXAMS}/{exam['id']}", json={"status": 0})
+    assert client.delete(f"{EXAMS}/{exam['id']}").json()["code"] == 0
+
+    book = _wrongbook(client)
+    assert book["counts"] == {"due": 0, "upcoming": 0, "mastered": 0}
+
+    # 列表遮住还不够：按题号直取的解析接口也必须拒绝
+    reveal = client.get(
+        f"/api/exam/wrongbook/{question_id}/solution", params={"learner_key": LEARNER}
+    )
+    assert reveal.status_code == 404
+    assert reveal.json()["code"] == 33001
+
+
+def test_exam_mode_switch_hides_its_wrong_questions(client: TestClient) -> None:
+    """刷题改成正式考试后，考卷内容重新保密，历史错题条目不能再读出来。"""
+    setup_account(client)
+    exam = _published_practice(client)
+    _import(client, exam["id"], [_question()])
+    question_id = client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"][0]["id"]
+    _check(client, exam, question_id, "B")
+    assert _wrongbook(client)["counts"]["upcoming"] == 1
+
+    client.patch(f"{EXAMS}/{exam['id']}", json={"mode": 2})
+
+    assert sum(_wrongbook(client)["counts"].values()) == 0
+    reveal = client.get(
+        f"/api/exam/wrongbook/{question_id}/solution", params={"learner_key": LEARNER}
+    )
+    assert reveal.json()["code"] == 33001
+
+
+def test_review_rejected_after_exam_switches_to_exam_mode(client: TestClient) -> None:
+    setup_account(client)
+    exam = _published_practice(client)
+    _import(client, exam["id"], [_question()])
+    question_id = client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"][0]["id"]
+    _check(client, exam, question_id, "B")
+
+    client.patch(f"{EXAMS}/{exam['id']}", json={"mode": 2})
+
+    response = client.post(
+        "/api/exam/wrongbook/review",
+        json={"learner_key": LEARNER, "question_id": question_id, "answer": "A"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == 33001
+
+
+def test_subjective_self_review_passed_with_empty_answer_advances_stage(
+    client: TestClient,
+) -> None:
+    """填空题不填文本框直接「查看解析后自评：答对了」，必须按 passed=True 推进阶段。"""
+    setup_account(client)
+    exam = _published_practice(client)
+    _import(client, exam["id"], [_question(type=4, stem="填空题", options=[], answer="标准答案")])
+    question_id = client.get(f"{EXAMS}/{exam['id']}/questions").json()["data"][0]["id"]
+    client.cookies.clear()
+
+    _check(client, exam, question_id, "")
+    reviewed = _review(client, question_id, None, passed=True)
+
+    assert reviewed["correct"] is True
+    assert reviewed["stage"] == 1

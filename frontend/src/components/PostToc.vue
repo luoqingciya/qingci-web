@@ -9,6 +9,7 @@
  * 视口顶部区域**的——比滚动事件里逐个算 offsetTop 便宜，也不会在长文里抖。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { scrollToElement } from '../utils/scroll'
 
 import type { MarkdownHeading } from '../composables/useMarkdown'
 
@@ -53,7 +54,7 @@ function scrollTo(id: string): void {
   const element = document.getElementById(id)
   if (!element) return
   activeId.value = id
-  element.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  scrollToElement(element)
 }
 
 onMounted(setup)

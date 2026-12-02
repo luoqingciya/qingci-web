@@ -27,10 +27,14 @@ SEARCH = "/api/search"
 # ---------------- 开关与降级 ----------------
 
 
-def test_search_unavailable_when_disabled(
+def test_search_degrades_instead_of_failing_when_disabled(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """未启用搜索时给明确的业务错误，而不是 500 或空结果。"""
+    """未启用引擎时降级到 SQL 检索，并在响应里标明 ``degraded``。
+
+    早先这里直接 503——整站搜索当场不可用。对个人博客来说，
+    「结果不完整」远好于「搜不了」。
+    """
     from app.core.config import settings
 
     set_provider_override(None)
@@ -38,8 +42,9 @@ def test_search_unavailable_when_disabled(
 
     response = client.get(SEARCH, params={"q": "任意"})
 
-    assert response.status_code == 503
-    assert response.json()["code"] == 34001
+    assert response.status_code == 200
+    assert response.json()["code"] == 0
+    assert response.json()["data"]["degraded"] is True
 
 
 def test_status_reports_disabled(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -69,16 +74,15 @@ def test_status_reports_index_document_counts(
     assert body["data"]["indexes"][indexes.POSTS_INDEX]["number_of_documents"] == 1
 
 
-def test_search_error_becomes_business_error_not_500(
-    client: TestClient, search: FakeSearchProvider
-) -> None:
-    """引擎挂了要返回业务错误：搜索是锦上添花，坏了不该显示「服务端错误」。"""
+def test_search_error_degrades_not_500(client: TestClient, search: FakeSearchProvider) -> None:
+    """引擎中途挂掉同样降级，绝不能把 500 甩给用户。"""
     search.broken = True
 
     response = client.get(SEARCH, params={"q": "任意"})
 
-    assert response.status_code == 503
-    assert response.json()["code"] == 34001
+    assert response.status_code == 200
+    assert response.json()["code"] == 0
+    assert response.json()["data"]["degraded"] is True
 
 
 def test_index_failure_does_not_break_publishing(
@@ -227,6 +231,22 @@ def _exam_with_questions(client: TestClient, title: str, stems: list[str]) -> di
     return exam
 
 
+def _practice_with_questions(client: TestClient, title: str, stems: list[str]) -> dict:
+    """刷题模式的同款构造。
+
+    题目检索**仅刷题模式开放**：正式考试的题目在开考前保密，
+    任何持有链接的人都不该能通过搜索把题干列出来（见 review-2026-11 §3）。
+    """
+    exam = _create_exam(client, title=title, mode=1)
+    _import_questions(
+        client,
+        exam["id"],
+        [_question(stem=stem, answer="A", score=5, knowledge_tags=["Python"]) for stem in stems],
+    )
+    client.patch(f"{EXAMS}/{exam['id']}", json={"status": 1})
+    return exam
+
+
 def test_questions_are_indexed_on_import(client: TestClient, search: FakeSearchProvider) -> None:
     setup_account(client)
     exam = _exam_with_questions(client, "题目索引考试", ["Python 的包管理工具是？"])
@@ -257,8 +277,8 @@ def test_question_search_is_scoped_to_the_exam(
 ) -> None:
     """两场考试都有「Python」相关题目，按 token 检索只能看到自己那场。"""
     setup_account(client)
-    first = _exam_with_questions(client, "第一场", ["Python 基础题"])
-    second = _exam_with_questions(client, "第二场", ["Python 进阶题"])
+    first = _practice_with_questions(client, "第一场", ["Python 基础题"])
+    second = _practice_with_questions(client, "第二场", ["Python 进阶题"])
 
     body = client.get(
         SEARCH, params={"q": "Python", "type": "question", "exam_token": first["token"]}
@@ -269,6 +289,23 @@ def test_question_search_is_scoped_to_the_exam(
     assert items[0]["stem"] == "Python 基础题"
     assert items[0]["exam_id"] == first["id"]
     assert items[0]["exam_id"] != second["id"]
+
+
+def test_question_search_rejects_exam_mode(client: TestClient) -> None:
+    """正式考试（进行中）的题目不允许通过搜索列出——开考前必须保密。
+
+    规划书第十二章原本把 exam_token 当作唯一的隔离手段，但 token 是发给全体考生的，
+    等于让任何拿到链接的人提前看到整卷题干。
+    """
+    setup_account(client)
+    exam = _exam_with_questions(client, "正式考试", ["保密题干"])
+
+    response = client.get(
+        SEARCH, params={"q": "保密", "type": "question", "exam_token": exam["token"]}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == 33006
 
 
 def test_question_search_on_unpublished_exam_is_rejected(client: TestClient) -> None:
@@ -466,7 +503,8 @@ def test_limit_is_applied(client: TestClient, search: FakeSearchProvider) -> Non
 
     body = client.get(SEARCH, params={"q": "共同关键词", "limit": 2}).json()
 
-    assert body["data"]["groups"][0]["total"] == 2
+    assert len(body["data"]["groups"][0]["items"]) == 2
+    assert body["data"]["groups"][0]["total"] == 3
 
 
 def test_kind_filters_out_other_types(client: TestClient, search: FakeSearchProvider) -> None:
@@ -486,7 +524,7 @@ def test_search_works_for_the_same_keyword_across_groups(
     setup_account(client)
     post = _create(client, title="Python 学习笔记", content="正文")
     _publish(client, post["id"])
-    exam = _exam_with_questions(client, "Python 考试", ["Python 是什么"])
+    exam = _practice_with_questions(client, "Python 刷题", ["Python 是什么"])
 
     body = client.get(SEARCH, params={"q": "Python", "exam_token": exam["token"]}).json()
 
@@ -592,3 +630,153 @@ def test_exam_take_flow_still_works_with_search_enabled(
 
     assert started["code"] == 0
     assert len(started["data"]["questions"]) == 2
+
+
+# ---------------- 引擎不可用时的降级 ----------------
+
+
+def test_search_falls_back_to_sql_when_engine_is_off(
+    client: TestClient, search: FakeSearchProvider, monkeypatch
+) -> None:
+    """Meilisearch 没启用时，搜索不该整站瘫痪。
+
+    「搜不到」比「排序不够聪明」严重得多：个人博客默认不一定装引擎，
+    这时用标题/摘要/正文的 LIKE 兜底，并在响应里标明降级。
+    """
+    from app.core.config import settings
+    from app.modules.search.provider import set_provider_override
+
+    set_provider_override(None)
+    monkeypatch.setattr(settings, "MEILI_ENABLED", False)
+
+    setup_account(client)
+    published = _create(client, title="Python 装饰器笔记", content="正文里也提到 Python")
+    _publish(client, published["id"])
+    draft = _create(client, title="Python 草稿不该出现", content="未发布")
+    assert draft["id"]
+
+    body = client.get(SEARCH, params={"q": "Python", "type": "post"}).json()
+
+    assert body["code"] == 0
+    data = body["data"]
+    assert data["degraded"] is True
+    assert data["total"] == 1
+    item = data["groups"][0]["items"][0]
+    assert item["id"] == published["id"]
+    # 关键词必须被包成 <em>，否则前端高亮不了
+    assert "<em>Python</em>" in item["title"]
+
+
+def test_search_sql_fallback_escapes_html(
+    client: TestClient, search: FakeSearchProvider, monkeypatch
+) -> None:
+    """降级路径自己拼高亮标记，因此必须先转义正文，否则等于把脚本送回浏览器。"""
+    from app.core.config import settings
+    from app.modules.search.provider import set_provider_override
+
+    set_provider_override(None)
+    monkeypatch.setattr(settings, "MEILI_ENABLED", False)
+
+    setup_account(client)
+    post = _create(
+        client,
+        title="XSS 测试 Python",
+        content="<img src=x onerror=alert(1)> Python 尾巴",
+    )
+    _publish(client, post["id"])
+
+    body = client.get(SEARCH, params={"q": "Python", "type": "post"}).json()
+
+    item = body["data"]["groups"][0]["items"][0]
+    assert "<img" not in item["snippet"]
+    assert "&lt;img" in item["snippet"]
+    assert "<em>Python</em>" in item["snippet"]
+
+
+def test_search_degraded_respects_kind_and_escapes_like_wildcards(
+    client: TestClient, search: FakeSearchProvider, monkeypatch
+) -> None:
+    """降级时 type=share/question 不应返回文章；LIKE 应转义 % 与 _ 通配符。"""
+    from app.core.config import settings
+    from app.modules.search.provider import set_provider_override
+
+    set_provider_override(None)
+    monkeypatch.setattr(settings, "MEILI_ENABLED", False)
+
+    setup_account(client)
+    post = _create(client, title="普通文章", content="不包含百分号")
+    _publish(client, post["id"])
+
+    share_res = client.get(SEARCH, params={"q": "普通", "type": "share"}).json()["data"]
+    assert share_res["degraded"] is True
+    assert share_res["total"] == 0
+    assert share_res["groups"] == []
+
+    q_res = client.get(SEARCH, params={"q": "普通", "type": "question"})
+    assert q_res.status_code == 400
+    assert q_res.json()["code"] == 10001
+
+    wildcard_res = client.get(SEARCH, params={"q": "%", "type": "post"}).json()["data"]
+    assert wildcard_res["degraded"] is True
+    assert wildcard_res["total"] == 0
+
+
+def test_search_pagination_returns_real_total_and_offset(
+    client: TestClient, search: FakeSearchProvider
+) -> None:
+    setup_account(client)
+    for idx in range(3):
+        post = _create(client, title=f"分页文章 {idx}", content="统一检索关键词")
+        _publish(client, post["id"])
+
+    page1 = client.get(
+        SEARCH, params={"q": "统一检索关键词", "type": "post", "limit": 2, "offset": 0}
+    ).json()["data"]
+    page2 = client.get(
+        SEARCH, params={"q": "统一检索关键词", "type": "post", "limit": 2, "offset": 2}
+    ).json()["data"]
+
+    assert page1["total"] == 3
+    assert page1["limit"] == 2
+    assert page1["offset"] == 0
+    assert len(page1["groups"][0]["items"]) == 2
+    assert page1["groups"][0]["total"] == 3
+
+    assert page2["total"] == 3
+    assert page2["limit"] == 2
+    assert page2["offset"] == 2
+    assert len(page2["groups"][0]["items"]) == 1
+    page1_ids = {item["id"] for item in page1["groups"][0]["items"]}
+    page2_ids = {item["id"] for item in page2["groups"][0]["items"]}
+    assert page1_ids.isdisjoint(page2_ids)
+
+
+def test_search_sql_fallback_pagination_returns_real_total(
+    client: TestClient, search: FakeSearchProvider, monkeypatch
+) -> None:
+    from app.core.config import settings
+    from app.modules.search.provider import set_provider_override
+
+    set_provider_override(None)
+    monkeypatch.setattr(settings, "MEILI_ENABLED", False)
+
+    setup_account(client)
+    for idx in range(3):
+        post = _create(client, title=f"降级分页 {idx}", content="降级分页词")
+        _publish(client, post["id"])
+
+    page1 = client.get(
+        SEARCH, params={"q": "降级分页词", "type": "post", "limit": 2, "offset": 0}
+    ).json()["data"]
+    page2 = client.get(
+        SEARCH, params={"q": "降级分页词", "type": "post", "limit": 2, "offset": 2}
+    ).json()["data"]
+
+    assert page1["degraded"] is True
+    assert page1["total"] == 3
+    assert len(page1["groups"][0]["items"]) == 2
+
+    assert page2["degraded"] is True
+    assert page2["total"] == 3
+    assert len(page2["groups"][0]["items"]) == 1
+    assert page1["groups"][0]["items"][0]["id"] != page2["groups"][0]["items"][0]["id"]

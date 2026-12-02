@@ -63,6 +63,18 @@ class SearchProvider(Protocol):
         """检索，返回命中文档列表（含引擎附加的高亮字段）。"""
         ...
 
+    async def search_page(
+        self,
+        index: str,
+        query: str,
+        *,
+        limit: int,
+        offset: int = 0,
+        filter: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """分页检索，返回 ``(命中文档列表, 引擎估计总命中数)``。"""
+        ...
+
     async def stats(self) -> dict[str, Any]:
         """各索引的文档数量等信息。"""
         ...
@@ -141,17 +153,33 @@ class MeilisearchProvider:
         task = await self._client.index(index).delete_all_documents()
         return task.task_uid
 
-    async def search(
-        self, index: str, query: str, *, limit: int, filter: str | None = None
-    ) -> list[dict[str, Any]]:
+    async def search_page(
+        self,
+        index: str,
+        query: str,
+        *,
+        limit: int,
+        offset: int = 0,
+        filter: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
         result = await self._client.index(index).search(
             query,
             limit=limit,
+            offset=offset,
             filter=filter,
             attributes_to_highlight=["title", "summary", "stem", "content"],
             show_ranking_score=True,
         )
-        return [dict(hit) for hit in result.hits]
+        hits = [dict(hit) for hit in result.hits]
+        estimated = getattr(result, "estimated_total_hits", None)
+        total = int(estimated) if estimated is not None else len(hits)
+        return hits, total
+
+    async def search(
+        self, index: str, query: str, *, limit: int, filter: str | None = None
+    ) -> list[dict[str, Any]]:
+        hits, _ = await self.search_page(index, query, limit=limit, offset=0, filter=filter)
+        return hits
 
     async def stats(self) -> dict[str, Any]:
         return _as_dict(await self._client.get_all_stats())
