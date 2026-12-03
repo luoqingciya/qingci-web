@@ -125,15 +125,54 @@ docker compose --profile db up -d
 
 #### 方式 2：本地导出/构建镜像并上传服务器导入（适合国内服务器、离线环境或本地自建镜像）
 
-**1) 在开发机准备与服务器架构一致的镜像（多数云服务器为 `linux/amd64`）：**
+##### 关于「单文件合包」（`qingci-web-images-<版本>.tar.gz`）
 
-- **选项 A（本地可拉 GHCR，转运至无法访问 GHCR 的服务器）**：
+本地导出的 `qingci-web-images-<版本>.tar.gz` 是一个标准的 **`docker-archive` 多镜像合包**（单文件同时封装了 `ghcr.io/luoqingciya/qingci-web-api:<版本>` 与 `ghcr.io/luoqingciya/qingci-web-web:<版本>` 两个镜像及其 `RepoTags` 与 `manifest.json`）：
+
+- **直接整包导入**：在服务器只需执行一次 `docker load -i qingci-web-images-<版本>.tar.gz`，Docker 会**自动解压流式读取并同时载入 `api` 与 `web` 两个镜像**。
+- **切勿手动 `tar -xzf` 解压**：`docker load -i` 原生支持 `.tar.gz`，手动解开只会得到裸层文件和 `manifest.json`，无法直接运行。
+- **内嵌依赖镜像说明**：`qingci-web-images-<版本>.tar.gz` 默认仅包含应用自身的 `api` 与 `web` 两个镜像；若服务器完全离线且要启用 Compose 内嵌 `--profile db` / `--profile search`，需另行将 `mysql:8.4`、`getmeili/meilisearch:v1.12` 一并打包或单独 `docker save` 导入。
+
+##### 服务器最小文件清单（不克隆源码时）
+
+若走本地上传且服务器不拉 Git 仓库，`/opt/qingci-web/` 只需要以下文件（其余源码、Rust/Node 构建环境均已在镜像内完成）：
+
+```text
+/opt/qingci-web/
+├── docker-compose.yml       # 从仓库复制或 scp 上传
+├── .env                     # 由 .env.docker.example 复制（建议写死 IMAGE_TAG=v1.0.0）
+└── backend/
+    ├── .env                 # 由 backend/.env.example 复制并填写密钥与库地址（chmod 600）
+    └── data/                # 静态只读挂载空目录（docker compose up 前先 mkdir -p 建好）
+```
+
+在开发机一次性准备配置文件并传到服务器 `/opt/qingci-web/`：
+
+```bash
+ssh root@<服务器IP> "mkdir -p /opt/qingci-web/backend/data"
+scp docker-compose.yml .env.docker.example root@<服务器IP>:/opt/qingci-web/
+scp backend/.env.example root@<服务器IP>:/opt/qingci-web/backend/
+```
+
+> 然后登录服务器完成上述「第 2–3 步」，生成 `/opt/qingci-web/backend/.env`，并**复制 `.env.docker.example` 为 `/opt/qingci-web/.env`，务必在其中写入本次导入的精确标签（例如 `IMAGE_TAG=v1.0.0`）**——这样后续直接运行 `docker compose up -d --no-build` 即可匹配本地已导入的镜像，避免因为默认回落到 `latest` 而尝试联网拉取。
+
+##### 步骤 A：在开发机导出单文件镜像合包（如已有导出包可跳过此步）
+
+**1) 准备与服务器同架构的镜像（多数云服务器为 `linux/amd64`）：**
+
+- **选项 1（从 GHCR 拉取转运，支持 `docker` 或 rootless `podman`）**：
   ```bash
-  export IMAGE_TAG=latest   # 生产建议改为固定标签如 sha-55f9044 或 v1.x.y，便于核对与回滚
+  export IMAGE_TAG=v1.0.0   # 建议使用具体版本标签（如 v1.0.0 或 sha-55f9044），避免 latest 混淆
+
+  # 若使用 Docker：
   docker pull --platform linux/amd64 ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG}
   docker pull --platform linux/amd64 ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG}
+
+  # 若本机未加 docker 组而使用 rootless Podman：
+  podman pull --platform linux/amd64 ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG}
+  podman pull --platform linux/amd64 ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG}
   ```
-- **选项 B（完全不经过 GHCR，直接在开发机源码构建）**：
+- **选项 2（完全不走 GHCR，直接在开发机源码构建）**：
   ```bash
   export IMAGE_TAG=local-$(date +%Y%m%d)
   # 若开发机与服务器同架构（如 x86_64 Linux）：
@@ -143,37 +182,64 @@ docker compose --profile db up -d
   docker buildx build --platform linux/amd64 -t ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG} -f frontend/Dockerfile . --load
   ```
 
-**2) 打包镜像、生成校验并上传至服务器：**
+**2) 打包成单个 `.tar.gz` 并验证内部标签：**
 
 ```bash
-# 如服务器同样无法访问 Docker Hub 且启用了 `--profile db` / `--profile search`，可先拉取对应平台后一并写入下方 save 命令：
-#   docker pull --platform linux/amd64 mysql:8.4
-#   docker pull --platform linux/amd64 getmeili/meilisearch:v1.12
+# 如服务器同样离线且使用 `--profile db` / `--profile search`，可先拉取对应平台后追加到下方 save 命令末尾：
+#   mysql:8.4  getmeili/meilisearch:v1.12
+
+# 使用 Docker 导出（多镜像合并为标准 docker-archive）：
 docker save \
   ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG} \
   ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG} \
   | gzip > qingci-web-images-${IMAGE_TAG}.tar.gz
 
+# 若使用 Podman 导出（必须加 `-m --format docker-archive`，确保单文件同时保留两个镜像的 RepoTags）：
+podman save -m --format docker-archive \
+  ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG} \
+  ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG} \
+  | gzip > qingci-web-images-${IMAGE_TAG}.tar.gz
+
+# 生成校验文件并检查归档内包含的 RepoTags：
 sha256sum qingci-web-images-${IMAGE_TAG}.tar.gz > qingci-web-images-${IMAGE_TAG}.tar.gz.sha256
+tar -xzOf qingci-web-images-${IMAGE_TAG}.tar.gz manifest.json | grep -o '"ghcr.io/[^"]*"'
+```
+
+##### 步骤 B：上传服务器、导入并启动
+
+**1) 上传镜像合包与校验文件：**
+
+```bash
 scp qingci-web-images-${IMAGE_TAG}.tar.gz{,.sha256} root@<服务器IP>:/tmp/
 ```
 
-**3) 在服务器校验、导入镜像并以本地镜像启动：**
+**2) 在服务器校验完整性、一次导入两个镜像并检查标签：**
 
 ```bash
 cd /tmp
 sha256sum -c qingci-web-images-${IMAGE_TAG}.tar.gz.sha256
-docker load -i qingci-web-images-${IMAGE_TAG}.tar.gz
-docker images | grep qingci-web    # 确认 api 与 web 镜像及目标 TAG 已在位
-rm -f /tmp/qingci-web-images-${IMAGE_TAG}.tar.gz*
+# 确认输出：qingci-web-images-v1.0.0.tar.gz: OK
 
-cd /opt/qingci-web
-# 若根目录 `.env` 已写入对应 IMAGE_TAG，可省略前缀环境变量；加 `--no-build` 避免本地重新构建，不执行 pull
-IMAGE_TAG=${IMAGE_TAG} docker compose up -d --no-build
-# 若启用内嵌数据库或搜索，附加 `--profile db` / `--profile search`
+docker load -i qingci-web-images-${IMAGE_TAG}.tar.gz
+# 正常会同时输出两行 Loaded image:
+#   Loaded image: ghcr.io/luoqingciya/qingci-web-api:v1.0.0
+#   Loaded image: ghcr.io/luoqingciya/qingci-web-web:v1.0.0
+
+docker images | grep qingci-web
+rm -f /tmp/qingci-web-images-${IMAGE_TAG}.tar.gz*
 ```
 
-> 若服务器安装有 1Panel / Portainer 等 Docker Web 面板，也可直接在面板的「镜像 → 导入镜像」上传 `qingci-web-images-${IMAGE_TAG}.tar.gz`，再回终端执行 `IMAGE_TAG=${IMAGE_TAG} docker compose up -d --no-build`（注意 `api` 和 `web` 容器仍按 `docker-compose.yml` 编排启动，不依赖 1Panel 的 Python 运行环境）。
+**3) 以本地已导入镜像启动（不拉取、不重编）：**
+
+```bash
+cd /opt/qingci-web
+# 确认根目录 .env 中已写好 IMAGE_TAG=v1.0.0（或临时通过前缀传参），再执行 --no-build 启动：
+docker compose up -d --no-build
+# 若启用内嵌数据库或搜索，附加 `--profile db` / `--profile search`：
+# docker compose --profile db up -d --no-build
+```
+
+> **关于 Web 面板导入的说明**：若使用 1Panel / Portainer 等 Docker Web 面板，其「镜像 → 导入镜像」在部分版本只适配单镜像 tar 包，导入多镜像合包可能会报错或只识别其中一个标签；**建议直接在服务器终端执行 `docker load -i`**（100% 原生支持多镜像合包），导入成功后在 1Panel 的「容器 → 镜像」列表即可看到这两个镜像，容器仍按 `docker-compose.yml` 编排启动，不依赖 1Panel 的 Python 运行环境。
 
 等待容器进入 `healthy` 状态并检查加速扩展状态：
 
@@ -306,6 +372,8 @@ docker compose up -d
 | `/api/health` 中 `rust_available` 为 `false` | 使用了旧版或非标准本地镜像未编入 `qingci_accel` | 检查 `backend/Dockerfile` 构建日志，或重新执行 `docker compose pull` / `docker compose build api` |
 | 上传图片或导出返回 502 / 413 | 文件超过 20MB 限制，或外层反代 `client_max_body_size` 小于 `deploy/docker/default.conf` 的 `20m` | 同步调大外层反代请求体限制并重载反代 |
 | 修改 `.env` 或 `backend/.env` 后未生效 | 仅执行了 `docker compose restart`（不会重载 `env_file` 与环境变量） | 必须执行 `docker compose up -d` 让 Compose 重建容器应用新配置 |
+| 本地导入后 `compose up` 仍试图拉网报错 | `.env` 未设 `IMAGE_TAG`（默认去找 `latest`，但导入的是 `v1.0.0`），或误执行了 `docker compose pull` | 用 `docker images \| grep qingci-web` 核对实际标签，写入 `/opt/qingci-web/.env` 的 `IMAGE_TAG=`，改用 `docker compose up -d --no-build` |
+| 容器启动报 `exec format error` | 导出/构建镜像时架构与服务器不一致（如 Mac ARM64 直接 `save` 后传到 x86_64 服务器） | 重新按 `linux/amd64` 拉取或用 `docker buildx build --platform linux/amd64 ... --load` 构建并导出 |
 
 ## 附录 B：传统宿主机脚本兼容说明
 
