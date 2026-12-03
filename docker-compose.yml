@@ -1,10 +1,10 @@
 # qingci-web Docker Compose 编排模板（不依赖 1Panel 运行环境）
 #
-# 快速启动：
-#   1. cp backend/.env.example backend/.env  # 填写 SECRET_KEY / FERNET_KEY / DATABASE_URL 等
-#   2. 可选：cp .env.docker.example .env      # 如需自定义端口、镜像版本或启用内嵌 db/search profile
-#   3. docker compose pull && docker compose up -d
-#   若使用内嵌 MySQL / Meilisearch：
+# 快速启动（只需维护根目录这 1 份 .env）：
+#   1. cp .env.example .env && chmod 600 .env   # 填写「第一部分：必填项」即可
+#   2. docker compose pull && docker compose up -d
+#      若从本地导入镜像合包：docker load -i qingci-web-images-v1.0.0.tar.gz && docker compose up -d --no-build
+#   3. 若启用内嵌 MySQL / Meilisearch：
 #      docker compose --profile db --profile search up -d
 
 services:
@@ -15,7 +15,7 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     env_file:
-      - ./backend/.env
+      - ./.env
     environment:
       UPLOAD_DIR: /app/uploads
     volumes:

@@ -53,7 +53,7 @@ qingci-web/
 │   └── openresty/                       # 历史 1Panel OpenResty 宿主机模板参考
 ├── .github/workflows/                   # GitHub Actions CI 门禁与 GHCR 镜像发布工作流
 ├── docker-compose.yml                   # 生产 Docker 编排（api + web，可选 db / search profile）
-├── .env.docker.example                  # Compose 端口、镜像标签与可选内嵌服务参数模板
+├── .env.example                         # Docker 生产环境唯一配置模板（复制为根目录 .env）
 ├── release.sh / deploy.sh               # 传统宿主机 tar 包发布/备份脚本（兼容保留）
 └── docs/                                # 工程文档（详见 docs/README.md）
 ```

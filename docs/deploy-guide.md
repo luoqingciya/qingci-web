@@ -7,7 +7,7 @@
 ```text
 GitHub Actions (CI & Docker Publish)              生产服务器 (Docker Engine + Compose v2)
 ──────────────────────────────────────            ───────────────────────────────────────────────
-push main (CI) / tag v* (镜像构建)                docker-compose.yml + backend/.env (+ 可选 .env)
+push main (CI) / tag v* (镜像构建)                docker-compose.yml + .env（只需这 1 份配置）
   ├─ ci.yml (Rust / 前端 / 后端+MySQL 8.4)          ├─ web (Nginx 1.27 + frontend/dist) ─▶ 127.0.0.1:8080
   └─ docker-publish.yml                            ├─ api (Python 3.14 + qingci_accel)  ─▶ 内网 :8000
        ├─ ghcr.io/luoqingciya/qingci-web-api       ├─ volume: uploads_data (/app/uploads ↔ /data/uploads)
@@ -55,31 +55,30 @@ mkdir -p /opt/qingci-web && cd /opt/qingci-web
 git clone https://github.com/luoqingciya/qingci-web.git .
 ```
 
-> 若服务器无法直连 GitHub 且后续采用「本地导出镜像并上传」，无需在服务器检出完整源码：只需在本地将 `docker-compose.yml`、`.env.docker.example` 与 `backend/.env.example`（或已填好的 `backend/.env`）通过 `scp` 传至 `/opt/qingci-web/` 即可（如目录结构为 `/opt/qingci-web/docker-compose.yml` 和 `/opt/qingci-web/backend/.env`）。后续发版无需重传源码，仅当 `docker-compose.yml` 本身调整时同步更新。
+> 若服务器无法直连 GitHub 且后续采用「本地导出镜像并上传」，无需在服务器检出完整源码：只需在本地将 `docker-compose.yml` 与 `.env.example` 通过 `scp` 传至 `/opt/qingci-web/` 并复制为 `.env` 即可。后续发版无需重传源码，仅当 `docker-compose.yml` 本身调整时同步更新。
 
-### 第 2 步：准备数据库与可选 Meilisearch
+### 第 2 步：准备配置文件并选择数据库方案
 
-按实际情况二选一：
+先复制唯一生产配置模板：
 
-- **方式 A（推荐，使用 Compose 内嵌 MySQL / Meilisearch）**：无需提前手工建容器，复制根目录 `.env` 并在启动时附加 `--profile db`（如需搜索再加 `--profile search`）：
-  ```bash
-  cp .env.docker.example .env
-  ```
-  编辑 `.env`，填写强密码 `MYSQL_DATABASE=qingci_web`、`MYSQL_USER=qingci_web`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`；若启用 Meilisearch 则同时填写 `MEILI_MASTER_KEY`。
+```bash
+cd /opt/qingci-web
+cp .env.example .env
+chmod 600 .env
+```
+
+按实际数据库环境二选一：
+
+- **方式 A（推荐，使用 Compose 内嵌 MySQL / Meilisearch）**：无需提前手工建库建用户，直接在 `.env` 第二部分填写 `MYSQL_DATABASE=qingci_web`、`MYSQL_USER=qingci_web`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`，并在 `DATABASE_URL` 主机位写 `mysql`；启动时附加 `--profile db`（如需搜索再加 `--profile search`）。
 - **方式 B（连接已有 / 外部 MySQL 8.0+）**：在已有 MySQL 中创建 UTF-8 库与专用账号：
   ```sql
   CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   ```
   确保 `api` 容器可访问该 MySQL 主机（外部 IP、Docker 共享网络容器名或网关地址；**注意**：`127.0.0.1` 在容器内指向 `api` 自身）。
 
-### 第 3 步：配置后端环境变量（`backend/.env`）
+### 第 3 步：填写 `/opt/qingci-web/.env` 必填项
 
-```bash
-cp backend/.env.example backend/.env
-chmod 600 backend/.env
-```
-
-生成强随机密钥并填入 `backend/.env`：
+生成强随机密钥并写入 `/opt/qingci-web/.env`（全部变量说明与默认值已在 [`.env.example`](../.env.example) 按「必填项 / Docker 与内嵌库 / 可选功能 / 高级参数」分好区，**首次部署通常只需填第一部分**）：
 
 ```bash
 python3 - <<'EOF'
@@ -87,20 +86,20 @@ import secrets
 from cryptography.fernet import Fernet
 print("SECRET_KEY=" + secrets.token_urlsafe(48))
 print("FERNET_KEY=" + Fernet.generate_key().decode())
-print("MEILI_MASTER_KEY=" + secrets.token_urlsafe(32))
+print("SETUP_TOKEN=" + secrets.token_urlsafe(24))
+print("MEILI_MASTER_KEY=" + secrets.token_urlsafe(32))  # 仅启用搜索时使用
 EOF
 ```
 
-关键配置项核对（全量注释见 [`backend/.env.example`](../backend/.env.example)）：
+重点核对第一部分必填项：
 
-- `APP_ENV=production`
+- `IMAGE_TAG`：填本次拉取或本地导入的镜像标签（如 `v1.0.0` 或 `sha-55f9044`）。
+- `DATABASE_URL`：`mysql+asyncmy://<user>:<escaped_password>@<host>:3306/qingci_web`（方式 A 内嵌库主机填 `mysql`；密码特殊字符须百分号转义，如 `@` → `%40`、`!` → `%21`、`#` → `%23`）。
 - `SECRET_KEY` / `FERNET_KEY`：必填新随机串；`FERNET_KEY` 加密 TOTP 密钥，需离线备份。
-- `DATABASE_URL`：格式 `mysql+asyncmy://<user>:<escaped_password>@<host>:3306/qingci_web`；若使用方式 A 内嵌 MySQL，主机填 `mysql`（如 `mysql+asyncmy://qingci_web:<pwd>@mysql:3306/qingci_web`）；密码特殊字符须百分号转义（`@` → `%40`、`#` → `%23`、`!` → `%21`）。
+- `SITE_DOMAIN`：填真实主域名（如 `www.example.com` 或 `example.com`）。
 - `RP_ID` / `RP_ORIGIN`：设为真实后台域名与完整 HTTPS Origin（如 `RP_ID=admin.example.com`、`RP_ORIGIN=https://admin.example.com`）。
-- `SITE_DOMAIN` / `SITE_URL`：设为真实主域名与地址（如 `www.example.com`、`https://www.example.com`）。
-- `MEILI_ENABLED`：未启用搜索设 `false` 并将 `MEILI_MASTER_KEY=` 留空；启用则设 `true`，内嵌 profile 下 `MEILI_URL=http://meilisearch:7700`，且 `MEILI_MASTER_KEY` 与根目录 `.env` 保持一致。
-- `CORS_ORIGINS=`、`API_DOCS_ENABLED=`、`EXPOSE_ERROR_DETAIL=`、`LOG_TO_FILE=`：生产全部**留空**（同域反代无需 CORS，日志输出到 stdout/stderr 由 Docker 收集）。
-- `SETUP_TOKEN`：首次初始化管理员账号时可临时设置引导口令，创建完成后从 `backend/.env` 删除并重启 `api`。
+- `SETUP_TOKEN`：强烈建议首次上线时设置引导口令；在 `/admin/setup` 建完账号后清空该行（保留 `SETUP_TOKEN=`）并执行 `docker compose up -d api`。
+- 高级项 `APP_ENV=production`、`CORS_ORIGINS=`、`API_DOCS_ENABLED=`、`EXPOSE_ERROR_DETAIL=`、`LOG_TO_FILE=` 与 `MEILI_ENABLED=false` 在模板中已配好，按需保持默认即可；若启用搜索，设 `MEILI_ENABLED=true` 并填写同一份 `MEILI_MASTER_KEY`。
 
 ### 第 4 步：获取镜像并启动服务
 
@@ -140,9 +139,8 @@ docker compose --profile db up -d
 ```text
 /opt/qingci-web/
 ├── docker-compose.yml       # 从仓库复制或 scp 上传
-├── .env                     # 由 .env.docker.example 复制（建议写死 IMAGE_TAG=v1.0.0）
+├── .env                     # 由根目录 .env.example 复制（唯一的配置文件，写明 IMAGE_TAG=v1.0.0）
 └── backend/
-    ├── .env                 # 由 backend/.env.example 复制并填写密钥与库地址（chmod 600）
     └── data/                # 静态只读挂载空目录（docker compose up 前先 mkdir -p 建好）
 ```
 
@@ -150,11 +148,10 @@ docker compose --profile db up -d
 
 ```bash
 ssh root@<服务器IP> "mkdir -p /opt/qingci-web/backend/data"
-scp docker-compose.yml .env.docker.example root@<服务器IP>:/opt/qingci-web/
-scp backend/.env.example root@<服务器IP>:/opt/qingci-web/backend/
+scp docker-compose.yml .env.example root@<服务器IP>:/opt/qingci-web/
 ```
 
-> 然后登录服务器完成上述「第 2–3 步」，生成 `/opt/qingci-web/backend/.env`，并**复制 `.env.docker.example` 为 `/opt/qingci-web/.env`，务必在其中写入本次导入的精确标签（例如 `IMAGE_TAG=v1.0.0`）**——这样后续直接运行 `docker compose up -d --no-build` 即可匹配本地已导入的镜像，避免因为默认回落到 `latest` 而尝试联网拉取。
+> 然后登录服务器完成上述「第 2–3 步」，把 `.env.example` 复制为 `/opt/qingci-web/.env` 填好必填项（务必确认其中 `IMAGE_TAG` 与本地导入的标签完全一致，例如 `IMAGE_TAG=v1.0.0`），后续直接运行 `docker compose up -d --no-build` 即可匹配本地已导入镜像，避免因为默认回落到 `latest` 而尝试联网拉取。
 
 ##### 步骤 A：在开发机导出单文件镜像合包（如已有导出包可跳过此步）
 
@@ -296,7 +293,7 @@ location / {
 ## 四、首次初始化与后台定时任务
 
 1. 打开 `https://admin.<域名>/setup` 完成单账号初始化（用户名 + ≥ 10 位密码 + 必绑首枚 Passkey + 可选 TOTP；如配置了 `SETUP_TOKEN` 需输入口令）。
-2. 初始化完成后，编辑 `backend/.env` 删除 `SETUP_TOKEN`，再执行 `docker compose up -d api` 使配置生效。
+2. 初始化完成后，编辑 `/opt/qingci-web/.env` 清空 `SETUP_TOKEN`（保留 `SETUP_TOKEN=`），再执行 `docker compose up -d api` 使配置生效。
 3. 若启用了 Meilisearch，执行一次全量索引构建：
    ```bash
    docker compose exec api python -m app.cli rebuild-search
@@ -341,7 +338,7 @@ location / {
 每次由 GitHub Actions 推送（或本地按约定打标）的镜像均附带 `sha-<7位提交哈希>`、`v*` 或自定义版本号。回滚无需重新编译：
 
 1. 若涉及数据库破坏性迁移，先停 `api` 并按 [`backup-restore.md`](backup-restore.md) 恢复升级前库备份，或执行 `docker compose exec api alembic downgrade -1`。
-2. 在根目录 `.env`（由 `.env.docker.example` 复制）将 `IMAGE_TAG` 设为上一可用版本的 `sha-<commit>` / `vX.Y.Z`（或临时指定前缀环境变量）：
+2. 在根目录 `.env` 中将 `IMAGE_TAG` 设为上一可用版本的 `sha-<commit>` / `vX.Y.Z`（或临时指定前缀环境变量）：
    - **在线拉取环境**：
      ```bash
      IMAGE_TAG=sha-xxxxxxx docker compose pull
@@ -367,11 +364,11 @@ docker compose up -d
 
 | 现象 | 常见原因 | 处理方式 |
 | --- | --- | --- |
-| `api` 容器不断重启 | `DATABASE_URL` 连通失败、`.env` 必填项缺失或用了 `.env.dev` 默认密钥、Alembic 迁移报错 | `docker compose logs --tail 100 api` 查看精确异常；核对 `backend/.env` 与数据库网络 |
-| `Passkey` 报 `SecurityError` 或写接口 403 CSRF | 外层 HTTPS 反代未正确透传 `Host` 或 `X-Forwarded-Proto`，或 `RP_ID` / `RP_ORIGIN` 拼写与浏览器不一致 | 核对反代头与 `backend/.env` 中 `RP_ID` / `RP_ORIGIN`，修改后 `docker compose up -d api` |
+| `api` 容器不断重启 | `DATABASE_URL` 连通失败、`.env` 必填项缺失或用了 `.env.dev` 默认密钥、Alembic 迁移报错 | `docker compose logs --tail 100 api` 查看精确异常；核对 `/opt/qingci-web/.env` 与数据库网络 |
+| `Passkey` 报 `SecurityError` 或写接口 403 CSRF | 外层 HTTPS 反代未正确透传 `Host` 或 `X-Forwarded-Proto`，或 `RP_ID` / `RP_ORIGIN` 拼写与浏览器不一致 | 核对反代头与 `.env` 中 `RP_ID` / `RP_ORIGIN`，修改后 `docker compose up -d api` |
 | `/api/health` 中 `rust_available` 为 `false` | 使用了旧版或非标准本地镜像未编入 `qingci_accel` | 检查 `backend/Dockerfile` 构建日志，或重新执行 `docker compose pull` / `docker compose build api` |
 | 上传图片或导出返回 502 / 413 | 文件超过 20MB 限制，或外层反代 `client_max_body_size` 小于 `deploy/docker/default.conf` 的 `20m` | 同步调大外层反代请求体限制并重载反代 |
-| 修改 `.env` 或 `backend/.env` 后未生效 | 仅执行了 `docker compose restart`（不会重载 `env_file` 与环境变量） | 必须执行 `docker compose up -d` 让 Compose 重建容器应用新配置 |
+| 修改 `.env` 后未生效 | 仅执行了 `docker compose restart`（不会重载 `env_file` 与环境变量） | 必须执行 `docker compose up -d` 让 Compose 重建容器应用新配置 |
 | 本地导入后 `compose up` 仍试图拉网报错 | `.env` 未设 `IMAGE_TAG`（默认去找 `latest`，但导入的是 `v1.0.0`），或误执行了 `docker compose pull` | 用 `docker images \| grep qingci-web` 核对实际标签，写入 `/opt/qingci-web/.env` 的 `IMAGE_TAG=`，改用 `docker compose up -d --no-build` |
 | 容器启动报 `exec format error` | 导出/构建镜像时架构与服务器不一致（如 Mac ARM64 直接 `save` 后传到 x86_64 服务器） | 重新按 `linux/amd64` 拉取或用 `docker buildx build --platform linux/amd64 ... --load` 构建并导出 |
 

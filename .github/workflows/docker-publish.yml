@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          cp backend/.env.example backend/.env
+          cp .env.example .env
           docker compose config -q
 
   build-and-push:

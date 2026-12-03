@@ -36,7 +36,7 @@ router  →  service  →  repository  →  model
 
 - 分页统一用 `PageDep` + `paginate` + `page_response`；排序字段必须经 `params.resolve_sort(WHITELIST, default)` 白名单校验，禁止拼接用户输入。
 - **业务时间一律存 naive UTC**：当前时间统一调 `core/utils.py` 的 `utc_now()` / `utc_now_naive()`，**禁用 `datetime.now()`**；响应序列化用 `to_iso8601()` 输出 `Z` 后缀，前端按浏览器本地时区渲染。
-- **配置唯一入口**：所有环境变量在 `app/core/config.py` 声明，业务代码通过 `settings` 读取，**禁止在其他模块直接用 `os.getenv`**；新增配置同步更新 `.env.example` 与 `.env.dev`。
+- **配置唯一入口**：所有环境变量在 `app/core/config.py` 声明，业务代码通过 `settings` 读取，**禁止在其他模块直接用 `os.getenv`**；新增配置同步更新根目录 `.env.example`（Docker 生产唯一模板）、`backend/.env.example` 与 `backend/.env.dev`。
   - `_drop_blank_env` 会丢弃 `.env` 中的留空键（如 `API_DOCS_ENABLED=`），使其安全回落到默认值，避免空串触发 `bool_parsing`。
   - `APP_ENV=production` 下强制拒绝 `.env.dev` 默认密钥（`SECRET_KEY`、`FERNET_KEY`，以及 `MEILI_ENABLED=true` 时的 `MEILI_MASTER_KEY`），且 `EXPOSE_ERROR_DETAIL`、`API_DOCS_ENABLED`、`CORS_ORIGINS`、`LOG_TO_FILE` 默认关闭或留空。
 - **日志显示时区与落盘**：`core/logging.py` 按 `LOG_TIMEZONE`（默认 `Asia/Shanghai`）格式化时间，不依赖容器 `TZ`。`LOG_TO_FILE` 留空时生产关闭——`--workers 2` 下两个进程写同一文件无跨进程轮转锁，生产统一走 stderr 由 Docker 日志驱动收集。

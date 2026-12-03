@@ -8,19 +8,19 @@
 - [ ] GitHub Actions `Docker Publish` 工作流已成功推送目标版本（`latest` / `v*` / `sha-<commit>`）至 `ghcr.io/luoqingciya/qingci-web-api` 与 `ghcr.io/luoqingciya/qingci-web-web`。
 - [ ] 如需锁定回滚基线，已记录当前线上正在运行的 `IMAGE_TAG`（`sha-<commit>`）并完成本次升级前数据库备份。
 
-## 二、环境变量核对（`backend/.env` 与可选 `.env`）
+## 二、环境变量核对（`/opt/qingci-web/.env`）
 
 | 变量 | 要求 | 验证 |
 | --- | --- | --- |
 | `APP_ENV` | `production` | `/api/health` 或容器启动检查 |
 | `SECRET_KEY` / `FERNET_KEY` | 新生成强密钥，绝不用 `.env.dev` 默认值；`FERNET_KEY` 须离线备份 | `api` 容器无拒绝启动报错 |
-| `MEILI_MASTER_KEY` | 启用搜索（`MEILI_ENABLED=true`）时使用强随机串，与 `.env` 中 `meilisearch` 一致；未启用时留空 | `rebuild-search` 成功 |
+| `MEILI_MASTER_KEY` | 启用搜索（`MEILI_ENABLED=true`）时使用强随机串，与 `.env` 中 `meilisearch` 共享同一配置；未启用时留空 | `rebuild-search` 成功 |
 | `DATABASE_URL` | 指向外部 MySQL 或 Compose `--profile db` 服务名 `mysql`，密码特殊字符已百分号转义 | `alembic current` 连通 |
 | `RP_ID` / `RP_ORIGIN` | 与 `admin.<域名>` / `https://admin.<域名>` 逐字一致 | Passkey 注册与登录无 `SecurityError` |
 | `SITE_DOMAIN` / `SITE_URL` | 指向实际线上主域名 | `robots.txt` 与 Sitemap 域名正确 |
-| `CORS_ORIGINS` | **留空**（同域反代无需 CORS，避免开放跨子域带 Cookie 写权限） | `backend/.env` 保留 `CORS_ORIGINS=` |
+| `CORS_ORIGINS` | **留空**（同域反代无需 CORS，避免开放跨子域带 Cookie 写权限） | `.env` 保留 `CORS_ORIGINS=` |
 | `LOG_TO_FILE` / `EXPOSE_ERROR_DETAIL` / `API_DOCS_ENABLED` | **留空**（生产默认关闭，日志走 stdout 交 Docker，不暴露 `/docs` 与校验细节） | `/docs` 返回 404 |
-| `SETUP_TOKEN` | 首次初始化时临时设置，建完账号后立即删除并执行 `docker compose up -d api` | 初始化后 `/setup` 已关闭 |
+| `SETUP_TOKEN` | 首次初始化时临时设置，建完账号后清空并执行 `docker compose up -d api` | 初始化后 `/setup` 已关闭 |
 
 在 Compose 目录快速核对非敏感配置值与 Rust 扩展状态：
 
