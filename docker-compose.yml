@@ -1,10 +1,13 @@
 # qingci-web Docker Compose 编排模板（不依赖 1Panel 运行环境）
 #
-# 快速启动（只需维护根目录这 1 份 .env）：
+# 推荐直接运行交互式配置向导自动生成 .env 与外部网络覆盖：
+#   ./docker-setup.sh
+#
+# 手动启动：
 #   1. cp .env.example .env && chmod 600 .env   # 填写「第一部分：必填项」即可
 #   2. docker compose pull && docker compose up -d
 #      若从本地导入镜像合包：docker load -i qingci-web-images-v1.0.0.tar.gz && docker compose up -d --no-build
-#   3. 若启用内嵌 MySQL / Meilisearch：
+#   3. 若启用内嵌 MySQL / Meilisearch（或在 .env 设置 COMPOSE_PROFILES=db,search）：
 #      docker compose --profile db --profile search up -d
 
 services:
@@ -21,6 +24,8 @@ services:
     volumes:
       - uploads_data:/app/uploads
       - ./backend/data:/app/data:ro
+    networks:
+      qingci_net: {}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 30s
@@ -41,6 +46,8 @@ services:
       - "${HTTP_BIND:-127.0.0.1:8080}:80"
     volumes:
       - uploads_data:/data/uploads:ro
+    networks:
+      qingci_net: {}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
       interval: 30s
@@ -63,6 +70,8 @@ services:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change-me-root}
     volumes:
       - mysql_data:/var/lib/mysql
+    networks:
+      qingci_net: {}
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
@@ -80,6 +89,13 @@ services:
       MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-change-me-meili-key}
     volumes:
       - meili_data:/meili_data
+    networks:
+      qingci_net: {}
+
+networks:
+  qingci_net:
+    name: ${DOCKER_NETWORK:-qingci-net}
+    driver: bridge
 
 volumes:
   uploads_data:

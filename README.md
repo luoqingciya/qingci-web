@@ -53,6 +53,7 @@ qingci-web/
 │   └── openresty/                       # 历史 1Panel OpenResty 宿主机模板参考
 ├── .github/workflows/                   # GitHub Actions CI 门禁与 GHCR 镜像发布工作流
 ├── docker-compose.yml                   # 生产 Docker 编排（api + web，可选 db / search profile）
+├── docker-setup.sh                      # 交互式部署配置向导（生成 .env 与外部 Docker 网络配置）
 ├── .env.example                         # Docker 生产环境唯一配置模板（复制为根目录 .env）
 ├── release.sh / deploy.sh               # 传统宿主机 tar 包发布/备份脚本（兼容保留）
 └── docs/                                # 工程文档（详见 docs/README.md）
@@ -104,6 +105,7 @@ npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 
 | 浏览器 E2E 冒烟（需空库） | `cd frontend && npm run test:e2e` |
 | 运维 CLI（在 `backend/` 或容器内） | `python -m app.cli {status\|unlock\|reset-password\|purge-snapshots\|purge-sessions\|rebuild-search\|purge-orphans\|notify-todo-due}` |
 | 生成 Alembic 迁移 | `cd backend && .venv/bin/python -m alembic revision --autogenerate -m "描述" && .venv/bin/python -m alembic upgrade head` |
+| 生成 Docker 生产配置 | `./docker-setup.sh`（交互式配置 `.env` 与 Docker 外部网络） |
 | 启动生产 Docker 服务 | `docker compose pull && docker compose up -d`（详见 [`docs/deploy-guide.md`](docs/deploy-guide.md)） |
 
 ## 文档导航

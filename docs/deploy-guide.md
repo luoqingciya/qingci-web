@@ -55,11 +55,30 @@ mkdir -p /opt/qingci-web && cd /opt/qingci-web
 git clone https://github.com/luoqingciya/qingci-web.git .
 ```
 
-> 若服务器无法直连 GitHub 且后续采用「本地导出镜像并上传」，无需在服务器检出完整源码：只需在本地将 `docker-compose.yml` 与 `.env.example` 通过 `scp` 传至 `/opt/qingci-web/` 并复制为 `.env` 即可。后续发版无需重传源码，仅当 `docker-compose.yml` 本身调整时同步更新。
+> 若服务器无法直连 GitHub 且后续采用「本地导出镜像并上传」，无需在服务器检出完整源码：只需在本地将 `docker-compose.yml`、`.env.example` 与 `docker-setup.sh` 通过 `scp` 传至 `/opt/qingci-web/` 即可。后续发版无需重传源码，仅当 `docker-compose.yml` 本身调整时同步更新。
 
-### 第 2 步：准备配置文件并选择数据库方案
+### 第 2 步：交互式配置向导（推荐）或手动填写 `.env`
 
-先复制唯一生产配置模板：
+#### 推荐方式：运行 `./docker-setup.sh` 自动完成网络与 `.env` 配置
+
+在 `/opt/qingci-web` 目录执行交互式配置向导（只需按提示回车或输入，无需手改任何文件）：
+
+```bash
+cd /opt/qingci-web
+chmod +x docker-setup.sh
+./docker-setup.sh
+```
+
+向导会自动完成以下工作（再次运行可安全重配，默认保留现有密钥并自动备份旧 `.env`）：
+- **镜像标签与端口**：自动识别本机 `docker load` 导入的镜像标签（如 `v1.0.0`），设置 `IMAGE_TAG` 与 `HTTP_BIND`。
+- **Docker 网络**：可选择仅使用独立桥接网络（`DOCKER_NETWORK`，默认 `qingci-net`），或列出宿主机现有网络（如 `1panel-network`），**自动生成 `docker-compose.override.yml`** 将 `api` 与 `web` 一并接入目标外部网络。
+- **MySQL 数据库**：可选 Compose 内嵌 MySQL 8.4（自动写入 `COMPOSE_PROFILES=db` 并生成强密码），或连接已有外部 MySQL（自动对密码中的 `@`、`!`、`#` 等特殊字符做 URL 百分号转义）。
+- **域名与安全密钥**：输入主域名后自动推导 `SITE_DOMAIN`、`RP_ID`、`RP_ORIGIN`，并自动生成 `SECRET_KEY`、`FERNET_KEY` 与可选 `SETUP_TOKEN`（最终 `.env` 自动设为 `chmod 600`）。
+- **可选扩展**：交互选择是否启用 Meilisearch（自动追加 `search` profile）、AI 辅助与 SMTP 通知。
+
+#### 备选方式：手动配置 `.env`
+
+若需手动编辑，请按以下步骤操作并选择数据库方案：
 
 ```bash
 cd /opt/qingci-web
@@ -69,14 +88,14 @@ chmod 600 .env
 
 按实际数据库环境二选一：
 
-- **方式 A（推荐，使用 Compose 内嵌 MySQL / Meilisearch）**：无需提前手工建库建用户，直接在 `.env` 第二部分填写 `MYSQL_DATABASE=qingci_web`、`MYSQL_USER=qingci_web`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`，并在 `DATABASE_URL` 主机位写 `mysql`；启动时附加 `--profile db`（如需搜索再加 `--profile search`）。
+- **方式 A（推荐，使用 Compose 内嵌 MySQL / Meilisearch）**：无需提前手工建库建用户，直接在 `.env` 第二部分填写 `MYSQL_DATABASE=qingci_web`、`MYSQL_USER=qingci_web`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`，将 `COMPOSE_PROFILES=db`（启用搜索则 `db,search`），并在 `DATABASE_URL` 主机位写 `mysql`。
 - **方式 B（连接已有 / 外部 MySQL 8.0+）**：在已有 MySQL 中创建 UTF-8 库与专用账号：
   ```sql
   CREATE DATABASE qingci_web DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   ```
-  确保 `api` 容器可访问该 MySQL 主机（外部 IP、Docker 共享网络容器名或网关地址；**注意**：`127.0.0.1` 在容器内指向 `api` 自身）。
+  确保 `api` 容器可访问该 MySQL 主机（外部 IP、或通过自定义 `docker-compose.override.yml` 接入同一 Docker 外部网络填容器名；**注意**：`127.0.0.1` 在容器内指向 `api` 自身）。
 
-### 第 3 步：填写 `/opt/qingci-web/.env` 必填项
+### 第 3 步：核对 `/opt/qingci-web/.env` 必填项（手动配置时参考）
 
 生成强随机密钥并写入 `/opt/qingci-web/.env`（全部变量说明与默认值已在 [`.env.example`](../.env.example) 按「必填项 / Docker 与内嵌库 / 可选功能 / 高级参数」分好区，**首次部署通常只需填第一部分**）：
 
@@ -138,20 +157,22 @@ docker compose --profile db up -d
 
 ```text
 /opt/qingci-web/
-├── docker-compose.yml       # 从仓库复制或 scp 上传
-├── .env                     # 由根目录 .env.example 复制（唯一的配置文件，写明 IMAGE_TAG=v1.0.0）
+├── docker-compose.yml           # 编排文件
+├── docker-setup.sh              # 交互式配置向导（推荐传上并执行）
+├── .env                         # 由向导生成或从 .env.example 复制（唯一的配置文件）
+├── docker-compose.override.yml  # 可选，若接入已有外部网络由向导自动生成
 └── backend/
-    └── data/                # 静态只读挂载空目录（docker compose up 前先 mkdir -p 建好）
+    └── data/                    # 静态只读挂载空目录（向导会自动建，或手动 mkdir -p）
 ```
 
-在开发机一次性准备配置文件并传到服务器 `/opt/qingci-web/`：
+在开发机一次性准备配置工具并传到服务器 `/opt/qingci-web/`：
 
 ```bash
 ssh root@<服务器IP> "mkdir -p /opt/qingci-web/backend/data"
-scp docker-compose.yml .env.example root@<服务器IP>:/opt/qingci-web/
+scp docker-compose.yml docker-setup.sh .env.example root@<服务器IP>:/opt/qingci-web/
 ```
 
-> 然后登录服务器完成上述「第 2–3 步」，把 `.env.example` 复制为 `/opt/qingci-web/.env` 填好必填项（务必确认其中 `IMAGE_TAG` 与本地导入的标签完全一致，例如 `IMAGE_TAG=v1.0.0`），后续直接运行 `docker compose up -d --no-build` 即可匹配本地已导入镜像，避免因为默认回落到 `latest` 而尝试联网拉取。
+> 然后登录服务器完成上述「第 2 步」直接运行 `chmod +x docker-setup.sh && ./docker-setup.sh`（或按第 2–3 步手动复制修改 `.env`），务必确认 `IMAGE_TAG` 与本地导入标签（例如 `v1.0.0`）一致。后续直接运行 `docker compose up -d --no-build` 即可匹配本地已导入镜像，避免因为默认回落到 `latest` 而尝试联网拉取。
 
 ##### 步骤 A：在开发机导出单文件镜像合包（如已有导出包可跳过此步）
 
