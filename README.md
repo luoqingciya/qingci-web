@@ -9,7 +9,7 @@
 | 后端 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8 + Alembic + Rust (`qingci_accel`) | Python ≥ 3.11（生产镜像基于 Python 3.14），热点计算由 PyO3 原生扩展加速并带纯 Python 回退 |
 | 前端 | Vue 3 + Vite + TypeScript（`~5.9.x`） | 同一份 `dist` 按域名分发全部板块；自研深色设计系统 + 按需 ECharts / Highlight.js |
 | 可选外部服务 | Meilisearch / OpenAI 兼容 AI / SMTP | 均默认可降级或关闭，不阻塞核心功能 |
-| 生产部署 | Docker Compose（`api` + `web` 容器）+ GitHub Actions (GHCR) | 摆脱 1Panel 运行环境依赖；推送 `main` / `v*` 自动构建发布镜像 |
+| 生产部署 | Docker Compose（`api` + `web` 容器）+ GitHub Actions (GHCR) | 摆脱 1Panel 运行环境依赖；推送 `v*` 版本标签或手动触发自动构建发布镜像 |
 
 > `asyncmy` 连接 MySQL 8 `caching_sha2_password` 依赖 `requirements.txt` 中的 `cryptography`，勿移除。
 

@@ -7,7 +7,7 @@
 ```text
 GitHub Actions (CI & Docker Publish)              生产服务器 (Docker Engine + Compose v2)
 ──────────────────────────────────────            ───────────────────────────────────────────────
-push main / tag v*                                docker-compose.yml + backend/.env (+ 可选 .env)
+push main (CI) / tag v* (镜像构建)                docker-compose.yml + backend/.env (+ 可选 .env)
   ├─ ci.yml (Rust / 前端 / 后端+MySQL 8.4)          ├─ web (Nginx 1.27 + frontend/dist) ─▶ 127.0.0.1:8080
   └─ docker-publish.yml                            ├─ api (Python 3.14 + qingci_accel)  ─▶ 内网 :8000
        ├─ ghcr.io/luoqingciya/qingci-web-api       ├─ volume: uploads_data (/app/uploads ↔ /data/uploads)
@@ -29,16 +29,16 @@ push main / tag v*                                docker-compose.yml + backend/.
 
 仓库内置两套工作流：
 
-1. **`.github/workflows/ci.yml`**（推送 `main` 与所有 PR 触发）：
+1. **`.github/workflows/ci.yml`**（推送 `main` 与所有 PR 触发；忽略 `docs/**` 与 `**/*.md` 纯文档变更）：
    - `rust-check`：`cargo fmt --check`、`cargo test`、`cargo clippy --all-targets -- -D warnings`。
    - `frontend-check`：`npm ci`、`npm run type-check`、`npm test -- --run`、`npm run build`。
    - `backend-check`：拉起 MySQL 8.4 服务，编译安装 `qingci_accel`，依次执行 `ruff check`、`black --check`、`mypy`、`alembic upgrade head -> downgrade base -> upgrade head -> check` 与 `pytest`。
-2. **`.github/workflows/docker-publish.yml`**（推送 `main`、`v*` 标签或手动 `workflow_dispatch` 触发）：
+2. **`.github/workflows/docker-publish.yml`**（仅在推送 `v*` 版本标签或手动在 Actions 页面触发 `workflow_dispatch` 时运行，日常向 `main` 推代码不会重复构建镜像）：
    - 先用 `docker compose config -q` 校验编排配置。
    - 多阶段矩阵构建 `api`（`backend/Dockerfile`）与 `web`（`frontend/Dockerfile`），并利用仓库内置 `GITHUB_TOKEN` 推送到 GHCR：
      - `ghcr.io/luoqingciya/qingci-web-api:<tag>`
      - `ghcr.io/luoqingciya/qingci-web-web:<tag>`
-   - 自动生成的标签包括 `latest`（默认分支）、语义化版本（如 `v1.2.0`、`1.2`）与提交短哈希 `sha-<commit>`（用于精确版本锁定与回滚）。
+   - 自动生成的标签包括完整语义化版本（`v1.2.0`）、次版本（`v1.2`）、`latest`（推送非预发布 `v*` 标签，或手动触发勾选 `push_latest` 时更新）与提交短哈希 `sha-<commit>`（用于精确版本锁定与回滚）。
 
 > 若仓库设为私有，或需在服务器上拉取私有包，请在 GitHub 生成带 `read:packages` 权限的 PAT，并在服务器执行 `docker login ghcr.io -u <github_user>`；公开包无需登录即可直接拉取。
 
@@ -248,7 +248,7 @@ location / {
 
 ### 常规升级
 
-1. 本地提交并推送至 `main`（或打 `v*` 标签），在 GitHub Actions 等待 `CI` 与 `Docker Publish` 全部绿色完成；若走本地自建则直接本地构建新 tag 镜像。
+1. 本地提交并推送至 `main` 验证 `CI` 通过后，按需打版本标签推送以触发 `Docker Publish` 构建镜像（如 `git tag v1.0.1 && git push origin v1.0.1`），或在 GitHub Actions 页面手动触发 `Docker Publish`（`workflow_dispatch`）；若走本地自建则直接本地构建新 tag 镜像。
 2. 升级前先备份数据库（见 [`backup-restore.md`](backup-restore.md)）。
 3. 更新服务器镜像并平滑重建容器（`uploads_data` 卷自动保留）：
    - **在线拉取 GHCR**：
