@@ -55,7 +55,7 @@ mkdir -p /opt/qingci-web && cd /opt/qingci-web
 git clone https://github.com/luoqingciya/qingci-web.git .
 ```
 
-> 宿主机只需保留 `docker-compose.yml`、`.env.docker.example`、`backend/.env` 及持久化目录；后续发版主要通过 `docker compose pull` 更新镜像，仅当 `docker-compose.yml` 本身调整时执行 `git pull --ff-only`。
+> 若服务器无法直连 GitHub 且后续采用「本地导出镜像并上传」，无需在服务器检出完整源码：只需在本地将 `docker-compose.yml`、`.env.docker.example` 与 `backend/.env.example`（或已填好的 `backend/.env`）通过 `scp` 传至 `/opt/qingci-web/` 即可（如目录结构为 `/opt/qingci-web/docker-compose.yml` 和 `/opt/qingci-web/backend/.env`）。后续发版无需重传源码，仅当 `docker-compose.yml` 本身调整时同步更新。
 
 ### 第 2 步：准备数据库与可选 Meilisearch
 
@@ -102,7 +102,11 @@ EOF
 - `CORS_ORIGINS=`、`API_DOCS_ENABLED=`、`EXPOSE_ERROR_DETAIL=`、`LOG_TO_FILE=`：生产全部**留空**（同域反代无需 CORS，日志输出到 stdout/stderr 由 Docker 收集）。
 - `SETUP_TOKEN`：首次初始化管理员账号时可临时设置引导口令，创建完成后从 `backend/.env` 删除并重启 `api`。
 
-### 第 4 步：拉取镜像并启动服务
+### 第 4 步：获取镜像并启动服务
+
+按服务器网络环境二选一（`ghcr.io` 在线拉取，或本地打包/导出后上传导入）：
+
+#### 方式 1：服务器直接从 GHCR 拉取（适合服务器可直连 `ghcr.io`）
 
 确认 CI / `Docker Publish` 工作流已在 GitHub Actions 成功推送最新镜像后：
 
@@ -118,6 +122,58 @@ docker compose --profile db pull
 docker compose --profile db up -d
 # 若同时启用 Meilisearch，增加 `--profile search`
 ```
+
+#### 方式 2：本地导出/构建镜像并上传服务器导入（适合国内服务器、离线环境或本地自建镜像）
+
+**1) 在开发机准备与服务器架构一致的镜像（多数云服务器为 `linux/amd64`）：**
+
+- **选项 A（本地可拉 GHCR，转运至无法访问 GHCR 的服务器）**：
+  ```bash
+  export IMAGE_TAG=latest   # 生产建议改为固定标签如 sha-55f9044 或 v1.x.y，便于核对与回滚
+  docker pull --platform linux/amd64 ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG}
+  docker pull --platform linux/amd64 ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG}
+  ```
+- **选项 B（完全不经过 GHCR，直接在开发机源码构建）**：
+  ```bash
+  export IMAGE_TAG=local-$(date +%Y%m%d)
+  # 若开发机与服务器同架构（如 x86_64 Linux）：
+  IMAGE_TAG=${IMAGE_TAG} docker compose build
+  # 若为 Apple Silicon (ARM64) 等跨架构构建到 x86_64 服务器，改用 buildx：
+  docker buildx build --platform linux/amd64 -t ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG} ./backend --load
+  docker buildx build --platform linux/amd64 -t ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG} -f frontend/Dockerfile . --load
+  ```
+
+**2) 打包镜像、生成校验并上传至服务器：**
+
+```bash
+# 如服务器同样无法访问 Docker Hub 且启用了 `--profile db` / `--profile search`，可先拉取对应平台后一并写入下方 save 命令：
+#   docker pull --platform linux/amd64 mysql:8.4
+#   docker pull --platform linux/amd64 getmeili/meilisearch:v1.12
+docker save \
+  ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG} \
+  ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG} \
+  | gzip > qingci-web-images-${IMAGE_TAG}.tar.gz
+
+sha256sum qingci-web-images-${IMAGE_TAG}.tar.gz > qingci-web-images-${IMAGE_TAG}.tar.gz.sha256
+scp qingci-web-images-${IMAGE_TAG}.tar.gz{,.sha256} root@<服务器IP>:/tmp/
+```
+
+**3) 在服务器校验、导入镜像并以本地镜像启动：**
+
+```bash
+cd /tmp
+sha256sum -c qingci-web-images-${IMAGE_TAG}.tar.gz.sha256
+docker load -i qingci-web-images-${IMAGE_TAG}.tar.gz
+docker images | grep qingci-web    # 确认 api 与 web 镜像及目标 TAG 已在位
+rm -f /tmp/qingci-web-images-${IMAGE_TAG}.tar.gz*
+
+cd /opt/qingci-web
+# 若根目录 `.env` 已写入对应 IMAGE_TAG，可省略前缀环境变量；加 `--no-build` 避免本地重新构建，不执行 pull
+IMAGE_TAG=${IMAGE_TAG} docker compose up -d --no-build
+# 若启用内嵌数据库或搜索，附加 `--profile db` / `--profile search`
+```
+
+> 若服务器安装有 1Panel / Portainer 等 Docker Web 面板，也可直接在面板的「镜像 → 导入镜像」上传 `qingci-web-images-${IMAGE_TAG}.tar.gz`，再回终端执行 `IMAGE_TAG=${IMAGE_TAG} docker compose up -d --no-build`（注意 `api` 和 `web` 容器仍按 `docker-compose.yml` 编排启动，不依赖 1Panel 的 Python 运行环境）。
 
 等待容器进入 `healthy` 状态并检查加速扩展状态：
 
@@ -192,15 +248,21 @@ location / {
 
 ### 常规升级
 
-1. 本地提交并推送至 `main`（或打 `v*` 标签），在 GitHub Actions 等待 `CI` 与 `Docker Publish` 全部绿色完成。
+1. 本地提交并推送至 `main`（或打 `v*` 标签），在 GitHub Actions 等待 `CI` 与 `Docker Publish` 全部绿色完成；若走本地自建则直接本地构建新 tag 镜像。
 2. 升级前先备份数据库（见 [`backup-restore.md`](backup-restore.md)）。
-3. 在服务器拉取新镜像并平滑重建容器（`uploads_data` 卷自动保留）：
-   ```bash
-   cd /opt/qingci-web
-   # 若启用了内嵌 db / search，请携带对应 --profile 参数
-   docker compose pull
-   docker compose up -d
-   ```
+3. 更新服务器镜像并平滑重建容器（`uploads_data` 卷自动保留）：
+   - **在线拉取 GHCR**：
+     ```bash
+     cd /opt/qingci-web
+     # 若启用了内嵌 db / search，请携带对应 --profile 参数
+     docker compose pull
+     docker compose up -d
+     ```
+   - **本地导出上传**：重复「[第 4 步方式 2](#第-4-步获取镜像并启动服务)」，使用新版本 `IMAGE_TAG`（建议每次升级递增或使用 `sha-<commit>`）导出 `.tar.gz` 上传并 `docker load -i`，随后执行：
+     ```bash
+     cd /opt/qingci-web
+     IMAGE_TAG=<新版本标签> docker compose up -d --no-build
+     ```
 4. 验证健康与迁移状态：
    ```bash
    docker compose exec api alembic current
@@ -210,18 +272,23 @@ location / {
 
 ### 秒级回滚
 
-每次由 GitHub Actions 推送的镜像均附带 `sha-<7位提交哈希>` 与 `v*` 标签。回滚无需重新编译：
+每次由 GitHub Actions 推送（或本地按约定打标）的镜像均附带 `sha-<7位提交哈希>`、`v*` 或自定义版本号。回滚无需重新编译：
 
 1. 若涉及数据库破坏性迁移，先停 `api` 并按 [`backup-restore.md`](backup-restore.md) 恢复升级前库备份，或执行 `docker compose exec api alembic downgrade -1`。
-2. 在根目录 `.env`（由 `.env.docker.example` 复制）将 `IMAGE_TAG` 设为上一可用版本的 `sha-<commit>` 或 `vX.Y.Z`（或临时执行 `IMAGE_TAG=sha-xxxxxxx docker compose up -d`）：
-   ```bash
-   IMAGE_TAG=sha-xxxxxxx docker compose pull
-   IMAGE_TAG=sha-xxxxxxx docker compose up -d
-   ```
+2. 在根目录 `.env`（由 `.env.docker.example` 复制）将 `IMAGE_TAG` 设为上一可用版本的 `sha-<commit>` / `vX.Y.Z`（或临时指定前缀环境变量）：
+   - **在线拉取环境**：
+     ```bash
+     IMAGE_TAG=sha-xxxxxxx docker compose pull
+     IMAGE_TAG=sha-xxxxxxx docker compose up -d
+     ```
+   - **本地上传 / 离线环境**：若旧版本镜像仍在宿主机（`docker images` 可见），直接执行下面命令切换回旧容器；若已清理则先对归档 `.tar.gz` 执行一次 `docker load -i`：
+     ```bash
+     IMAGE_TAG=sha-xxxxxxx docker compose up -d --no-build
+     ```
 
-### 本地源码构建运行（可选，不走 GHCR）
+### 在目标服务器直接从源码构建运行（可选，不走 GHCR）
 
-若需要在不拉取远端镜像的环境直接从本地源码构建运行：
+若服务器本身保留了完整代码仓库且性能充足，也可跳过 GHCR 推送与本地上传，直接在目标服务器本地构建并启动：
 
 ```bash
 docker compose build
