@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app import __version__
 from app.core import accel
 from app.modules.blog.service import derive_summary
 from app.modules.exam import export, statistics
@@ -31,7 +32,7 @@ def test_rust_extension_is_loaded_and_reported_by_health(client: TestClient) -> 
     info = accel.accel_info()
     assert info["enabled"] is True
     assert info["backend"] == "rust"
-    assert info["version"] == "0.1.0"
+    assert info["version"] == __version__
 
     body = client.get("/api/health").json()["data"]
     assert body["accel"] == info
