@@ -271,44 +271,54 @@ watch(() => route.query, load)
 }
 
 .list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--grid-gutter);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-/* 目录式列表：分隔线 + 无卡片底。
-   改版前每行是 1rem 内边距 + 圆角 hover 底，看起来像一堆卡片，
-   但列表里没有卡片该承载的独立信息块，只是「一行一条」。
-   改用分隔线后，一屏能多放 2–3 条，扫读效率明显更高。 */
-.item__link {
+.item {
   display: flex;
-  gap: 1.25rem;
-  align-items: flex-start;
-  padding: 1.15rem 0.5rem;
-  border-bottom: 1px solid var(--color-border-soft);
-  transition: background 0.16s ease;
 }
 
-.item:last-child .item__link {
-  border-bottom: none;
+/* 2 列栅格卡片：独立 Level 2 承载面 + 同心圆角 + 柔和悬停抬升 */
+.item__link {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  padding: var(--space-5);
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background-color 0.18s ease;
 }
 
 .item__link:hover {
-  background: rgba(255, 255, 255, 0.025);
+  transform: translateY(-2px);
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-soft);
+  box-shadow: var(--shadow-card-hover);
 }
 
-/* 宽高比由 CoverImage 预留；这里只决定它在列表中的占位宽度。
-   `align-self: flex-start` 必须有：父级是 flex 行，默认 `stretch` 会把封面
-   拉到整行高度，宽高比失效（实测宽屏封面比例会变成 1.0 而不是 1.78）。 */
 .item__cover {
-  width: 7.5rem;
+  width: 100%;
   flex-shrink: 0;
-  align-self: flex-start;
   border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
 .item__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   min-width: 0;
 }
 
@@ -337,7 +347,9 @@ watch(() => route.query, load)
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
-  margin: 0;
+  margin: auto 0 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-soft);
   font-size: var(--text-xs);
   color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
@@ -362,15 +374,13 @@ watch(() => route.query, load)
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 34rem) {
-  .item__link {
-    flex-direction: column;
-    gap: 0.75rem;
-    padding: 1rem 0.25rem;
+@media (max-width: 48rem) {
+  .list {
+    grid-template-columns: 1fr;
   }
 
-  .item__cover {
-    width: 100%;
+  .item__link {
+    padding: var(--space-4);
   }
 }
 </style>

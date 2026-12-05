@@ -92,10 +92,8 @@ const groups = [
   padding: 1.15rem 0.7rem 1rem;
   overflow-y: auto;
   border-right: 1px solid var(--color-border-soft);
-  /* 侧栏是**固定悬浮层**，用玻璃底——它能透出背景的氛围，
-     又因为是 fixed 不会与内容互相干扰。这是全站保留玻璃的两处之一
-     （另一处是顶栏滚动后的状态与弹层）。 */
-  background: rgba(12, 10, 20, 0.88);
+  background: var(--color-glass-nav-strong);
+  box-shadow: var(--shadow-popover);
   backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
   -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
 }
@@ -113,9 +111,9 @@ const groups = [
 }
 
 .admin-nav__mark {
-  width: 0.7rem;
-  height: 0.7rem;
-  border-radius: 0.2rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: var(--radius-xs);
   background: var(--gradient-accent);
 }
 
@@ -141,14 +139,12 @@ const groups = [
 
 .admin-nav__link:hover {
   color: var(--color-text);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--color-hover);
 }
 
-/* 当前项：左侧 2px 主色竖条 + 极淡底。
-   不用整块主色底——9 个入口里出现一块高饱和底色，会把侧栏变成色块墙。 */
 .admin-nav__link.router-link-active {
   color: var(--color-text);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-accent-soft);
   box-shadow: inset 2px 0 0 var(--color-accent);
 }
 
@@ -158,7 +154,7 @@ const groups = [
   flex: 0 0 auto;
   padding: 0.4rem 0.65rem;
   border: 1px solid var(--color-accent-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-text);
   font-size: var(--text-sm);
@@ -229,7 +225,7 @@ const groups = [
     white-space: nowrap;
     font-size: var(--text-sm);
     border: 1px solid var(--color-border-soft);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
   }
 
   .admin-nav__group {

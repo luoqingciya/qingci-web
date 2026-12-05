@@ -117,13 +117,12 @@ function runAction(item: ToastItem): void {
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
-  padding: 0.6rem 0.5rem 0.6rem 0.75rem;
-  border-radius: var(--radius);
-  /* 必须有确定底色：玻璃上的白色描边压在背景图亮处会失效（见 global.css 的说明） */
-  background: var(--color-surface-strong);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
   border: 1px solid var(--color-border);
   border-left-width: 3px;
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-popover);
   color: var(--color-text);
   font-size: 0.875rem;
   line-height: 1.5;

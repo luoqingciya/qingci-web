@@ -228,16 +228,24 @@ watch(() => [route.query.page, route.query.mood], load)
 
 .entry {
   position: relative;
-  padding-bottom: 2rem;
+  padding-bottom: var(--space-5);
 }
 
 .entry:last-child {
   padding-bottom: 0;
 }
 
+.entry__body {
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
 .entry__dot {
   position: absolute;
-  top: 0.45rem;
+  top: 1.25rem;
   left: -1.5rem;
   width: 0.55rem;
   height: 0.55rem;
@@ -296,9 +304,9 @@ watch(() => [route.query.page, route.query.mood], load)
 
 .grid {
   display: grid;
-  gap: 0.35rem;
-  margin-top: 0.75rem;
-  max-width: 30rem;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  max-width: 32rem;
 }
 
 .grid--1 {

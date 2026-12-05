@@ -277,22 +277,21 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   right: 0;
   max-height: 15rem;
   margin: 0;
-  padding: 0.3rem;
+  padding: var(--space-1);
   list-style: none;
   overflow-y: auto;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-glass-nav-strong, var(--color-bg));
-  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(var(--glass-saturate, 1.4));
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--shadow-popover);
 }
 
 .select__option {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.45rem 0.6rem;
-  border-radius: 0.45rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
   cursor: pointer;
 }

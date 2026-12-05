@@ -83,52 +83,65 @@ onBeforeUnmount(teardown)
 
 <style scoped>
 .toc {
-  margin: 0 0 1.5rem;
-  padding: 0.75rem 1rem;
+  margin: 0 0 var(--space-6);
+  padding: var(--space-4);
   border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .toc__title {
-  margin: 0 0 0.5rem;
-  font-size: 0.8125rem;
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--color-text-muted);
+  letter-spacing: 0.08em;
+  color: var(--color-text-dim);
 }
 
 .toc__list {
   margin: 0;
   padding: 0;
   list-style: none;
+  border-left: 1px solid var(--color-border-soft);
 }
 
 .toc__link {
   display: block;
   width: 100%;
-  padding: 0.2rem 0;
+  padding: 0.3rem 0.65rem;
+  margin-left: -1px;
   border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
   background: none;
   font-family: inherit;
   font-size: 0.875rem;
-  line-height: 1.6;
+  line-height: 1.5;
   color: var(--color-text-muted);
   text-align: left;
   cursor: pointer;
-  transition: color 0.15s ease;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 
 .toc__link:hover {
   color: var(--color-text);
+  background: var(--color-hover);
 }
 
 /* 三级标题缩进一档，层级一眼可辨 */
 .toc__link--sub {
-  padding-left: 1rem;
+  padding-left: 1.35rem;
   font-size: 0.8125rem;
 }
 
 .toc__link.is-active {
+  border-left-color: var(--color-accent);
+  background: var(--color-accent-soft);
   color: var(--color-accent);
+  font-weight: 500;
 }
 </style>

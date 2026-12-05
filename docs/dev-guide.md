@@ -220,7 +220,7 @@ router  →  service  →  repository  →  model
 
 ### 3. 视觉主题与样式规范
 
-- **四层结构**：`src/styles/global.css` `:root` 语义变量（含 `--z-nav: 30` 到 `--z-toast: 90` 单调递增层级、`--color-input` 输入框凹槽底色、`--color-danger-bg`/`--color-warn-bg` 与 `--glass-blur`）→ `.app-bg` 背景层（无自定义背景图时 `.app-bg--plain .app-bg__veil` 隐藏遮罩）→ `global.css` 基础组件层（含 `.button--sm/md/lg`、`.mono`、`Pagination.vue`、`PageState.vue`、`BackToTop.vue`、`@media print`）→ 各 `.vue` `<style scoped>` 仅写布局不覆写 `.link`/输入底色，`.item` 刻意保留组件语义不全局抽离。
+- **四层结构与设计系统规范**：`src/styles/global.css` `:root` 语义变量（8pt/4pt 间距 `--space-1`~`--space-12`、12 列响应式栅格 `.grid-12`/`.col-span-*` 与 `--grid-gutter`、5 级深度阴影 `--shadow-inset`/`--shadow-canvas`/`--shadow-card`/`--shadow-popover`/`--shadow-modal` + 顶部内高光 `--color-hairline`、同心圆角尺度 `--radius-xs(6px)`/`--radius-sm(8px)`/`--radius-md(12px)`/`--radius-lg(16px)`/`--radius-xl(20px)`/`--radius-pill`、`--z-nav: 30` 到 `--z-toast: 90` 单调递增层级、`--color-input` 输入框凹槽底色）→ `.app-bg` 背景层 → `global.css` 基础组件层（含 `.card--interactive`、`.button--sm/md/lg`、`.mono`、`@media print`）→ 各 `.vue` `<style scoped>` 仅写布局不覆写 `.link`/输入底色，`.item` 刻意保留组件语义不全局抽离。
 - **阅读与交互增强**：博客详情页在桌面端展示右侧吸顶目录、正文图片接入 `ImageLightbox`、分类与标签可点击筛选跳转；非后台内容页右下角提供遵循系统动效偏好的 `BackToTop`；`DialogHost` 统一支持 `optional`、`requireAnyField` 与纯化确认状态判断；后台评卷支持已评题目「修改评分」与 `?filter=pending` 入 URL。
 - **运行时主题**（`utils/theme.ts` `buildThemeVars`）：写入前先清空全部 `MANAGED_THEME_VARS`；三段渐变仅限默认金配色；主色上文字颜色按相对亮度（阈值 `0.179`）自动计算 `--color-on-accent`；后端 `PUT /api/home/config` 对 `theme` 做字段合并而非整对象覆盖；`useEcharts.ts` 提供 `readChartTheme()` 运行时读取 `:root` CSS 变量，使 ECharts 随自定义主色联动（同时保留 `CHART_THEME` 兜底与导出）。
 

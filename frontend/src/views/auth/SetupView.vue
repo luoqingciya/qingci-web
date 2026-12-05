@@ -332,6 +332,11 @@ onMounted(async () => {
 .setup__panel {
   width: 100%;
   max-width: 32rem;
+  padding: var(--space-8);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-modal);
+  box-shadow: var(--shadow-modal);
 }
 
 .setup__title {

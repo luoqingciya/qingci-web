@@ -200,7 +200,9 @@ onUnmounted(() => {
    它与内容重叠，需要透出下层的模糊；静止时没有重叠，不必付出这个开销。 */
 .site-header.is-scrolled {
   border-bottom-color: var(--color-border-soft);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   background: var(--color-glass-nav);
+  box-shadow: var(--shadow-popover);
   backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
   -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
 }
@@ -228,9 +230,9 @@ onUnmounted(() => {
    刻意**不放具体文字**：站点名可在后台配置，写死「清」字会在改名后自相矛盾。
    圆角方块在小尺寸下比圆形更容易辨认，渐变与主按钮同源，不引入新颜色。 */
 .site-header__mark {
-  width: 0.8rem;
-  height: 0.8rem;
-  border-radius: 0.22rem;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: var(--radius-xs);
   background: var(--gradient-accent);
   box-shadow: inset 0 0 0 1px var(--color-sheen);
 }

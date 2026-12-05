@@ -238,19 +238,19 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 12vh 1.25rem 2rem;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(2px);
+  padding: 12vh var(--space-5) var(--space-8);
+  background: var(--color-overlay);
+  backdrop-filter: blur(4px);
 }
 
 .dialog {
   width: 100%;
-  max-width: 34rem;
-  padding: 1.1rem;
+  max-width: 36rem;
+  padding: var(--space-5) var(--space-6);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  background: var(--color-bg);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-modal);
+  box-shadow: var(--shadow-modal);
 }
 
 .dialog__head {

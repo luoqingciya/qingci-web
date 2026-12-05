@@ -1,6 +1,6 @@
 [package]
 name = "qingci_accel"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Rust acceleration extension for qingci-web (image/SVG/text/statistics)"
 

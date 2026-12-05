@@ -70,6 +70,7 @@
   /* 不用纯白：米白（#ece5d8）在黑色星空上更柔和，也与金色同属暖调，
      纯白会显得冷、且与金色描边割裂。 */
   --color-text: #ece5d8;
+  --color-text-secondary: #cdc5b7;
   --color-text-muted: #a49c8e;
   /* 第三级：时间戳、计数、辅助说明。只有两级时「元信息」和「次要说明」
      抢同一档灰度，页面读起来平。
@@ -102,8 +103,11 @@
   --color-warn-bg: rgba(227, 192, 127, 0.12);
   /* 通用 hover 底：语义化，避免各处再写一遍 rgba 金 */
   --color-hover: rgba(211, 188, 142, 0.08);
-  /* 悬浮面板（对话框、下拉、Toast）的承载面：比卡片再亮一档 */
+  /* 悬浮面板（下拉、Toast）与模态弹层（对话框、灯箱）的承载面：逐级提亮表达高度 */
   --color-surface-elevated: #1b1e26;
+  --color-surface-modal: #20242e;
+  /* 顶部 1px 轮廓内高光：模拟顶光源，清晰区分卡片与画布边界 */
+  --color-hairline: rgba(255, 255, 255, 0.06);
 
   /* 主色实底上的文字色。默认金配深棕；自定义深色主色时由 utils/theme.ts
      按相对亮度重算，保证对比度不跌破 4.5:1。 */
@@ -120,19 +124,58 @@
   /* Toast 在最上层：删除/失败提示被图片灯箱盖住等于没提示 */
   --z-toast: 90;
 
-  /* ---------- 圆角 ---------- */
-  /* 整体收敛一档。改版前 --radius-lg 是 1.35rem（21.6px），导航、卡片、
-     输入框全是大圆角，加上胶囊按钮，全站只有「圆」一种形状语言。
-     现在：输入框 6px、卡片 10px、大面板 14px、胶囊只留给按钮与标签。 */
-  --radius-sm: 0.375rem;
-  --radius: 0.625rem;
-  --radius-lg: 0.875rem;
-  --radius-pill: 999px;
+  /* ---------- 同心圆角尺度（Concentric Radius Scale）----------
+     遵循外层圆角 ≈ 内层圆角 + 间距的同心几何关系：
+     - xs (6px)：行内代码、品牌小印、微型标签
+     - sm (8px)：按钮、输入框、下拉选项、导航项、小缩略图
+     - md (12px)：卡片、面板、表格容器、代码块、下拉菜单、Toast（--radius 别名）
+     - lg (16px)：对话框、模态卡片、重点 Bento 区块
+     - xl (20px)：页面大画布（.shell__main / .latest__inner / .about__canvas）
+     - pill (9999px)：胶囊标签、状态徽章、滚动条 */
+  --radius-xs: 0.375rem;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius: var(--radius-md);
+  --radius-lg: 1rem;
+  --radius-xl: 1.25rem;
+  --radius-pill: 9999px;
 
-  /* ---------- 阴影与玻璃 ---------- */
-  /* 去掉彩色发光。发光阴影在小尺寸元素上会糊成一圈脏边。
-     层级改用「近阴影 + 远阴影」表达；金色只留在主按钮的投影上。 */
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 28px -14px rgba(0, 0, 0, 0.65);
+  /* ---------- 8pt / 4pt 间距与栅格尺度 ---------- */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --grid-gutter: var(--space-4);
+  --grid-gutter-lg: var(--space-6);
+
+  /* ---------- 5 级深度阴影体系（Elevation 0–4）----------
+     L0 凹槽（输入框）→ L1 画布 → L2 卡片 → L3 悬浮菜单/Toast → L4 模态框 */
+  --shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.48);
+  --shadow-canvas:
+    inset 0 1px 0 var(--color-hairline),
+    0 2px 6px rgba(0, 0, 0, 0.35),
+    0 18px 44px -20px rgba(0, 0, 0, 0.72);
+  --shadow-card:
+    inset 0 1px 0 var(--color-hairline),
+    0 1px 2px rgba(0, 0, 0, 0.36),
+    0 8px 24px -12px rgba(0, 0, 0, 0.62);
+  --shadow-card-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 4px 12px rgba(0, 0, 0, 0.42),
+    0 16px 34px -14px rgba(0, 0, 0, 0.74);
+  --shadow-popover:
+    inset 0 1px 0 var(--color-hairline),
+    0 6px 18px rgba(0, 0, 0, 0.45),
+    0 18px 40px -12px rgba(0, 0, 0, 0.75);
+  --shadow-modal:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 32px rgba(0, 0, 0, 0.55),
+    0 28px 64px -16px rgba(0, 0, 0, 0.85);
   --shadow-glow: 0 0 0 1px var(--color-accent-border);
   --shadow-primary: 0 6px 18px -8px rgba(211, 188, 142, 0.45);
   --shadow-primary-hover: 0 10px 24px -8px rgba(211, 188, 142, 0.58);
@@ -159,11 +202,11 @@
   --bg-dim: 58%;
   --bg-attachment: fixed;
 
-  /* ---------- 版面 ---------- */
-  /* 内容区最大宽度。原为 52rem（832px），在宽屏上两侧留白过多、显得「小气」，
-     2026-10-13 放宽到 68rem（1088px）。导航条与内容区共用同一值，保证左右对齐。 */
-  --content-max: 68rem;
-  /* 阅读型页面（关于页）的正文宽度：比列表页窄，接近最佳阅读行宽 */
+  /* ---------- 版面与栅格容器 ---------- */
+  /* 12 列桌面容器宽度 72rem（1152px），导航条与内容区共用保证左右对齐。 */
+  --content-max: 72rem;
+  --content-admin-max: 84rem;
+  /* 阅读型页面（关于页 / 博客正文）的最佳阅读行宽 */
   --content-read: 46rem;
   /* 正文基准字号：浏览器默认 16px 偏小，提到 17px（106.25% = 17/16）。
      用百分比而非 px，保留用户浏览器的字号放大设置（无障碍）。 */
@@ -326,7 +369,7 @@ button {
   gap: 0.4rem;
   padding: 0.5rem 1.05rem;
   border: 1px solid var(--color-border-strong);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-sm);
   background: var(--color-surface-soft);
   color: var(--color-text);
   font-size: var(--text-sm);
@@ -427,6 +470,7 @@ button {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-input);
+  box-shadow: var(--shadow-inset);
   color: var(--color-text);
   font-family: inherit;
   font-size: var(--text-base);
@@ -507,7 +551,7 @@ input[type='radio'] {
 
 .field__hint code {
   padding: 0.05em 0.35em;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--color-sheen);
   font-family: var(--font-mono);
   font-size: 0.95em;
@@ -559,19 +603,63 @@ input[type='radio'] {
    伪元素会给内部绝对定位的子元素带来层级麻烦。 */
 .card,
 .panel {
-  /* 实色承载层。改版前这里是 0.72 半透明 + 18px 背景模糊：
-     半透明让卡片透出背后的渐变（同组卡片颜色不一致），
-     而 `backdrop-filter` 在列表页几十张卡片上同时存在时是明确的性能负担。
-     现在卡片不透明，模糊只留给导航与弹层。 */
+  /* Level 2 实色承载层：顶部微高光 + 双层阴影，建立清晰的前景深度。 */
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   background-color: var(--color-surface);
   background-image: linear-gradient(
     180deg,
     var(--color-sheen) 0%,
-    rgba(255, 255, 255, 0) 38%
+    rgba(255, 255, 255, 0) 36%
   );
   box-shadow: var(--shadow-card);
+}
+
+/* 可交互卡片：悬浮轻微抬升并加深阴影与描边 */
+.card--interactive {
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.card--interactive:hover {
+  transform: translateY(-2px);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+
+/* ---------- 12 列响应式栅格原语 ---------- */
+.grid-12 {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--grid-gutter);
+}
+
+.grid-12--lg {
+  gap: var(--grid-gutter-lg);
+}
+
+.col-span-12 { grid-column: span 12 / span 12; }
+.col-span-8  { grid-column: span 8 / span 8; }
+.col-span-6  { grid-column: span 6 / span 6; }
+.col-span-4  { grid-column: span 4 / span 4; }
+.col-span-3  { grid-column: span 3 / span 3; }
+
+@media (max-width: 64rem) {
+  .col-span-3 { grid-column: span 6 / span 6; }
+  .col-span-4 { grid-column: span 6 / span 6; }
+  .col-span-8 { grid-column: span 12 / span 12; }
+}
+
+@media (max-width: 48rem) {
+  .col-span-3,
+  .col-span-4,
+  .col-span-6,
+  .col-span-8 {
+    grid-column: span 12 / span 12;
+  }
 }
 
 /* 仪表盘复用 card/panel 的承载底；仅对重要状态增加语义强调。 */
@@ -831,7 +919,7 @@ input[type='radio'] {
    否则表格会直接浮在画布上——横向分隔线看得见，但整体没有边界。 */
 .table-wrap {
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   /*
    * 全尺寸可横向滚动，不是只在窄屏才开。
    * 之前是 `overflow: hidden` + 仅在 <=48rem 时改 auto，于是 769–1200px 的
@@ -840,6 +928,7 @@ input[type='radio'] {
    */
   overflow-x: auto;
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .table-wrap .table {
@@ -1029,7 +1118,7 @@ input[type='radio'] {
 
 .markdown code {
   padding: 0.15rem 0.35rem;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-xs);
   background: var(--color-border-soft);
   font-size: 0.875em;
 }

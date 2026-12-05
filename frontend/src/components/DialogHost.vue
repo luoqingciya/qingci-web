@@ -264,19 +264,17 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
 
 .dialog {
   width: 100%;
-  max-width: 27rem;
-  padding: 1.25rem;
+  max-width: 28rem;
+  padding: var(--space-6);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  /* 此前引用的是从未定义过的 --color-bg-elevated，回落到 --color-bg 后
-     对话框与画布同色，只剩一圈边框。改用语义变量 --color-surface-elevated。 */
-  background: var(--color-surface-elevated, var(--color-bg));
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-modal);
   background-image: linear-gradient(
     180deg,
     var(--color-sheen) 0%,
     rgba(255, 255, 255, 0) 40%
   );
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-modal);
   animation: dialog-in 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.1);
 }
 

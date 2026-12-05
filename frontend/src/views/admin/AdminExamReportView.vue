@@ -317,9 +317,9 @@ onMounted(() => {
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  gap: 0.6rem;
-  margin: 0 0 1.4rem;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: var(--grid-gutter);
+  margin: 0 0 var(--space-6);
   padding: 0;
   list-style: none;
 }
@@ -327,8 +327,8 @@ onMounted(() => {
 .card {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.6rem 0.75rem;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
 }
 
 .card__value {
@@ -347,16 +347,14 @@ onMounted(() => {
 
 .panels {
   display: grid;
-  /* min() 兜住小屏：20rem=320px 在 360px 宽的手机上加上内边距就撑出横向滚动，
-     取 min(20rem, 100%) 后窄屏自动退化成单列。 */
   grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
-  gap: 1rem;
-  margin-bottom: 1rem;
+  gap: var(--grid-gutter);
+  margin-bottom: var(--space-4);
 }
 
 .panel {
-  margin-bottom: 1rem;
-  padding: 0.9rem 1rem 1.1rem;
+  margin-bottom: var(--space-4);
+  padding: var(--space-4) var(--space-5) var(--space-5);
 }
 
 .panel__title {

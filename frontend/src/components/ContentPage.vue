@@ -75,31 +75,28 @@ const isAdmin = computed(() => props.area === 'admin')
   flex: 1;
   width: 100%;
   max-width: var(--content-max);
-  margin: 1.25rem auto 2.5rem;
-  padding: 2rem 2.25rem 2.75rem;
+  margin: var(--space-5) auto var(--space-10);
+  padding: var(--space-8) var(--space-8) var(--space-10);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--color-canvas);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-canvas);
 }
 
-/* 后台：让出左侧固定导航的宽度，内容区**也**坐在画布上。
-   改版过程中一度让后台保持透明，结果各页自说自话——仪表盘有卡片承载、
-   待办与安全页却直接浮在渐变上，同一套导航下出现两种视觉规则。
-   现在统一：后台画布比前台更深一档，卡片（--color-surface）在上面仍然可分。 */
+/* 后台：让出左侧固定导航的宽度，内容区**也**坐在画布上。 */
 .shell--admin {
-  padding-left: calc(var(--admin-nav-w) + 1.5rem);
-  padding-right: 1.5rem;
+  padding-left: calc(var(--admin-nav-w) + var(--space-6));
+  padding-right: var(--space-6);
 }
 
 .shell--admin .shell__main {
-  max-width: 82rem;
-  margin: 1.25rem auto 2rem;
-  padding: 1.5rem 1.75rem 2rem;
+  max-width: var(--content-admin-max);
+  margin: var(--space-5) auto var(--space-8);
+  padding: var(--space-6) var(--space-8) var(--space-8);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--color-canvas-admin);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-canvas);
 }
 
 /* 窄屏：画布去掉左右外边距，把宽度全部让给内容。

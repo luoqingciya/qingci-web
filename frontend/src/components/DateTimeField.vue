@@ -357,12 +357,11 @@ onUnmounted(() => {
   width: 17.5rem;
   /* 手机上 17.5rem = 280px 加两侧内边距可能仍然超宽，兜一个上限 */
   max-width: calc(100vw - 2rem);
-  padding: 0.75rem;
+  padding: var(--space-3);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-glass-nav-strong, var(--color-bg));
-  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(var(--glass-saturate, 1.4));
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--shadow-popover);
 }
 
 /* 贴右侧展开：字段靠近视口右边缘时翻过来，否则面板会冲出屏幕 */
@@ -421,7 +420,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 0.45rem;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text);
   font-family: inherit;

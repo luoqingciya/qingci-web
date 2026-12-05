@@ -285,13 +285,11 @@ watch(
 .login__panel {
   width: 100%;
   max-width: 26rem;
-  /* 画布：与全站内容页同一套承载面。
-     登录页此前是裸表单直接浮在渐变上，与其它页看起来不像同一个站点。 */
-  padding: 2rem 2rem 2.25rem;
+  padding: var(--space-8);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  background: var(--color-canvas);
-  box-shadow: var(--shadow-card);
+  background: var(--color-surface-modal);
+  box-shadow: var(--shadow-modal);
 }
 
 .login__title {
@@ -307,26 +305,28 @@ watch(
    选中态用「比槽更亮」的实色，语义上更接近「切换开关」而不是「一排按钮」。 */
 .tabs {
   display: flex;
-  gap: 0.25rem;
-  margin-bottom: 1.25rem;
-  padding: 0.25rem;
-  border: 1px solid var(--color-border);
+  gap: var(--space-1);
+  margin-bottom: var(--space-5);
+  padding: var(--space-1);
+  border: 1px solid var(--color-border-soft);
   border-radius: var(--radius-sm);
   background: var(--color-input);
+  box-shadow: var(--shadow-inset);
 }
 
 .tabs__item {
   flex: 1;
-  padding: 0.4rem 0.9rem;
+  padding: 0.45rem 0.9rem;
   border: none;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-xs);
   background: none;
   font-size: var(--text-sm);
   color: var(--color-text-muted);
   cursor: pointer;
   transition:
     color 0.16s ease,
-    background 0.16s ease;
+    background-color 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .tabs__item:hover {
@@ -335,7 +335,9 @@ watch(
 
 .tabs__item.is-active {
   background: var(--color-surface-strong);
+  box-shadow: var(--shadow-card);
   color: var(--color-text);
+  font-weight: 500;
 }
 
 .section {

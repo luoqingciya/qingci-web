@@ -347,9 +347,9 @@ onUnmounted(() => {
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
-  gap: 0.6rem;
-  margin: 0 0 1.25rem;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: var(--grid-gutter);
+  margin: 0 0 var(--space-5);
   padding: 0;
   list-style: none;
 }
@@ -357,8 +357,8 @@ onUnmounted(() => {
 .card {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.6rem 0.75rem;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
 }
 
 .card__value {

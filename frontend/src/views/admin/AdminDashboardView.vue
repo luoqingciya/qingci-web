@@ -211,20 +211,28 @@ onMounted(() => {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: 0.75rem;
-  margin-bottom: 1.25rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--grid-gutter);
+  margin-bottom: var(--space-6);
 }
 
 .stat {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
-  padding: 1rem 1.15rem;
+  gap: var(--space-1);
+  padding: var(--space-4) var(--space-5);
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
-/* 数字是仪表盘上唯一需要「一眼读到」的信息，给它 2rem；
-   改版前是 1.5rem，与页面标题同大，反而不突出。 */
+.stat:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+/* 数字是仪表盘上唯一需要「一眼读到」的信息，给它 2rem； */
 .stat__value {
   font-size: 2rem;
   font-weight: 600;
@@ -237,29 +245,45 @@ onMounted(() => {
   font-size: var(--text-xs);
 }
 
-/* 两栏：左「读」右「做」 */
+/* 12 列黄金分栏（8 : 4）：左「读」右「做」 */
 .grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
-  gap: 1rem;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--grid-gutter);
   align-items: start;
 }
 
-.grid__main,
-.grid__side {
+.grid__main {
+  grid-column: span 8 / span 8;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: var(--grid-gutter);
   min-width: 0;
 }
 
-/* 后台没有画布，每个区块自己是一块承载面。
-   改版前所有区块直接铺在渐变背景上，区块之间只有 2rem 空白，
-   长页面滚动时很难判断「这一段到哪里结束」。 */
+.grid__side {
+  grid-column: span 4 / span 4;
+  display: flex;
+  flex-direction: column;
+  gap: var(--grid-gutter);
+  min-width: 0;
+}
+
+@media (max-width: 64rem) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid__main,
+  .grid__side {
+    grid-column: span 12 / span 12;
+  }
+}
+
 .block {
-  padding: 1.15rem 1.3rem 1.2rem;
+  padding: var(--space-5) var(--space-6);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
@@ -421,8 +445,13 @@ onMounted(() => {
     grid-template-columns: 1fr;
   }
 
+  .grid__main,
+  .grid__side {
+    grid-column: auto;
+  }
+
   .block {
-    padding: 1rem;
+    padding: var(--space-4);
   }
 }
 </style>

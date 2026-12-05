@@ -101,11 +101,11 @@ onMounted(() => {
 }
 
 .about__canvas {
-  padding: 2rem 2.25rem 2.75rem;
+  padding: var(--space-8) var(--space-8) var(--space-10);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--color-canvas);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-canvas);
 }
 
 .about__title {
