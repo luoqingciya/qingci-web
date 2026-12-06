@@ -214,6 +214,8 @@ watch(() => route.query, load)
 }
 
 .filters--tags {
+  flex-wrap: wrap;
+  flex-wrap: balance;
   gap: 0.5rem;
   margin-top: -0.5rem;
   margin-bottom: 1.75rem;
@@ -337,7 +339,12 @@ watch(() => route.query, load)
 }
 
 .item__summary {
-  margin: 0 0 0.55rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  line-clamp: 3;
+  overflow: clip;
+  margin: 0 0 0.65rem;
   font-size: var(--text-base);
   line-height: 1.75;
   color: var(--color-text-muted);
@@ -372,6 +379,31 @@ watch(() => route.query, load)
   font-size: var(--text-sm);
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 56rem) {
+  /* 总数为奇数时首篇跨两列横向展示，偶数时保持整齐双列避免孤卡 */
+  .item:first-child:nth-last-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .item:first-child:nth-last-child(odd) .item__link {
+    flex-direction: row;
+    align-items: stretch;
+    gap: var(--space-6);
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+  }
+
+  .item:first-child:nth-last-child(odd) .item__cover {
+    width: 44%;
+    max-width: 26rem;
+    align-self: center;
+  }
+
+  .item:first-child:nth-last-child(odd) .item__title {
+    font-size: var(--text-xl);
+  }
 }
 
 @media (max-width: 48rem) {

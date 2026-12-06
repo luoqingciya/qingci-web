@@ -88,15 +88,13 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
-  padding: 0 1rem;
 }
 
 /* 阅读型页面：画布宽度按最佳阅读行宽（--content-read）给，而不是列表页的 68rem。
    用列表页宽度会让正文贴左、右侧空出一大片，看起来像没写完。 */
 .about__main {
   flex: 1;
-  width: 100%;
-  max-width: calc(var(--content-read) + 4.5rem);
+  width: min(calc(var(--content-read) + 4.5rem), calc(100% - 2rem));
   margin: 1.25rem auto 2.5rem;
 }
 
@@ -139,11 +137,8 @@ onMounted(() => {
 }
 
 @media (max-width: 48rem) {
-  .about {
-    padding: 0 0.5rem;
-  }
-
   .about__main {
+    width: calc(100% - 1rem);
     margin: 0.75rem auto 1.5rem;
   }
 

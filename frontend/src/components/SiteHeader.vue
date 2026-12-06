@@ -140,31 +140,33 @@ onUnmounted(() => {
     class="site-header"
     :class="{ 'is-scrolled': scrolled, 'site-header--floating': floating }"
   >
-    <a class="site-header__brand" :href="brandHref">
-      <span class="site-header__mark" aria-hidden="true"></span>
-      <span class="site-header__name">{{ site.config?.site_name ?? '清辞' }}</span>
-    </a>
+    <div class="site-header__inner">
+      <a class="site-header__brand" :href="brandHref">
+        <span class="site-header__mark" aria-hidden="true"></span>
+        <span class="site-header__name">{{ site.config?.site_name ?? '清辞' }}</span>
+      </a>
 
-    <nav class="site-header__nav">
-      <template v-for="item in navItems" :key="item.key">
-        <a
-          v-if="item.external"
-          class="site-header__link"
-          :class="{ 'is-active': isActive(item) }"
-          :href="item.href"
-        >
-          {{ item.label }}
-        </a>
-        <RouterLink
-          v-else
-          class="site-header__link"
-          :class="{ 'is-active': isActive(item) }"
-          :to="item.href"
-        >
-          {{ item.label }}
-        </RouterLink>
-      </template>
-    </nav>
+      <nav class="site-header__nav">
+        <template v-for="item in navItems" :key="item.key">
+          <a
+            v-if="item.external"
+            class="site-header__link"
+            :class="{ 'is-active': isActive(item) }"
+            :href="item.href"
+          >
+            {{ item.label }}
+          </a>
+          <RouterLink
+            v-else
+            class="site-header__link"
+            :class="{ 'is-active': isActive(item) }"
+            :to="item.href"
+          >
+            {{ item.label }}
+          </RouterLink>
+        </template>
+      </nav>
+    </div>
   </header>
 </template>
 
@@ -181,26 +183,29 @@ onUnmounted(() => {
   position: sticky;
   top: 0;
   z-index: var(--z-nav, 30);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
   width: 100%;
-  max-width: var(--content-max);
-  margin: 0 auto;
-  padding: 1rem 0.25rem;
   border-bottom: 1px solid transparent;
   transition:
-    background 0.2s ease,
-    border-color 0.2s ease;
+    background-color 0.2s var(--ease-out),
+    border-color 0.2s var(--ease-out),
+    box-shadow 0.2s var(--ease-out);
 }
 
-/* 滚动后：玻璃底 + 分割线。只在这一刻使用 backdrop-filter——
-   它与内容重叠，需要透出下层的模糊；静止时没有重叠，不必付出这个开销。 */
+.site-header__inner {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: calc(var(--content-max) + 2rem);
+  margin: 0 auto;
+  padding: var(--space-4) 1rem;
+}
+
+/* 滚动后：通栏毛玻璃底 + 底部分割线 */
 .site-header.is-scrolled {
   border-bottom-color: var(--color-border-soft);
-  border-radius: 0 0 var(--radius-md) var(--radius-md);
   background: var(--color-glass-nav);
   box-shadow: var(--shadow-popover);
   backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.3);
@@ -211,59 +216,59 @@ onUnmounted(() => {
 .site-header--floating {
   position: absolute;
   top: 0;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 0;
+  left: 0;
   margin: 0;
-  padding: 1.15rem 0.25rem;
+}
+
+.site-header--floating .site-header__inner {
+  padding: var(--space-5) var(--space-4);
 }
 
 .site-header__brand {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
-  gap: 0.55rem;
-  font-size: 1.0625rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  gap: 0.6rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
-/* 品牌印：方形印章造型，替代原先无语义的圆点。
-   刻意**不放具体文字**：站点名可在后台配置，写死「清」字会在改名后自相矛盾。
-   圆角方块在小尺寸下比圆形更容易辨认，渐变与主按钮同源，不引入新颜色。 */
 .site-header__mark {
-  width: 0.85rem;
-  height: 0.85rem;
+  width: 0.9rem;
+  height: 0.9rem;
   border-radius: var(--radius-xs);
   background: var(--gradient-accent);
   box-shadow: inset 0 0 0 1px var(--color-sheen);
 }
 
-/* 站名用实色，不再做渐变文字。
-   渐变文字在小字号下会因为笔画边缘的抗锯齿而发糊，且与主按钮抢注意力；
-   品牌色由左侧的印章承担，一个元素用一次就够。 */
 .site-header__name {
   color: var(--color-text);
 }
 
 .site-header__nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.15rem;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-1);
   font-size: var(--text-sm);
 }
 
 .site-header__link {
   position: relative;
-  padding: 0.4rem 0.7rem;
+  padding: 0.42rem 0.75rem;
   border-radius: var(--radius-sm);
   color: var(--color-text-muted);
+  white-space: nowrap;
   transition:
-    color 0.16s ease,
-    background 0.16s ease;
+    color 0.18s var(--ease-out),
+    background-color 0.18s var(--ease-out);
 }
 
 .site-header__link:hover {
   color: var(--color-text);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--color-hover);
 }
 
 /* 当前项：文字提亮 + 底部 2px 主色短线。
@@ -285,9 +290,9 @@ onUnmounted(() => {
 
 /* 窄屏：导航横向滚动，避免换行把顶栏撑成两行 */
 @media (max-width: 34rem) {
-  .site-header {
+  .site-header__inner {
     justify-content: flex-start;
-    padding: 0.75rem 0.25rem;
+    padding: 0.75rem 0.75rem;
   }
 
   .site-header__nav {

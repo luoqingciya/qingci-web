@@ -91,6 +91,7 @@ const groups = [
   width: var(--admin-nav-w);
   padding: 1.15rem 0.7rem 1rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-right: 1px solid var(--color-border-soft);
   background: var(--color-glass-nav-strong);
   box-shadow: var(--shadow-popover);

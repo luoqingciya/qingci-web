@@ -206,7 +206,7 @@ watch(
       <!-- 密码 -->
       <section v-else-if="phase === 'credential'" class="section">
         <p class="section__hint">
-          输入账号密码。若已绑定验证器，下一步还会要求一次动态码。
+          输入管理员密码。若已绑定验证器，下一步还会要求一次动态码。
         </p>
         <label class="field">
           <span class="field__label">密码</span>

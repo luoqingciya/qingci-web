@@ -146,10 +146,9 @@ onUnmounted(() => {
         <h1 class="hero__title">{{ siteName }}</h1>
         <p v-if="tagline" class="hero__tagline">{{ tagline }}</p>
 
-        <!-- 两个出口：改版前首页没有任何可点的下一步 -->
         <div class="hero__actions">
           <a class="button button--primary" :href="blogHome">阅读文章</a>
-          <RouterLink class="button" to="/about">关于我</RouterLink>
+          <RouterLink class="hero__secondary" to="/about">关于我 →</RouterLink>
         </div>
 
         <div v-if="heroImages.length > 1" class="hero__controls">
@@ -171,7 +170,6 @@ onUnmounted(() => {
             class="button hero__pause"
             type="button"
             :disabled="reducedMotion"
-            :aria-pressed="manuallyPaused"
             @click="manuallyPaused = !manuallyPaused"
           >
             {{ reducedMotion ? '自动轮播已关闭' : manuallyPaused ? '继续轮播' : '暂停轮播' }}
@@ -190,11 +188,13 @@ onUnmounted(() => {
         <ul class="latest__list">
           <li v-for="post in latest" :key="post.id" class="post-row">
             <a class="post-row__link" :href="postUrl(post.slug)">
-              <time class="post-row__date" :datetime="post.published_at ?? ''">
-                {{ formatDate(post.published_at) }}
-              </time>
+              <div class="post-row__meta">
+                <time class="post-row__date" :datetime="post.published_at ?? ''">
+                  {{ formatDate(post.published_at) }}
+                </time>
+                <span v-if="post.category" class="post-row__category">· {{ post.category.name }}</span>
+              </div>
               <span class="post-row__title">{{ post.title }}</span>
-              <span v-if="post.category" class="post-row__category">{{ post.category.name }}</span>
             </a>
           </li>
         </ul>
@@ -228,8 +228,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  min-height: 78vh;
-  overflow: hidden;
+  min-height: 82dvh;
+  overflow: clip;
 }
 
 .hero__bg {
@@ -302,15 +302,32 @@ onUnmounted(() => {
 
 .hero__title {
   margin: 0;
-  font-size: clamp(2.5rem, 7vw, 4.75rem);
+  font-size: clamp(3.25rem, 8vw, 6.25rem);
   font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.05;
+  letter-spacing: -0.04em;
+  line-height: 1;
   /* 主色渐变文字；照片模式下退回白色，避免叠在照片上看不清 */
   background: var(--gradient-accent);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero__content {
+    animation: hero-enter 0.55s var(--ease-out) both;
+  }
+}
+
+@keyframes hero-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .hero:not(.hero--plain) .hero__title {
@@ -337,14 +354,29 @@ onUnmounted(() => {
 .hero__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
-  gap: 0.75rem;
-  margin-top: 2.25rem;
+  gap: var(--space-5);
+  margin-top: var(--space-8);
 }
 
 .hero__actions .button {
-  padding: 0.6rem 1.5rem;
+  padding: 0.68rem 1.75rem;
   font-size: var(--text-base);
+}
+
+.hero__secondary {
+  padding: 0.4rem 0.25rem;
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  transition:
+    color 0.18s var(--ease-out),
+    transform 0.18s var(--ease-out);
+}
+
+.hero__secondary:hover {
+  color: var(--color-accent);
 }
 
 /* 首页导航：SiteHeader 以 floating 模式绝对定位在 hero 顶部 */
@@ -441,22 +473,32 @@ onUnmounted(() => {
   display: flex;
 }
 
+/* 总数为奇数时首篇跨两列作为编辑精选头条，偶数时保持对称双列避免末行孤卡 */
+.post-row:first-child:nth-last-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .post-row__link {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2);
   width: 100%;
-  padding: var(--space-4) var(--space-5);
+  padding: var(--space-5) var(--space-6);
   border: 1px solid var(--color-border-soft);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
   transition:
-    transform 0.18s ease,
-    border-color 0.18s ease,
-    box-shadow 0.18s ease,
-    background-color 0.18s ease;
+    transform 0.2s var(--ease-out),
+    border-color 0.2s var(--ease-out),
+    box-shadow 0.2s var(--ease-out),
+    background-color 0.2s var(--ease-out);
+}
+
+.post-row:first-child:nth-last-child(odd) .post-row__link {
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-lg);
 }
 
 .post-row__link:hover {
@@ -466,34 +508,41 @@ onUnmounted(() => {
   box-shadow: var(--shadow-card-hover);
 }
 
-.post-row__date {
-  font-size: var(--text-xs);
+.post-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
   color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
+}
+
+.post-row__date {
+  color: inherit;
+}
+
+.post-row__category {
+  color: var(--color-text-muted);
 }
 
 .post-row__title {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-base);
-  font-weight: 500;
-  line-height: 1.5;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
   color: var(--color-text);
-  transition: color 0.16s ease;
+  transition: color 0.18s var(--ease-out);
+}
+
+.post-row:first-child:nth-last-child(odd) .post-row__title {
+  font-size: var(--text-xl);
 }
 
 .post-row__link:hover .post-row__title {
   color: var(--color-accent);
-}
-
-.post-row__category {
-  align-self: flex-start;
-  padding: 0.1rem 0.55rem;
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-soft);
-  font-size: var(--text-xs);
-  color: var(--color-text-muted);
 }
 
 @media (max-width: 48rem) {

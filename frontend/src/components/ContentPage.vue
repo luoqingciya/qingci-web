@@ -68,19 +68,20 @@ const isAdmin = computed(() => props.area === 'admin')
   display: flex;
   flex-direction: column;
   min-height: 100vh;
-  padding: 0 1rem;
 }
 
 .shell__main {
-  flex: 1;
-  width: 100%;
-  max-width: var(--content-max);
+  width: min(var(--content-max), calc(100% - 2rem));
   margin: var(--space-5) auto var(--space-10);
   padding: var(--space-8) var(--space-8) var(--space-10);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-xl);
   background: var(--color-canvas);
   box-shadow: var(--shadow-canvas);
+}
+
+.shell > :deep(.footer) {
+  margin-top: auto;
 }
 
 /* 后台：让出左侧固定导航的宽度，内容区**也**坐在画布上。 */
@@ -90,6 +91,8 @@ const isAdmin = computed(() => props.area === 'admin')
 }
 
 .shell--admin .shell__main {
+  flex: 1;
+  width: 100%;
   max-width: var(--content-admin-max);
   margin: var(--space-5) auto var(--space-8);
   padding: var(--space-6) var(--space-8) var(--space-8);
@@ -102,11 +105,8 @@ const isAdmin = computed(() => props.area === 'admin')
 /* 窄屏：画布去掉左右外边距，把宽度全部让给内容。
    卡片本身已有内边距，再套一层画布内边距会让正文窄到 20 个汉字以内。 */
 @media (max-width: 48rem) {
-  .shell {
-    padding: 0 0.5rem;
-  }
-
   .shell__main {
+    width: calc(100% - 1rem);
     padding: 1.25rem 1rem 2rem;
   }
 

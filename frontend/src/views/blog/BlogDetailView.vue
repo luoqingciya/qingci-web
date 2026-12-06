@@ -381,6 +381,8 @@ watch(slug, load)
     top: 5.5rem;
     max-height: calc(100vh - 7rem);
     overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
     margin-bottom: 0;
   }
 }

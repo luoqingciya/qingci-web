@@ -101,11 +101,16 @@ const policeHref = computed(() => safeLink(props.config?.police_link))
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.5rem;
-  padding: 1.5rem 1.25rem 2rem;
-  font-size: 0.8125rem;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-5) var(--space-8);
+  border-top: 1px solid var(--color-border-soft);
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .footer__row {

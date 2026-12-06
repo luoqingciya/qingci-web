@@ -181,6 +181,7 @@
   --shadow-primary-hover: 0 10px 24px -8px rgba(211, 188, 142, 0.58);
   --glass-blur: 16px;
   --glass-saturate: 1.4;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* 后台左侧固定导航宽度。ContentPage 用它在内容区左侧留出让位，
      AdminNav 用同一变量决定自身宽度——两处必须共用，否则内容会被遮住。 */
@@ -239,6 +240,7 @@ body,
    用百分比而非 px，保留用户浏览器的字号放大设置（无障碍）。 */
 html {
   font-size: var(--font-size-base);
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -618,10 +620,10 @@ input[type='radio'] {
 /* 可交互卡片：悬浮轻微抬升并加深阴影与描边 */
 .card--interactive {
   transition:
-    transform 0.18s ease,
-    border-color 0.18s ease,
-    box-shadow 0.18s ease,
-    background-color 0.18s ease;
+    transform 0.2s var(--ease-out),
+    border-color 0.2s var(--ease-out),
+    box-shadow 0.2s var(--ease-out),
+    background-color 0.2s var(--ease-out);
 }
 
 .card--interactive:hover {
@@ -1366,13 +1368,40 @@ pre,
   }
 }
 
-/* 尊重系统的「减少动态效果」偏好 */
+/* 尊重系统的「减少动态效果」偏好：保留颜色与边框反馈，仅关闭位移动画与过渡缩放 */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+
+  .card--interactive:hover {
+    transform: none;
+  }
+}
+
+/* Windows 高对比度模式（Forced Colors Mode）：确保边框、按钮与焦点在去阴影后仍清晰可辨 */
+@media (forced-colors: active) {
+  .card,
+  .panel,
+  .table-wrap,
+  .button,
+  .input,
+  .field__input,
+  .field__textarea {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+
+  .button--primary {
+    border: 2px solid Highlight;
+    forced-color-adjust: auto;
+  }
+
+  :focus-visible {
+    outline: 2px solid Highlight;
   }
 }
 
