@@ -11,6 +11,7 @@ EXPECTED_PREFIXES = {
     "/auth",
     "/blog",
     "/share",
+    "/shell",
     "/ws",
     "/exam",
     "/search",
@@ -42,8 +43,8 @@ def test_openapi_available(client: TestClient) -> None:
     assert client.get("/docs").status_code == 200
 
 
-def test_all_eight_modules_are_mounted() -> None:
+def test_all_modules_are_mounted() -> None:
     prefixes = {router.prefix for router in ROUTERS}
 
     assert prefixes == EXPECTED_PREFIXES
-    assert len(ROUTERS) == 8
+    assert len(ROUTERS) == len(EXPECTED_PREFIXES)
