@@ -125,9 +125,74 @@ function onScroll(): void {
  * `new ResizeObserver().observe(el.value)` 抛 `parameter 1 is not of type 'Element'`。
  * 需要子组件 DOM 时让子组件自己测量或 `defineExpose` 根元素，不要跨组件取 DOM。
  */
+const prefetchedUrls = new Set<string>()
+
+/** 悬停/聚焦跨子域导航项时预取目标文档（兜底不支持 Speculation Rules 的浏览器）。 */
+function prefetchExternal(href: string): void {
+  if (prefetchedUrls.has(href)) return
+  prefetchedUrls.add(href)
+  const link = document.createElement('link')
+  link.rel = 'prefetch'
+  link.href = href
+  link.as = 'document'
+  document.head.appendChild(link)
+}
+
+/**
+ * 为兄弟子域（www / blog / share）注入 preconnect 与 Speculation Rules，
+ * 提前完成 DNS/TCP/TLS 握手并在鼠标悬停导航时预取目标 HTML，显著降低跨子域切换延迟。
+ */
+function setupCrossSubdomainHints(): void {
+  const currentOrigin = window.location.origin
+  const externalHrefs = navItems.value
+    .filter((item) => item.external && item.href.startsWith('http'))
+    .map((item) => item.href)
+
+  const siblingOrigins = new Set<string>()
+  for (const href of externalHrefs) {
+    try {
+      const origin = new URL(href).origin
+      if (origin !== currentOrigin) siblingOrigins.add(origin)
+    } catch {
+      // 忽略非法 URL
+    }
+  }
+
+  for (const origin of siblingOrigins) {
+    if (document.head.querySelector(`link[data-qingci-preconnect="${origin}"]`)) continue
+    const dns = document.createElement('link')
+    dns.rel = 'dns-prefetch'
+    dns.href = origin
+    document.head.appendChild(dns)
+
+    const pre = document.createElement('link')
+    pre.rel = 'preconnect'
+    pre.href = origin
+    pre.crossOrigin = ''
+    pre.dataset.qingciPreconnect = origin
+    document.head.appendChild(pre)
+  }
+
+  // Chrome/Edge 原生 Speculation Rules：鼠标悬停时预取同站跨子域页面
+  if (
+    externalHrefs.length > 0 &&
+    HTMLScriptElement.supports?.('speculationrules') &&
+    !document.head.querySelector('script[data-qingci-speculation]')
+  ) {
+    const script = document.createElement('script')
+    script.type = 'speculationrules'
+    script.dataset.qingciSpeculation = '1'
+    script.textContent = JSON.stringify({
+      prefetch: [{ source: 'list', urls: externalHrefs, eagerness: 'moderate' }],
+    })
+    document.head.appendChild(script)
+  }
+}
+
 onMounted(() => {
   onScroll()
   window.addEventListener('scroll', onScroll, { passive: true })
+  setupCrossSubdomainHints()
 })
 
 onUnmounted(() => {
@@ -153,6 +218,8 @@ onUnmounted(() => {
             class="site-header__link"
             :class="{ 'is-active': isActive(item) }"
             :href="item.href"
+            @pointerenter="prefetchExternal(item.href)"
+            @focus="prefetchExternal(item.href)"
           >
             {{ item.label }}
           </a>

@@ -610,6 +610,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
+    // 主动声明真彩色能力（部分 sshd 未开放 AcceptEnv 时静默忽略）
+    let _ = channel.set_env(false, "COLORTERM", "truecolor").await;
+
     if let Err(err) = channel.request_shell(false).await {
         send_control(
             &out_tx,

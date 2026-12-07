@@ -26,6 +26,7 @@ import {
 } from '../../api/shell'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import SelectField, { type SelectOption } from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
@@ -68,6 +69,37 @@ interface TerminalPreset {
 }
 
 const TERMINAL_THEMES: TerminalPreset[] = [
+  {
+    id: 'arch',
+    label: 'Arch 极客蓝',
+    stageBg: '#0c1017',
+    barBg: '#090d13',
+    barFg: '#38bdf8',
+    swatch: '#1793d1',
+    theme: {
+      background: '#0c1017',
+      foreground: '#d8dee9',
+      cursor: '#1793d1',
+      cursorAccent: '#0c1017',
+      selectionBackground: 'rgba(23, 147, 209, 0.32)',
+      black: '#161b26',
+      red: '#f7768e',
+      green: '#4ade80',
+      yellow: '#facc15',
+      blue: '#1793d1',
+      magenta: '#c084fc',
+      cyan: '#22d3ee',
+      white: '#d8dee9',
+      brightBlack: '#5c6a82',
+      brightRed: '#ff899d',
+      brightGreen: '#86efac',
+      brightYellow: '#fde047',
+      brightBlue: '#38bdf8',
+      brightMagenta: '#d8b4fe',
+      brightCyan: '#67e8f9',
+      brightWhite: '#f8fafc',
+    },
+  },
   {
     id: 'obsidian',
     label: '暗夜曜金',
@@ -227,27 +259,77 @@ const TERMINAL_THEMES: TerminalPreset[] = [
 
 const THEME_STORAGE_KEY = 'qingci_shell_theme'
 const FONT_SIZE_STORAGE_KEY = 'qingci_shell_font_size'
+const AUTO_COLOR_STORAGE_KEY = 'qingci_shell_auto_color'
 
 const savedThemeId = window.localStorage.getItem(THEME_STORAGE_KEY)
 const activeThemeId = ref(
-  TERMINAL_THEMES.some((t) => t.id === savedThemeId) ? (savedThemeId as string) : 'dracula',
+  TERMINAL_THEMES.some((t) => t.id === savedThemeId) ? (savedThemeId as string) : 'arch',
 )
 const savedFontSize = Number(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY))
 const fontSize = ref(
   Number.isFinite(savedFontSize) && savedFontSize >= 12 && savedFontSize <= 20 ? savedFontSize : 14,
 )
+const autoColorShell = ref(window.localStorage.getItem(AUTO_COLOR_STORAGE_KEY) !== '0')
+const themeMenuOpen = ref(false)
+const themeMenuRef = ref<HTMLElement | null>(null)
+let colorInjected = false
+let colorTimer: number | undefined
 
-const activePreset = computed(
-  () => TERMINAL_THEMES.find((t) => t.id === activeThemeId.value) ?? TERMINAL_THEMES[0]!,
-)
+/**
+ * 注入到当前 Linux Shell 会话的 Arch 风格彩色命令配置：
+ * - 前导空格：配合 bash HISTCONTROL=ignorespace/ignoreboth 不写入历史记录；
+ * - 仅作用于当前会话内存，不修改远端 .bashrc / .zshrc；
+ * - 同时兼容 bash 与 zsh，启用 Arch 双行框线提示符：
+ *     ╭─[root@host]─[/path]
+ *     ╰─#
+ * - 自动输出 Arch 蓝三角 + 远端实时内核/运行时间摘要，并开启 ls/ll/grep/diff 全彩。
+ */
+const SHELL_COLOR_INIT_CMD = [
+  " export COLORTERM=truecolor CLICOLOR=1 LS_COLORS='di=1;36:ln=1;35:so=1;32:pi=33:ex=1;32:bd=1;33:cd=1;33:*.tar=1;31:*.tgz=1;31:*.gz=1;31:*.zip=1;31:*.xz=1;31:*.bz2=1;31:*.log=33:*.conf=36:*.ini=36:*.yml=36:*.yaml=36:*.json=36:*.sh=1;32';",
+  " alias ls='ls --color=auto' ll='ls -alFh --color=auto' la='ls -AF --color=auto' grep='grep --color=auto' egrep='egrep --color=auto' fgrep='fgrep --color=auto' diff='diff --color=auto' 2>/dev/null;",
+  ' if [ -n "$BASH_VERSION" ]; then PROMPT_COMMAND="";',
+  ' if [ "$(id -u)" = "0" ]; then PS1=\'\\[\\e[38;2;23;147;209m\\]╭─[\\[\\e[1;31m\\]\\u\\[\\e[0m\\]@\\[\\e[1;38;2;23;147;209m\\]\\h\\[\\e[38;2;23;147;209m\\]]─[\\[\\e[1;36m\\]\\w\\[\\e[38;2;23;147;209m\\]]\\n╰─\\[\\e[1;31m\\]#\\[\\e[0m\\] \';',
+  ' else PS1=\'\\[\\e[38;2;23;147;209m\\]╭─[\\[\\e[1;38;2;56;189;248m\\]\\u\\[\\e[0m\\]@\\[\\e[1;38;2;23;147;209m\\]\\h\\[\\e[38;2;23;147;209m\\]]─[\\[\\e[1;33m\\]\\w\\[\\e[38;2;23;147;209m\\]]\\n╰─\\[\\e[1;38;2;23;147;209m\\]$\\[\\e[0m\\] \'; fi;',
+  ' elif [ -n "$ZSH_VERSION" ]; then',
+  ' if [ "$(id -u)" = "0" ]; then PROMPT=\'%F{32}╭─[%B%F{196}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{51}%~%f%b%F{32}]%f\'$\'\\n\'\"%F{32}╰─%B%F{196}#%f%b \";',
+  ' else PROMPT=\'%F{32}╭─[%B%F{39}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{220}%~%f%b%F{32}]%f\'$\'\\n\'\"%F{32}╰─%B%F{39}$%f%b \"; fi; fi;',
+  " clear; printf '\\033[1;38;2;23;147;209m   /\\\\\\033[0m     \\033[1;36m%s@%s\\033[0m\\n\\033[1;38;2;23;147;209m  /  \\\\\\033[0m    \\033[90mKernel:\\033[0m %s\\n\\033[1;38;2;23;147;209m /\\\\   \\\\\\033[0m   \\033[90mUptime:\\033[0m %s\\n\\n' \"$(whoami)\" \"$(hostname)\" \"$(uname -sr)\" \"$(uptime -p 2>/dev/null || uptime | sed 's/.*up //;s/,.*//')\"\n",
+].join('')
+
+function onDocClick(event: MouseEvent): void {
+  if (!themeMenuOpen.value) return
+  if (themeMenuRef.value && !themeMenuRef.value.contains(event.target as Node)) {
+    themeMenuOpen.value = false
+  }
+}
 
 function selectTheme(id: string): void {
   activeThemeId.value = id
+  themeMenuOpen.value = false
   window.localStorage.setItem(THEME_STORAGE_KEY, id)
   if (term) {
     term.options.theme = activePreset.value.theme
   }
 }
+
+function toggleAutoColorShell(): void {
+  autoColorShell.value = !autoColorShell.value
+  window.localStorage.setItem(AUTO_COLOR_STORAGE_KEY, autoColorShell.value ? '1' : '0')
+}
+
+function applyShellColors(): void {
+  if (connState.value !== 'connected' || !ws || ws.readyState !== WebSocket.OPEN) {
+    toast.error('请先连接终端后再应用彩色命令')
+    return
+  }
+  ws.send(utf8Encoder.encode(SHELL_COLOR_INIT_CMD))
+  term?.focus()
+  toast.success('已为当前会话开启彩色提示符与命令高亮')
+}
+
+const activePreset = computed(
+  () => TERMINAL_THEMES.find((t) => t.id === activeThemeId.value) ?? TERMINAL_THEMES[0]!,
+)
 
 function adjustFontSize(delta: number): void {
   const next = Math.min(20, Math.max(12, fontSize.value + delta))
@@ -291,6 +373,20 @@ const jumpCandidates = computed(() =>
     (h) => h.id !== selectedHostId.value && h.jump_host_id === null && h.has_secret,
   ),
 )
+
+const authOptions: SelectOption[] = [
+  { value: 'password', label: '密码认证', hint: '口令登录' },
+  { value: 'key', label: 'SSH 私钥', hint: 'PEM / OpenSSH' },
+]
+
+const jumpOptions = computed<SelectOption[]>(() => [
+  { value: null, label: '直连（不使用跳板机）' },
+  ...jumpCandidates.value.map((jh) => ({
+    value: jh.id,
+    label: `经由 ${jh.name}`,
+    hint: `${jh.host}:${jh.port}`,
+  })),
+])
 
 function hostNameById(id: number | null): string {
   if (id === null) return ''
@@ -460,7 +556,13 @@ function initTerminal(): void {
   term.loadAddon(fitAddon)
   term.open(termMountRef.value)
   fitAddon.fit()
-  term.writeln('\x1b[90mWebSSH 终端就绪。请在上方填写主机信息或从左侧选择常用主机后点击「连接」。\x1b[0m')
+  term.writeln('\x1b[1;38;2;23;147;209m       /\\\x1b[0m')
+  term.writeln('\x1b[1;38;2;23;147;209m      /  \\\x1b[0m      \x1b[1;36mqingci-webssh\x1b[0m \x1b[90m(Rust + russh + Binary WS)\x1b[0m')
+  term.writeln('\x1b[1;38;2;23;147;209m     /\\   \\\x1b[0m     \x1b[90m提示符风格：\x1b[0m\x1b[90m[\x1b[1;31mroot\x1b[0m@\x1b[1;38;2;23;147;209mhost\x1b[0m \x1b[1;36m~/dir\x1b[90m]\x1b[1;31m#\x1b[0m')
+  term.writeln('\x1b[1;38;2;23;147;209m    /  __  \\\x1b[0m    \x1b[90m请在上方填写主机信息或从左侧选择常用主机后点击「连接终端」。\x1b[0m')
+  term.writeln('\x1b[1;38;2;23;147;209m   /  (  )  \\\x1b[0m')
+  term.writeln('\x1b[1;38;2;23;147;209m  / __|  |__ \\\\\x1b[0m')
+  term.writeln('')
 
   term.onData((data) => {
     if (connState.value === 'connected' && ws && ws.readyState === WebSocket.OPEN) {
@@ -479,6 +581,11 @@ function cleanupSocket(): void {
     window.clearInterval(pingTimer)
     pingTimer = undefined
   }
+  if (colorTimer !== undefined) {
+    window.clearTimeout(colorTimer)
+    colorTimer = undefined
+  }
+  colorInjected = false
   if (ws) {
     const socket = ws
     ws = null
@@ -560,6 +667,15 @@ async function connect(): Promise<void> {
   socket.onmessage = (event) => {
     if (event.data instanceof ArrayBuffer) {
       term?.write(new Uint8Array(event.data))
+      // 收到远端首包输出后延迟 350ms 注入 Arch 提示符与系统横幅，确保 MOTD 输出完毕
+      if (autoColorShell.value && !colorInjected && connState.value === 'connected') {
+        colorInjected = true
+        colorTimer = window.setTimeout(() => {
+          if (ws === socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(utf8Encoder.encode(SHELL_COLOR_INIT_CMD))
+          }
+        }, 350)
+      }
       return
     }
     let msg: Record<string, unknown>
@@ -649,11 +765,13 @@ onMounted(async () => {
   setPageMeta({ title: '远程终端' })
   initTerminal()
   document.addEventListener('fullscreenchange', onFullscreenChange)
+  document.addEventListener('click', onDocClick)
   await loadHosts()
 })
 
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange)
+  document.removeEventListener('click', onDocClick)
   cleanupSocket()
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -761,22 +879,22 @@ onUnmounted(() => {
                 placeholder="root"
               />
             </label>
-            <label class="field">
+            <div class="field">
               <span class="field__label">认证方式</span>
-              <select v-model="form.auth_type" class="field__input">
-                <option value="password">密码认证</option>
-                <option value="key">SSH 私钥</option>
-              </select>
-            </label>
-            <label class="field">
+              <SelectField
+                :model-value="form.auth_type"
+                :options="authOptions"
+                @update:model-value="form.auth_type = ($event === 'key' ? 'key' : 'password')"
+              />
+            </div>
+            <div class="field">
               <span class="field__label">SSH 跳板机（ProxyJump）</span>
-              <select v-model="form.jump_host_id" class="field__input">
-                <option :value="null">直连（不使用跳板机）</option>
-                <option v-for="jh in jumpCandidates" :key="jh.id" :value="jh.id">
-                  经由 {{ jh.name }}（{{ jh.host }}）
-                </option>
-              </select>
-            </label>
+              <SelectField
+                :model-value="form.jump_host_id"
+                :options="jumpOptions"
+                @update:model-value="form.jump_host_id = typeof $event === 'number' ? $event : null"
+              />
+            </div>
           </div>
 
           <div v-if="form.auth_type === 'password'" class="connect-secret">
@@ -907,24 +1025,59 @@ onUnmounted(() => {
               <template v-if="connFingerprint"> · {{ connFingerprint }}</template>
             </span>
             <div class="terminal-bar__actions">
-              <div class="theme-picker" role="group" aria-label="终端配色方案">
+              <div ref="themeMenuRef" class="theme-dropdown">
                 <button
-                  v-for="preset in TERMINAL_THEMES"
-                  :key="preset.id"
-                  class="theme-chip"
-                  :class="{ 'is-active': activeThemeId === preset.id }"
+                  class="theme-trigger"
                   type="button"
-                  :title="preset.label"
-                  @click="selectTheme(preset.id)"
+                  :aria-expanded="themeMenuOpen"
+                  aria-haspopup="listbox"
+                  @click.stop="themeMenuOpen = !themeMenuOpen"
                 >
                   <span
                     class="theme-chip__dot"
-                    :style="{ background: preset.swatch }"
+                    :style="{ background: activePreset.swatch }"
                     aria-hidden="true"
                   />
-                  <span>{{ preset.label }}</span>
+                  <span>{{ activePreset.label }}</span>
+                  <span class="theme-trigger__caret" aria-hidden="true">▾</span>
                 </button>
+                <ul v-if="themeMenuOpen" class="theme-menu" role="listbox" aria-label="终端配色方案">
+                  <li v-for="preset in TERMINAL_THEMES" :key="preset.id" role="option" :aria-selected="activeThemeId === preset.id">
+                    <button
+                      class="theme-menu__item"
+                      :class="{ 'is-active': activeThemeId === preset.id }"
+                      type="button"
+                      @click="selectTheme(preset.id)"
+                    >
+                      <span
+                        class="theme-chip__dot"
+                        :style="{ background: preset.swatch }"
+                        aria-hidden="true"
+                      />
+                      <span class="theme-menu__label">{{ preset.label }}</span>
+                      <span v-if="activeThemeId === preset.id" class="theme-menu__check" aria-hidden="true">✓</span>
+                    </button>
+                  </li>
+                </ul>
               </div>
+              <button
+                class="theme-chip"
+                :class="{ 'is-active': autoColorShell }"
+                type="button"
+                title="连接后自动为当前 Linux 会话开启 Arch 风格彩色提示符与 ls/grep 高亮（不修改远端 .bashrc）"
+                @click="toggleAutoColorShell"
+              >
+                <span>{{ autoColorShell ? '✓ Arch 彩显' : 'Arch 彩显' }}</span>
+              </button>
+              <button
+                v-if="connState === 'connected'"
+                class="link"
+                type="button"
+                title="为当前会话（含 su / sudo 切换后）立即重新应用 Arch 彩色提示符与 ls/grep 高亮"
+                @click="applyShellColors"
+              >
+                彩色命令
+              </button>
               <span class="terminal-bar__sep" aria-hidden="true" />
               <button
                 class="link"
@@ -1179,7 +1332,6 @@ onUnmounted(() => {
 .terminal-stage {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: #09090b;
@@ -1202,6 +1354,7 @@ onUnmounted(() => {
   gap: 0.5rem 0.75rem;
   padding: 0.45rem 0.85rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   font-size: var(--text-xs);
 }
 
@@ -1219,11 +1372,86 @@ onUnmounted(() => {
   background: var(--color-border);
 }
 
-.theme-picker {
+.theme-dropdown {
+  position: relative;
+}
+
+.theme-trigger {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.38rem;
+  padding: 0.22rem 0.58rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-xs);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition:
+    border-color 0.16s var(--ease-out),
+    background-color 0.16s var(--ease-out);
+}
+
+.theme-trigger:hover {
+  border-color: var(--color-border-strong);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.theme-trigger__caret {
+  font-size: 0.65rem;
+  opacity: 0.7;
+}
+
+.theme-menu {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  right: 0;
+  z-index: var(--z-popover, 50);
+  min-width: 9.5rem;
+  margin: 0;
+  padding: 0.3rem;
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.theme-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color 0.14s var(--ease-out),
+    background-color 0.14s var(--ease-out);
+}
+
+.theme-menu__item:hover {
+  color: var(--color-text);
+  background: var(--color-hover);
+}
+
+.theme-menu__item.is-active {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  font-weight: 600;
+}
+
+.theme-menu__label {
+  flex: 1;
+}
+
+.theme-menu__check {
+  font-size: 0.7rem;
 }
 
 .theme-chip {

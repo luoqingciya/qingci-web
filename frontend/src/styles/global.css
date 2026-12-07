@@ -224,6 +224,11 @@
   );
 }
 
+/* 跨子域/跨文档导航平滑过渡（Chrome 126+ / Safari 18.2+ 渐进增强，不闪屏） */
+@view-transition {
+  navigation: auto;
+}
+
 * {
   box-sizing: border-box;
 }
