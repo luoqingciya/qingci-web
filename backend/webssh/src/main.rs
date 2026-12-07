@@ -45,6 +45,18 @@ struct AppState {
 }
 
 #[derive(Debug, Deserialize)]
+struct JumpConfig {
+    host: String,
+    port: u16,
+    username: String,
+    auth_type: String,
+    password: Option<String>,
+    private_key: Option<String>,
+    passphrase: Option<String>,
+    expected_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct TicketPayload {
     jti: String,
     exp: i64,
@@ -57,6 +69,8 @@ struct TicketPayload {
     passphrase: Option<String>,
     expected_fingerprint: Option<String>,
     host_id: Option<i64>,
+    #[serde(default)]
+    jump: Option<JumpConfig>,
     cols: u32,
     rows: u32,
 }
@@ -193,6 +207,42 @@ async fn send_control(tx: &mpsc::Sender<Message>, msg: ServerControlMsg) {
     }
 }
 
+async fn authenticate_ssh(
+    handle: &mut client::Handle<SshClientHandler>,
+    label: &str,
+    username: &str,
+    auth_type: &str,
+    password: Option<&str>,
+    private_key: Option<&str>,
+    passphrase: Option<&str>,
+) -> Result<(), String> {
+    let ok = if auth_type == "key" {
+        let pem = private_key.ok_or_else(|| format!("{label}缺少 SSH 私钥"))?;
+        let key_pair = decode_secret_key(pem, passphrase)
+            .map_err(|_| format!("{label} SSH 私钥格式无效或口令错误"))?;
+        let best_hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+        handle
+            .authenticate_publickey(
+                username,
+                PrivateKeyWithHashAlg::new(Arc::new(key_pair), best_hash),
+            )
+            .await
+            .map(|r| r.success())
+            .unwrap_or(false)
+    } else {
+        handle
+            .authenticate_password(username, password.unwrap_or(""))
+            .await
+            .map(|r| r.success())
+            .unwrap_or(false)
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{label} SSH 认证失败，请检查用户名、密码或私钥"))
+    }
+}
+
 async fn health() -> &'static str {
     "ok"
 }
@@ -297,7 +347,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
-    // 3. 建立纯 Rust 异步 SSH 连接 + TOFU 主机指纹校验
+    // 3. 建立纯 Rust 异步 SSH 连接（直连或经由跳板机 direct-tcpip 隧道）+ TOFU 主机指纹校验
     let ssh_config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
@@ -310,70 +360,43 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     };
 
     let addr = format!("{}:{}", params.host, params.port);
-    let mut handle = match tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        client::connect(ssh_config, (params.host.as_str(), params.port), handler),
-    )
-    .await
-    {
-        Ok(Ok(h)) => h,
-        Ok(Err(err)) => {
-            let err_msg = match fp_rx.await {
-                Ok(Err(fp_err)) => fp_err,
-                _ => format!("无法连接到 {addr}：{err}"),
-            };
-            warn!("WebSSH connect failed ({}): {}", addr, err);
-            send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
-            drop(out_tx);
-            let _ = writer_task.await;
-            return;
-        }
-        Err(_) => {
-            send_control(
-                &out_tx,
-                ServerControlMsg::Error {
-                    message: format!("连接 {addr} 超时（15s）"),
-                },
-            )
-            .await;
-            drop(out_tx);
-            let _ = writer_task.await;
-            return;
-        }
-    };
+    let mut jump_handle_opt: Option<client::Handle<SshClientHandler>> = None;
+    let mut jump_display: Option<String> = None;
 
-    let (fingerprint, is_new_fp) = match fp_rx.await {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(fp_err)) => {
-            send_control(&out_tx, ServerControlMsg::Error { message: fp_err }).await;
-            drop(out_tx);
-            let _ = writer_task.await;
-            return;
-        }
-        Err(_) => (String::new(), false),
-    };
-
-    // 4. SSH 认证（密码或私钥）
-    let auth_ok = if params.auth_type == "key" {
-        let Some(ref pem) = params.private_key else {
-            send_control(
-                &out_tx,
-                ServerControlMsg::Error {
-                    message: "缺少 SSH 私钥".to_string(),
-                },
-            )
-            .await;
-            drop(out_tx);
-            let _ = writer_task.await;
-            return;
+    let mut handle = if let Some(ref jump) = params.jump {
+        let jump_addr = format!("{}:{}", jump.host, jump.port);
+        let (jfp_tx, jfp_rx) = oneshot::channel();
+        let jump_handler = SshClientHandler {
+            expected_fingerprint: jump.expected_fingerprint.clone(),
+            observed_tx: Some(jfp_tx),
         };
-        let key_pair = match decode_secret_key(pem, params.passphrase.as_deref()) {
-            Ok(k) => k,
+        let mut jump_handle = match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            client::connect(
+                Arc::clone(&ssh_config),
+                (jump.host.as_str(), jump.port),
+                jump_handler,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(h)) => h,
+            Ok(Err(err)) => {
+                let err_msg = match jfp_rx.await {
+                    Ok(Err(fp_err)) => format!("跳板机{fp_err}"),
+                    _ => format!("无法连接跳板机 {jump_addr}：{err}"),
+                };
+                warn!("WebSSH jump connect failed ({}): {}", jump_addr, err);
+                send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
+                drop(out_tx);
+                let _ = writer_task.await;
+                return;
+            }
             Err(_) => {
                 send_control(
                     &out_tx,
                     ServerControlMsg::Error {
-                        message: "SSH 私钥格式无效或口令错误".to_string(),
+                        message: format!("连接跳板机 {jump_addr} 超时（15s）"),
                     },
                 )
                 .await;
@@ -382,39 +405,171 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 return;
             }
         };
-        let best_hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
-        match handle
-            .authenticate_publickey(
-                &params.username,
-                PrivateKeyWithHashAlg::new(Arc::new(key_pair), best_hash),
-            )
-            .await
+
+        if let Err(err_msg) = authenticate_ssh(
+            &mut jump_handle,
+            "跳板机",
+            &jump.username,
+            &jump.auth_type,
+            jump.password.as_deref(),
+            jump.private_key.as_deref(),
+            jump.passphrase.as_deref(),
+        )
+        .await
         {
-            Ok(res) => res.success(),
-            Err(err) => {
-                warn!("WebSSH publickey auth error ({}): {}", addr, err);
-                false
+            let _ = jump_handle
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await;
+            send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
+            drop(out_tx);
+            let _ = writer_task.await;
+            return;
+        }
+
+        let tunnel_ch = match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            jump_handle.channel_open_direct_tcpip(&params.host, u32::from(params.port), "127.0.0.1", 0),
+        )
+        .await
+        {
+            Ok(Ok(ch)) => ch,
+            Ok(Err(err)) => {
+                let _ = jump_handle
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+                send_control(
+                    &out_tx,
+                    ServerControlMsg::Error {
+                        message: format!("跳板机转发到 {addr} 失败（请确认跳板机允许 AllowTcpForwarding 且目标可达）：{err}"),
+                    },
+                )
+                .await;
+                drop(out_tx);
+                let _ = writer_task.await;
+                return;
+            }
+            Err(_) => {
+                let _ = jump_handle
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+                send_control(
+                    &out_tx,
+                    ServerControlMsg::Error {
+                        message: format!("跳板机连接目标 {addr} 超时（15s）"),
+                    },
+                )
+                .await;
+                drop(out_tx);
+                let _ = writer_task.await;
+                return;
+            }
+        };
+
+        jump_display = Some(jump.host.clone());
+        jump_handle_opt = Some(jump_handle);
+
+        match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            client::connect_stream(ssh_config, tunnel_ch.into_stream(), handler),
+        )
+        .await
+        {
+            Ok(Ok(h)) => h,
+            Ok(Err(err)) => {
+                if let Some(jh) = jump_handle_opt.take() {
+                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                }
+                let err_msg = match fp_rx.await {
+                    Ok(Err(fp_err)) => fp_err,
+                    _ => format!("经跳板机连接 {addr} 失败：{err}"),
+                };
+                warn!("WebSSH target via jump failed ({}): {}", addr, err);
+                send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
+                drop(out_tx);
+                let _ = writer_task.await;
+                return;
+            }
+            Err(_) => {
+                if let Some(jh) = jump_handle_opt.take() {
+                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                }
+                send_control(
+                    &out_tx,
+                    ServerControlMsg::Error {
+                        message: format!("经跳板机握手 {addr} 超时（15s）"),
+                    },
+                )
+                .await;
+                drop(out_tx);
+                let _ = writer_task.await;
+                return;
             }
         }
     } else {
-        let pw = params.password.as_deref().unwrap_or("");
-        match handle.authenticate_password(&params.username, pw).await {
-            Ok(res) => res.success(),
-            Err(err) => {
-                warn!("WebSSH password auth error ({}): {}", addr, err);
-                false
+        match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            client::connect(ssh_config, (params.host.as_str(), params.port), handler),
+        )
+        .await
+        {
+            Ok(Ok(h)) => h,
+            Ok(Err(err)) => {
+                let err_msg = match fp_rx.await {
+                    Ok(Err(fp_err)) => fp_err,
+                    _ => format!("无法连接到 {addr}：{err}"),
+                };
+                warn!("WebSSH connect failed ({}): {}", addr, err);
+                send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
+                drop(out_tx);
+                let _ = writer_task.await;
+                return;
+            }
+            Err(_) => {
+                send_control(
+                    &out_tx,
+                    ServerControlMsg::Error {
+                        message: format!("连接 {addr} 超时（15s）"),
+                    },
+                )
+                .await;
+                drop(out_tx);
+                let _ = writer_task.await;
+                return;
             }
         }
     };
 
-    if !auth_ok {
-        send_control(
-            &out_tx,
-            ServerControlMsg::Error {
-                message: "SSH 认证失败，请检查用户名、密码或私钥".to_string(),
-            },
-        )
-        .await;
+    let (fingerprint, is_new_fp) = match fp_rx.await {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(fp_err)) => {
+            if let Some(jh) = jump_handle_opt.take() {
+                let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            }
+            send_control(&out_tx, ServerControlMsg::Error { message: fp_err }).await;
+            drop(out_tx);
+            let _ = writer_task.await;
+            return;
+        }
+        Err(_) => (String::new(), false),
+    };
+
+    // 4. 目标主机 SSH 认证（密码或私钥）
+    if let Err(err_msg) = authenticate_ssh(
+        &mut handle,
+        "目标主机",
+        &params.username,
+        &params.auth_type,
+        params.password.as_deref(),
+        params.private_key.as_deref(),
+        params.passphrase.as_deref(),
+    )
+    .await
+    {
+        let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        if let Some(jh) = jump_handle_opt.take() {
+            let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        }
+        send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
         drop(out_tx);
         let _ = writer_task.await;
         return;
@@ -468,7 +623,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
-    let target = format!("{}@{}:{}", params.username, params.host, params.port);
+    let target = match jump_display {
+        Some(ref jh) => format!("{} → {}@{}:{}", jh, params.username, params.host, params.port),
+        None => format!("{}@{}:{}", params.username, params.host, params.port),
+    };
     info!("WebSSH connected: {}", target);
     send_control(
         &out_tx,
@@ -569,6 +727,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let _ = handle
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;
+    if let Some(jh) = jump_handle_opt.take() {
+        let _ = jh
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+    }
     drop(out_tx);
     let _ = writer_task.await;
     info!("WebSSH disconnected: {}", target);

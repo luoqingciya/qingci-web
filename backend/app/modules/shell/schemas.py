@@ -24,6 +24,7 @@ class SshHostCreate(BaseModel):
     auth_type: AuthType = "password"
     secret: str | None = Field(None, max_length=16384)
     passphrase: str | None = Field(None, max_length=512)
+    jump_host_id: int | None = None
 
     @field_validator("name", "host", "username")
     @classmethod
@@ -44,6 +45,7 @@ class SshHostUpdate(BaseModel):
     auth_type: AuthType | None = None
     secret: str | None = Field(None, max_length=16384)
     passphrase: str | None = Field(None, max_length=512)
+    jump_host_id: int | None = None
 
     @field_validator("name", "host", "username")
     @classmethod
@@ -68,6 +70,7 @@ class SshHostOut(BaseModel):
     has_secret: bool
     has_passphrase: bool
     host_key_fingerprint: str | None
+    jump_host_id: int | None
     created_at: datetime
     updated_at: datetime
 
@@ -76,6 +79,7 @@ class SshTicketRequest(BaseModel):
     """签发 Rust WebSSH 一次性连接票据的请求。"""
 
     host_id: int | None = None
+    jump_host_id: int | None = None
     host: str | None = Field(None, max_length=255)
     port: int | None = Field(None, ge=1, le=65535)
     username: str | None = Field(None, max_length=100)

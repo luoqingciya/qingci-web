@@ -9,7 +9,7 @@
 import '@xterm/xterm/css/xterm.css'
 
 import { FitAddon } from '@xterm/addon-fit'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type ITheme } from '@xterm/xterm'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 import {
@@ -48,6 +48,7 @@ const form = reactive({
   auth_type: 'password' as SshAuthType,
   secret: '',
   passphrase: '',
+  jump_host_id: null as number | null,
 })
 
 const connState = ref<ConnState>('idle')
@@ -55,6 +56,219 @@ const connTarget = ref('')
 const connFingerprint = ref('')
 const connError = ref<string | null>(null)
 const isFullscreen = ref(false)
+
+interface TerminalPreset {
+  id: string
+  label: string
+  stageBg: string
+  barBg: string
+  barFg: string
+  swatch: string
+  theme: ITheme
+}
+
+const TERMINAL_THEMES: TerminalPreset[] = [
+  {
+    id: 'obsidian',
+    label: '暗夜曜金',
+    stageBg: '#09090b',
+    barBg: '#111114',
+    barFg: '#a1a1aa',
+    swatch: '#d9a441',
+    theme: {
+      background: '#09090b',
+      foreground: '#ececf0',
+      cursor: '#d9a441',
+      cursorAccent: '#09090b',
+      selectionBackground: 'rgba(217, 164, 65, 0.28)',
+      black: '#18181b',
+      red: '#ef4444',
+      green: '#22c55e',
+      yellow: '#eab308',
+      blue: '#3b82f6',
+      magenta: '#a855f7',
+      cyan: '#06b6d4',
+      white: '#e4e4e7',
+      brightBlack: '#71717a',
+      brightRed: '#f87171',
+      brightGreen: '#4ade80',
+      brightYellow: '#facc15',
+      brightBlue: '#60a5fa',
+      brightMagenta: '#c084fc',
+      brightCyan: '#22d3ee',
+      brightWhite: '#fafafa',
+    },
+  },
+  {
+    id: 'matrix',
+    label: '赛博矩阵',
+    stageBg: '#020a04',
+    barBg: '#06150a',
+    barFg: '#4ade80',
+    swatch: '#39ff14',
+    theme: {
+      background: '#020a04',
+      foreground: '#39ff14',
+      cursor: '#39ff14',
+      cursorAccent: '#020a04',
+      selectionBackground: 'rgba(57, 255, 20, 0.25)',
+      black: '#051408',
+      red: '#ff4d6d',
+      green: '#39ff14',
+      yellow: '#d4ff00',
+      blue: '#00e5ff',
+      magenta: '#c77dff',
+      cyan: '#00f5d4',
+      white: '#b7f7c2',
+      brightBlack: '#2b5936',
+      brightRed: '#ff758f',
+      brightGreen: '#70ff54',
+      brightYellow: '#eeff41',
+      brightBlue: '#5ce1ff',
+      brightMagenta: '#e0aaff',
+      brightCyan: '#64ffda',
+      brightWhite: '#e6ffea',
+    },
+  },
+  {
+    id: 'dracula',
+    label: '德古拉',
+    stageBg: '#282a36',
+    barBg: '#21222c',
+    barFg: '#bd93f9',
+    swatch: '#bd93f9',
+    theme: {
+      background: '#282a36',
+      foreground: '#f8f8f2',
+      cursor: '#ff79c6',
+      cursorAccent: '#282a36',
+      selectionBackground: 'rgba(68, 71, 90, 0.75)',
+      black: '#21222c',
+      red: '#ff5555',
+      green: '#50fa7b',
+      yellow: '#f1fa8c',
+      blue: '#bd93f9',
+      magenta: '#ff79c6',
+      cyan: '#8be9fd',
+      white: '#f8f8f2',
+      brightBlack: '#6272a4',
+      brightRed: '#ff6e6e',
+      brightGreen: '#69ff94',
+      brightYellow: '#ffffa5',
+      brightBlue: '#d6acff',
+      brightMagenta: '#ff92df',
+      brightCyan: '#a4ffff',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'tokyo',
+    label: '东京霓虹',
+    stageBg: '#1a1b26',
+    barBg: '#16161e',
+    barFg: '#7aa2f7',
+    swatch: '#7aa2f7',
+    theme: {
+      background: '#1a1b26',
+      foreground: '#c0caf5',
+      cursor: '#7dcfff',
+      cursorAccent: '#1a1b26',
+      selectionBackground: 'rgba(122, 162, 247, 0.28)',
+      black: '#15161e',
+      red: '#f7768e',
+      green: '#9ece6a',
+      yellow: '#e0af68',
+      blue: '#7aa2f7',
+      magenta: '#bb9af7',
+      cyan: '#7dcfff',
+      white: '#a9b1d6',
+      brightBlack: '#414868',
+      brightRed: '#ff899d',
+      brightGreen: '#b9f27c',
+      brightYellow: '#ff9e64',
+      brightBlue: '#8db0ff',
+      brightMagenta: '#c7a9ff',
+      brightCyan: '#a4daff',
+      brightWhite: '#c0caf5',
+    },
+  },
+  {
+    id: 'solarized-light',
+    label: '日光羊皮',
+    stageBg: '#fdf6e3',
+    barBg: '#eee8d5',
+    barFg: '#586e75',
+    swatch: '#eee8d5',
+    theme: {
+      background: '#fdf6e3',
+      foreground: '#073642',
+      cursor: '#d33682',
+      cursorAccent: '#fdf6e3',
+      selectionBackground: 'rgba(38, 139, 210, 0.22)',
+      black: '#073642',
+      red: '#dc322f',
+      green: '#859900',
+      yellow: '#b58900',
+      blue: '#268bd2',
+      magenta: '#d33682',
+      cyan: '#2aa198',
+      white: '#eee8d5',
+      brightBlack: '#586e75',
+      brightRed: '#cb4b16',
+      brightGreen: '#586e75',
+      brightYellow: '#657b83',
+      brightBlue: '#839496',
+      brightMagenta: '#6c71c4',
+      brightCyan: '#93a1a1',
+      brightWhite: '#fdf6e3',
+    },
+  },
+]
+
+const THEME_STORAGE_KEY = 'qingci_shell_theme'
+const FONT_SIZE_STORAGE_KEY = 'qingci_shell_font_size'
+
+const savedThemeId = window.localStorage.getItem(THEME_STORAGE_KEY)
+const activeThemeId = ref(
+  TERMINAL_THEMES.some((t) => t.id === savedThemeId) ? (savedThemeId as string) : 'dracula',
+)
+const savedFontSize = Number(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY))
+const fontSize = ref(
+  Number.isFinite(savedFontSize) && savedFontSize >= 12 && savedFontSize <= 20 ? savedFontSize : 14,
+)
+
+const activePreset = computed(
+  () => TERMINAL_THEMES.find((t) => t.id === activeThemeId.value) ?? TERMINAL_THEMES[0]!,
+)
+
+function selectTheme(id: string): void {
+  activeThemeId.value = id
+  window.localStorage.setItem(THEME_STORAGE_KEY, id)
+  if (term) {
+    term.options.theme = activePreset.value.theme
+  }
+}
+
+function adjustFontSize(delta: number): void {
+  const next = Math.min(20, Math.max(12, fontSize.value + delta))
+  if (next === fontSize.value) return
+  fontSize.value = next
+  window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(next))
+  if (term) {
+    term.options.fontSize = next
+    syncTerminalSize()
+  }
+}
+
+async function copyTunnelCmd(): Promise<void> {
+  const cmd = 'ssh -N -f -R 0.0.0.0:2222:127.0.0.1:22 root@你的云服务器IP'
+  try {
+    await navigator.clipboard.writeText(cmd)
+    toast.success('已复制反向隧道命令')
+  } catch {
+    toast.error('复制失败，请手动选中复制')
+  }
+}
 
 const utf8Encoder = new TextEncoder()
 
@@ -70,6 +284,18 @@ let pingTimer: number | undefined
 const selectedHost = computed(
   () => hosts.value.find((h) => h.id === selectedHostId.value) ?? null,
 )
+
+/** 可选跳板机：须为已保存凭据的直连主机，且不能选自己 */
+const jumpCandidates = computed(() =>
+  hosts.value.filter(
+    (h) => h.id !== selectedHostId.value && h.jump_host_id === null && h.has_secret,
+  ),
+)
+
+function hostNameById(id: number | null): string {
+  if (id === null) return ''
+  return hosts.value.find((h) => h.id === id)?.name ?? `#${id}`
+}
 
 const statusLabel = computed(() => {
   if (connState.value === 'connected') return `已连接 · ${connTarget.value}`
@@ -97,6 +323,7 @@ function selectHost(item: SshHost): void {
   form.auth_type = item.auth_type
   form.secret = ''
   form.passphrase = ''
+  form.jump_host_id = item.jump_host_id
   connError.value = null
 }
 
@@ -109,6 +336,7 @@ function resetForm(): void {
   form.auth_type = 'password'
   form.secret = ''
   form.passphrase = ''
+  form.jump_host_id = null
   connError.value = null
 }
 
@@ -134,6 +362,7 @@ async function saveBookmark(): Promise<void> {
         secret: form.secret ? form.secret : undefined,
         passphrase:
           form.auth_type === 'key' && form.passphrase ? form.passphrase : undefined,
+        jump_host_id: form.jump_host_id,
       })
       await loadHosts()
       selectHost(updated)
@@ -147,6 +376,7 @@ async function saveBookmark(): Promise<void> {
         auth_type: form.auth_type,
         secret: form.secret || null,
         passphrase: form.auth_type === 'key' ? form.passphrase || null : null,
+        jump_host_id: form.jump_host_id,
       })
       await loadHosts()
       selectHost(created)
@@ -221,32 +451,10 @@ function initTerminal(): void {
     cursorBlink: true,
     fontFamily:
       'ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
-    fontSize: 14,
+    fontSize: fontSize.value,
     lineHeight: 1.35,
     scrollback: 5000,
-    theme: {
-      background: '#09090b',
-      foreground: '#ececf0',
-      cursor: '#d9a441',
-      cursorAccent: '#09090b',
-      selectionBackground: 'rgba(217, 164, 65, 0.28)',
-      black: '#18181b',
-      red: '#ef4444',
-      green: '#22c55e',
-      yellow: '#eab308',
-      blue: '#3b82f6',
-      magenta: '#a855f7',
-      cyan: '#06b6d4',
-      white: '#e4e4e7',
-      brightBlack: '#71717a',
-      brightRed: '#f87171',
-      brightGreen: '#4ade80',
-      brightYellow: '#facc15',
-      brightBlue: '#60a5fa',
-      brightMagenta: '#c084fc',
-      brightCyan: '#22d3ee',
-      brightWhite: '#fafafa',
-    },
+    theme: activePreset.value.theme,
   })
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
@@ -318,6 +526,7 @@ async function connect(): Promise<void> {
   try {
     ticketRes = await issueSshTicket({
       host_id: selectedHostId.value,
+      jump_host_id: form.jump_host_id,
       host,
       port,
       username,
@@ -495,6 +704,7 @@ onUnmounted(() => {
                 {{ item.auth_type === 'key' ? '私钥' : '密码' }}
                 {{ item.has_secret ? '· 已存凭据' : '· 每次输入' }}
                 {{ item.host_key_fingerprint ? '· 已锁指纹' : '' }}
+                {{ item.jump_host_id ? `· 经由 ${hostNameById(item.jump_host_id)}` : '' }}
               </span>
             </button>
             <button
@@ -556,6 +766,15 @@ onUnmounted(() => {
               <select v-model="form.auth_type" class="field__input">
                 <option value="password">密码认证</option>
                 <option value="key">SSH 私钥</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field__label">SSH 跳板机（ProxyJump）</span>
+              <select v-model="form.jump_host_id" class="field__input">
+                <option :value="null">直连（不使用跳板机）</option>
+                <option v-for="jh in jumpCandidates" :key="jh.id" :value="jh.id">
+                  经由 {{ jh.name }}（{{ jh.host }}）
+                </option>
               </select>
             </label>
           </div>
@@ -646,19 +865,85 @@ onUnmounted(() => {
           </div>
         </form>
 
+        <!-- 连接本地局域网虚拟机指引 -->
+        <details class="lan-guide">
+          <summary class="lan-guide__summary">
+            想连接本地局域网里的虚拟机（192.168.x.x）？
+          </summary>
+          <div class="lan-guide__body">
+            <p>
+              云服务器无法直接访问家庭/局域网私网 IP，任选以下一种方式打通即可直接在此终端连接：
+            </p>
+            <ul>
+              <li>
+                <strong>推荐 · Tailscale / WireGuard 组网</strong>：在云服务器与本地虚拟机（或宿主机开子网路由）都安装 Tailscale，直接在本页填写分配的
+                <code>100.x.x.x</code> 地址即可直连。
+              </li>
+              <li>
+                <strong>零额外软件 · SSH 反向隧道</strong>：在本地虚拟机执行以下命令将本地 22 端口映射到云服务器（需云服务器 sshd 开启 <code>GatewayPorts yes</code>），然后在本页连接 <code>云服务器IP:2222</code>：
+                <div class="lan-guide__cmd">
+                  <code class="mono">ssh -N -f -R 0.0.0.0:2222:127.0.0.1:22 root@你的云服务器IP</code>
+                  <button class="link" type="button" @click="copyTunnelCmd">复制</button>
+                </div>
+              </li>
+            </ul>
+          </div>
+        </details>
+
         <!-- 终端舞台 -->
         <section
           ref="termStageRef"
           class="terminal-stage"
           :class="{ 'is-fullscreen': isFullscreen }"
+          :style="{ background: activePreset.stageBg }"
           aria-label="SSH 终端窗口"
         >
-          <div class="terminal-bar">
+          <div
+            class="terminal-bar"
+            :style="{ background: activePreset.barBg, color: activePreset.barFg }"
+          >
             <span class="terminal-bar__title mono">
               {{ connTarget || '未连接' }}
               <template v-if="connFingerprint"> · {{ connFingerprint }}</template>
             </span>
             <div class="terminal-bar__actions">
+              <div class="theme-picker" role="group" aria-label="终端配色方案">
+                <button
+                  v-for="preset in TERMINAL_THEMES"
+                  :key="preset.id"
+                  class="theme-chip"
+                  :class="{ 'is-active': activeThemeId === preset.id }"
+                  type="button"
+                  :title="preset.label"
+                  @click="selectTheme(preset.id)"
+                >
+                  <span
+                    class="theme-chip__dot"
+                    :style="{ background: preset.swatch }"
+                    aria-hidden="true"
+                  />
+                  <span>{{ preset.label }}</span>
+                </button>
+              </div>
+              <span class="terminal-bar__sep" aria-hidden="true" />
+              <button
+                class="link"
+                type="button"
+                title="缩小字号"
+                :disabled="fontSize <= 12"
+                @click="adjustFontSize(-1)"
+              >
+                A-
+              </button>
+              <button
+                class="link"
+                type="button"
+                title="放大字号"
+                :disabled="fontSize >= 20"
+                @click="adjustFontSize(1)"
+              >
+                A+
+              </button>
               <button class="link" type="button" @click="clearScreen">清屏</button>
               <button class="link" type="button" @click="toggleFullscreen">
                 {{ isFullscreen ? '退出全屏' : '全屏' }}
@@ -911,20 +1196,116 @@ onUnmounted(() => {
 
 .terminal-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.5rem 0.85rem;
+  gap: 0.5rem 0.75rem;
+  padding: 0.45rem 0.85rem;
   border-bottom: 1px solid var(--color-border-soft);
-  background: #111114;
   font-size: var(--text-xs);
-  color: var(--color-text-muted);
 }
 
 .terminal-bar__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.35rem;
+}
+
+.terminal-bar__sep {
+  width: 1px;
+  height: 0.9rem;
+  margin: 0 0.25rem;
+  background: var(--color-border);
+}
+
+.theme-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.theme-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.48rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition:
+    border-color 0.16s var(--ease-out),
+    background-color 0.16s var(--ease-out);
+}
+
+.theme-chip:hover {
+  border-color: var(--color-border-strong);
+}
+
+.theme-chip.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.theme-chip__dot {
+  width: 0.52rem;
+  height: 0.52rem;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+
+.lan-guide {
+  padding: 0.65rem 0.95rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.lan-guide__summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--color-text);
+  user-select: none;
+}
+
+.lan-guide__body {
+  margin-top: 0.6rem;
+  line-height: 1.7;
+}
+
+.lan-guide__body p {
+  margin: 0 0 0.4rem;
+}
+
+.lan-guide__body ul {
+  margin: 0;
+  padding-left: 1.15rem;
+}
+
+.lan-guide__body li + li {
+  margin-top: 0.45rem;
+}
+
+.lan-guide__cmd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-xs);
+  background: var(--color-input);
+  color: var(--color-text);
 }
 
 .terminal-mount {

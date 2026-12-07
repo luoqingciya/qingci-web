@@ -70,6 +70,7 @@ def _to_out(item: SshHost) -> SshHostOut:
         has_secret=bool(item.secret_encrypted),
         has_passphrase=bool(item.passphrase_encrypted),
         host_key_fingerprint=item.host_key_fingerprint,
+        jump_host_id=item.jump_host_id,
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
@@ -88,7 +89,26 @@ async def get_host_model(db: AsyncSession, host_id: int) -> SshHost:
     return item
 
 
+async def _validate_jump_host(
+    db: AsyncSession,
+    jump_host_id: int | None,
+    *,
+    self_id: int | None = None,
+) -> SshHost | None:
+    if jump_host_id is None:
+        return None
+    if self_id is not None and jump_host_id == self_id:
+        raise BizError(ErrorCode.PARAM_INVALID, "不能将主机自身设为跳板机")
+    jump = await db.get(SshHost, jump_host_id)
+    if jump is None:
+        raise BizError(ErrorCode.RESOURCE_NOT_FOUND, "指定的跳板机不存在")
+    if jump.jump_host_id is not None:
+        raise BizError(ErrorCode.PARAM_INVALID, "不支持多级嵌套跳板机，请选择直连主机作为跳板机")
+    return jump
+
+
 async def create_host(db: AsyncSession, data: SshHostCreate) -> SshHostOut:
+    await _validate_jump_host(db, data.jump_host_id)
     now = utc_now_naive()
     item = SshHost(
         name=data.name,
@@ -98,6 +118,7 @@ async def create_host(db: AsyncSession, data: SshHostCreate) -> SshHostOut:
         auth_type=data.auth_type,
         secret_encrypted=encrypt_secret(data.secret),
         passphrase_encrypted=encrypt_secret(data.passphrase) if data.auth_type == "key" else None,
+        jump_host_id=data.jump_host_id,
         created_at=now,
         updated_at=now,
     )
@@ -133,6 +154,9 @@ async def update_host(db: AsyncSession, host_id: int, data: SshHostUpdate) -> Ss
         item.passphrase_encrypted = (
             encrypt_secret(data.passphrase) if item.auth_type == "key" else None
         )
+    if "jump_host_id" in data.model_fields_set:
+        await _validate_jump_host(db, data.jump_host_id, self_id=host_id)
+        item.jump_host_id = data.jump_host_id
     item.updated_at = utc_now_naive()
     await db.commit()
     await db.refresh(item)
@@ -210,6 +234,42 @@ async def issue_ticket(db: AsyncSession, req: SshTicketRequest) -> dict[str, Any
         if not private_key:
             raise BizError(ErrorCode.PARAM_INVALID, "请提供 SSH 私钥")
 
+    # 解析可选的跳板机（请求显式传 jump_host_id 优先；未传字段时沿用书签配置的跳板机）
+    effective_jump_id: int | None
+    if "jump_host_id" in req.model_fields_set:
+        effective_jump_id = req.jump_host_id
+    else:
+        effective_jump_id = saved.jump_host_id if saved is not None else None
+
+    jump_payload: dict[str, Any] | None = None
+    if effective_jump_id is not None:
+        jump_host = await _validate_jump_host(
+            db,
+            effective_jump_id,
+            self_id=saved.id if saved is not None else None,
+        )
+        assert jump_host is not None
+        jump_secret = decrypt_secret(jump_host.secret_encrypted)
+        if not jump_secret:
+            raise BizError(
+                ErrorCode.PARAM_INVALID,
+                f"跳板机「{jump_host.name}」未保存登录凭据，请先为跳板机保存密码或私钥",
+            )
+        jump_payload = {
+            "host": jump_host.host,
+            "port": jump_host.port,
+            "username": jump_host.username,
+            "auth_type": jump_host.auth_type,
+            "password": jump_secret if jump_host.auth_type == "password" else None,
+            "private_key": jump_secret if jump_host.auth_type == "key" else None,
+            "passphrase": (
+                decrypt_secret(jump_host.passphrase_encrypted)
+                if jump_host.auth_type == "key"
+                else None
+            ),
+            "expected_fingerprint": jump_host.host_key_fingerprint,
+        }
+
     # 仅当目标与已保存书签的 host:port 一致时，附带其已固定的 TOFU 指纹
     expected_fingerprint: str | None = None
     pin_host_id: int | None = None
@@ -229,6 +289,7 @@ async def issue_ticket(db: AsyncSession, req: SshTicketRequest) -> dict[str, Any
         "passphrase": passphrase,
         "expected_fingerprint": expected_fingerprint,
         "host_id": pin_host_id,
+        "jump": jump_payload,
         "cols": req.cols,
         "rows": req.rows,
     }

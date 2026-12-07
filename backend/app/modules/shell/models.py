@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Integer, String, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -28,5 +28,10 @@ class SshHost(Base):
     secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     passphrase_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     host_key_fingerprint: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    jump_host_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("ssh_hosts.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
