@@ -836,11 +836,11 @@ onUnmounted(() => {
       </section>
 
       <!-- 数据库自我规整：内置定时巡检 + 随时手动触发，不依赖外部 cron -->
-      <section v-if="maintenance" class="card section">
+      <section v-if="maintenance" class="panel">
         <div class="maint__head">
-          <div>
-            <h2 class="section__title">数据库自我规整</h2>
-            <p class="section__desc">
+          <div class="maint__info">
+            <h2 class="panel__title">数据库自我规整</h2>
+            <p class="panel__desc maint__desc">
               {{
                 maintenance.enabled
                   ? `内置后台调度已启用（每 ${maintenance.interval_hours} 小时自动运行），自动清理过期会话/挑战/令牌、过期抓拍与孤儿上传文件，并刷新 InnoDB 索引统计。`
@@ -849,7 +849,7 @@ onUnmounted(() => {
             </p>
           </div>
           <button
-            class="button button--sm"
+            class="button button--sm maint__btn"
             type="button"
             :disabled="runningMaintenance"
             @click="triggerMaintenance"
@@ -918,17 +918,40 @@ onUnmounted(() => {
 
 .maint__head {
   display: flex;
-  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 1rem;
+  margin-bottom: 0.9rem;
+}
+
+.maint__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.maint__desc {
+  margin-bottom: 0;
+}
+
+.maint__btn {
+  flex-shrink: 0;
 }
 
 .maint__stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.75rem;
-  margin: 0.75rem 0;
+  margin: 0 0 0.75rem;
+}
+
+@media (max-width: 48rem) {
+  .maint__head {
+    flex-wrap: wrap;
+  }
+
+  .maint__stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .maint__stat {

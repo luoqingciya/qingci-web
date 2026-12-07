@@ -1,6 +1,6 @@
 [package]
 name = "qingci-webssh"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 description = "Standalone high-performance Rust WebSSH gateway for qingci-web"
 

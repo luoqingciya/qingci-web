@@ -6,13 +6,26 @@ if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
   alembic upgrade head
 fi
 
+# 自动探测容器内核是否启用 IPv6：启用时监听 ::（Linux 双栈同时承接 IPv4 + IPv6），
+# 纯 IPv4 宿主机自动降级回 0.0.0.0。
+if [ -r /proc/net/if_inet6 ]; then
+  DEFAULT_API_HOST="::"
+  DEFAULT_WEBSSH_BIND="[::]:8001"
+else
+  DEFAULT_API_HOST="0.0.0.0"
+  DEFAULT_WEBSSH_BIND="0.0.0.0:8001"
+fi
+
+API_HOST="${API_HOST:-$DEFAULT_API_HOST}"
+WEBSSH_BIND="${WEBSSH_BIND:-$DEFAULT_WEBSSH_BIND}"
+
 if [ -x /usr/local/bin/qingci-webssh ]; then
-  echo "[qingci-api] starting rust webssh gateway on ${WEBSSH_BIND:-0.0.0.0:8001}..."
-  WEBSSH_BIND="${WEBSSH_BIND:-0.0.0.0:8001}" /usr/local/bin/qingci-webssh &
+  echo "[qingci-api] starting rust webssh gateway on ${WEBSSH_BIND}..."
+  WEBSSH_BIND="${WEBSSH_BIND}" /usr/local/bin/qingci-webssh &
 fi
 
 exec uvicorn app.main:app \
-  --host 0.0.0.0 \
+  --host "${API_HOST}" \
   --port 8000 \
   --workers "${UVICORN_WORKERS:-2}" \
   --proxy-headers \
