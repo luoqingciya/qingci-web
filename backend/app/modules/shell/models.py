@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -22,9 +22,15 @@ class SshHost(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     host: Mapped[str] = mapped_column(String(255), nullable=False)
-    port: Mapped[int] = mapped_column(Integer, nullable=False, default=22)
-    username: Mapped[str] = mapped_column(String(100), nullable=False, default="root")
-    auth_type: Mapped[str] = mapped_column(String(16), nullable=False, default="password")
+    port: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=22, server_default=text("22")
+    )
+    username: Mapped[str] = mapped_column(
+        String(100), nullable=False, default="root", server_default="root"
+    )
+    auth_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="password", server_default="password"
+    )
     secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     passphrase_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     host_key_fingerprint: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -34,4 +40,4 @@ class SshHost(Base):
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
