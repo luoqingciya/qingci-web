@@ -97,7 +97,7 @@ onMounted(() => {
           <section class="block">
             <h2 class="block__title">
               最近文章
-              <RouterLink class="block__more" :to="areaPath('admin', '/posts')">全部</RouterLink>
+              <RouterLink class="block__more" :to="areaPath('admin', '/posts')">全部 →</RouterLink>
             </h2>
             <p v-if="!data.recent_posts.length" class="muted">还没有文章。</p>
             <ul v-else class="list">
@@ -117,7 +117,7 @@ onMounted(() => {
           <section class="block">
             <h2 class="block__title">
               最近动态
-              <RouterLink class="block__more" :to="areaPath('admin', '/shares')">全部</RouterLink>
+              <RouterLink class="block__more" :to="areaPath('admin', '/shares')">全部 →</RouterLink>
             </h2>
             <p v-if="!data.recent_shares.length" class="muted">还没有动态。</p>
             <ul v-else class="list">
@@ -157,6 +157,11 @@ onMounted(() => {
                   记笔记 <span class="quick__arrow" aria-hidden="true">→</span>
                 </RouterLink>
               </li>
+              <li>
+                <RouterLink class="quick__link" :to="areaPath('admin', '/shell')">
+                  远程终端 <span class="quick__arrow" aria-hidden="true">→</span>
+                </RouterLink>
+              </li>
             </ul>
           </section>
 
@@ -164,7 +169,7 @@ onMounted(() => {
           <section class="block">
             <h2 class="block__title">
               待评判考试
-              <RouterLink class="block__more" :to="areaPath('admin', '/exams')">考试管理</RouterLink>
+              <RouterLink class="block__more" :to="areaPath('admin', '/exams')">考试管理 →</RouterLink>
             </h2>
             <RouterLink
               v-if="data.pending_reviews > 0"
@@ -298,13 +303,22 @@ onMounted(() => {
 }
 
 .block__more {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.45rem;
+  margin-right: -0.45rem;
+  border-radius: var(--radius-xs);
   font-size: var(--text-xs);
-  font-weight: 400;
+  font-weight: 500;
   color: var(--color-text-muted);
+  transition:
+    color 0.16s var(--ease-out),
+    background-color 0.16s var(--ease-out);
 }
 
 .block__more:hover {
   color: var(--color-accent);
+  background: var(--color-hover);
 }
 
 /* 快捷入口：索引式链接列表 */
@@ -323,21 +337,26 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.6rem 0.1rem;
+  padding: 0.6rem 0.55rem;
+  margin-inline: -0.55rem;
+  border-radius: var(--radius-sm);
   font-size: var(--text-base);
   color: var(--color-text-muted);
-  transition: color 0.16s ease;
+  transition:
+    color 0.16s var(--ease-out),
+    background-color 0.16s var(--ease-out);
 }
 
 .quick__link:hover {
   color: var(--color-accent);
+  background: var(--color-hover);
 }
 
 .quick__arrow {
   color: var(--color-text-dim);
   transition:
-    color 0.16s ease,
-    transform 0.16s ease;
+    color 0.16s var(--ease-out),
+    transform 0.16s var(--ease-out);
 }
 
 .quick__link:hover .quick__arrow {
@@ -356,9 +375,16 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.55rem 0;
+  padding: 0.55rem 0.5rem;
+  margin-inline: -0.5rem;
   border-bottom: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-xs);
   font-size: var(--text-base);
+  transition: background-color 0.16s var(--ease-out);
+}
+
+.row:hover {
+  background: var(--color-hover);
 }
 
 .row:last-child {

@@ -574,16 +574,6 @@ watch(() => route.query, load)
   color: var(--color-text-dim);
 }
 
-/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
-.item__actions .link {
-  padding: 0.3rem 0.45rem;
-  border-radius: var(--radius-sm);
-}
-
-.item__actions .link:hover {
-  background: rgba(255, 255, 255, 0.05);
-}
-
 @media (max-width: 48rem) {
   .composer {
     padding: 1rem;

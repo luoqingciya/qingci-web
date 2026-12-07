@@ -28,6 +28,11 @@ RUN maturin build --release -m rust/Cargo.toml --interpreter /opt/venv/bin/pytho
     && uv pip uninstall --python /opt/venv/bin/python maturin \
     && rm -rf /tmp/wheels
 
+COPY webssh ./webssh
+RUN cargo build --release --manifest-path webssh/Cargo.toml \
+    && install -m 0755 webssh/target/release/qingci-webssh /usr/local/bin/qingci-webssh \
+    && rm -rf webssh/target
+
 FROM python:3.14-slim-bookworm AS runtime
 
 ENV PATH="/opt/venv/bin:${PATH}" \
@@ -40,6 +45,7 @@ RUN groupadd --system appuser \
 WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /usr/local/bin/qingci-webssh /usr/local/bin/qingci-webssh
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini docker-entrypoint.sh ./
@@ -50,7 +56,7 @@ RUN chmod +x /app/docker-entrypoint.sh \
 
 USER appuser
 
-EXPOSE 8000
+EXPOSE 8000 8001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]

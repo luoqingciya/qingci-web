@@ -846,14 +846,35 @@ input[type='radio'] {
   color: var(--color-ok);
 }
 
-/* 文字按钮：无边框无底色的行内操作 */
+/* 文字按钮 / 行内操作链接：统一点击区、圆角与悬停反馈，全站共用唯一定义 */
 .link {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.28rem 0.52rem;
   border: none;
-  background: none;
-  font-size: 0.8125rem;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.4;
   color: var(--color-accent);
+  text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    color 0.16s var(--ease-out),
+    background-color 0.16s var(--ease-out);
+}
+
+.link:hover:not(:disabled) {
+  background: var(--color-accent-soft);
+  color: var(--color-text);
+}
+
+.link:active:not(:disabled) {
+  background: var(--color-accent-border);
 }
 
 .link:disabled {
@@ -861,7 +882,26 @@ input[type='radio'] {
   cursor: not-allowed;
 }
 
+.link--muted {
+  color: var(--color-text-muted);
+}
+
+.link--muted:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.link--strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
 .link--danger {
+  color: var(--color-danger);
+}
+
+.link--danger:hover:not(:disabled) {
+  background: var(--color-danger-bg);
   color: var(--color-danger);
 }
 

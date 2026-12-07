@@ -5,7 +5,7 @@
  * 这里负责浏览与编辑已有笔记；随手记录走全局 ``Ctrl/⌘ + K`` 弹层
  * （``components/QuickNoteDialog.vue``）。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import { createNote, deleteNote, fetchNotes, updateNote } from '../../api/workspace'
@@ -42,23 +42,107 @@ const editingId = ref<number | null>(null)
 const draft = ref('')
 const savedDraft = ref('')
 
-/** 预览态：切到渲染结果。笔记存的是 Markdown，只看源码看不出效果。 */
+/** 阅读态：点击笔记在原生居中弹窗中查看 Markdown 渲染结果，无需进入编辑框。 */
+const readingId = ref<number | null>(null)
+const readingHtml = ref('')
+const readerDialogRef = ref<HTMLDialogElement | null>(null)
+
+/** 预览态：编辑中切到渲染结果。 */
 const previewing = ref(false)
 /**
  * 渲染结果。`useMarkdown` 里有 markdown-it + DOMPurify（打包后约 253KB），
- * **按需动态导入**——笔记页绝大多数时候用不到预览，不该为它拖慢首屏。
+ * **按需动态导入**——按需加载不拖慢首屏。
  * 渲染结果已过 `html:false` + DOMPurify 双层消毒，故 v-html 安全。
  */
 const previewHtml = ref('')
+
+/**
+ * 连续序号（1..total）：后端列表按更新时间倒序，最新一条编号为 total，
+ * 删除后自动收紧，不再暴露数据库自增主键导致编号无限顺延。
+ */
+function noteNumberByIndex(index: number): number {
+  const num = total.value - ((page.value - 1) * PAGE_SIZE + index)
+  return num > 0 ? num : index + 1
+}
+
+function noteNumberById(id: number | null): number | null {
+  if (id === null) return null
+  const idx = notes.value.findIndex((n) => n.id === id)
+  return idx === -1 ? null : noteNumberByIndex(idx)
+}
+
+const readingNote = computed(() =>
+  readingId.value === null ? null : (notes.value.find((n) => n.id === readingId.value) ?? null),
+)
+const readingNumber = computed(() => noteNumberById(readingId.value))
+const editingNumber = computed(() => noteNumberById(editingId.value))
+
+async function renderMd(text: string): Promise<string> {
+  const { renderMarkdown } = await import('../../composables/useMarkdown')
+  return renderMarkdown(text)
+}
 
 async function togglePreview(): Promise<void> {
   if (previewing.value) {
     previewing.value = false
     return
   }
-  const { renderMarkdown } = await import('../../composables/useMarkdown')
-  previewHtml.value = renderMarkdown(draft.value)
+  previewHtml.value = await renderMd(draft.value)
   previewing.value = true
+}
+
+async function openReader(note: Note): Promise<void> {
+  if (dirty.value) {
+    await save()
+  }
+  closeEditor()
+  readingId.value = note.id
+  readingHtml.value = await renderMd(note.content)
+  await nextTick()
+  const el = readerDialogRef.value
+  if (el && !el.open) {
+    el.showModal()
+  }
+}
+
+function closeReader(): void {
+  const el = readerDialogRef.value
+  if (el?.open) {
+    el.close()
+  }
+  readingId.value = null
+  readingHtml.value = ''
+}
+
+function onReaderDialogClose(): void {
+  readingId.value = null
+  readingHtml.value = ''
+}
+
+function onReaderBackdropClick(event: MouseEvent): void {
+  if (event.target === readerDialogRef.value) {
+    closeReader()
+  }
+}
+
+function filterByTagFromReader(tag: string): void {
+  closeReader()
+  filterByTag(tag)
+}
+
+async function removeFromReader(note: Note): Promise<void> {
+  // 先关闭原生 top-layer 弹窗，避免遮挡全局确认弹窗
+  closeReader()
+  await remove(note)
+}
+
+async function copyNoteContent(content: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(content)
+    toast.success('已复制 Markdown 内容')
+  } catch {
+    toast.error('复制失败，请手动选中复制')
+  }
 }
 
 const page = computed(() => Number(route.query.page ?? 1) || 1)
@@ -147,6 +231,7 @@ function filterByTag(tag: string): void {
 }
 
 function openNote(note: Note): void {
+  closeReader()
   editingId.value = note.id
   draft.value = note.content
   savedDraft.value = note.content
@@ -160,6 +245,20 @@ function closeEditor(): void {
   savedDraft.value = ''
   selectedText.value = ''
   previewing.value = false
+}
+
+async function saveAndRead(): Promise<void> {
+  const id = editingId.value
+  if (id === null) return
+  if (dirty.value) {
+    await save()
+    if (dirty.value) return
+  }
+  const target = notes.value.find((n) => n.id === id)
+  closeEditor()
+  if (target) {
+    await openReader(target)
+  }
 }
 
 async function save(): Promise<void> {
@@ -199,6 +298,7 @@ async function remove(note: Note): Promise<void> {
   try {
     await deleteNote(note.id)
     if (editingId.value === note.id) closeEditor()
+    if (readingId.value === note.id) closeReader()
     await load()
     toast.success('已删除笔记', {
       action: { label: '撤销', handler: () => void restoreNote(content) },
@@ -293,16 +393,70 @@ watch(() => [route.query.page, route.query.tag], load)
     <p v-if="error" class="hint hint--error">{{ error }}</p>
     <p v-else-if="status" class="hint hint--ok">{{ status }}</p>
 
+    <!-- 阅读弹窗：原生居中 <dialog>，支持 ESC 与点击遮罩关闭 -->
+    <dialog
+      ref="readerDialogRef"
+      class="reader-modal"
+      closedby="any"
+      aria-label="阅读笔记"
+      @close="onReaderDialogClose"
+      @click="onReaderBackdropClick"
+    >
+      <div v-if="readingNote !== null" class="reader-modal__panel">
+        <header class="reader-modal__head">
+          <div class="reader__meta">
+            <span class="reader__badge">笔记 #{{ readingNumber }}</span>
+            <span class="reader__time">更新于 {{ formatDateTime(readingNote.updated_at) }}</span>
+          </div>
+          <div class="reader__actions">
+            <button class="link" type="button" @click="copyNoteContent(readingNote.content)">
+              复制
+            </button>
+            <button class="link" type="button" @click="openNote(readingNote)">编辑</button>
+            <button
+              class="link link--danger"
+              type="button"
+              @click="removeFromReader(readingNote)"
+            >
+              删除
+            </button>
+            <button class="link" type="button" @click="closeReader">关闭</button>
+          </div>
+        </header>
+
+        <div v-if="readingNote.tags.length" class="reader-modal__tags">
+          <button
+            v-for="tag in readingNote.tags"
+            :key="tag"
+            class="tag"
+            :class="{ 'is-active': tag === activeTag }"
+            type="button"
+            @click="filterByTagFromReader(tag)"
+          >
+            #{{ tag }}
+          </button>
+        </div>
+
+        <!-- 渲染结果已过 markdown-it(html:false) + DOMPurify，v-html 安全 -->
+        <div class="markdown reader-modal__body" v-html="readingHtml" />
+      </div>
+    </dialog>
+
     <!-- 编辑器 -->
     <section v-if="editingId !== null" class="editor">
       <div class="editor__head">
-        <span class="editor__label">编辑中 #{{ editingId }}</span>
+        <span class="editor__label">
+          {{ editingNumber !== null ? `编辑中 · 笔记 #${editingNumber}` : '编辑中' }}
+        </span>
         <span v-if="dirty" class="editor__dirty">未保存</span>
         <button class="link" type="button" @click="togglePreview">
           {{ previewing ? '继续编辑' : '预览' }}
         </button>
         <button class="link" type="button" :disabled="saving" @click="save">
           {{ saving ? '保存中…' : '立即保存' }}
+        </button>
+        <button class="link" type="button" :disabled="saving" @click="saveAndRead">
+          完成阅读
         </button>
         <button class="link" type="button" @click="closeEditor">关闭</button>
       </div>
@@ -345,9 +499,17 @@ watch(() => [route.query.page, route.query.tag], load)
     />
 
     <ul v-else class="list">
-      <li v-for="note in notes" :key="note.id" class="item">
+      <li
+        v-for="(note, index) in notes"
+        :key="note.id"
+        class="item"
+        :class="{ 'is-active': readingId === note.id || editingId === note.id }"
+      >
         <div class="item__main">
-          <p class="item__text">{{ note.content.split('\n')[0] }}</p>
+          <button class="item__open" type="button" @click="openReader(note)">
+            <span class="item__seq">#{{ noteNumberByIndex(index) }}</span>
+            <span class="item__text">{{ note.content.split('\n')[0] }}</span>
+          </button>
           <p class="item__meta">
             <!-- 标签是**入口**而不是装饰：点了就按它筛选，再点一次取消 -->
             <button
@@ -364,6 +526,7 @@ watch(() => [route.query.page, route.query.tag], load)
           </p>
         </div>
         <div class="item__actions">
+          <button class="link" type="button" @click="openReader(note)">查看</button>
           <button class="link" type="button" @click="openNote(note)">编辑</button>
           <button class="link link--danger" type="button" @click="remove(note)">删除</button>
         </div>
@@ -391,13 +554,92 @@ watch(() => [route.query.page, route.query.tag], load)
   color: var(--color-text-dim);
 }
 
+/* 阅读弹窗：原生居中 <dialog>，不挤压下方列表 */
+.reader-modal {
+  width: min(46rem, calc(100vw - 2rem));
+  max-height: 85dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-canvas);
+  color: var(--color-text);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+
+.reader-modal::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.reader-modal__panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 85dvh;
+}
+
+.reader-modal__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.35rem 0.85rem;
+  border-bottom: 1px solid var(--color-border-soft);
+  background: var(--color-surface);
+}
+
+.reader__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.reader__badge {
+  padding: 0.12rem 0.5rem;
+  border-radius: var(--radius-xs);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.reader__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: var(--text-xs);
+}
+
+.reader-modal__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.75rem 1.35rem 0;
+}
+
+.reader-modal__body {
+  flex: 1;
+  min-height: 8rem;
+  padding: 1rem 1.35rem 1.5rem;
+  overflow-y: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+}
+
 /* 编辑器是「当前正在写的东西」，用承载面把它和下方列表分开。
    改版前只有一个透明边框，编辑框与列表项看起来属于同一层级。 */
 .editor {
   margin-bottom: 1.5rem;
   padding: 1rem 1.1rem 1.1rem;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
@@ -485,7 +727,11 @@ watch(() => [route.query.page, route.query.tag], load)
 }
 
 .item:hover {
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--color-hover);
+}
+
+.item.is-active {
+  background: var(--color-accent-soft);
 }
 
 .item:last-child {
@@ -497,6 +743,31 @@ watch(() => [route.query.page, route.query.tag], load)
   min-width: 0;
 }
 
+.item__open {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item__open:hover .item__text {
+  color: var(--color-accent);
+}
+
+.item__seq {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 /* 两行截断而不是一行：笔记的首行常常只是标题或半句话，
    单行省略会把大部分内容藏掉，读者必须点进去才知道写了什么。 */
 .item__text {
@@ -505,6 +776,7 @@ watch(() => [route.query.page, route.query.tag], load)
   overflow: hidden;
   font-size: var(--text-base);
   line-height: 1.6;
+  transition: color 0.16s var(--ease-out);
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -544,18 +816,8 @@ watch(() => [route.query.page, route.query.tag], load)
 .item__actions {
   display: flex;
   align-items: center;
-  gap: 0.1rem;
+  gap: 0.15rem;
   white-space: nowrap;
-}
-
-/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
-.item__actions .link {
-  padding: 0.3rem 0.45rem;
-  border-radius: var(--radius-sm);
-}
-
-.item__actions .link:hover {
-  background: rgba(255, 255, 255, 0.05);
 }
 
 @media (max-width: 48rem) {

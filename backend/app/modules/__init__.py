@@ -16,6 +16,7 @@ from app.modules.exam.router import router as exam_router
 from app.modules.home.router import router as home_router
 from app.modules.search.router import router as search_router
 from app.modules.share.router import router as share_router
+from app.modules.shell.router import router as shell_router
 from app.modules.upload.router import router as upload_router
 from app.modules.workspace.router import router as workspace_router
 
@@ -24,6 +25,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     auth_router,
     blog_router,
     share_router,
+    shell_router,
     workspace_router,
     exam_router,
     search_router,

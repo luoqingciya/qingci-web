@@ -14,6 +14,11 @@ import { onBeforeRouteLeave } from 'vue-router'
 
 import { fetchSiteConfig, updateSiteConfig } from '../../api/home'
 import { uploadFile } from '../../api/upload'
+import {
+  fetchMaintenanceStatus,
+  runMaintenanceNow,
+  type MaintenanceStatus,
+} from '../../api/workspace'
 import type { SiteConfig, SiteTheme } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
@@ -39,6 +44,47 @@ const loading = ref(true)
 const saving = ref(false)
 const uploading = ref(false)
 const error = ref<string | null>(null)
+const maintenance = ref<MaintenanceStatus | null>(null)
+const runningMaintenance = ref(false)
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+async function loadMaintenance(): Promise<void> {
+  try {
+    maintenance.value = await fetchMaintenanceStatus()
+  } catch {
+    // 维护卡片为辅助信息，不阻塞主设置页加载
+  }
+}
+
+async function triggerMaintenance(): Promise<void> {
+  runningMaintenance.value = true
+  try {
+    const res = await runMaintenanceNow()
+    if (res.skipped) {
+      toast.success(res.reason || '已有规整任务正在运行')
+    } else {
+      const cleaned =
+        (res.expired_sessions ?? 0) +
+        (res.expired_pending_tokens ?? 0) +
+        (res.expired_passkey_challenges ?? 0) +
+        (res.purged_snapshots ?? 0) +
+        (res.purged_orphan_files ?? 0)
+      toast.success(
+        `数据库规整完成：清理 ${cleaned} 项过期/孤儿数据，刷新 ${res.analyzed_tables ?? 0} 张表索引统计`,
+      )
+    }
+    await loadMaintenance()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '数据库规整失败')
+  } finally {
+    runningMaintenance.value = false
+  }
+}
 
 const form = reactive({
   site_name: '',
@@ -343,6 +389,7 @@ async function load(): Promise<void> {
 onMounted(() => {
   setPageMeta({ title: '站点设置' })
   void load()
+  void loadMaintenance()
 })
 
 /**
@@ -787,6 +834,61 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
+
+      <!-- 数据库自我规整：内置定时巡检 + 随时手动触发，不依赖外部 cron -->
+      <section v-if="maintenance" class="card section">
+        <div class="maint__head">
+          <div>
+            <h2 class="section__title">数据库自我规整</h2>
+            <p class="section__desc">
+              {{
+                maintenance.enabled
+                  ? `内置后台调度已启用（每 ${maintenance.interval_hours} 小时自动运行），自动清理过期会话/挑战/令牌、过期抓拍与孤儿上传文件，并刷新 InnoDB 索引统计。`
+                  : '内置自动巡检已关闭（DB_MAINTENANCE_INTERVAL_HOURS=0），仍可随时手动触发。'
+              }}
+            </p>
+          </div>
+          <button
+            class="button button--sm"
+            type="button"
+            :disabled="runningMaintenance"
+            @click="triggerMaintenance"
+          >
+            {{ runningMaintenance ? '规整中…' : '立即规整' }}
+          </button>
+        </div>
+
+        <div class="maint__stats">
+          <div class="maint__stat">
+            <span class="maint__val mono">{{ maintenance.table_count }}</span>
+            <span class="maint__label">数据表</span>
+          </div>
+          <div class="maint__stat">
+            <span class="maint__val mono">{{ maintenance.total_rows }}</span>
+            <span class="maint__label">估算行数</span>
+          </div>
+          <div class="maint__stat">
+            <span class="maint__val mono">
+              {{ formatBytes(maintenance.data_bytes + maintenance.index_bytes) }}
+            </span>
+            <span class="maint__label">数据 + 索引</span>
+          </div>
+          <div class="maint__stat">
+            <span class="maint__val mono">{{ formatBytes(maintenance.free_bytes) }}</span>
+            <span class="maint__label">可复用空洞</span>
+          </div>
+        </div>
+
+        <p v-if="maintenance.last_run && !maintenance.last_run.skipped" class="field__hint">
+          最近一次规整（{{ maintenance.last_run.trigger === 'manual' ? '手动' : '自动' }}）：
+          清理过期会话 {{ maintenance.last_run.expired_sessions ?? 0 }}、2FA 令牌
+          {{ maintenance.last_run.expired_pending_tokens ?? 0 }}、Passkey 挑战
+          {{ maintenance.last_run.expired_passkey_challenges ?? 0 }}、抓拍
+          {{ maintenance.last_run.purged_snapshots ?? 0 }}、孤儿文件
+          {{ maintenance.last_run.purged_orphan_files ?? 0 }}，刷新
+          {{ maintenance.last_run.analyzed_tables ?? 0 }} 张表统计。
+        </p>
+      </section>
     </template>
 
     <!-- 吸底保存栏：页面很长，只靠顶部按钮会让「改完底部内容」的人找不到保存 -->
@@ -812,6 +914,42 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+
+.maint__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.maint__stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.maint__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+}
+
+.maint__val {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.maint__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
 }
 
 .head__dirty {

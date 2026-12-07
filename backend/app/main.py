@@ -29,6 +29,7 @@ from app.core.database import check_database, dispose_engine
 from app.core.errors import BizError, ErrorCode
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
+from app.core.maintenance import start_maintenance_scheduler, stop_maintenance_scheduler
 from app.core.response import fail, ok
 from app.core.utils import to_iso8601, utc_now
 from app.modules import ROOT_ROUTERS, ROUTERS
@@ -95,8 +96,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.APP_ENV,
         __version__,
     )
+    start_maintenance_scheduler()
     yield
     # 搜索与 AI 均是可选依赖：未启用时 close_* 为空操作
+    await stop_maintenance_scheduler()
     await close_ai_provider()
     await close_search_provider()
     await dispose_engine()

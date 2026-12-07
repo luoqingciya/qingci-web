@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 
+from app.core.maintenance import get_maintenance_status, run_maintenance
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
@@ -194,3 +195,21 @@ async def ai_summarize(
     user: CurrentUser,
 ) -> dict[str, Any]:
     return ok(await service.summarize_with_ai(body.text, mode=body.mode))
+
+
+# ---------------- 数据库自我规整 ----------------
+
+
+@router.get("/maintenance", summary="数据库表空间统计与自动规整状态")
+async def maintenance_status(
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    return ok(await get_maintenance_status(db))
+
+
+@router.post("/maintenance/run", summary="立即执行一次数据库自我规整")
+async def maintenance_run(
+    user: CurrentUser,
+) -> dict[str, Any]:
+    return ok(await run_maintenance(trigger="manual"))

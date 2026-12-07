@@ -658,25 +658,8 @@ watch(() => route.query, load)
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.1rem;
+  gap: 0.15rem;
   flex-shrink: 0;
-}
-
-/* 操作链接加大点击区。全局 `.link` 只有 23px 高，五个链接排在一起时
-   手指几乎不可能点准（移动端尤其明显）。 */
-.item__actions .link {
-  padding: 0.35rem 0.5rem;
-  border-radius: var(--radius-sm);
-}
-
-.item__actions .link:hover {
-  background: rgba(255, 255, 255, 0.05);
-}
-
-/* 主操作「打开」用正文色，与其余次要链接拉开一档 */
-.link--strong {
-  color: var(--color-text);
-  font-weight: 500;
 }
 
 /* 危险操作前加一条竖线，避免「删除」与「归档」看起来是同一组 */

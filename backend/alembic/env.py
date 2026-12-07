@@ -28,6 +28,7 @@ from app.modules.exam import submission_models as exam_submission_models  # noqa
 from app.modules.exam import wrongbook_models as exam_wrongbook_models  # noqa: F401
 from app.modules.home import models as home_models  # noqa: F401
 from app.modules.share import models as share_models  # noqa: F401
+from app.modules.shell import models as shell_models  # noqa: F401
 from app.modules.workspace import models as workspace_models  # noqa: F401
 
 # MySQL 把 LargeBinary(n) 渲染成 TINYBLOB/BLOB/MEDIUMBLOB/LONGBLOB，反射回来不带长度

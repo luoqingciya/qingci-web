@@ -481,17 +481,7 @@ onMounted(() => {
 .item__ops {
   display: flex;
   align-items: center;
-  gap: 0.1rem;
-}
-
-/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
-.item__ops .link {
-  padding: 0.3rem 0.45rem;
-  border-radius: var(--radius-sm);
-}
-
-.item__ops .link:hover {
-  background: rgba(255, 255, 255, 0.05);
+  gap: 0.15rem;
 }
 
 @media (max-width: 48rem) {

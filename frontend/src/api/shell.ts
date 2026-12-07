@@ -1,0 +1,84 @@
+/** 后台远程终端（WebSSH）API：主机书签、TOFU 指纹管理与 Rust 网关一次性加密票据。 */
+import { http } from './client'
+
+export type SshAuthType = 'password' | 'key'
+
+export interface SshHost {
+  id: number
+  name: string
+  host: string
+  port: number
+  username: string
+  auth_type: SshAuthType
+  has_secret: boolean
+  has_passphrase: boolean
+  host_key_fingerprint: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface SshHostWritePayload {
+  name: string
+  host: string
+  port: number
+  username: string
+  auth_type: SshAuthType
+  secret?: string | null
+  passphrase?: string | null
+}
+
+export interface SshTicketPayload {
+  host_id?: number | null
+  host?: string
+  port?: number
+  username?: string
+  auth_type?: SshAuthType
+  password?: string
+  private_key?: string
+  passphrase?: string
+  cols: number
+  rows: number
+}
+
+export interface SshTicketResult {
+  ticket: string
+  ws_path: string
+  expires_in: number
+}
+
+export function fetchSshHosts(): Promise<SshHost[]> {
+  return http.get<SshHost[]>('/shell/hosts')
+}
+
+export function createSshHost(payload: SshHostWritePayload): Promise<SshHost> {
+  return http.post<SshHost>('/shell/hosts', payload)
+}
+
+export function updateSshHost(
+  id: number,
+  payload: Partial<SshHostWritePayload>,
+): Promise<SshHost> {
+  return http.put<SshHost>(`/shell/hosts/${id}`, payload)
+}
+
+export function deleteSshHost(id: number): Promise<null> {
+  return http.delete<null>(`/shell/hosts/${id}`)
+}
+
+export function pinSshFingerprint(id: number, fingerprint: string): Promise<SshHost> {
+  return http.post<SshHost>(`/shell/hosts/${id}/fingerprint`, { fingerprint })
+}
+
+export function clearSshFingerprint(id: number): Promise<SshHost> {
+  return http.delete<SshHost>(`/shell/hosts/${id}/fingerprint`)
+}
+
+export function issueSshTicket(payload: SshTicketPayload): Promise<SshTicketResult> {
+  return http.post<SshTicketResult>('/shell/ticket', payload)
+}
+
+/** 构造同源 WebSSH WebSocket 地址（自动适配 http/https -> ws/wss）。 */
+export function shellWsUrl(wsPath = '/api/shell/ws'): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}${wsPath}`
+}

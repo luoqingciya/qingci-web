@@ -246,18 +246,8 @@ watch(() => route.query.page, load)
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.1rem;
+  gap: 0.15rem;
   white-space: nowrap;
-}
-
-/* 操作链接加大点击区（全局 `.link` 只有 23px 高） */
-.item__actions .link {
-  padding: 0.3rem 0.45rem;
-  border-radius: var(--radius-sm);
-}
-
-.item__actions .link:hover {
-  background: rgba(255, 255, 255, 0.05);
 }
 
 .alert {

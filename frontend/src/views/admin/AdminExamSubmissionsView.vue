@@ -525,17 +525,8 @@ watch(() => route.query, () => {
 .item__actions {
   display: flex;
   align-items: center;
-  gap: 0.1rem;
+  gap: 0.15rem;
   flex-shrink: 0;
-}
-
-.item__actions .link {
-  padding: 0.3rem 0.45rem;
-  border-radius: var(--radius-sm);
-}
-
-.item__actions .link:hover {
-  background: rgba(255, 255, 255, 0.05);
 }
 
 .badge {

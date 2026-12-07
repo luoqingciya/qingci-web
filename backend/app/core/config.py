@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     # ---------- 数据库 ----------
     DATABASE_URL: str = Field(..., description="mysql+asyncmy://user:password@host:3306/qingci_web")
     DB_ECHO: bool = False
+    #: 内置数据库自动规整周期（小时），0 表示关闭自动巡检（仍可手动在后台触发）
+    DB_MAINTENANCE_INTERVAL_HOURS: int = Field(6, ge=0, le=168)
 
     # ---------- 认证 ----------
     RP_ID: str = Field(..., description="WebAuthn RP ID：生产 admin.example.com，本地 localhost")

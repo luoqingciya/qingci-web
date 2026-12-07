@@ -12,6 +12,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      '/api/shell/ws': { target: 'http://127.0.0.1:8001', changeOrigin: true, ws: true },
       '/api': { target: 'http://localhost:8000', changeOrigin: true },
       '/uploads': { target: 'http://localhost:8000', changeOrigin: true },
     },
@@ -27,6 +28,7 @@ export default defineConfig({
         // 手动分包：框架与重组件各自成块，改业务代码不再击穿 vendor 的长期缓存
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return undefined
+          if (id.includes('@xterm/')) return 'vendor-xterm'
           if (id.includes('echarts') || id.includes('zrender')) return 'vendor-echarts'
           if (
             id.includes('markdown-it') ||

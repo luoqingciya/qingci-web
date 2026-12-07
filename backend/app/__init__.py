@@ -1,3 +1,3 @@
 """qingci-web 后端应用包。"""
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"

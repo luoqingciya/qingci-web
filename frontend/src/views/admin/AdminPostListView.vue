@@ -479,17 +479,7 @@ watch(() => route.query, () => {
 }
 
 .table__actions > * + * {
-  margin-left: 0.5rem;
-}
-
-.table__actions .link {
-  padding: 0.3rem 0.35rem;
-  border-radius: 4px;
-}
-
-.table__actions .link:hover {
-  background: rgba(255, 255, 255, 0.05);
-  text-decoration: none;
+  margin-left: 0.25rem;
 }
 
 .badge {

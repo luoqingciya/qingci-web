@@ -98,3 +98,38 @@ export function aiSummarize(
     { timeout: LONG_TIMEOUT_MS, signal: options.signal },
   )
 }
+
+// ---------------- 数据库自我规整 ----------------
+
+export interface MaintenanceRunSummary {
+  skipped: boolean
+  reason?: string
+  trigger?: string
+  ran_at?: string
+  expired_sessions?: number
+  expired_pending_tokens?: number
+  expired_passkey_challenges?: number
+  purged_snapshots?: number
+  purged_snapshot_files?: number
+  purged_orphan_files?: number
+  analyzed_tables?: number
+}
+
+export interface MaintenanceStatus {
+  enabled: boolean
+  interval_hours: number
+  table_count: number
+  total_rows: number
+  data_bytes: number
+  index_bytes: number
+  free_bytes: number
+  last_run: MaintenanceRunSummary | null
+}
+
+export function fetchMaintenanceStatus(): Promise<MaintenanceStatus> {
+  return http.get<MaintenanceStatus>('/ws/maintenance')
+}
+
+export function runMaintenanceNow(): Promise<MaintenanceRunSummary> {
+  return http.post<MaintenanceRunSummary>('/ws/maintenance/run', {}, { timeout: LONG_TIMEOUT_MS })
+}

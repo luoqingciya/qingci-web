@@ -33,6 +33,7 @@ const AdminShareComposeView = () => import('../views/admin/AdminShareComposeView
 const AdminDashboardView = () => import('../views/admin/AdminDashboardView.vue')
 const AdminTodosView = () => import('../views/admin/AdminTodosView.vue')
 const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
+const AdminShellView = () => import('../views/admin/AdminShellView.vue')
 const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
 const AdminSettingsView = () => import('../views/admin/AdminSettingsView.vue')
 const AdminExamListView = () => import('../views/admin/AdminExamListView.vue')
@@ -159,6 +160,12 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/notes',
     name: 'admin-notes',
     component: AdminNotesView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/shell',
+    name: 'admin-shell',
+    component: AdminShellView,
     meta: { requiresAuth: true },
   },
   {
