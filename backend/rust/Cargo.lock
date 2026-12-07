@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "qingci_accel"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "fast_image_resize",
  "image",

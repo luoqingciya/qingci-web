@@ -1,0 +1,1032 @@
+<script setup lang="ts">
+/**
+ * 后台 WebDAV 全量/增量备份与恢复管理页。
+ *
+ * 功能：
+ * 1. 配置 WebDAV 服务器（坚果云 / Nextcloud / Alist / NAS 等）与定时备份策略；
+ * 2. 一键执行全量备份、增量备份、或扫描远端备份列表（异机灾备恢复）；
+ * 3. 在备份历史中选择任意全量或增量节点，通过原生 `<dialog>` 确认并回溯链式恢复。
+ */
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+
+import {
+  deleteWebDavBackup,
+  fetchBackupStatus,
+  restoreWebDavBackup,
+  runWebDavBackup,
+  syncRemoteBackups,
+  testWebDavConnection,
+  updateWebDavConfig,
+  type BackupMode,
+  type BackupRecord,
+  type BackupStatusSummary,
+} from '../../api/backup'
+import AdminNav from '../../components/AdminNav.vue'
+import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
+import SelectField, { type SelectOption } from '../../components/SelectField.vue'
+import { useDialog } from '../../composables/useDialog'
+import { setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
+
+const toast = useToast()
+const dialog = useDialog()
+
+const loading = ref(true)
+const error = ref<string | null>(null)
+const summary = ref<BackupStatusSummary | null>(null)
+
+const saving = ref(false)
+const testing = ref(false)
+const runningMode = ref<BackupMode | null>(null)
+const syncing = ref(false)
+const deletingId = ref<string | null>(null)
+
+const form = reactive({
+  enabled: false,
+  url: '',
+  username: '',
+  password: '',
+  has_password: false,
+  remote_dir: '/qingci-backup',
+  auto_interval_hours: 24,
+  auto_mode: 'incremental' as BackupMode,
+  full_every_n: 7,
+  retention_count: 14,
+  include_uploads: true,
+  verify_tls: true,
+})
+
+const intervalOptions: SelectOption[] = [
+  { value: 0, label: '仅手动备份', hint: '不自动执行' },
+  { value: 6, label: '每 6 小时' },
+  { value: 12, label: '每 12 小时' },
+  { value: 24, label: '每天（24 小时）', hint: '推荐' },
+  { value: 72, label: '每 3 天（72 小时）' },
+  { value: 168, label: '每周（168 小时）' },
+]
+
+const autoModeOptions: SelectOption[] = [
+  { value: 'incremental', label: '智能增量备份', hint: '省空间，定期自动全量' },
+  { value: 'full', label: '每次全量备份', hint: '独立完整归档' },
+]
+
+// ---------------- 恢复模态框 ----------------
+const restoreDialogRef = ref<HTMLDialogElement | null>(null)
+const restoreTarget = ref<BackupRecord | null>(null)
+const restoreDb = ref(true)
+const restoreUploads = ref(true)
+const restoring = ref(false)
+
+const records = computed(() => summary.value?.records ?? [])
+const hasUrl = computed(() => form.url.trim().length > 0)
+const isBusy = computed(
+  () => saving.value || testing.value || runningMode.value !== null || syncing.value || restoring.value,
+)
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function formatTime(iso: string | null | undefined): string {
+  if (!iso) return '从未'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+}
+
+function triggerLabel(trigger: string): string {
+  if (trigger === 'auto') return '定时'
+  if (trigger === 'synced') return '远端同步'
+  return '手动'
+}
+
+function applyConfigToForm(data: BackupStatusSummary): void {
+  const c = data.config
+  form.enabled = c.enabled
+  form.url = c.url
+  form.username = c.username
+  form.password = ''
+  form.has_password = c.has_password
+  form.remote_dir = c.remote_dir || '/qingci-backup'
+  form.auto_interval_hours = c.auto_interval_hours
+  form.auto_mode = c.auto_mode
+  form.full_every_n = c.full_every_n
+  form.retention_count = c.retention_count
+  form.include_uploads = c.include_uploads
+  form.verify_tls = c.verify_tls
+}
+
+async function load(silent = false): Promise<void> {
+  if (!silent) loading.value = true
+  error.value = null
+  try {
+    const data = await fetchBackupStatus()
+    summary.value = data
+    applyConfigToForm(data)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '加载 WebDAV 备份状态失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function saveConfig(): Promise<void> {
+  saving.value = true
+  try {
+    await updateWebDavConfig({
+      enabled: form.enabled,
+      url: form.url.trim(),
+      username: form.username.trim(),
+      password: form.password ? form.password : undefined,
+      remote_dir: form.remote_dir.trim() || '/qingci-backup',
+      auto_interval_hours: form.auto_interval_hours,
+      auto_mode: form.auto_mode,
+      full_every_n: form.full_every_n,
+      retention_count: form.retention_count,
+      include_uploads: form.include_uploads,
+      verify_tls: form.verify_tls,
+    })
+    toast.success('WebDAV 备份配置已保存')
+    await load(true)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '保存配置失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function handleTestConnection(): Promise<void> {
+  testing.value = true
+  try {
+    const res = await testWebDavConnection({
+      url: form.url.trim(),
+      username: form.username.trim(),
+      password: form.password || undefined,
+      remote_dir: form.remote_dir.trim() || '/qingci-backup',
+      verify_tls: form.verify_tls,
+    })
+    toast.success(`连接成功！远端目录已有 ${res.remote_backup_files} 个文件`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'WebDAV 连接测试失败')
+  } finally {
+    testing.value = false
+  }
+}
+
+async function handleRunBackup(mode: BackupMode): Promise<void> {
+  runningMode.value = mode
+  try {
+    const res = await runWebDavBackup(mode)
+    const rec = res.record
+    const modeText = rec.mode === 'full' ? '全量备份' : '增量备份'
+    const fallbackNote = res.fallback_to_full ? '（无基线已自动执行全量）' : ''
+    const prunedNote = res.pruned_count > 0 ? `，清理 ${res.pruned_count} 个过期旧包` : ''
+    toast.success(
+      `${modeText}完成${fallbackNote}：${formatBytes(rec.size_bytes)}，变更表 ${rec.db_tables_changed}/${rec.db_tables_total}，变更文件 ${rec.files_changed}${prunedNote}`,
+    )
+    await load(true)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '执行备份失败')
+    await load(true)
+  } finally {
+    runningMode.value = null
+  }
+}
+
+async function handleSyncRemote(): Promise<void> {
+  syncing.value = true
+  try {
+    const res = await syncRemoteBackups()
+    if (res.errors.length > 0) {
+      toast.error(`同步完成（导入 ${res.imported} 条），但有 ${res.errors.length} 个文件解析失败`)
+    } else {
+      toast.success(
+        `远端扫描完成：共 ${res.remote_total} 个文件，新导入 ${res.imported} 条，跳过已存在 ${res.skipped} 条`,
+      )
+    }
+    await load(true)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '同步远端备份失败')
+  } finally {
+    syncing.value = false
+  }
+}
+
+function openRestoreDialog(rec: BackupRecord): void {
+  restoreTarget.value = rec
+  restoreDb.value = true
+  restoreUploads.value = true
+  void nextTick(() => {
+    restoreDialogRef.value?.showModal()
+  })
+}
+
+function closeRestoreDialog(): void {
+  if (restoring.value) return
+  restoreDialogRef.value?.close()
+  restoreTarget.value = null
+}
+
+function onRestoreBackdropClick(event: MouseEvent): void {
+  if (event.target === restoreDialogRef.value) {
+    closeRestoreDialog()
+  }
+}
+
+async function confirmRestore(): Promise<void> {
+  const target = restoreTarget.value
+  if (!target) return
+  if (!restoreDb.value && !restoreUploads.value) {
+    toast.error('请至少勾选「恢复数据库」或「恢复上传文件」')
+    return
+  }
+  restoring.value = true
+  try {
+    const res = await restoreWebDavBackup(target.backup_id, {
+      restore_db: restoreDb.value,
+      restore_uploads: restoreUploads.value,
+    })
+    restoreDialogRef.value?.close()
+    restoreTarget.value = null
+    toast.success(
+      `恢复成功（回溯 ${res.chain_length} 个包）：还原 ${res.restored_tables} 张表（${res.restored_rows} 行）、${res.restored_files} 个文件`,
+    )
+    await load(true)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '恢复备份失败')
+  } finally {
+    restoring.value = false
+  }
+}
+
+async function handleDelete(rec: BackupRecord): Promise<void> {
+  const cascade = rec.dependents_count > 0
+  const confirmed = await dialog.confirm({
+    title: cascade ? '级联删除备份链？' : '删除此备份？',
+    message: cascade
+      ? `备份 ${rec.backup_id} 被 ${rec.dependents_count} 条后续增量备份依赖。确认后将同时删除该记录及其所有依赖增量，并移除 WebDAV 远端归档文件。`
+      : `确认删除备份 ${rec.backup_id} 及其对应的 WebDAV 远端归档文件？此操作不可撤销。`,
+    confirmText: cascade ? '级联删除' : '确认删除',
+    cancelText: '取消',
+    tone: 'danger',
+  })
+  if (!confirmed) return
+
+  deletingId.value = rec.backup_id
+  try {
+    const res = await deleteWebDavBackup(rec.backup_id, { cascade, delete_remote: true })
+    toast.success(`已删除 ${res.deleted_count} 条备份记录`)
+    await load(true)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除备份失败')
+  } finally {
+    deletingId.value = null
+  }
+}
+
+onMounted(() => {
+  setPageMeta({ title: 'WebDAV 备份' })
+  void load()
+})
+</script>
+
+<template>
+  <ContentPage area="admin">
+    <AdminNav />
+
+    <div class="head">
+      <div>
+        <h1 class="title">WebDAV 备份与恢复</h1>
+        <p class="subtitle">
+          支持数据库与上传文件的全量 / 链式增量备份、定时自动备份及任意节点一键灾备恢复。
+        </p>
+      </div>
+      <div class="head__actions">
+        <button
+          class="button button--sm"
+          type="button"
+          :disabled="isBusy || !hasUrl"
+          @click="handleSyncRemote"
+        >
+          {{ syncing ? '同步中…' : '同步远端' }}
+        </button>
+        <button
+          class="button button--sm"
+          type="button"
+          :disabled="isBusy || !hasUrl"
+          @click="handleRunBackup('full')"
+        >
+          {{ runningMode === 'full' ? '全量备份中…' : '全量备份' }}
+        </button>
+        <button
+          class="button button--sm button--primary"
+          type="button"
+          :disabled="isBusy || !hasUrl"
+          @click="handleRunBackup('incremental')"
+        >
+          {{ runningMode === 'incremental' ? '增量备份中…' : '增量备份' }}
+        </button>
+      </div>
+    </div>
+
+    <PageState v-if="loading" kind="loading" title="正在加载备份配置与历史" />
+    <PageState
+      v-else-if="error && !summary"
+      kind="error"
+      title="加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
+
+    <template v-else-if="summary">
+      <!-- 汇总指标 -->
+      <section class="stats-grid" aria-label="备份概览">
+        <div class="stat-card">
+          <span class="stat-card__label">有效备份数</span>
+          <strong class="stat-card__value">{{ summary.total_backups }}</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-card__label">远端占用空间</span>
+          <strong class="stat-card__value">{{ formatBytes(summary.total_bytes) }}</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-card__label">最近成功备份</span>
+          <strong class="stat-card__value stat-card__value--sm">
+            {{ formatTime(summary.config.last_backup_at) }}
+          </strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-card__label">定时自动备份</span>
+          <strong class="stat-card__value stat-card__value--sm">
+            {{
+              summary.config.enabled && summary.config.auto_interval_hours > 0
+                ? `每 ${summary.config.auto_interval_hours} 小时`
+                : '未启用'
+            }}
+          </strong>
+        </div>
+      </section>
+
+      <p v-if="summary.config.last_error" class="alert alert--error">
+        最近一次备份失败：{{ summary.config.last_error }}
+      </p>
+
+      <!-- WebDAV 连接与策略配置 -->
+      <section class="panel">
+        <div class="panel__head">
+          <div>
+            <h2 class="panel__title">WebDAV 连接与定时策略</h2>
+            <p class="panel__desc">
+              兼容坚果云、Nextcloud、Alist / OpenList、群晖 / 飞牛 NAS 等标准 WebDAV 服务。密码使用
+              <code>FERNET_KEY</code> 加密入库，永不回传明文。
+            </p>
+          </div>
+          <div class="panel__actions">
+            <button
+              class="button button--sm"
+              type="button"
+              :disabled="isBusy || !hasUrl"
+              @click="handleTestConnection"
+            >
+              {{ testing ? '测试中…' : '测试连接' }}
+            </button>
+            <button
+              class="button button--sm button--primary"
+              type="button"
+              :disabled="isBusy"
+              @click="saveConfig"
+            >
+              {{ saving ? '保存中…' : '保存配置' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <label class="field field--wide">
+            <span class="field__label">WebDAV 服务地址</span>
+            <input
+              v-model="form.url"
+              class="field__input"
+              type="url"
+              placeholder="例如 https://dav.jianguoyun.com/dav 或 https://nas.example.com/dav"
+            />
+          </label>
+
+          <label class="field">
+            <span class="field__label">远端备份子目录</span>
+            <input
+              v-model="form.remote_dir"
+              class="field__input"
+              type="text"
+              placeholder="/qingci-backup"
+            />
+          </label>
+
+          <label class="field">
+            <span class="field__label">用户名</span>
+            <input
+              v-model="form.username"
+              class="field__input"
+              type="text"
+              autocomplete="username"
+              placeholder="WebDAV 账号（匿名可留空）"
+            />
+          </label>
+
+          <label class="field">
+            <span class="field__label">
+              密码 / 应用授权码
+              <span v-if="form.has_password" class="badge badge--muted">已加密保存</span>
+            </span>
+            <input
+              v-model="form.password"
+              class="field__input"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="form.has_password ? '留空表示保持现有密码不变' : '输入 WebDAV 密码或应用密码'"
+            />
+          </label>
+
+          <div class="field">
+            <span class="field__label">自动备份周期</span>
+            <SelectField
+              :model-value="form.auto_interval_hours"
+              :options="intervalOptions"
+              @update:model-value="form.auto_interval_hours = Number($event ?? 0)"
+            />
+          </div>
+
+          <div class="field">
+            <span class="field__label">自动备份模式</span>
+            <SelectField
+              :model-value="form.auto_mode"
+              :options="autoModeOptions"
+              @update:model-value="form.auto_mode = ($event as BackupMode) || 'incremental'"
+            />
+          </div>
+
+          <label class="field">
+            <span class="field__label">每连续增量 N 次自动切全量</span>
+            <input
+              v-model.number="form.full_every_n"
+              class="field__input"
+              type="number"
+              min="1"
+              max="100"
+            />
+          </label>
+
+          <label class="field">
+            <span class="field__label">保留备份数量（超出自动清理旧链）</span>
+            <input
+              v-model.number="form.retention_count"
+              class="field__input"
+              type="number"
+              min="1"
+              max="200"
+            />
+          </label>
+        </div>
+
+        <div class="checks">
+          <label class="check">
+            <input v-model="form.enabled" type="checkbox" />
+            <span>启用后台定时自动备份</span>
+          </label>
+          <label class="check">
+            <input v-model="form.include_uploads" type="checkbox" />
+            <span>备份上传文件目录（<code>uploads/</code>）</span>
+          </label>
+          <label class="check">
+            <input v-model="form.verify_tls" type="checkbox" />
+            <span>校验 HTTPS 证书（自签名 NAS 可关闭）</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- 备份历史列表 -->
+      <section class="panel">
+        <div class="panel__head">
+          <div>
+            <h2 class="panel__title">备份历史</h2>
+            <p class="panel__desc">
+              增量备份仅打包发生变化的数据库表与新增/修改文件；恢复任意增量节点时会自动按链拉取并合并还原。
+            </p>
+          </div>
+        </div>
+
+        <div v-if="!records.length" class="empty">
+          暂无备份记录。配置好 WebDAV 后，点击右上角「全量备份」创建首个基线，或点「同步远端」拉取已有云端备份。
+        </div>
+
+        <div v-else class="record-list">
+          <article
+            v-for="rec in records"
+            :key="rec.backup_id"
+            class="record-item"
+            :class="{ 'is-failed': rec.status !== 'success' }"
+          >
+            <div class="record-item__main">
+              <div class="record-item__top">
+                <span
+                  class="badge"
+                  :class="rec.mode === 'full' ? 'badge--full' : 'badge--inc'"
+                >
+                  {{ rec.mode === 'full' ? '全量' : `增量 #${rec.chain_depth}` }}
+                </span>
+                <span class="badge badge--muted">{{ triggerLabel(rec.trigger) }}</span>
+                <span v-if="rec.status !== 'success'" class="badge badge--danger">失败</span>
+                <code class="record-item__id">{{ rec.backup_id }}</code>
+              </div>
+
+              <div class="record-item__meta">
+                <span>{{ formatTime(rec.created_at) }}</span>
+                <span>大小 {{ formatBytes(rec.size_bytes) }}</span>
+                <span v-if="rec.status === 'success'">
+                  表 {{ rec.db_tables_changed }}/{{ rec.db_tables_total }}
+                </span>
+                <span v-if="rec.status === 'success'">
+                  文件 +{{ rec.files_changed }}
+                  <template v-if="rec.files_deleted > 0"> / -{{ rec.files_deleted }}</template>
+                  （共 {{ rec.files_total }}）
+                </span>
+                <span v-if="rec.parent_backup_id" class="record-item__chain">
+                  基于 <code>{{ rec.parent_backup_id }}</code>
+                </span>
+                <span v-if="rec.dependents_count > 0" class="record-item__dep">
+                  被 {{ rec.dependents_count }} 条增量依赖
+                </span>
+              </div>
+
+              <p v-if="rec.error_message" class="record-item__err">
+                {{ rec.error_message }}
+              </p>
+            </div>
+
+            <div class="record-item__ops">
+              <button
+                v-if="rec.status === 'success'"
+                class="button button--sm"
+                type="button"
+                :disabled="isBusy"
+                @click="openRestoreDialog(rec)"
+              >
+                恢复
+              </button>
+              <button
+                class="link link--danger"
+                type="button"
+                :disabled="isBusy || deletingId === rec.backup_id"
+                @click="handleDelete(rec)"
+              >
+                {{ deletingId === rec.backup_id ? '删除中…' : '删除' }}
+              </button>
+            </div>
+          </article>
+        </div>
+      </section>
+    </template>
+
+    <!-- 原生 <dialog> 恢复确认弹窗 -->
+    <dialog
+      ref="restoreDialogRef"
+      class="restore-dialog"
+      closedby="any"
+      @click="onRestoreBackdropClick"
+      @cancel.prevent="closeRestoreDialog"
+    >
+      <div v-if="restoreTarget" class="restore-dialog__body">
+        <h3 class="restore-dialog__title">确认恢复到此备份节点？</h3>
+        <p class="restore-dialog__desc">
+          目标节点：<code>{{ restoreTarget.backup_id }}</code>
+          （{{ restoreTarget.mode === 'full' ? '全量备份' : `增量备份，将自动回溯 ${restoreTarget.chain_depth} 个归档包` }}，创建于
+          {{ formatTime(restoreTarget.created_at) }}）
+        </p>
+
+        <div class="restore-dialog__warn">
+          恢复操作会<strong>覆盖当前站点数据</strong>，但会保留当前的 WebDAV 连接配置与备份历史记录。建议恢复前先执行一次增量备份留底。
+        </div>
+
+        <div class="restore-dialog__checks">
+          <label class="check">
+            <input v-model="restoreDb" type="checkbox" :disabled="restoring" />
+            <span>恢复数据库全部业务表（文章、动态、笔记、待办、考试、站点配置等）</span>
+          </label>
+          <label class="check">
+            <input v-model="restoreUploads" type="checkbox" :disabled="restoring" />
+            <span>恢复上传文件目录（<code>uploads/</code>，精确同步至该节点快照）</span>
+          </label>
+        </div>
+
+        <div class="restore-dialog__actions">
+          <button
+            class="button button--sm"
+            type="button"
+            :disabled="restoring"
+            @click="closeRestoreDialog"
+          >
+            取消
+          </button>
+          <button
+            class="button button--sm button--danger"
+            type="button"
+            :disabled="restoring || (!restoreDb && !restoreUploads)"
+            @click="confirmRestore"
+          >
+            {{ restoring ? '正在下载并恢复…' : '确认覆盖并恢复' }}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  </ContentPage>
+</template>
+
+<style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.4rem;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+}
+
+.subtitle {
+  margin: 0.35rem 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-bottom: 1.25rem;
+}
+
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.95rem 1.1rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-md);
+  background: var(--color-glass-card);
+  backdrop-filter: blur(12px);
+}
+
+.stat-card__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+}
+
+.stat-card__value {
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-card__value--sm {
+  font-size: 0.95rem;
+}
+
+.alert {
+  margin: 0 0 1.2rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+
+.alert--error {
+  border: 1px solid color-mix(in srgb, var(--color-danger, #ef4444) 45%, transparent);
+  background: color-mix(in srgb, var(--color-danger, #ef4444) 12%, transparent);
+  color: var(--color-text);
+}
+
+.panel {
+  margin-bottom: 1.4rem;
+  padding: 1.35rem 1.45rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-lg);
+  background: var(--color-glass-card);
+  backdrop-filter: blur(14px);
+}
+
+.panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 1.15rem;
+}
+
+.panel__title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.panel__desc {
+  margin: 0.3rem 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  line-height: 1.55;
+}
+
+.panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem 1.1rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.field--wide {
+  grid-column: 1 / -1;
+}
+
+.field__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.field__input {
+  width: 100%;
+  padding: 0.56rem 0.78rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-input, rgba(255, 255, 255, 0.04));
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.field__input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.5rem;
+  margin-top: 1.15rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border-soft);
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.empty {
+  padding: 2rem 1rem;
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.record-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1.05rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.025);
+  transition: border-color 0.16s ease;
+}
+
+.record-item:hover {
+  border-color: var(--color-border);
+}
+
+.record-item.is-failed {
+  border-color: color-mix(in srgb, var(--color-danger, #ef4444) 40%, transparent);
+}
+
+.record-item__main {
+  min-width: 0;
+  flex: 1;
+}
+
+.record-item__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.4rem;
+}
+
+.record-item__id {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-text);
+}
+
+.record-item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.record-item__chain code {
+  font-size: 0.72rem;
+}
+
+.record-item__dep {
+  color: var(--color-accent);
+}
+
+.record-item__err {
+  margin: 0.45rem 0 0;
+  font-size: var(--text-xs);
+  color: #f87171;
+  word-break: break-word;
+}
+
+.record-item__ops {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.badge--full {
+  background: color-mix(in srgb, var(--color-accent) 20%, transparent);
+  color: var(--color-accent);
+  border: 1px solid color-mix(in srgb, var(--color-accent) 38%, transparent);
+}
+
+.badge--inc {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+
+.badge--muted {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border-soft);
+}
+
+.badge--danger {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+/* 原生 <dialog> 恢复确认弹窗 */
+.restore-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-glass-nav-strong, #161822);
+  color: var(--color-text);
+  box-shadow: var(--shadow-popover);
+  overscroll-behavior: contain;
+}
+
+.restore-dialog::backdrop {
+  background: rgba(6, 8, 14, 0.68);
+  backdrop-filter: blur(6px);
+}
+
+.restore-dialog__body {
+  padding: 1.4rem 1.5rem;
+}
+
+.restore-dialog__title {
+  margin: 0 0 0.5rem;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.restore-dialog__desc {
+  margin: 0 0 0.9rem;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  line-height: 1.6;
+}
+
+.restore-dialog__warn {
+  margin-bottom: 1rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.12);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--color-text);
+}
+
+.restore-dialog__checks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-bottom: 1.25rem;
+}
+
+.restore-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.button--danger {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
+
+.button--danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.34);
+}
+
+@media (max-width: 56rem) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 40rem) {
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .record-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .record-item__ops {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+</style>

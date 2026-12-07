@@ -21,6 +21,7 @@ from app.core.database import Base
 
 # 注册模型元数据：新增模型后必须在此 import，否则 autogenerate 看不到表
 from app.modules.auth import models  # noqa: F401
+from app.modules.backup import models as backup_models  # noqa: F401
 from app.modules.blog import models as blog_models  # noqa: F401
 from app.modules.exam import models as exam_models  # noqa: F401
 from app.modules.exam import proctor_models as exam_proctor_models  # noqa: F401

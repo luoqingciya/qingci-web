@@ -1,0 +1,151 @@
+/** 后台 WebDAV 全量/增量备份与恢复 API。 */
+import { http } from './client'
+
+export type BackupMode = 'full' | 'incremental'
+
+export interface WebDavConfig {
+  enabled: boolean
+  url: string
+  username: string
+  has_password: boolean
+  remote_dir: string
+  auto_interval_hours: number
+  auto_mode: BackupMode
+  full_every_n: number
+  retention_count: number
+  include_uploads: boolean
+  verify_tls: boolean
+  last_backup_at: string | null
+  last_error: string | null
+  updated_at: string | null
+}
+
+export interface WebDavConfigPayload {
+  enabled: boolean
+  url: string
+  username: string
+  password?: string | null
+  clear_password?: boolean
+  remote_dir: string
+  auto_interval_hours: number
+  auto_mode: BackupMode
+  full_every_n: number
+  retention_count: number
+  include_uploads: boolean
+  verify_tls: boolean
+}
+
+export interface WebDavTestPayload {
+  url?: string
+  username?: string
+  password?: string
+  remote_dir?: string
+  verify_tls?: boolean
+}
+
+export interface WebDavTestResult {
+  ok: boolean
+  target_url: string
+  remote_backup_files: number
+}
+
+export interface BackupRecord {
+  id: number
+  backup_id: string
+  mode: BackupMode | string
+  trigger: 'manual' | 'auto' | 'synced' | string
+  status: 'success' | 'failed' | string
+  filename: string
+  base_backup_id: string | null
+  parent_backup_id: string | null
+  size_bytes: number
+  db_tables_total: number
+  db_tables_changed: number
+  files_total: number
+  files_changed: number
+  files_deleted: number
+  app_version: string
+  alembic_revision: string
+  error_message: string | null
+  created_at: string
+  chain_depth: number
+  dependents_count: number
+}
+
+export interface BackupStatusSummary {
+  config: WebDavConfig
+  total_backups: number
+  total_bytes: number
+  latest_backup: BackupRecord | null
+  records: BackupRecord[]
+}
+
+export interface BackupRunResult {
+  record: BackupRecord
+  pruned_count: number
+  fallback_to_full: boolean
+}
+
+export interface BackupSyncResult {
+  remote_total: number
+  imported: number
+  skipped: number
+  errors: string[]
+}
+
+export interface BackupRestoreResult {
+  backup_id: string
+  chain_length: number
+  restored_db: boolean
+  restored_uploads: boolean
+  restored_tables: number
+  restored_rows: number
+  restored_files: number
+  removed_files: number
+}
+
+export function fetchBackupStatus(): Promise<BackupStatusSummary> {
+  return http.get<BackupStatusSummary>('/backup/status')
+}
+
+export function updateWebDavConfig(payload: WebDavConfigPayload): Promise<WebDavConfig> {
+  return http.put<WebDavConfig>('/backup/config', payload)
+}
+
+export function testWebDavConnection(payload: WebDavTestPayload): Promise<WebDavTestResult> {
+  return http.post<WebDavTestResult>('/backup/test', payload)
+}
+
+export function runWebDavBackup(
+  mode: BackupMode,
+  includeUploads?: boolean,
+): Promise<BackupRunResult> {
+  return http.post<BackupRunResult>('/backup/run', {
+    mode,
+    ...(includeUploads !== undefined ? { include_uploads: includeUploads } : {}),
+  })
+}
+
+export function syncRemoteBackups(): Promise<BackupSyncResult> {
+  return http.post<BackupSyncResult>('/backup/sync', {})
+}
+
+export function restoreWebDavBackup(
+  backupId: string,
+  payload: { restore_db: boolean; restore_uploads: boolean },
+): Promise<BackupRestoreResult> {
+  return http.post<BackupRestoreResult>(`/backup/records/${encodeURIComponent(backupId)}/restore`, payload)
+}
+
+export function deleteWebDavBackup(
+  backupId: string,
+  options: { cascade?: boolean; delete_remote?: boolean } = {},
+): Promise<{ deleted_ids: string[]; deleted_count: number }> {
+  const params = new URLSearchParams()
+  if (options.cascade) params.set('cascade', 'true')
+  if (options.delete_remote === false) params.set('delete_remote', 'false')
+  const qs = params.toString()
+  return http.delete<{ deleted_ids: string[]; deleted_count: number }>(
+    `/backup/records/${encodeURIComponent(backupId)}${qs ? `?${qs}` : ''}`,
+  )
+}

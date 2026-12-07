@@ -10,6 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.modules.auth.router import router as auth_router
+from app.modules.backup.router import router as backup_router
 from app.modules.blog.router import router as blog_router
 from app.modules.blog.seo import router as seo_router
 from app.modules.exam.router import router as exam_router
@@ -23,6 +24,7 @@ from app.modules.workspace.router import router as workspace_router
 ROUTERS: tuple[APIRouter, ...] = (
     home_router,
     auth_router,
+    backup_router,
     blog_router,
     share_router,
     shell_router,

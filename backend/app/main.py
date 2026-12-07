@@ -33,6 +33,7 @@ from app.core.maintenance import start_maintenance_scheduler, stop_maintenance_s
 from app.core.response import fail, ok
 from app.core.utils import to_iso8601, utc_now
 from app.modules import ROOT_ROUTERS, ROUTERS
+from app.modules.backup.scheduler import start_backup_scheduler, stop_backup_scheduler
 from app.modules.search.provider import close_provider as close_search_provider
 from app.modules.workspace.ai import close_provider as close_ai_provider
 
@@ -97,8 +98,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         __version__,
     )
     start_maintenance_scheduler()
+    start_backup_scheduler()
     yield
     # 搜索与 AI 均是可选依赖：未启用时 close_* 为空操作
+    await stop_backup_scheduler()
     await stop_maintenance_scheduler()
     await close_ai_provider()
     await close_search_provider()

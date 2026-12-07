@@ -44,6 +44,7 @@ const groups = [
     title: '系统',
     links: [
       { path: '/shell', label: '终端' },
+      { path: '/backup', label: '备份' },
       { path: '/settings', label: '站点' },
       { path: '/security', label: '安全' },
     ],

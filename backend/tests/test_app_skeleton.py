@@ -9,6 +9,7 @@ from app.modules import ROUTERS
 EXPECTED_PREFIXES = {
     "/home",
     "/auth",
+    "/backup",
     "/blog",
     "/share",
     "/shell",
