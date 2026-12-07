@@ -35,8 +35,7 @@ _last_run: dict[str, Any] | None = None
 
 async def get_maintenance_status(db: AsyncSession) -> dict[str, Any]:
     """读取当前数据库的表空间统计与最近一次规整摘要。"""
-    stmt = text(
-        """
+    stmt = text("""
         SELECT
             COUNT(*) AS table_count,
             COALESCE(SUM(TABLE_ROWS), 0) AS total_rows,
@@ -45,8 +44,7 @@ async def get_maintenance_status(db: AsyncSession) -> dict[str, Any]:
             COALESCE(SUM(DATA_FREE), 0) AS free_bytes
         FROM information_schema.TABLES
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'
-        """
-    )
+        """)
     row = (await db.execute(stmt)).mappings().one()
     return {
         "enabled": settings.DB_MAINTENANCE_INTERVAL_HOURS > 0,
@@ -62,13 +60,11 @@ async def get_maintenance_status(db: AsyncSession) -> dict[str, Any]:
 
 async def _analyze_all_tables(db: AsyncSession) -> int:
     """对当前库所有基表执行非阻塞 ANALYZE TABLE，刷新 InnoDB 查询优化器统计。"""
-    stmt = text(
-        """
+    stmt = text("""
         SELECT TABLE_NAME
         FROM information_schema.TABLES
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'
-        """
-    )
+        """)
     names = [str(r[0]) for r in (await db.execute(stmt)).all()]
     analyzed = 0
     for name in names:
