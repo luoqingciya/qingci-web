@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 快速笔记（规划书 10.2）：Markdown、``#标签`` 自动归类、每 30 秒自动保存。
+ * 快速笔记（规划书 10.2）：左右双栏工作台（Markdown、#标签自动归类、防抖自动保存）。
  *
- * 这里负责浏览与编辑已有笔记；随手记录走全局 ``Ctrl/⌘ + K`` 弹层
- * （``components/QuickNoteDialog.vue``）。
+ * 随手记录走全局 Ctrl/⌘ + K 弹层（components/QuickNoteDialog.vue）；
+ * 这里提供浏览、搜索、标签筛选、阅读与编辑一体化的后台笔记工作台。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -11,162 +11,605 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { createNote, deleteNote, fetchNotes, updateNote } from '../../api/workspace'
 import type { Note } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
-import Pagination from '../../components/Pagination.vue'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
+import Pagination from '../../components/Pagination.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
+import { countNoteChars, extractNotePreview, extractNoteTags } from '../../utils/note'
 
-const AUTOSAVE_INTERVAL_MS = 30_000
+const AUTOSAVE_DEBOUNCE_MS = 2_000
+const PREVIEW_DEBOUNCE_MS = 150
+const SEARCH_DEBOUNCE_MS = 300
 const PAGE_SIZE = 20
+
+type ViewMode = 'edit' | 'split' | 'read'
+type MobilePane = 'list' | 'detail'
+type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
 
 const route = useRoute()
 const router = useRouter()
-
 const dialog = useDialog()
+const toast = useToast()
+
+// ---------------- 列表与查询状态 ----------------
 
 const notes = ref<Note[]>([])
 const total = ref(0)
-const loading = ref(true)
-const saving = ref(false)
-const error = ref<string | null>(null)
-const toast = useToast()
-// 自动保存的提示保留内联：它出现得很频繁，用浮层会一直弹
-const status = ref<string | null>(null)
+const initialLoading = ref(true)
+const refreshing = ref(false)
+const listError = ref<string | null>(null)
 
-const editingId = ref<number | null>(null)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+
+const activeTag = computed(() => {
+  const raw = route.query.tag
+  return typeof raw === 'string' ? raw.trim() : ''
+})
+
+const activeKeyword = computed(() => {
+  const raw = route.query.keyword
+  return typeof raw === 'string' ? raw.trim() : ''
+})
+
+const searchInput = ref(activeKeyword.value)
+let searchTimer: number | undefined
+
+const availableTags = computed(() => {
+  const counts = new Map<string, number>()
+  for (const note of notes.value) {
+    for (const tag of note.tags) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
+  }
+  if (activeTag.value && !counts.has(activeTag.value)) {
+    counts.set(activeTag.value, 0)
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([tag, count]) => ({ tag, count }))
+})
+
+const listItems = computed(() =>
+  notes.value.map((note) => ({
+    note,
+    preview: extractNotePreview(note.content),
+  })),
+)
+
+// ---------------- 工作区与编辑状态 ----------------
+
+const activeId = ref<number | null>(null)
+const isCreating = ref(false)
 const draft = ref('')
 const savedDraft = ref('')
+const viewMode = ref<ViewMode>('read')
+const mobilePane = ref<MobilePane>('list')
 
-/** 阅读态：点击笔记在原生居中弹窗中查看 Markdown 渲染结果，无需进入编辑框。 */
-const readingId = ref<number | null>(null)
-const readingHtml = ref('')
-const readerDialogRef = ref<HTMLDialogElement | null>(null)
+const saving = ref(false)
+const saveError = ref<string | null>(null)
+const lastSavedLabel = ref<string | null>(null)
 
-/** 预览态：编辑中切到渲染结果。 */
-const previewing = ref(false)
-/**
- * 渲染结果。`useMarkdown` 里有 markdown-it + DOMPurify（打包后约 253KB），
- * **按需动态导入**——按需加载不拖慢首屏。
- * 渲染结果已过 `html:false` + DOMPurify 双层消毒，故 v-html 安全。
- */
-const previewHtml = ref('')
+const draftEl = ref<HTMLTextAreaElement | null>(null)
+const selectedText = ref('')
+const renderedHtml = ref('')
 
-/**
- * 连续序号（1..total）：后端列表按更新时间倒序，最新一条编号为 total，
- * 删除后自动收紧，不再暴露数据库自增主键导致编号无限顺延。
- */
-function noteNumberByIndex(index: number): number {
-  const num = total.value - ((page.value - 1) * PAGE_SIZE + index)
-  return num > 0 ? num : index + 1
-}
+let cachedRenderer: ((src: string | null | undefined) => string) | null = null
+let autosaveTimer: number | undefined
+let previewTimer: number | undefined
+let activeSavePromise: Promise<boolean> | null = null
+let suppressingRouteReload = false
 
-function noteNumberById(id: number | null): number | null {
-  if (id === null) return null
-  const idx = notes.value.findIndex((n) => n.id === id)
-  return idx === -1 ? null : noteNumberByIndex(idx)
-}
-
-const readingNote = computed(() =>
-  readingId.value === null ? null : (notes.value.find((n) => n.id === readingId.value) ?? null),
+const activeNote = computed(() =>
+  activeId.value === null ? null : (notes.value.find((n) => n.id === activeId.value) ?? null),
 )
-const readingNumber = computed(() => noteNumberById(readingId.value))
-const editingNumber = computed(() => noteNumberById(editingId.value))
+
+const hasSelection = computed(() => isCreating.value || activeNote.value !== null)
+const dirty = computed(() => hasSelection.value && draft.value !== savedDraft.value)
+
+const saveState = computed<SaveState>(() => {
+  if (saving.value) return 'saving'
+  if (saveError.value) return 'error'
+  if (dirty.value) return 'dirty'
+  if (lastSavedLabel.value) return 'saved'
+  return 'idle'
+})
+
+const liveTags = computed(() => extractNoteTags(draft.value))
+const liveChars = computed(() => countNoteChars(draft.value))
+const draftPreviewTitle = computed(() => {
+  if (!draft.value.trim()) return '空白草稿'
+  return extractNotePreview(draft.value).title
+})
+
+const aiSource = computed(() => selectedText.value || draft.value)
+const aiApplyLabels = computed(() => ({
+  summary: '插入到开头',
+  rewrite: selectedText.value ? '替换选中' : '替换全文',
+}))
+
+// ---------------- Markdown 按需渲染 ----------------
 
 async function renderMd(text: string): Promise<string> {
-  const { renderMarkdown } = await import('../../composables/useMarkdown')
-  return renderMarkdown(text)
+  if (!cachedRenderer) {
+    const mod = await import('../../composables/useMarkdown')
+    cachedRenderer = mod.renderMarkdown
+  }
+  return cachedRenderer(text)
 }
 
-async function togglePreview(): Promise<void> {
-  if (previewing.value) {
-    previewing.value = false
+async function refreshPreview(): Promise<void> {
+  if (!hasSelection.value) {
+    renderedHtml.value = ''
     return
   }
-  previewHtml.value = await renderMd(draft.value)
-  previewing.value = true
-}
-
-async function openReader(note: Note): Promise<void> {
-  if (dirty.value) {
-    await save()
-  }
-  closeEditor()
-  readingId.value = note.id
-  readingHtml.value = await renderMd(note.content)
-  await nextTick()
-  const el = readerDialogRef.value
-  if (el && !el.open) {
-    el.showModal()
+  if (viewMode.value === 'edit') return
+  const target = draft.value
+  const html = await renderMd(target)
+  if (draft.value === target) {
+    renderedHtml.value = html
   }
 }
 
-function closeReader(): void {
-  const el = readerDialogRef.value
-  if (el?.open) {
-    el.close()
+function schedulePreview(): void {
+  if (previewTimer !== undefined) window.clearTimeout(previewTimer)
+  if (viewMode.value === 'edit') return
+  previewTimer = window.setTimeout(() => {
+    void refreshPreview()
+  }, PREVIEW_DEBOUNCE_MS)
+}
+
+// ---------------- 路由与列表加载 ----------------
+
+function isDesktopViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth > 928
+}
+
+function buildQuery(overrides: { page?: number | null; tag?: string | null; keyword?: string | null }) {
+  const nextPage = overrides.page !== undefined ? overrides.page : page.value
+  const nextTag = overrides.tag !== undefined ? overrides.tag : activeTag.value
+  const nextKeyword = overrides.keyword !== undefined ? overrides.keyword : activeKeyword.value
+
+  const query: Record<string, string> = {}
+  if (nextTag) query.tag = nextTag
+  if (nextKeyword) query.keyword = nextKeyword
+  if (nextPage && nextPage > 1) query.page = String(nextPage)
+  return query
+}
+
+async function load(options: { silent?: boolean; autoSelect?: boolean } = {}): Promise<void> {
+  const { silent = false, autoSelect = false } = options
+  if (silent) {
+    refreshing.value = true
+  } else if (notes.value.length === 0) {
+    initialLoading.value = true
+  } else {
+    refreshing.value = true
   }
-  readingId.value = null
-  readingHtml.value = ''
-}
+  listError.value = null
 
-function onReaderDialogClose(): void {
-  readingId.value = null
-  readingHtml.value = ''
-}
-
-function onReaderBackdropClick(event: MouseEvent): void {
-  if (event.target === readerDialogRef.value) {
-    closeReader()
-  }
-}
-
-function filterByTagFromReader(tag: string): void {
-  closeReader()
-  filterByTag(tag)
-}
-
-async function removeFromReader(note: Note): Promise<void> {
-  // 先关闭原生 top-layer 弹窗，避免遮挡全局确认弹窗
-  closeReader()
-  await remove(note)
-}
-
-async function copyNoteContent(content: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(content)
+    const data = await fetchNotes({
+      page: page.value,
+      page_size: PAGE_SIZE,
+      tag: activeTag.value || undefined,
+      keyword: activeKeyword.value || undefined,
+    })
+    notes.value = data.items
+    total.value = data.total
+
+    if (!isCreating.value) {
+      if (activeId.value !== null) {
+        const matched = data.items.find((n) => n.id === activeId.value)
+        if (matched) {
+          if (!dirty.value) {
+            draft.value = matched.content
+            savedDraft.value = matched.content
+            void refreshPreview()
+          }
+        } else if (!dirty.value) {
+          activeId.value = null
+          draft.value = ''
+          savedDraft.value = ''
+        }
+      }
+
+      if (autoSelect && activeId.value === null && data.items.length > 0 && isDesktopViewport()) {
+        applyNoteToWorkspace(data.items[0], { mode: 'read', openMobile: false })
+      }
+    }
+  } catch (err) {
+    listError.value = err instanceof Error ? err.message : '加载笔记失败'
+  } finally {
+    initialLoading.value = false
+    refreshing.value = false
+  }
+}
+
+function applyNoteToWorkspace(
+  note: Note,
+  options: { mode?: ViewMode; openMobile?: boolean } = {},
+): void {
+  clearAutosaveTimer()
+  isCreating.value = false
+  activeId.value = note.id
+  draft.value = note.content
+  savedDraft.value = note.content
+  selectedText.value = ''
+  saveError.value = null
+  lastSavedLabel.value = null
+  if (options.mode) viewMode.value = options.mode
+  if (options.openMobile !== false) mobilePane.value = 'detail'
+  void refreshPreview()
+}
+
+// ---------------- 自动保存与防丢流 ----------------
+
+function clearAutosaveTimer(): void {
+  if (autosaveTimer !== undefined) {
+    window.clearTimeout(autosaveTimer)
+    autosaveTimer = undefined
+  }
+}
+
+function scheduleAutosave(): void {
+  clearAutosaveTimer()
+  if (!dirty.value || !draft.value.trim()) return
+  autosaveTimer = window.setTimeout(() => {
+    void save({ manual: false })
+  }, AUTOSAVE_DEBOUNCE_MS)
+}
+
+function upsertLocalNote(saved: Note, isNewRecord: boolean): void {
+  const matchesTag = !activeTag.value || saved.tags.includes(activeTag.value)
+  const matchesKeyword =
+    !activeKeyword.value ||
+    saved.content.toLowerCase().includes(activeKeyword.value.toLowerCase())
+
+  const idx = notes.value.findIndex((n) => n.id === saved.id)
+  if (!matchesTag || !matchesKeyword) {
+    if (idx !== -1) {
+      notes.value.splice(idx, 1)
+      total.value = Math.max(0, total.value - 1)
+    }
+    return
+  }
+
+  if (idx !== -1) {
+    notes.value.splice(idx, 1)
+    if (page.value === 1) {
+      notes.value.unshift(saved)
+    } else {
+      notes.value.splice(idx, 0, saved)
+    }
+    return
+  }
+
+  if (isNewRecord) {
+    total.value += 1
+    if (page.value === 1) {
+      notes.value.unshift(saved)
+      if (notes.value.length > PAGE_SIZE) {
+        notes.value.pop()
+      }
+    }
+  }
+}
+
+async function performSave(options: { manual: boolean }): Promise<boolean> {
+  if (!hasSelection.value || !dirty.value) return true
+
+  const snapshot = draft.value
+  const trimmed = snapshot.trim()
+
+  if (!trimmed) {
+    if (options.manual) {
+      toast.error(isCreating.value ? '输入一点内容再保存吧' : '笔记内容不能为空')
+    }
+    return false
+  }
+
+  saving.value = true
+  saveError.value = null
+  const creatingNow = isCreating.value
+  const targetId = activeId.value
+
+  try {
+    let saved: Note
+    if (creatingNow || targetId === null) {
+      saved = await createNote({ content: trimmed })
+      isCreating.value = false
+      activeId.value = saved.id
+    } else {
+      saved = await updateNote(targetId, { content: trimmed })
+    }
+
+    // 只标记 snapshot 为已保存，避免请求过程中用户继续输入被静默吞掉
+    savedDraft.value = snapshot
+    lastSavedLabel.value = new Date().toLocaleTimeString()
+    upsertLocalNote(saved, creatingNow)
+
+    if (options.manual) {
+      toast.success(creatingNow ? '已创建笔记' : '已保存笔记')
+    }
+    return true
+  } catch (err) {
+    saveError.value = err instanceof Error ? err.message : '保存失败'
+    if (options.manual) {
+      toast.error(saveError.value)
+    }
+    return false
+  } finally {
+    saving.value = false
+  }
+}
+
+async function save(options: { manual?: boolean } = {}): Promise<boolean> {
+  clearAutosaveTimer()
+  const manual = options.manual ?? false
+
+  if (activeSavePromise) {
+    const prevOk = await activeSavePromise
+    if (!dirty.value) return prevOk
+  }
+
+  const run = performSave({ manual })
+  activeSavePromise = run
+  try {
+    const ok = await run
+    if (ok && dirty.value && draft.value.trim()) {
+      scheduleAutosave()
+    }
+    return ok
+  } finally {
+    if (activeSavePromise === run) {
+      activeSavePromise = null
+    }
+  }
+}
+
+async function ensureSavedBeforeLeave(): Promise<boolean> {
+  clearAutosaveTimer()
+
+  if (activeSavePromise) {
+    await activeSavePromise
+  }
+
+  if (!dirty.value) return true
+
+  if (!draft.value.trim()) {
+    if (isCreating.value) {
+      isCreating.value = false
+      draft.value = ''
+      savedDraft.value = ''
+      return true
+    }
+    const discardEmpty = await dialog.confirm({
+      title: '当前笔记内容为空',
+      message: '清空后的内容无法保存。要放弃本次清空并恢复原内容吗？',
+      tone: 'danger',
+      confirmText: '恢复原内容并离开',
+      cancelText: '继续编辑',
+    })
+    if (discardEmpty) {
+      draft.value = savedDraft.value
+      saveError.value = null
+      return true
+    }
+    return false
+  }
+
+  const ok = await save({ manual: false })
+  if (ok && !dirty.value) return true
+
+  return dialog.confirm({
+    title: '当前修改未能保存',
+    message: '仍然切换或离开的话，未保存的内容将会丢失。',
+    tone: 'danger',
+    confirmText: '放弃修改并离开',
+    cancelText: '留在此页',
+  })
+}
+
+// ---------------- 交互动作 ----------------
+
+async function selectNote(note: Note): Promise<void> {
+  if (!isCreating.value && activeId.value === note.id) {
+    mobilePane.value = 'detail'
+    return
+  }
+  if (!(await ensureSavedBeforeLeave())) return
+  applyNoteToWorkspace(note, {
+    mode: viewMode.value === 'split' ? 'split' : 'read',
+    openMobile: true,
+  })
+}
+
+async function startNewNote(): Promise<void> {
+  if (isCreating.value && !draft.value.trim()) {
+    mobilePane.value = 'detail'
+    await nextTick()
+    draftEl.value?.focus()
+    return
+  }
+  if (!(await ensureSavedBeforeLeave())) return
+
+  clearAutosaveTimer()
+  isCreating.value = true
+  activeId.value = null
+  draft.value = ''
+  savedDraft.value = ''
+  selectedText.value = ''
+  saveError.value = null
+  lastSavedLabel.value = null
+  viewMode.value = viewMode.value === 'split' ? 'split' : 'edit'
+  mobilePane.value = 'detail'
+
+  await nextTick()
+  draftEl.value?.focus()
+}
+
+async function setMode(next: ViewMode): Promise<void> {
+  if (viewMode.value === next) return
+  viewMode.value = next
+  if (next === 'edit' || next === 'split') {
+    await nextTick()
+    draftEl.value?.focus()
+  }
+  if (next === 'read' || next === 'split') {
+    await refreshPreview()
+  }
+}
+
+async function navigateWithQuery(overrides: {
+  page?: number | null
+  tag?: string | null
+  keyword?: string | null
+}): Promise<void> {
+  if (!(await ensureSavedBeforeLeave())) {
+    searchInput.value = activeKeyword.value
+    return
+  }
+  await router.push({
+    path: areaPath('admin', '/notes'),
+    query: buildQuery(overrides),
+  })
+}
+
+function filterByTag(tag: string): void {
+  const next = tag === activeTag.value ? '' : tag
+  void navigateWithQuery({ tag: next || null, page: 1 })
+}
+
+function clearAllFilters(): void {
+  searchInput.value = ''
+  void navigateWithQuery({ tag: null, keyword: null, page: 1 })
+}
+
+function clearSearch(): void {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+  searchInput.value = ''
+  if (activeKeyword.value) {
+    void navigateWithQuery({ keyword: null, page: 1 })
+  }
+}
+
+function onSearchInput(): void {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => {
+    const trimmed = searchInput.value.trim()
+    if (trimmed === activeKeyword.value) return
+    void navigateWithQuery({ keyword: trimmed || null, page: 1 })
+  }, SEARCH_DEBOUNCE_MS)
+}
+
+function goPage(nextPage: number): void {
+  void navigateWithQuery({ page: nextPage })
+}
+
+async function backToListMobile(): Promise<void> {
+  if (dirty.value && draft.value.trim()) {
+    await save({ manual: false })
+  }
+  mobilePane.value = 'list'
+}
+
+async function removeCurrent(): Promise<void> {
+  if (isCreating.value) {
+    if (draft.value.trim()) {
+      const confirmed = await dialog.confirm({
+        title: '丢弃这条新笔记草稿？',
+        tone: 'danger',
+        confirmText: '丢弃',
+      })
+      if (!confirmed) return
+    }
+    clearAutosaveTimer()
+    isCreating.value = false
+    draft.value = ''
+    savedDraft.value = ''
+    saveError.value = null
+    lastSavedLabel.value = null
+    mobilePane.value = 'list'
+    if (notes.value.length > 0 && isDesktopViewport()) {
+      applyNoteToWorkspace(notes.value[0], { mode: 'read', openMobile: false })
+    }
+    return
+  }
+
+  const target = activeNote.value
+  if (!target) return
+  if (!(await dialog.confirm({ title: '删除这条笔记？', tone: 'danger', confirmText: '删除' }))) {
+    return
+  }
+
+  const backupContent = draft.value.trim() ? draft.value : target.content
+  const currentIdx = notes.value.findIndex((n) => n.id === target.id)
+  clearAutosaveTimer()
+
+  try {
+    await deleteNote(target.id)
+    notes.value = notes.value.filter((n) => n.id !== target.id)
+    total.value = Math.max(0, total.value - 1)
+    activeId.value = null
+    draft.value = ''
+    savedDraft.value = ''
+    saveError.value = null
+    lastSavedLabel.value = null
+
+    if (notes.value.length > 0 && isDesktopViewport()) {
+      const nextNote = notes.value[Math.min(currentIdx, notes.value.length - 1)]
+      applyNoteToWorkspace(nextNote, { mode: 'read', openMobile: false })
+    } else {
+      mobilePane.value = 'list'
+    }
+
+    toast.success('已删除笔记', {
+      action: { label: '撤销', handler: () => void restoreNote(backupContent) },
+      duration: 8000,
+    })
+
+    if (notes.value.length === 0 && page.value > 1) {
+      void router.replace({
+        path: areaPath('admin', '/notes'),
+        query: buildQuery({ page: page.value - 1 }),
+      })
+    } else {
+      void load({ silent: true })
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
+async function restoreNote(content: string): Promise<void> {
+  try {
+    const restored = await createNote({ content })
+    upsertLocalNote(restored, true)
+    applyNoteToWorkspace(restored, { mode: 'read', openMobile: true })
+    toast.success('笔记已恢复')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '恢复失败')
+  }
+}
+
+async function copyCurrent(): Promise<void> {
+  const text = draft.value
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
     toast.success('已复制 Markdown 内容')
   } catch {
     toast.error('复制失败，请手动选中复制')
   }
 }
 
-const page = computed(() => Number(route.query.page ?? 1) || 1)
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
-const dirty = computed(() => editingId.value !== null && draft.value !== savedDraft.value)
-
-/** 当前标签筛选。放在 URL 里，可分享、可后退。 */
-const activeTag = computed(() => {
-  const raw = route.query.tag
-  return typeof raw === 'string' ? raw : ''
-})
-
-const draftEl = ref<HTMLTextAreaElement | null>(null)
-const selectedText = ref('')
-
-/**
- * AI 处理哪段文本：**有选中就处理选中**，否则处理全文。
- * 只有编辑器知道有没有选区，所以这个判断留在视图层。
- */
-const aiSource = computed(() => selectedText.value || draft.value)
-const aiApplyLabels = computed(() => ({
-  summary: '插入到开头',
-  rewrite: selectedText.value ? '替换选中' : '替换全文',
-}))
+// ---------------- 编辑器辅助（选区、AI、Tab 缩进、快捷键） ----------------
 
 function syncSelection(): void {
   const el = draftEl.value
@@ -178,7 +621,20 @@ function syncSelection(): void {
     el.selectionStart !== el.selectionEnd ? el.value.slice(el.selectionStart, el.selectionEnd) : ''
 }
 
-/** 摘要插到开头（笔记的摘要读起来就该在最上面），改写则替换选中或全文。 */
+function onEditorKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Tab') {
+    const el = draftEl.value
+    if (!el) return
+    event.preventDefault()
+    const { selectionStart, selectionEnd, value } = el
+    draft.value = `${value.slice(0, selectionStart)}  ${value.slice(selectionEnd)}`
+    void nextTick(() => {
+      el.selectionStart = el.selectionEnd = selectionStart + 2
+      syncSelection()
+    })
+  }
+}
+
 function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
   if (payload.mode === 'summary') {
     draft.value = [`> ${payload.text}`, draft.value].join('\n\n').trim()
@@ -196,139 +652,16 @@ function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
   toast.success('已应用改写')
 }
 
-let autosaveTimer: number | undefined
-
-async function load(): Promise<void> {
-  loading.value = true
-  error.value = null
-  try {
-    const data = await fetchNotes({
-      page: page.value,
-      page_size: PAGE_SIZE,
-      tag: activeTag.value || undefined,
-    })
-    notes.value = data.items
-    total.value = data.total
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
-  } finally {
-    loading.value = false
+function onWindowKeydown(event: KeyboardEvent): void {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    if (!hasSelection.value) return
+    event.preventDefault()
+    void save({ manual: true })
   }
 }
 
-/**
- * 点标签筛选。
- *
- * **同时清掉 page**：否则在第 3 页点一个只有 1 页的标签会看到空白。
- * 再点同一个标签则取消筛选（标签既能进也能出）。
- */
-function filterByTag(tag: string): void {
-  const next = tag === activeTag.value ? '' : tag
-  void router.push({
-    path: areaPath('admin', '/notes'),
-    query: next ? { tag: next } : {},
-  })
-}
-
-function openNote(note: Note): void {
-  closeReader()
-  editingId.value = note.id
-  draft.value = note.content
-  savedDraft.value = note.content
-  status.value = null
-  previewing.value = false
-}
-
-function closeEditor(): void {
-  editingId.value = null
-  draft.value = ''
-  savedDraft.value = ''
-  selectedText.value = ''
-  previewing.value = false
-}
-
-async function saveAndRead(): Promise<void> {
-  const id = editingId.value
-  if (id === null) return
-  if (dirty.value) {
-    await save()
-    if (dirty.value) return
-  }
-  const target = notes.value.find((n) => n.id === id)
-  closeEditor()
-  if (target) {
-    await openReader(target)
-  }
-}
-
-async function save(): Promise<void> {
-  if (editingId.value === null || !dirty.value) return
-  const text = draft.value.trim()
-  if (!text) return
-
-  saving.value = true
-  error.value = null
-  try {
-    await updateNote(editingId.value, { content: text })
-    savedDraft.value = draft.value
-    status.value = `已自动保存 ${new Date().toLocaleTimeString()}`
-    await load()
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '保存失败'
-  } finally {
-    saving.value = false
-  }
-}
-
-async function createBlank(): Promise<void> {
-  error.value = null
-  try {
-    const note = await createNote({ content: '新笔记' })
-    await load()
-    openNote(note)
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '新建失败'
-  }
-}
-
-async function remove(note: Note): Promise<void> {
-  if (!(await dialog.confirm({ title: '删除这条笔记？', tone: 'danger', confirmText: '删除' }))) return
-  // 删之前留一份正文：笔记没有回收站，撤销只能靠「用同样内容再建一条」
-  const content = note.content
-  try {
-    await deleteNote(note.id)
-    if (editingId.value === note.id) closeEditor()
-    if (readingId.value === note.id) closeReader()
-    await load()
-    toast.success('已删除笔记', {
-      action: { label: '撤销', handler: () => void restoreNote(content) },
-      // 撤销窗口比普通提示长：用户要反应过来「删错了」再点
-      duration: 8000,
-    })
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '删除失败'
-  }
-}
-
-/** 撤销删除：按原正文重建一条（id 会变，标签由正文重新推导）。 */
-async function restoreNote(content: string): Promise<void> {
-  try {
-    await createNote({ content })
-    await load()
-    toast.success('笔记已恢复')
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '恢复失败'
-  }
-}
-
-/**
- * 弹层（Ctrl+K）保存成功后会广播 `qingci:note-saved`。
- *
- * 不刷新的话，用户在别的页面随手记一条，回到笔记页却看不到——只能手动刷新，
- * 很容易以为「没记上」再记一遍。
- */
 function onQuickNoteSaved(): void {
-  void load()
+  void load({ silent: true })
 }
 
 function beforeUnload(event: BeforeUnloadEvent): void {
@@ -337,183 +670,292 @@ function beforeUnload(event: BeforeUnloadEvent): void {
   event.returnValue = ''
 }
 
+// ---------------- Watchers & 生命周期 ----------------
+
+watch(draft, () => {
+  if (!hasSelection.value) return
+  if (dirty.value) {
+    saveError.value = null
+    scheduleAutosave()
+  } else {
+    clearAutosaveTimer()
+  }
+  schedulePreview()
+})
+
+watch(
+  () => [route.query.page, route.query.tag, route.query.keyword],
+  async () => {
+    if (suppressingRouteReload) return
+    searchInput.value = activeKeyword.value
+    await load({ autoSelect: true })
+  },
+)
+
 onMounted(async () => {
   setPageMeta({ title: '笔记' })
-  await load()
-  autosaveTimer = window.setInterval(() => {
-    void save()
-  }, AUTOSAVE_INTERVAL_MS)
+  window.addEventListener('keydown', onWindowKeydown)
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('qingci:note-saved', onQuickNoteSaved)
+  await load({ autoSelect: true })
 })
 
 onUnmounted(() => {
-  if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
+  clearAutosaveTimer()
+  if (previewTimer !== undefined) window.clearTimeout(previewTimer)
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+  window.removeEventListener('keydown', onWindowKeydown)
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('qingci:note-saved', onQuickNoteSaved)
 })
 
-/**
- * 切换菜单前先把未保存的草稿落盘。
- *
- * 自动保存是 30 秒一次，切页面时最多会丢掉 29 秒的打字内容——而这一页
- * 完全没有「保存」按钮，用户根本没机会手动保住。先静默保存再放行；
- * 保存失败才问，避免「以为存了其实没存」。
- */
 onBeforeRouteLeave(async () => {
-  if (!dirty.value) return true
-  await save()
-  if (!dirty.value) return true
-  return dialog.confirm({
-    title: '草稿没能保存',
-    message: '仍然离开的话，这次的修改会丢失。',
-    tone: 'danger',
-    confirmText: '仍然离开',
-    cancelText: '留在此页',
-  })
+  return ensureSavedBeforeLeave()
 })
-
-watch(() => [route.query.page, route.query.tag], load)
 </script>
 
 <template>
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">笔记</h1>
+    <header class="head">
+      <div class="head__title">
+        <h1 class="title">笔记</h1>
+        <span class="head__count">共 {{ total }} 条</span>
+      </div>
       <div class="head__actions">
         <span class="head__hint">Ctrl/⌘ + K 随手记</span>
-        <button class="button button--primary" type="button" @click="createBlank">
+        <button class="button button--primary" type="button" @click="startNewNote">
           新建笔记
         </button>
       </div>
-    </div>
+    </header>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
-    <p v-else-if="status" class="hint hint--ok">{{ status }}</p>
-
-    <!-- 阅读弹窗：原生居中 <dialog>，支持 ESC 与点击遮罩关闭 -->
-    <dialog
-      ref="readerDialogRef"
-      class="reader-modal"
-      closedby="any"
-      aria-label="阅读笔记"
-      @close="onReaderDialogClose"
-      @click="onReaderBackdropClick"
-    >
-      <div v-if="readingNote !== null" class="reader-modal__panel">
-        <header class="reader-modal__head">
-          <div class="reader__meta">
-            <span class="reader__badge">笔记 #{{ readingNumber }}</span>
-            <span class="reader__time">更新于 {{ formatDateTime(readingNote.updated_at) }}</span>
-          </div>
-          <div class="reader__actions">
-            <button class="link" type="button" @click="copyNoteContent(readingNote.content)">
-              复制
-            </button>
-            <button class="link" type="button" @click="openNote(readingNote)">编辑</button>
-            <button
-              class="link link--danger"
-              type="button"
-              @click="removeFromReader(readingNote)"
-            >
-              删除
-            </button>
-            <button class="link" type="button" @click="closeReader">关闭</button>
-          </div>
-        </header>
-
-        <div v-if="readingNote.tags.length" class="reader-modal__tags">
+    <section class="workbench" :data-mobile-pane="mobilePane">
+      <!-- 左栏：搜索、标签筛选、笔记清单 -->
+      <aside class="sidebar" aria-label="笔记列表">
+        <div class="sidebar__search">
+          <input
+            v-model="searchInput"
+            class="search-input"
+            type="search"
+            placeholder="搜索笔记内容或 #标签…"
+            aria-label="搜索笔记"
+            @input="onSearchInput"
+          />
           <button
-            v-for="tag in readingNote.tags"
-            :key="tag"
-            class="tag"
-            :class="{ 'is-active': tag === activeTag }"
+            v-if="searchInput"
+            class="search-clear"
             type="button"
-            @click="filterByTagFromReader(tag)"
+            aria-label="清除搜索"
+            @click="clearSearch"
           >
-            #{{ tag }}
+            ×
           </button>
         </div>
 
-        <!-- 渲染结果已过 markdown-it(html:false) + DOMPurify，v-html 安全 -->
-        <div class="markdown reader-modal__body" v-html="readingHtml" />
-      </div>
-    </dialog>
-
-    <!-- 编辑器 -->
-    <section v-if="editingId !== null" class="editor">
-      <div class="editor__head">
-        <span class="editor__label">
-          {{ editingNumber !== null ? `编辑中 · 笔记 #${editingNumber}` : '编辑中' }}
-        </span>
-        <span v-if="dirty" class="editor__dirty">未保存</span>
-        <button class="link" type="button" @click="togglePreview">
-          {{ previewing ? '继续编辑' : '预览' }}
-        </button>
-        <button class="link" type="button" :disabled="saving" @click="save">
-          {{ saving ? '保存中…' : '立即保存' }}
-        </button>
-        <button class="link" type="button" :disabled="saving" @click="saveAndRead">
-          完成阅读
-        </button>
-        <button class="link" type="button" @click="closeEditor">关闭</button>
-      </div>
-      <textarea
-        v-if="!previewing"
-        ref="draftEl"
-        v-model="draft"
-        class="editor__input"
-        rows="10"
-        @select="syncSelection"
-        @keyup="syncSelection"
-        @mouseup="syncSelection"
-      />
-      <!-- 预览态：渲染结果已过 markdown-it(html:false) + DOMPurify，v-html 安全 -->
-      <div v-else class="markdown editor__preview" v-html="previewHtml" />
-
-      <AiTextAssist
-        :text="aiSource"
-        empty-hint="先写点内容"
-        :apply-labels="aiApplyLabels"
-        @apply="applyAI"
-      />
-
-      <p class="editor__hint">
-        支持 Markdown 与 <code>#标签</code>，标签由正文自动提取；每 30 秒自动保存。
-      </p>
-    </section>
-
-    <p v-if="activeTag" class="filter">
-      <span>正在看标签 <strong>#{{ activeTag }}</strong></span>
-      <button class="link" type="button" @click="filterByTag(activeTag)">清除筛选</button>
-    </p>
-
-    <PageState v-if="loading" kind="loading" title="正在加载笔记" />
-    <PageState
-      v-else-if="!notes.length"
-      kind="empty"
-      :title="activeTag ? `没有带 #${activeTag} 标签的笔记` : '还没有笔记'"
-      description="按 Ctrl/⌘ + K 可以随时记一条，或点右上角新建笔记。"
-    />
-
-    <ul v-else class="list">
-      <li
-        v-for="(note, index) in notes"
-        :key="note.id"
-        class="item"
-        :class="{ 'is-active': readingId === note.id || editingId === note.id }"
-      >
-        <div class="item__main">
-          <button class="item__open" type="button" @click="openReader(note)">
-            <span class="item__seq">#{{ noteNumberByIndex(index) }}</span>
-            <span class="item__text">{{ note.content.split('\n')[0] }}</span>
+        <div v-if="availableTags.length || activeTag" class="sidebar__tags" role="group" aria-label="按标签筛选">
+          <button
+            class="tag-chip"
+            :class="{ 'is-active': !activeTag }"
+            type="button"
+            @click="filterByTag('')"
+          >
+            全部
           </button>
-          <p class="item__meta">
-            <!-- 标签是**入口**而不是装饰：点了就按它筛选，再点一次取消 -->
+          <button
+            v-for="item in availableTags"
+            :key="item.tag"
+            class="tag-chip"
+            :class="{ 'is-active': item.tag === activeTag }"
+            type="button"
+            @click="filterByTag(item.tag)"
+          >
+            #{{ item.tag }}
+          </button>
+        </div>
+
+        <div v-if="activeTag || activeKeyword" class="sidebar__active-filter">
+          <span>
+            筛选：
+            <strong v-if="activeTag">#{{ activeTag }}</strong>
+            <strong v-if="activeKeyword">“{{ activeKeyword }}”</strong>
+          </span>
+          <button class="link" type="button" @click="clearAllFilters">清除</button>
+        </div>
+
+        <div class="sidebar__scroll scroller">
+          <p v-if="listError" class="sidebar__error">
+            <span>{{ listError }}</span>
+            <button class="link" type="button" @click="load()">重试</button>
+          </p>
+
+          <PageState v-if="initialLoading" kind="loading" title="正在加载笔记" />
+
+          <template v-else>
             <button
-              v-for="tag in note.tags"
+              v-if="isCreating"
+              class="note-item note-item--draft is-active"
+              type="button"
+              @click="mobilePane = 'detail'"
+            >
+              <div class="note-item__top">
+                <span class="note-item__title">{{ draftPreviewTitle }}</span>
+                <span class="note-item__badge">新建中</span>
+              </div>
+              <p class="note-item__meta">尚未保存到服务器</p>
+            </button>
+
+            <PageState
+              v-if="!listItems.length && !isCreating"
+              kind="empty"
+              :title="activeTag || activeKeyword ? '没有匹配的笔记' : '还没有笔记'"
+              :description="
+                activeTag || activeKeyword
+                  ? '试试更换关键词或清除筛选条件。'
+                  : '点击右上角「新建笔记」，或按 Ctrl/⌘ + K 随手记。'
+              "
+            />
+
+            <ul v-else-if="listItems.length" class="note-list">
+              <li v-for="{ note, preview } in listItems" :key="note.id">
+                <button
+                  class="note-item"
+                  :class="{ 'is-active': !isCreating && activeId === note.id }"
+                  type="button"
+                  @click="selectNote(note)"
+                >
+                  <div class="note-item__top">
+                    <span class="note-item__title">{{ preview.title }}</span>
+                  </div>
+                  <p v-if="preview.excerpt" class="note-item__excerpt">{{ preview.excerpt }}</p>
+                  <div class="note-item__foot">
+                    <span class="note-item__time">{{ formatDateTime(note.updated_at) }}</span>
+                    <span v-if="note.tags.length" class="note-item__tags">
+                      <span
+                        v-for="tag in note.tags.slice(0, 3)"
+                        :key="tag"
+                        class="note-item__tag"
+                        @click.stop="filterByTag(tag)"
+                      >
+                        #{{ tag }}
+                      </span>
+                      <span v-if="note.tags.length > 3" class="note-item__tag-more">
+                        +{{ note.tags.length - 3 }}
+                      </span>
+                    </span>
+                  </div>
+                </button>
+              </li>
+            </ul>
+          </template>
+        </div>
+
+        <div v-if="totalPages > 1" class="sidebar__pager">
+          <Pagination :page="page" :total-pages="totalPages" @change="goPage" />
+        </div>
+      </aside>
+
+      <!-- 右栏：阅读与编辑一体工作区 -->
+      <section class="workspace" aria-label="笔记内容区">
+        <div v-if="!hasSelection" class="workspace__empty">
+          <PageState
+            kind="empty"
+            title="选择一条笔记开始阅读或编辑"
+            description="支持 Markdown 实时渲染、#标签自动归类与停笔 2 秒自动保存。"
+          >
+            <button class="button button--primary" type="button" @click="startNewNote">
+              新建笔记
+            </button>
+          </PageState>
+        </div>
+
+        <template v-else>
+          <header class="workspace__head">
+            <div class="workspace__meta">
+              <button class="link back-btn" type="button" @click="backToListMobile">
+                ← 返回列表
+              </button>
+              <span class="workspace__time">
+                {{
+                  isCreating
+                    ? '新建笔记'
+                    : activeNote?.updated_at
+                      ? `更新于 ${formatDateTime(activeNote.updated_at)}`
+                      : '已加载'
+                }}
+              </span>
+              <span class="workspace__chars">{{ liveChars }} 字</span>
+              <span class="save-badge" :class="`save-badge--${saveState}`">
+                <template v-if="saveState === 'saving'">保存中…</template>
+                <template v-else-if="saveState === 'dirty'">未保存</template>
+                <template v-else-if="saveState === 'saved'">已保存 {{ lastSavedLabel }}</template>
+                <button
+                  v-else-if="saveState === 'error'"
+                  class="save-retry"
+                  type="button"
+                  @click="save({ manual: true })"
+                >
+                  保存失败，点击重试
+                </button>
+              </span>
+            </div>
+
+            <div class="workspace__controls">
+              <div class="segmented" role="group" aria-label="视图模式">
+                <button
+                  class="segmented__btn"
+                  :class="{ 'is-active': viewMode === 'read' }"
+                  type="button"
+                  @click="setMode('read')"
+                >
+                  阅读
+                </button>
+                <button
+                  class="segmented__btn segmented__btn--split"
+                  :class="{ 'is-active': viewMode === 'split' }"
+                  type="button"
+                  @click="setMode('split')"
+                >
+                  分屏
+                </button>
+                <button
+                  class="segmented__btn"
+                  :class="{ 'is-active': viewMode === 'edit' }"
+                  type="button"
+                  @click="setMode('edit')"
+                >
+                  编辑
+                </button>
+              </div>
+
+              <div class="workspace__actions">
+                <button
+                  class="button button--sm button--primary"
+                  type="button"
+                  :disabled="saving || !dirty || !draft.trim()"
+                  @click="save({ manual: true })"
+                >
+                  保存
+                </button>
+                <button
+                  class="button button--sm"
+                  type="button"
+                  :disabled="!draft"
+                  @click="copyCurrent"
+                >
+                  复制
+                </button>
+                <button class="button button--sm button--danger" type="button" @click="removeCurrent">
+                  {{ isCreating ? '丢弃' : '删除' }}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <div v-if="liveTags.length" class="workspace__tags">
+            <button
+              v-for="tag in liveTags"
               :key="tag"
               class="tag"
               :class="{ 'is-active': tag === activeTag }"
@@ -522,26 +964,73 @@ watch(() => [route.query.page, route.query.tag], load)
             >
               #{{ tag }}
             </button>
-            <span>{{ formatDateTime(note.updated_at) }}</span>
-          </p>
-        </div>
-        <div class="item__actions">
-          <button class="link" type="button" @click="openReader(note)">查看</button>
-          <button class="link" type="button" @click="openNote(note)">编辑</button>
-          <button class="link link--danger" type="button" @click="remove(note)">删除</button>
-        </div>
-      </li>
-    </ul>
+          </div>
 
-    <Pagination
-      :page="page"
-      :total-pages="totalPages"
-      @change="router.push({ path: areaPath('admin', '/notes'), query: { ...route.query, page: $event } })"
-    />
+          <div class="workspace__body" :class="`is-${viewMode}`">
+            <div v-if="viewMode === 'edit' || viewMode === 'split'" class="pane pane--editor">
+              <textarea
+                ref="draftEl"
+                v-model="draft"
+                class="editor-textarea scroller"
+                placeholder="写点什么… 支持 Markdown 语法与 #标签自动归类"
+                @keydown="onEditorKeydown"
+                @select="syncSelection"
+                @keyup="syncSelection"
+                @mouseup="syncSelection"
+              />
+            </div>
+
+            <div
+              v-if="viewMode === 'read' || viewMode === 'split'"
+              class="pane pane--reader scroller"
+              :title="viewMode === 'read' ? '双击进入编辑' : undefined"
+              @dblclick="viewMode === 'read' && setMode('edit')"
+            >
+              <p v-if="!draft.trim()" class="reader-empty">暂无内容，切到「编辑」开始书写。</p>
+              <!-- 渲染结果已过 markdown-it(html:false) + DOMPurify，v-html 安全 -->
+              <div v-else class="markdown reader-markdown" v-html="renderedHtml" />
+            </div>
+          </div>
+
+          <footer class="workspace__footer">
+            <AiTextAssist
+              :text="aiSource"
+              empty-hint="先写点内容"
+              :apply-labels="aiApplyLabels"
+              @apply="applyAI"
+            />
+            <p class="workspace__hint">
+              Ctrl/⌘ + S 立即保存 · 停笔 2 秒自动保存 · 编辑区 Tab 缩进 · 阅读态双击可编辑
+            </p>
+          </footer>
+        </template>
+      </section>
+    </section>
   </ContentPage>
 </template>
 
 <style scoped>
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.head__title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+}
+
+.head__count {
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .head__actions {
   display: flex;
   flex-wrap: wrap;
@@ -554,281 +1043,558 @@ watch(() => [route.query.page, route.query.tag], load)
   color: var(--color-text-dim);
 }
 
-/* 阅读弹窗：原生居中 <dialog>，不挤压下方列表 */
-.reader-modal {
-  width: min(46rem, calc(100vw - 2rem));
-  max-height: 85dvh;
-  margin: auto;
-  padding: 0;
+/* 双栏工作台 */
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(17.5rem, 21.5rem) minmax(0, 1fr);
+  height: calc(100dvh - 10.5rem);
+  min-height: 32rem;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  background: var(--color-canvas);
-  color: var(--color-text);
-  box-shadow: var(--shadow-modal);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
-.reader-modal::backdrop {
-  background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+/* 滚动条统一样式（按 Modern Web Guidance 标准属性 + WebKit 兜底） */
+.scroller {
+  --scrollbar-thumb: rgba(211, 188, 142, 0.28);
+  --scrollbar-track: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
-.reader-modal__panel {
+@supports not (scrollbar-color: auto) {
+  .scroller {
+    scrollbar-width: auto;
+  }
+
+  .scroller::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .scroller::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background: var(--scrollbar-thumb);
+  }
+
+  .scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* ---------------- 左栏 ---------------- */
+
+.sidebar {
   display: flex;
   flex-direction: column;
-  max-height: 85dvh;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--color-border-soft);
+  background: rgba(15, 17, 23, 0.45);
 }
 
-.reader-modal__head {
+.sidebar__search {
+  position: relative;
+  padding: 0.75rem 0.75rem 0.5rem;
+}
+
+.search-input {
+  width: 100%;
+  padding: 0.48rem 2rem 0.48rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.search-input:focus {
+  outline: none;
+  border-color: var(--color-accent-border);
+}
+
+.search-clear {
+  position: absolute;
+  top: 50%;
+  right: 1.1rem;
+  transform: translateY(-28%);
+  width: 1.35rem;
+  height: 1.35rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-dim);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  color: var(--color-text);
+  background: var(--color-hover);
+}
+
+.sidebar__tags {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.35rem;
+  padding: 0.2rem 0.75rem 0.6rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sidebar__tags::-webkit-scrollbar {
+  display: none;
+}
+
+.tag-chip {
+  flex-shrink: 0;
+  padding: 0.16rem 0.55rem;
+  border: 1px solid var(--color-border-soft);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.tag-chip:hover {
+  color: var(--color-text);
+  border-color: var(--color-border);
+  background: var(--color-hover);
+}
+
+.tag-chip.is-active {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.sidebar__active-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.35rem 0.85rem;
+  border-top: 1px solid var(--color-border-soft);
+  border-bottom: 1px solid var(--color-border-soft);
+  background: var(--color-accent-soft);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.sidebar__active-filter strong {
+  color: var(--color-accent);
+  font-weight: 500;
+}
+
+.sidebar__scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 0.35rem 0.5rem;
+  overflow-y: auto;
+}
+
+.sidebar__error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.4rem 0.35rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  font-size: var(--text-xs);
+}
+
+.note-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.note-item {
+  display: block;
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.note-item:hover {
+  background: var(--color-hover);
+}
+
+.note-item.is-active {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+}
+
+.note-item--draft {
+  margin-bottom: 0.25rem;
+}
+
+.note-item__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.note-item__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.note-item__badge {
+  flex-shrink: 0;
+  padding: 0.08rem 0.4rem;
+  border-radius: var(--radius-xs);
+  background: var(--color-warn-bg);
+  color: var(--color-warn);
+  font-size: 0.6875rem;
+}
+
+.note-item__excerpt {
+  display: -webkit-box;
+  margin: 0.25rem 0 0;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--color-text-muted);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.note-item__meta {
+  margin: 0.25rem 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+}
+
+.note-item__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+  font-size: 0.7rem;
+  color: var(--color-text-dim);
+}
+
+.note-item__time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.note-item__tags {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.note-item__tag {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-accent);
+  opacity: 0.85;
+}
+
+.note-item__tag:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.note-item__tag-more {
+  flex-shrink: 0;
+  color: var(--color-text-dim);
+}
+
+.sidebar__pager {
+  padding: 0.45rem 0.65rem;
+  border-top: 1px solid var(--color-border-soft);
+}
+
+.sidebar__pager :deep(.pager) {
+  margin-top: 0;
+}
+
+/* ---------------- 右栏工作区 ---------------- */
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.workspace__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  padding: 2rem;
+}
+
+.workspace__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 1rem 1.35rem 0.85rem;
+  gap: 0.65rem;
+  padding: 0.75rem 1.1rem;
   border-bottom: 1px solid var(--color-border-soft);
-  background: var(--color-surface);
+  background: rgba(255, 255, 255, 0.015);
 }
 
-.reader__meta {
+.workspace__meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.65rem;
   font-size: var(--text-xs);
   color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
 }
 
-.reader__badge {
-  padding: 0.12rem 0.5rem;
+.back-btn {
+  display: none;
+}
+
+.workspace__chars {
+  padding: 0.1rem 0.4rem;
   border-radius: var(--radius-xs);
+  background: var(--color-surface-soft);
+  color: var(--color-text-muted);
+}
+
+.save-badge {
+  font-size: var(--text-xs);
+}
+
+.save-badge--saving {
+  color: var(--color-text-muted);
+}
+
+.save-badge--dirty {
+  color: var(--color-warn);
+}
+
+.save-badge--dirty::before {
+  content: '● ';
+  font-size: 0.6em;
+}
+
+.save-badge--saved {
+  color: var(--color-ok);
+}
+
+.save-retry {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-danger);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.workspace__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 0.18rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+}
+
+.segmented__btn {
+  padding: 0.24rem 0.65rem;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    background 0.15s ease;
+}
+
+.segmented__btn:hover {
+  color: var(--color-text);
+}
+
+.segmented__btn.is-active {
   background: var(--color-accent-soft);
   color: var(--color-accent);
   font-weight: 600;
 }
 
-.reader__actions {
+.workspace__actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
-  font-size: var(--text-xs);
+  gap: 0.4rem;
 }
 
-.reader-modal__tags {
+.workspace__tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
-  padding: 0.75rem 1.35rem 0;
+  gap: 0.4rem;
+  padding: 0.55rem 1.1rem 0;
 }
 
-.reader-modal__body {
+.workspace__tags .tag {
+  font: inherit;
+  cursor: pointer;
+}
+
+.workspace__tags .tag.is-active {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.workspace__body {
   flex: 1;
-  min-height: 8rem;
-  padding: 1rem 1.35rem 1.5rem;
-  overflow-y: auto;
-  overflow-x: auto;
-  overscroll-behavior: contain;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-/* 编辑器是「当前正在写的东西」，用承载面把它和下方列表分开。
-   改版前只有一个透明边框，编辑框与列表项看起来属于同一层级。 */
-.editor {
-  margin-bottom: 1.5rem;
-  padding: 1rem 1.1rem 1.1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
+.workspace__body.is-split {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
-.editor__head {
+.pane {
+  min-width: 0;
+  min-height: 0;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-  margin-bottom: 0.6rem;
-  font-size: var(--text-xs);
-  color: var(--color-text-dim);
+  flex-direction: column;
 }
 
-.editor__dirty {
-  color: var(--color-warn);
+.workspace__body.is-split .pane--editor {
+  border-right: 1px solid var(--color-border-soft);
 }
 
-.editor__input {
+.editor-textarea {
+  flex: 1;
   width: 100%;
-  padding: 0.75rem 0.85rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-input);
+  min-height: 12rem;
+  padding: 1rem 1.15rem;
+  border: 0;
+  background: transparent;
   color: var(--color-text);
   font-family: var(--font-mono);
   font-size: var(--text-base);
   line-height: 1.75;
-  resize: vertical;
+  resize: none;
 }
 
-.editor__input:focus {
+.editor-textarea:focus {
   outline: none;
-  border-color: var(--color-accent-border);
 }
 
-/* 预览态：与编辑框同宽同内边距的容器，正文排版交给全局 `.markdown` */
-.editor__preview {
-  min-height: 12rem;
-  padding: 0.75rem 0.85rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-input);
+.pane--reader {
+  padding: 1rem 1.25rem 1.5rem;
+  overflow-y: auto;
   overflow-x: auto;
 }
 
-.editor__hint {
-  margin: 0.6rem 0 0;
-  font-size: var(--text-xs);
-  color: var(--color-text-dim);
-}
-
-/* 当前标签筛选：显示正在看什么，并给一个清除入口 */
-.filter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-  margin: 0 0 0.75rem;
+.reader-empty {
+  margin: 2rem 0;
+  text-align: center;
   font-size: var(--text-sm);
-  color: var(--color-text-muted);
-}
-
-.filter strong {
-  font-weight: 500;
-  color: var(--color-accent);
-}
-
-/* 笔记是清单，不是卡片：靠分隔线与 hover 定位当前行 */
-.list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.item {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.8rem 0.6rem;
-  border-bottom: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-sm);
-  transition: background 0.16s ease;
-}
-
-.item:hover {
-  background: var(--color-hover);
-}
-
-.item.is-active {
-  background: var(--color-accent-soft);
-}
-
-.item:last-child {
-  border-bottom: none;
-}
-
-.item__main {
-  flex: 1;
-  min-width: 0;
-}
-
-.item__open {
-  display: flex;
-  align-items: baseline;
-  gap: 0.55rem;
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.item__open:hover .item__text {
-  color: var(--color-accent);
-}
-
-.item__seq {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
   color: var(--color-text-dim);
-  font-variant-numeric: tabular-nums;
 }
 
-/* 两行截断而不是一行：笔记的首行常常只是标题或半句话，
-   单行省略会把大部分内容藏掉，读者必须点进去才知道写了什么。 */
-.item__text {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  font-size: var(--text-base);
-  line-height: 1.6;
-  transition: color 0.16s var(--ease-out);
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+.workspace__footer {
+  padding: 0.6rem 1.1rem 0.75rem;
+  border-top: 1px solid var(--color-border-soft);
+  background: rgba(15, 17, 23, 0.35);
 }
 
-.item__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
+.workspace__hint {
   margin: 0.4rem 0 0;
   font-size: var(--text-xs);
   color: var(--color-text-dim);
 }
 
-/* 标签现在是按钮（点了按它筛选）。底色与字体都交给全局的 `.tag`——
-   那里窄屏会放大触控目标、也提供了底色；在这里再写一份会因 scoped 特异性更高而盖掉。 */
-.tag {
-  font: inherit;
-  cursor: pointer;
-  transition:
-    color 0.16s ease,
-    border-color 0.16s ease,
-    background 0.16s ease;
+.workspace__footer :deep(.ai) {
+  margin-top: 0;
 }
 
-.tag:hover {
-  color: var(--color-text);
-  background: var(--color-surface-soft);
-}
-
-.tag.is-active {
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-}
-
-.item__actions {
-  display: flex;
-  align-items: center;
-  gap: 0.15rem;
-  white-space: nowrap;
-}
-
-@media (max-width: 48rem) {
-  .item {
-    flex-wrap: wrap;
-  }
-
-  .item__actions {
-    width: 100%;
-    justify-content: flex-end;
+/* 低于 72rem 时隐藏分屏按钮，避免半栏过窄 */
+@media (max-width: 72rem) {
+  .segmented__btn--split {
+    display: none;
   }
 }
 
+/* 窄屏单栏主从切换 */
+@media (max-width: 58rem) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 28rem;
+  }
+
+  .workbench[data-mobile-pane='list'] .workspace {
+    display: none;
+  }
+
+  .workbench[data-mobile-pane='detail'] .sidebar {
+    display: none;
+  }
+
+  .sidebar {
+    border-right: 0;
+    min-height: 26rem;
+    max-height: 75dvh;
+  }
+
+  .workspace {
+    min-height: 72dvh;
+  }
+
+  .back-btn {
+    display: inline-flex;
+  }
+
+  .editor-textarea {
+    min-height: 18rem;
+  }
+}
 </style>
