@@ -4,7 +4,8 @@ uvicorn[standard]>=0.32
 
 # ---------- 数据库 ----------
 SQLAlchemy[asyncio]>=2.0.36
-asyncmy>=0.2.10
+# 0.3+ 默认禁止非 TLS 连接下的 caching_sha2_password 公钥获取，且 0.2.x 无 allow_public_key_retrieval 参数
+asyncmy>=0.2.10,<0.3
 # MySQL 8.x 默认 caching_sha2_password 认证，asyncmy 依赖该包完成 RSA 交换
 cryptography>=43.0
 alembic>=1.14

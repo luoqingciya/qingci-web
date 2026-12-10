@@ -94,11 +94,11 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          cache-dependency-glob: backend/requirements*.txt
+          cache-dependency-glob: backend/requirements*
       - name: Install dependencies & build qingci_accel
         run: |
           uv venv .venv --python "$(which python)"
-          uv pip install --python .venv/bin/python -r requirements-dev.txt
+          uv pip install --python .venv/bin/python -c requirements.lock -r requirements-dev.txt
           VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml
       - name: Static checks (ruff / black / mypy)
         run: |
