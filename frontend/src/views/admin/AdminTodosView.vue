@@ -5,7 +5,7 @@
  * 顶部表单兼作新建与编辑：点某条的「编辑」会把内容载入表单，避免每行都塞输入框。
  * 截止时间用 datetime-local 输入，提交前转成带偏移的 ISO 8601（服务端统一存 UTC）。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
@@ -58,7 +58,12 @@ const todos = ref<Todo[]>([])
 const total = ref(0)
 const loading = ref(true)
 const busy = ref(false)
+const mutatingIds = ref<Set<number>>(new Set())
 const error = ref<string | null>(null)
+const composerRef = ref<HTMLElement | null>(null)
+const titleInputRef = ref<HTMLInputElement | null>(null)
+let loadRequestId = 0
+let searchTimer: number | undefined
 
 // 删除走「延迟提交 + 撤销」：本地先移除，6 秒后才真正调 API。
 // load() 必须用 isPending 过滤——未提交期间服务器上数据还在。
@@ -79,7 +84,9 @@ const dueFilter = computed<'today' | 'overdue' | ''>(() => {
   const raw = route.query.due
   return raw === 'today' || raw === 'overdue' ? raw : ''
 })
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
+const keywordQuery = computed(() => String(route.query.keyword ?? '').trim())
+const searchInput = ref(keywordQuery.value)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 const editing = computed(() => form.id !== null)
 
@@ -96,6 +103,15 @@ const parseError = ref<string | null>(null)
 async function parseNaturalLanguage(): Promise<void> {
   const text = nlText.value.trim()
   if (!text || parsing.value) return
+  if (form.title.trim() || editing.value) {
+    const confirmed = await dialog.confirm({
+      title: '用解析结果替换当前表单内容？',
+      message: '当前尚未保存的标题、优先级和截止时间将被替换。',
+      confirmText: '替换',
+      cancelText: '取消',
+    })
+    if (!confirmed) return
+  }
   parsing.value = true
   parseError.value = null
   try {
@@ -105,6 +121,8 @@ async function parseNaturalLanguage(): Promise<void> {
     form.priority = data.parsed.priority
     form.dueLocal = data.parsed.due_at ? toLocalInput(data.parsed.due_at) : ''
     nlText.value = ''
+    await nextTick()
+    titleInputRef.value?.focus()
   } catch (err) {
     parseError.value = describeAIError(err)
   } finally {
@@ -118,8 +136,12 @@ function toIso(localValue: string): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
-async function load(): Promise<void> {
-  loading.value = true
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const reqId = ++loadRequestId
+  const silent = options.silent ?? false
+  if (!silent && todos.value.length === 0) {
+    loading.value = true
+  }
   error.value = null
   try {
     const data = await fetchTodos({
@@ -127,18 +149,66 @@ async function load(): Promise<void> {
       page_size: PAGE_SIZE,
       status: statusFilter.value ?? undefined,
       due: dueFilter.value || undefined,
+      keyword: keywordQuery.value || undefined,
     })
+    if (reqId !== loadRequestId) return
     todos.value = data.items.filter((item) => !isPending(item.id))
     total.value = data.total
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    if (reqId !== loadRequestId) return
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (todos.value.length > 0) {
+      toast.error(msg)
+    } else {
+      error.value = msg
+    }
   } finally {
-    loading.value = false
+    if (reqId === loadRequestId) loading.value = false
   }
 }
 
 function setFilter(patch: Record<string, unknown>): void {
-  void router.push({ path: areaPath('admin', '/todos'), query: { ...patch, page: undefined } })
+  void router.push({
+    path: areaPath('admin', '/todos'),
+    query: {
+      ...patch,
+      keyword: keywordQuery.value || undefined,
+      page: undefined,
+    },
+  })
+}
+
+function applySearch(): void {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+  const trimmed = searchInput.value.trim()
+  if (trimmed === keywordQuery.value) return
+  void router.push({
+    path: areaPath('admin', '/todos'),
+    query: {
+      status: statusFilter.value ?? undefined,
+      due: dueFilter.value || undefined,
+      keyword: trimmed || undefined,
+    },
+  })
+}
+
+function onSearchInput(): void {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(applySearch, 300)
+}
+
+function clearSearch(): void {
+  searchInput.value = ''
+  applySearch()
+}
+
+function stepBackIfEmpty(): void {
+  if (todos.value.length === 0 && page.value > 1) {
+    void router.replace({
+      path: areaPath('admin', '/todos'),
+      query: { ...route.query, page: page.value - 1 },
+    })
+  }
 }
 
 function resetForm(): void {
@@ -149,9 +219,9 @@ function resetForm(): void {
 }
 
 async function submit(): Promise<void> {
-  if (!form.title.trim()) return
+  if (!form.title.trim() || busy.value) return
+  const wasEditing = form.id !== null
   busy.value = true
-  error.value = null
   try {
     const payload = {
       title: form.title.trim(),
@@ -164,20 +234,39 @@ async function submit(): Promise<void> {
       await updateTodo(form.id, payload)
     }
     resetForm()
-    await load()
+    toast.success(wasEditing ? '已更新待办' : '已添加待办')
+    await load({ silent: true })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '保存失败'
+    toast.error(err instanceof Error ? err.message : '保存失败')
   } finally {
     busy.value = false
   }
 }
 
-function edit(todo: Todo): void {
+async function edit(todo: Todo): Promise<void> {
+  if (form.id === todo.id) {
+    composerRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    await nextTick()
+    titleInputRef.value?.focus()
+    return
+  }
+  if (form.title.trim()) {
+    const confirmed = await dialog.confirm({
+      title: '放弃当前编辑内容？',
+      message: `将载入「${todo.title}」进行编辑，当前表单未保存的输入会被替换。`,
+      confirmText: '载入编辑',
+      cancelText: '取消',
+    })
+    if (!confirmed) return
+  }
   form.id = todo.id
   form.title = todo.title
   form.priority = todo.priority
   // ISO(UTC) → datetime-local 需要本地时间字符串
   form.dueLocal = todo.due_at ? toLocalInput(todo.due_at) : ''
+  await nextTick()
+  composerRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  titleInputRef.value?.focus()
 }
 
 function toLocalInput(iso: string): string {
@@ -220,15 +309,25 @@ function applyStatusLocally(next: Todo): void {
  * 这里在改动前拍一份快照（一页最多几十条），失败时整份还原。
  */
 async function mutateStatus(todo: Todo, next: number): Promise<void> {
+  if (mutatingIds.value.has(todo.id)) return
+  const nextMutating = new Set(mutatingIds.value)
+  nextMutating.add(todo.id)
+  mutatingIds.value = nextMutating
+
   const snapshotItems = [...todos.value]
   const snapshotTotal = total.value
   applyStatusLocally({ ...todo, status: next })
   try {
     await setTodoStatus(todo.id, next)
+    stepBackIfEmpty()
   } catch (err) {
     todos.value = snapshotItems
     total.value = snapshotTotal
     toast.error(err instanceof Error ? err.message : '操作失败')
+  } finally {
+    const after = new Set(mutatingIds.value)
+    after.delete(todo.id)
+    mutatingIds.value = after
   }
 }
 
@@ -263,14 +362,15 @@ async function remove(todo: Todo): Promise<void> {
     label: `已删除「${todo.title}」`,
     onUndo: () => {
       total.value += 1
-      // 数据从未离开服务器，重新拉取即可恢复（包括被过滤掉的那条）
-      void load()
+      // 数据从未离开服务器，静默重新拉取即可恢复（包括被过滤掉的那条）
+      void load({ silent: true })
     },
     onFail: () => {
       total.value += 1
-      void load()
+      void load({ silent: true })
     },
   })
+  stepBackIfEmpty()
 }
 
 onMounted(() => {
@@ -280,7 +380,17 @@ onMounted(() => {
   void load()
 })
 
-watch(() => route.query, load)
+onUnmounted(() => {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+})
+
+watch(
+  () => route.query,
+  () => {
+    searchInput.value = keywordQuery.value
+    void load()
+  },
+)
 </script>
 
 <template>
@@ -291,7 +401,7 @@ watch(() => route.query, load)
 
     <!-- 添加区收进一张卡片：AI 解析与手动填写是同一件事的两种入口，
          改版前它们分成两块、各自带边框，视觉上像两个无关的控件。 -->
-    <section class="composer">
+    <section ref="composerRef" class="composer">
       <!-- 自然语言解析（仅 AI 启用时出现） -->
       <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
         <input
@@ -310,11 +420,13 @@ watch(() => route.query, load)
       <!-- 新建 / 编辑 -->
       <form class="composer__form" @submit.prevent="submit">
         <input
+          ref="titleInputRef"
           v-model="form.title"
           class="input composer__title"
           type="text"
           maxlength="255"
           placeholder="要做点什么？"
+          @keydown.esc="editing && resetForm()"
         />
         <SelectField
           v-model.number="form.priority"
@@ -323,7 +435,7 @@ watch(() => route.query, load)
         />
         <DateTimeField v-model="form.dueLocal" class="composer__field" placeholder="截止时间（可选）" />
         <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
-          {{ editing ? '保存' : '添加' }}
+          {{ busy ? '保存中…' : editing ? '保存' : '添加' }}
         </button>
         <button v-if="editing" class="button" type="button" @click="resetForm">取消</button>
       </form>
@@ -366,12 +478,27 @@ watch(() => route.query, load)
       >
         已逾期
       </button>
+
+      <span class="filters__gap" />
+
+      <form class="search" @submit.prevent="applySearch">
+        <input
+          v-model="searchInput"
+          class="input search__input"
+          type="search"
+          maxlength="100"
+          placeholder="搜索待办…"
+          aria-label="搜索待办"
+          @input="onSearchInput"
+          @search="applySearch"
+        />
+        <button v-if="searchInput" class="link" type="button" @click="clearSearch">清除</button>
+      </form>
     </div>
 
-    <p v-if="error && todos.length" class="hint hint--error">{{ error }}</p>
     <PageState v-if="loading" kind="loading" title="正在加载待办" />
     <PageState
-      v-else-if="error"
+      v-else-if="error && !todos.length"
       kind="error"
       title="待办加载失败"
       :description="error"
@@ -382,7 +509,7 @@ watch(() => route.query, load)
       v-else-if="!todos.length"
       kind="empty"
       title="没有符合条件的待办"
-      description="可以在上方快速创建新待办，或切换筛选状态。"
+      :description="keywordQuery ? '换个关键词试试，或清除搜索条件。' : '可以在上方快速创建新待办，或切换筛选状态。'"
     />
 
     <ul v-else class="list">
@@ -390,13 +517,16 @@ watch(() => route.query, load)
         v-for="todo in todos"
         :key="todo.id"
         class="item"
-        :class="{ 'item--done': todo.status === TODO_STATUS.DONE }"
+        :class="{
+          'item--done': todo.status === TODO_STATUS.DONE,
+          'is-editing': form.id === todo.id,
+        }"
       >
         <input
           class="item__check"
           type="checkbox"
           :checked="todo.status === TODO_STATUS.DONE"
-          :disabled="busy"
+          :disabled="busy || mutatingIds.has(todo.id)"
           :aria-label="
             todo.status === TODO_STATUS.DONE
               ? `把「${todo.title}」标记为未完成`
@@ -418,11 +548,11 @@ watch(() => route.query, load)
           </span>
         </div>
         <div class="item__actions">
-          <button class="link" type="button" :disabled="busy" @click="edit(todo)">编辑</button>
-          <button class="link" type="button" :disabled="busy" @click="archive(todo)">
+          <button class="link" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="edit(todo)">编辑</button>
+          <button class="link" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="archive(todo)">
             {{ todo.status === TODO_STATUS.ARCHIVED ? '取消归档' : '归档' }}
           </button>
-          <button class="link link--danger" type="button" :disabled="busy" @click="remove(todo)">
+          <button class="link link--danger" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="remove(todo)">
             删除
           </button>
         </div>
@@ -504,6 +634,16 @@ watch(() => route.query, load)
   flex: 1;
 }
 
+.search {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.search__input {
+  width: 13rem;
+}
+
 .chip {
   padding: 0.28rem 0.75rem;
   font-size: var(--text-sm);
@@ -535,6 +675,10 @@ watch(() => route.query, load)
 
 .item:hover {
   background: rgba(255, 255, 255, 0.025);
+}
+
+.item.is-editing {
+  background: var(--color-accent-soft);
 }
 
 .item:last-child {

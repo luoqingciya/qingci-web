@@ -8,38 +8,62 @@
  * 因此 `generated_at` 的含义就是「统计截至时间」，页面上如实这么写。
  * 待评判 > 0 时给出醒目入口并提示统计为暂定值（主观题未计分）。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import { fetchDashboard } from '../../api/workspace'
-import type { Dashboard } from '../../api/types'
+import type { Dashboard, PostBrief } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
 import { formatDate, formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
+const toast = useToast()
 const data = ref<Dashboard | null>(null)
 const loading = ref(true)
+const refreshing = ref(false)
 const error = ref<string | null>(null)
 
 const todoStats = computed(() => data.value?.todos ?? { pending: 0, due_today: 0, overdue: 0 })
 
-async function load(): Promise<void> {
-  loading.value = true
+function isScheduledPost(post: PostBrief): boolean {
+  return post.status === 1 && Boolean(post.published_at) && new Date(post.published_at!).getTime() > Date.now()
+}
+
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const silent = options.silent ?? false
+  if (silent && data.value) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
   error.value = null
   try {
     data.value = await fetchDashboard()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (data.value) toast.error(msg)
+    else error.value = msg
   } finally {
     loading.value = false
+    refreshing.value = false
   }
+}
+
+function onQuickNoteSaved(): void {
+  void load({ silent: true })
 }
 
 onMounted(() => {
   setPageMeta({ title: '仪表盘' })
+  window.addEventListener('qingci:note-saved', onQuickNoteSaved)
   void load()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('qingci:note-saved', onQuickNoteSaved)
 })
 </script>
 
@@ -51,9 +75,12 @@ onMounted(() => {
       <h1 class="title">仪表盘</h1>
       <!-- 统计口径是「本次打开时实时计算」，把时间放在标题右侧而不是页尾：
            它修饰的是整页数字，放在最底部会被当成页脚信息忽略。 -->
-      <p v-if="data" class="head__meta">
-        统计截至 {{ formatDateTime(data.generated_at) }}
-      </p>
+      <div v-if="data" class="head__meta">
+        <span>统计截至 {{ formatDateTime(data.generated_at) }}</span>
+        <button class="link" type="button" :disabled="refreshing" @click="load({ silent: true })">
+          {{ refreshing ? '刷新中…' : '刷新' }}
+        </button>
+      </div>
     </div>
 
     <PageState v-if="loading" kind="loading" title="正在加载仪表盘" />
@@ -62,7 +89,7 @@ onMounted(() => {
     <template v-else-if="data">
       <!-- 统计 -->
       <section class="stats">
-        <RouterLink class="card stat" :to="areaPath('admin', '/todos')">
+        <RouterLink class="card stat" :to="{ path: areaPath('admin', '/todos'), query: { status: 0 } }">
           <span class="stat__value">{{ todoStats.pending }}</span>
           <span class="stat__label">待办中</span>
         </RouterLink>
@@ -105,8 +132,8 @@ onMounted(() => {
                 <RouterLink class="row__title" :to="areaPath('admin', `/posts/${post.id}`)">
                   {{ post.title }}
                 </RouterLink>
-                <span class="badge" :class="{ 'badge--on': post.status === 1 }">
-                  {{ post.status === 1 ? '已发布' : '草稿' }}
+                <span class="badge" :class="{ 'badge--on': post.status === 1 && !isScheduledPost(post) }">
+                  {{ post.status !== 1 ? '草稿' : isScheduledPost(post) ? '定时发布' : '已发布' }}
                 </span>
                 <span class="row__meta">{{ formatDateTime(post.updated_at) }}</span>
               </li>

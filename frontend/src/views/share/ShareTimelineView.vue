@@ -55,22 +55,27 @@ function imageSizes(count: number): string {
 const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 const activeMood = computed(() => String(route.query.mood ?? '').trim())
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+let loadRequestId = 0
 
 async function load(): Promise<void> {
+  const reqId = ++loadRequestId
   loading.value = true
   error.value = null
+  lightbox.value = null
   try {
     const data = await fetchShares({
       page: page.value,
       page_size: PAGE_SIZE,
       mood: activeMood.value || undefined,
     })
+    if (reqId !== loadRequestId) return
     shares.value = data.items
     total.value = data.total
   } catch (err) {
+    if (reqId !== loadRequestId) return
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
-    loading.value = false
+    if (reqId === loadRequestId) loading.value = false
   }
 }
 
@@ -110,66 +115,74 @@ watch(() => [route.query.page, route.query.mood], load)
     <PageState
       v-else-if="!shares.length"
       kind="empty"
-      :title="activeMood ? '没有匹配的动态' : '还没有动态'"
-      :description="activeMood ? `心情「${activeMood}」下暂无记录。` : '新的生活记录会显示在这里。'"
-      :action-label="activeMood ? '查看全部动态' : undefined"
-      @action="clearMood"
+      :title="activeMood ? '没有匹配的动态' : page > 1 ? '这一页没有动态' : '还没有动态'"
+      :description="
+        activeMood
+          ? `心情「${activeMood}」下暂无记录。`
+          : page > 1
+            ? '可以回到第 1 页查看最新动态。'
+            : '新的生活记录会显示在这里。'
+      "
+      :action-label="activeMood ? '查看全部动态' : page > 1 ? '回到第 1 页' : undefined"
+      @action="activeMood ? clearMood() : goToPage(1)"
     />
 
-    <ol v-else class="timeline">
-      <li v-for="share in shares" :key="share.id" class="entry">
-        <div class="entry__dot" />
-        <div class="entry__body">
-          <div class="entry__meta">
-            <time>{{ formatDateTime(share.created_at) }}</time>
-            <button
-              v-if="share.mood"
-              class="mood"
-              :class="{ 'is-active': activeMood === share.mood }"
-              type="button"
-              :aria-pressed="activeMood === share.mood"
-              :title="activeMood === share.mood ? '点击取消心情筛选' : `只看「${share.mood}」心情`"
-              @click="toggleMood(share.mood)"
+    <template v-else>
+      <ol class="timeline">
+        <li v-for="share in shares" :key="share.id" class="entry">
+          <div class="entry__dot" />
+          <div class="entry__body">
+            <div class="entry__meta">
+              <time>{{ formatDateTime(share.created_at) }}</time>
+              <button
+                v-if="share.mood"
+                class="mood"
+                :class="{ 'is-active': activeMood === share.mood }"
+                type="button"
+                :aria-pressed="activeMood === share.mood"
+                :title="activeMood === share.mood ? '点击取消心情筛选' : `只看「${share.mood}」心情`"
+                @click="toggleMood(share.mood)"
+              >
+                {{ share.mood }}
+              </button>
+            </div>
+
+            <p v-if="share.content" class="entry__text">{{ share.content }}</p>
+
+            <div
+              v-if="share.images.length"
+              class="grid"
+              :class="`grid--${Math.min(share.images.length, 9)}`"
             >
-              {{ share.mood }}
-            </button>
+              <button
+                v-for="(image, index) in share.images"
+                :key="image"
+                class="grid__cell"
+                type="button"
+                :aria-label="`查看第 ${index + 1} 张图片`"
+                @click="openLightbox(share.images, index)"
+              >
+                <img
+                  class="grid__image"
+                  :src="image"
+                  :srcset="buildImageSrcset(image) ?? undefined"
+                  :sizes="imageSizes(share.images.length)"
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                />
+              </button>
+            </div>
           </div>
+        </li>
+      </ol>
 
-          <p v-if="share.content" class="entry__text">{{ share.content }}</p>
-
-          <div
-            v-if="share.images.length"
-            class="grid"
-            :class="`grid--${Math.min(share.images.length, 9)}`"
-          >
-            <button
-              v-for="(image, index) in share.images"
-              :key="image"
-              class="grid__cell"
-              type="button"
-              :aria-label="`查看第 ${index + 1} 张图片`"
-              @click="openLightbox(share.images, index)"
-            >
-              <img
-                class="grid__image"
-                :src="image"
-                :srcset="buildImageSrcset(image) ?? undefined"
-                :sizes="imageSizes(share.images.length)"
-                alt=""
-                loading="lazy"
-                decoding="async"
-              />
-            </button>
-          </div>
-        </div>
-      </li>
-    </ol>
-
-    <Pagination
-      :page="page"
-      :total-pages="totalPages"
-      @change="goToPage"
-    />
+      <Pagination
+        :page="page"
+        :total-pages="totalPages"
+        @change="goToPage"
+      />
+    </template>
 
     <ImageLightbox
       v-if="lightbox"

@@ -4,8 +4,8 @@
  *
  * Passkey 设备管理、密码修改、TOTP 绑定状态与解绑、恢复码重新生成、登出。
  */
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 
 import {
   beginPasskeyRegistration,
@@ -47,10 +47,14 @@ const sessions = ref<LoginSession[]>([])
 const hasUnidentified = computed(() => sessions.value.some((item) => !item.user_agent))
 const loading = ref(true)
 const busy = ref(false)
+const passkeyBusy = ref(false)
+const loggingOut = ref(false)
 const error = ref<string | null>(null)
 const newDeviceName = ref('')
 const showTotpBind = ref(false)
 const freshRecoveryCodes = ref<string[]>([])
+const currentPasswordInputRef = ref<HTMLInputElement | null>(null)
+const newPasswordInputRef = ref<HTMLInputElement | null>(null)
 
 const totpEnabled = computed(() => auth.user?.totp_enabled ?? false)
 const recoveryRemaining = computed(() => auth.user?.recovery_codes_remaining ?? 0)
@@ -103,7 +107,7 @@ async function submitPasswordChange(): Promise<void> {
     })
     resetPasswordForm()
     await auth.refreshUser()
-    await load()
+    await load(true)
     toast.success(
       result.sessions_revoked
         ? `密码已更新，同时下线了 ${result.sessions_revoked} 个其它会话`
@@ -116,8 +120,11 @@ async function submitPasswordChange(): Promise<void> {
   }
 }
 
-async function load(): Promise<void> {
-  loading.value = true
+async function load(silent = false): Promise<void> {
+  if (!silent && !passkeys.value.length && !sessions.value.length) {
+    loading.value = true
+  }
+  error.value = null
   try {
     // 两个都拉：Passkey 是「能用来登录的凭据」，会话是「已经登录的设备」，
     // 用户在安全页上需要同时看到这两件事。
@@ -128,7 +135,12 @@ async function load(): Promise<void> {
     passkeys.value = credentials
     sessions.value = sessionList.items
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (silent || passkeys.value.length || sessions.value.length) {
+      toast.error(msg)
+    } else {
+      error.value = msg
+    }
   } finally {
     loading.value = false
   }
@@ -173,7 +185,7 @@ async function addPasskey(): Promise<void> {
   // 所以这里无条件先问一次。初始化向导里的首枚不受影响（走 SetupView）。
   const stepUpCredential = await stepUp.request('添加新的 Passkey')
   if (!stepUpCredential) return
-  busy.value = true
+  passkeyBusy.value = true
   try {
     const { publicKey, state } = await beginPasskeyRegistration(stepUpCredential)
     const credential = await createPasskey(publicKey)
@@ -184,11 +196,11 @@ async function addPasskey(): Promise<void> {
     })
     newDeviceName.value = ''
     toast.success('新 Passkey 已注册')
-    await Promise.all([load(), auth.refreshUser()])
+    await Promise.all([load(true), auth.refreshUser()])
   } catch (err) {
     toast.error(describePasskeyError(err))
   } finally {
-    busy.value = false
+    passkeyBusy.value = false
   }
 }
 
@@ -204,7 +216,7 @@ async function rename(item: PasskeyCredential): Promise<void> {
   busy.value = true
   try {
     await renamePasskey(item.credential_id, name.trim())
-    await load()
+    await load(true)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '重命名失败')
   } finally {
@@ -228,7 +240,7 @@ async function remove(item: PasskeyCredential): Promise<void> {
   try {
     await deletePasskey(item.credential_id, credential)
     toast.success('已删除该 Passkey')
-    await load()
+    await load(true)
   } catch (err) {
     // 后端会拒绝删除最后一枚，此处直接展示其提示
     toast.error(err instanceof Error ? err.message : '删除失败')
@@ -295,13 +307,49 @@ async function copyCodes(): Promise<void> {
 }
 
 async function doLogout(): Promise<void> {
-  await auth.logout()
-  await router.replace(areaPath('admin', '/login'))
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    await auth.logout()
+    await router.replace(areaPath('admin', '/login'))
+  } finally {
+    loggingOut.value = false
+  }
+}
+
+function openPasswordForm(): void {
+  showPasswordForm.value = true
+  void nextTick(() => {
+    if (passwordSet.value) currentPasswordInputRef.value?.focus()
+    else newPasswordInputRef.value?.focus()
+  })
+}
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!freshRecoveryCodes.value.length) return
+  event.preventDefault()
+  event.returnValue = ''
 }
 
 onMounted(() => {
   setPageMeta({ title: '安全设置' })
+  window.addEventListener('beforeunload', beforeUnload)
   void load()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
+})
+
+onBeforeRouteLeave(async () => {
+  if (!freshRecoveryCodes.value.length) return true
+  return dialog.confirm({
+    title: '恢复码尚未妥善保存？',
+    message: '新的恢复码仅显示这一次，离开此页面后将无法再次查看。',
+    tone: 'warn',
+    confirmText: '已保存，离开',
+    cancelText: '留在此页',
+  })
 })
 </script>
 
@@ -357,8 +405,8 @@ onMounted(() => {
           type="text"
           placeholder="新设备别名，如 MacBook"
         />
-        <button class="button button--sm" type="button" :disabled="busy" @click="addPasskey">
-          {{ busy ? '等待设备确认…' : '注册新设备' }}
+        <button class="button button--sm" type="button" :disabled="busy || passkeyBusy" @click="addPasskey">
+          {{ passkeyBusy ? '等待设备确认…' : '注册新设备' }}
         </button>
       </div>
     </section>
@@ -386,15 +434,16 @@ onMounted(() => {
         class="button button--sm"
         type="button"
         :disabled="busy"
-        @click="showPasswordForm = true"
+        @click="openPasswordForm"
       >
         {{ passwordSet ? '修改密码' : '设置密码' }}
       </button>
 
-      <div v-else class="password-form">
+      <form v-else class="password-form" @submit.prevent="canSubmitPassword && submitPasswordChange()">
         <label v-if="passwordSet" class="field">
           <span class="field__label">当前密码</span>
           <input
+            ref="currentPasswordInputRef"
             v-model="currentPassword"
             class="field__input"
             type="password"
@@ -415,6 +464,7 @@ onMounted(() => {
         <label class="field">
           <span class="field__label">新密码（至少 {{ MIN_PASSWORD_LENGTH }} 位）</span>
           <input
+            ref="newPasswordInputRef"
             v-model="newPassword"
             class="field__input"
             type="password"
@@ -437,9 +487,8 @@ onMounted(() => {
         <div class="inline">
           <button
             class="button button--sm button--primary"
-            type="button"
+            type="submit"
             :disabled="busy || !canSubmitPassword"
-            @click="submitPasswordChange"
           >
             {{ busy ? '提交中…' : '确认修改' }}
           </button>
@@ -447,7 +496,7 @@ onMounted(() => {
             取消
           </button>
         </div>
-      </div>
+      </form>
     </section>
 
     <!-- TOTP -->
@@ -485,6 +534,8 @@ onMounted(() => {
         </button>
         <TotpBindPanel
           v-else
+          cancellable
+          @cancel="showTotpBind = false"
           @bound="
             (codes) => {
               freshRecoveryCodes = codes
@@ -551,7 +602,9 @@ onMounted(() => {
       <p v-else class="muted">没有其它已登录的设备。</p>
 
       <div class="inline">
-        <button class="button button--sm" type="button" @click="doLogout">退出登录</button>
+        <button class="button button--sm" type="button" :disabled="loggingOut" @click="doLogout">
+          {{ loggingOut ? '退出中…' : '退出登录' }}
+        </button>
       </div>
     </section>
   </ContentPage>

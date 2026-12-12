@@ -9,6 +9,7 @@
  * 交卷前必须 `await proctor.stop()`，否则最后一批事件会撞上「答卷已提交」被拒。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 
 import {
   fetchExamResult,
@@ -57,10 +58,16 @@ const index = ref(0)
 const selectedKeys = ref<string[]>([])
 const textAnswer = ref('')
 const remainingMs = ref(0)
-const saving = ref(false)
+const inFlightCount = ref(0)
+const saving = computed(() => inFlightCount.value > 0)
+/** 已修改但尚未成功同步到服务端的题号；切题/交卷前统一补发，防偶发失败静默丢分。 */
+const dirtyIds = ref<Set<number>>(new Set())
+const failedIds = ref<Set<number>>(new Set())
 /** 刚保存成功的轻提示（1.6 秒后自动消失），替代原来每次保存都弹的 Toast。 */
 const savedHint = ref<string | null>(null)
 let savedHintTimer: number | undefined
+let submitting = false
+let lastAutoRetryAt = 0
 
 function flashSaved(label: string): void {
   savedHint.value = `已保存${label}`
@@ -200,8 +207,12 @@ function startCountdown(deadline: string | null): void {
   const tick = (): void => {
     remainingMs.value = Math.max(0, target - serverNowMs())
     if (remainingMs.value === 0) {
-      stopCountdown()
-      void doSubmit(true)
+      // 不提前 stopCountdown()：若自动交卷因偶发网络错误失败，保留定时重试（间隔 >= 5s）
+      const now = Date.now()
+      if (!submitting && phase.value === 'answering' && now - lastAutoRetryAt >= 5000) {
+        lastAutoRetryAt = now
+        void doSubmit(true)
+      }
     }
   }
   tick()
@@ -244,8 +255,8 @@ async function begin(): Promise<void> {
     // 开始为第一题计时
     questionEnteredAt = Date.now()
     startCountdown(data.deadline)
-    // 把刚拿到的流交给监考，免得它再请求一次（那时已不在手势里，必然失败）
-    void startProctor(grantedStream)
+    // 把刚拿到的流交给监考，免得它再请求一次；流为空时标记 alreadyPrompted 避免二次弹窗
+    void startProctor(grantedStream, { alreadyPrompted: true })
     // 尝试进入全屏。这里是 await 之后，已不在用户手势上下文里，浏览器多半会拒绝
     // ——拒绝了就静默降级，界面上另有「进入全屏」按钮让考生自己点。
     void requestFullscreen()
@@ -306,13 +317,19 @@ function commitCurrent(): void {
   if (!question) return
   const value = isChoice.value ? selectedKeys.value.join(',') : textAnswer.value
   answers.value = { ...answers.value, [question.id]: value }
+  const nextDirty = new Set(dirtyIds.value)
+  nextDirty.add(question.id)
+  dirtyIds.value = nextDirty
   scheduleSave()
 }
 
 function scheduleSave(): void {
   cancelPendingSave()
+  const targetId = current.value?.id
+  if (targetId === undefined) return
   saveTimer = window.setTimeout(() => {
-    void flushSave()
+    saveTimer = undefined
+    void flushQuestion(targetId)
   }, SAVE_DEBOUNCE_MS)
 }
 
@@ -328,10 +345,11 @@ function cancelPendingSave(): void {
  *
  * 反复调用是安全的：每次都把「本段时长」并入总数后重新起算，
  * 因此上报的始终是**累计值**而不是增量，重复保存不会重复计时。
+ * 返回本次新增的秒数。
  */
-function accumulateTime(): void {
+function accumulateTime(): number {
   const question = current.value
-  if (!question || !questionEnteredAt) return
+  if (!question || !questionEnteredAt) return 0
   const elapsed = Math.round((Date.now() - questionEnteredAt) / 1000)
   questionEnteredAt = Date.now()
   if (elapsed > 0) {
@@ -340,6 +358,7 @@ function accumulateTime(): void {
       [question.id]: (timeSpent.value[question.id] ?? 0) + elapsed,
     }
   }
+  return elapsed
 }
 
 /**
@@ -358,7 +377,7 @@ function sendAnswer(
   if (!sessionData) return Promise.resolve()
 
   const task = (async () => {
-    saving.value = true
+    inFlightCount.value += 1
     try {
       await saveExamAnswer(props.token, {
         submission_token: sessionData.submission_token,
@@ -366,8 +385,17 @@ function sendAnswer(
         user_answer: value,
         time_spent_sec: seconds,
       })
-      // 不弹 Toast：切题、点选项都会触发保存，一次考试几十条绿色提示会糊住屏幕，
-      // 反而盖住真正需要注意的错误。改成题目卡片里的短暂标记。
+      // 仅当期间未被再次修改时才清除 dirty；同时移除失败标记
+      if ((answers.value[questionId] ?? '') === value && dirtyIds.value.has(questionId)) {
+        const nextDirty = new Set(dirtyIds.value)
+        nextDirty.delete(questionId)
+        dirtyIds.value = nextDirty
+      }
+      if (failedIds.value.has(questionId)) {
+        const nextFailed = new Set(failedIds.value)
+        nextFailed.delete(questionId)
+        failedIds.value = nextFailed
+      }
       flashSaved(label)
     } catch (err) {
       if (err instanceof ApiError && err.code === 33004) {
@@ -378,9 +406,12 @@ function sendAnswer(
         await loadResult()
         return
       }
-      toast.error(err instanceof Error ? err.message : '保存失败')
+      const nextFailed = new Set(failedIds.value)
+      nextFailed.add(questionId)
+      failedIds.value = nextFailed
+      toast.error(`${label}保存失败：${err instanceof Error ? err.message : '网络异常'}`)
     } finally {
-      saving.value = false
+      inFlightCount.value = Math.max(0, inFlightCount.value - 1)
     }
   })()
 
@@ -389,19 +420,22 @@ function sendAnswer(
   return task
 }
 
-/** 保存当前题。返回的 Promise 可 await，用于提交前确保落盘。 */
-function flushSave(): Promise<void> {
-  const question = current.value
-  if (!question) return Promise.resolve()
-  // 先把本段计时并入总数，再连同作答一起上报
-  accumulateTime()
-  const position = questions.value.findIndex((item) => item.id === question.id) + 1
-  return sendAnswer(
-    question.id,
-    answers.value[question.id] ?? '',
-    `第 ${position} 题`,
-    timeSpent.value[question.id],
-  )
+/** 上报指定题目的作答（仅当有未同步改动、曾失败、或刚有实质耗时时发送）。 */
+function flushQuestion(questionId: number, forceIfAnswered = false): Promise<void> {
+  const idx = questions.value.findIndex((item) => item.id === questionId)
+  if (idx === -1) return Promise.resolve()
+
+  const isCurrent = current.value?.id === questionId
+  const elapsed = isCurrent ? accumulateTime() : 0
+  const answer = answers.value[questionId] ?? ''
+  const needsSync =
+    dirtyIds.value.has(questionId) ||
+    failedIds.value.has(questionId) ||
+    (forceIfAnswered && Boolean(answer.trim()) && elapsed > 0)
+
+  if (!needsSync) return Promise.resolve()
+
+  return sendAnswer(questionId, answer, `第 ${idx + 1} 题`, timeSpent.value[questionId])
 }
 
 /** 等所有在途保存结束（含切题时 fire-and-forget 发出的那些）。 */
@@ -414,44 +448,71 @@ async function waitForSaves(): Promise<void> {
 function go(delta: number): void {
   const next = index.value + delta
   if (next < 0 || next >= questions.value.length) return
-  void flushSave()
+  cancelPendingSave()
+  if (current.value) {
+    void flushQuestion(current.value.id, true)
+  }
   index.value = next
 }
 
 function jump(target: number): void {
-  void flushSave()
+  if (target < 0 || target >= questions.value.length || target === index.value) return
+  cancelPendingSave()
+  if (current.value) {
+    void flushQuestion(current.value.id, true)
+  }
   index.value = target
 }
 
 // ---------------- 提交 ----------------
 
+async function syncAllPendingAnswers(): Promise<void> {
+  const pending = new Set<number>([...dirtyIds.value, ...failedIds.value])
+  if (current.value) pending.add(current.value.id)
+  await Promise.all(Array.from(pending, (qid) => flushQuestion(qid, true)))
+  await waitForSaves()
+}
+
 async function doSubmit(auto = false): Promise<void> {
   const sessionData = session.value
-  if (!sessionData) return
+  if (!sessionData || submitting || phase.value === 'submitted') return
 
   if (!auto) {
     const unanswered = questions.value.length - answeredCount.value
     const hint = unanswered > 0 ? `还有 ${unanswered} 题未作答，` : ''
     if (
       !(await dialog.confirm({ title: '提交答卷？', message: `${hint}提交后不能修改。`, confirmText: '提交' }))
-    )
+    ) {
       return
+    }
+    // 确认弹窗期间倒计时可能已经自动交卷
+    if (submitting || phase.value !== 'answering') return
   }
 
+  submitting = true
   busy.value = true
   error.value = null
 
-  // 自动保存有 800ms 防抖：考生选完最后一个选项立刻点提交时，这一题还没发出去。
-  // 必须取消防抖、把当前题补发，并等所有在途保存落地，否则会丢分。
-  cancelPendingSave()
-  await flushSave()
-  await waitForSaves()
-
-  // 只把待发事件送出去（不撞「答卷已提交」），但**先不停**倒计时与监考：
-  // 提交请求一旦失败，考生还停在答题界面，倒计时停了就再也不会自动交卷，
-  // 监考停了还要重新授权共享屏幕——而这个授权必须来自用户手势，回不来。
-  await flushProctor()
   try {
+    // 取消防抖并补发当前题及所有此前失败/未同步的题目，避免静默丢分
+    cancelPendingSave()
+    await syncAllPendingAnswers()
+
+    if (!auto && failedIds.value.size > 0) {
+      const stillSubmit = await dialog.confirm({
+        title: `仍有 ${failedIds.value.size} 题未能同步保存`,
+        message: '继续提交可能导致这几题沿用旧答案或空白；建议取消后重试保存再交卷。',
+        tone: 'danger',
+        confirmText: '仍然提交',
+        cancelText: '返回重试',
+      })
+      if (!stillSubmit) return
+    }
+
+    // 只把待发事件送出去（不撞「答卷已提交」），但**先不停**倒计时与监考：
+    // 提交请求一旦失败，考生还停在答题界面，倒计时停了就再也不会自动交卷，
+    // 监考停了还要重新授权共享屏幕——而这个授权必须来自用户手势，回不来。
+    await flushProctor()
     await submitExam(props.token, sessionData.submission_token)
     stopCountdown()
     await stopProctor()
@@ -470,6 +531,7 @@ async function doSubmit(auto = false): Promise<void> {
     }
   } finally {
     busy.value = false
+    submitting = false
   }
 }
 
@@ -543,9 +605,25 @@ onUnmounted(() => {
   cancelPendingSave()
 })
 
+onBeforeRouteLeave(async () => {
+  if (phase.value !== 'answering') return true
+  const leave = await dialog.confirm({
+    title: '正在进行考试，确定离开？',
+    message: '离开页面不会自动交卷，建议先完成作答并提交。',
+    tone: 'danger',
+    confirmText: '仍然离开',
+    cancelText: '继续考试',
+  })
+  if (leave) {
+    stopCountdown()
+    await stopProctor()
+  }
+  return leave
+})
+
 watch(index, () => {
   syncForm()
-  // 切到新题：重新起算计时（离开的那题已在 flushSave 里结算过）
+  // 切到新题：重新起算计时（离开的那题已在 flushQuestion 里结算过）
   questionEnteredAt = Date.now()
 })
 </script>
@@ -584,38 +662,39 @@ watch(index, () => {
           </ol>
         </div>
 
-        <label class="field">
-          <span class="field__label">姓名</span>
-          <input v-model="name" class="input" type="text" maxlength="64" placeholder="请输入姓名" />
-        </label>
-        <label class="field">
-          <span class="field__label">学号</span>
-          <input
-            v-model="studentNo"
-            class="input"
-            type="text"
-            maxlength="64"
-            placeholder="请输入学号"
-          />
-        </label>
-        <label class="confirm">
-          <input v-model="consent" type="checkbox" />
-          <span>我已阅读并同意上述条款</span>
-        </label>
+        <form @submit.prevent="begin">
+          <label class="field">
+            <span class="field__label">姓名</span>
+            <input v-model="name" class="input" type="text" maxlength="64" placeholder="请输入姓名" />
+          </label>
+          <label class="field">
+            <span class="field__label">学号</span>
+            <input
+              v-model="studentNo"
+              class="input"
+              type="text"
+              maxlength="64"
+              placeholder="请输入学号"
+            />
+          </label>
+          <label class="confirm">
+            <input v-model="consent" type="checkbox" />
+            <span>我已阅读并同意上述条款</span>
+          </label>
 
-        <div class="actions">
-          <button
-            class="button button--sm button--primary"
-            type="button"
-            :disabled="busy || !consent || !name.trim() || !studentNo.trim()"
-            @click="begin"
-          >
-            {{ busy ? '校验中…' : '开始答题' }}
-          </button>
-        </div>
+          <div class="actions">
+            <button
+              class="button button--sm button--primary"
+              type="submit"
+              :disabled="busy || !consent || !name.trim() || !studentNo.trim()"
+            >
+              {{ busy ? '校验中…' : '开始答题' }}
+            </button>
+          </div>
+        </form>
       </template>
 
-      <div class="lookup">
+      <form class="lookup" @submit.prevent="lookupResult">
         <span class="field__label">已交卷？</span>
         <input
           v-model="resultName"
@@ -631,7 +710,18 @@ watch(index, () => {
           maxlength="64"
           placeholder="输入学号"
         />
-        <button class="link" type="button" :disabled="busy" @click="lookupResult">查询成绩</button>
+        <button class="link" type="submit" :disabled="busy">查询成绩</button>
+      </form>
+    </section>
+
+    <!-- 答题：无题空态 -->
+    <section v-else-if="phase === 'answering' && !questions.length" class="card">
+      <h1 class="card__title">{{ info.title }}</h1>
+      <p class="ended">这场考试暂无可作答的题目，请联系出题人确认。</p>
+      <div class="actions">
+        <button class="button button--sm button--primary" type="button" :disabled="busy" @click="doSubmit(false)">
+          提交答卷
+        </button>
       </div>
     </section>
 
@@ -727,15 +817,17 @@ watch(index, () => {
         </div>
       </main>
 
-      <nav class="dots">
+      <nav class="dots" aria-label="题目导航">
         <button
           v-for="(question, position) in questions"
           :key="question.id"
           class="dot"
           :class="{
-            'is-current': position === index,
             'is-answered': Boolean(answers[question.id]?.trim()),
+            'is-error': failedIds.has(question.id),
+            'is-current': position === index,
           }"
+          :aria-current="position === index ? 'step' : undefined"
           type="button"
           @click="jump(position)"
         >
@@ -754,15 +846,25 @@ watch(index, () => {
           <template v-if="info.duration_min === null">感谢作答。</template>
           <template v-else>感谢作答，成绩将在评判完成后可查。</template>
         </p>
-        <div class="lookup">
+        <form class="lookup" @submit.prevent="lookupResult">
+          <input
+            v-model="resultName"
+            class="input input--inline"
+            type="text"
+            maxlength="64"
+            placeholder="输入姓名"
+          />
           <input
             v-model="resultStudentNo"
             class="input input--inline"
             type="text"
-            placeholder="输入学号查询成绩"
+            maxlength="64"
+            placeholder="输入学号"
           />
-          <button class="link" type="button" @click="lookupResult">查询成绩</button>
-        </div>
+          <button class="link" type="submit" :disabled="busy">
+            {{ busy ? '查询中…' : '查询成绩' }}
+          </button>
+        </form>
       </section>
     </template>
   </div>
@@ -800,6 +902,7 @@ watch(index, () => {
   font-size: 1.0625rem;
   font-weight: 500;
   line-height: 1.7;
+  white-space: pre-wrap;
 }
 
 .consent {
@@ -989,14 +1092,20 @@ watch(index, () => {
   cursor: pointer;
 }
 
-.dot.is-current {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
 .dot.is-answered {
   border-color: var(--color-ok-soft);
   color: var(--color-ok);
+}
+
+.dot.is-error {
+  border-color: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.dot.is-current {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .alert {

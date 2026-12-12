@@ -34,7 +34,6 @@ import { computed } from 'vue'
 import BackToTop from './BackToTop.vue'
 import SiteFooter from './SiteFooter.vue'
 import SiteHeader from './SiteHeader.vue'
-import QuickNoteDialog from './QuickNoteDialog.vue'
 import { useSiteStore } from '../stores/site'
 type Area = 'blog' | 'share' | 'admin'
 
@@ -52,9 +51,6 @@ const isAdmin = computed(() => props.area === 'admin')
     <main class="shell__main">
       <slot />
     </main>
-
-    <!-- 后台任意页面都可用 Ctrl/⌘ + K 唤起快速笔记（规划书 10.2） -->
-    <QuickNoteDialog v-if="isAdmin" />
 
     <!-- 后台不显示前台页脚：页脚属于「对外站点」的收尾，放在工具型界面里
          既没有信息价值，又会在左侧栏让位后偏到内容区中间，看着像错位。 -->

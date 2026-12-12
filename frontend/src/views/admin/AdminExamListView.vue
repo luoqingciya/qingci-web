@@ -74,8 +74,27 @@ function restoreLocally(exam: Exam, index: number): void {
 }
 const loading = ref(true)
 const busy = ref(false)
+const busyIds = ref<Set<number>>(new Set())
 const error = ref<string | null>(null)
 const copiedToken = ref<string | null>(null)
+
+function withRowLock(id: number, fn: () => Promise<void>): Promise<void> {
+  if (busyIds.value.has(id)) return Promise.resolve()
+  const next = new Set(busyIds.value)
+  next.add(id)
+  busyIds.value = next
+  return fn().finally(() => {
+    const after = new Set(busyIds.value)
+    after.delete(id)
+    busyIds.value = after
+  })
+}
+
+function stepBackIfEmpty(): void {
+  if (exams.value.length === 0 && page.value > 1) {
+    void router.replace({ query: { ...route.query, page: page.value - 1 } })
+  }
+}
 
 const form = reactive({ title: '', mode: EXAM_MODE.PRACTICE, token: '' })
 
@@ -83,7 +102,7 @@ const group = computed<GroupKey>(() => {
   const raw = route.query.group
   return raw === 'archived' || raw === 'trash' ? raw : 'default'
 })
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
 function shareLink(exam: Exam): string {
@@ -96,15 +115,23 @@ function statusLabel(exam: Exam): string {
   return '未发布'
 }
 
-async function load(): Promise<void> {
-  loading.value = true
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const silent = options.silent ?? false
+  if (!silent && exams.value.length === 0) {
+    loading.value = true
+  }
   error.value = null
   try {
     const data = await fetchExams({ group: group.value, page: page.value, page_size: PAGE_SIZE })
     exams.value = data.items
     total.value = data.total
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (exams.value.length > 0) {
+      toast.error(msg)
+    } else {
+      error.value = msg
+    }
   } finally {
     loading.value = false
   }
@@ -115,9 +142,8 @@ function setGroup(next: GroupKey): void {
 }
 
 async function submit(): Promise<void> {
-  if (!form.title.trim()) return
+  if (!form.title.trim() || busy.value) return
   busy.value = true
-  error.value = null
   try {
     const created = await createExam({
       title: form.title.trim(),
@@ -126,80 +152,89 @@ async function submit(): Promise<void> {
     })
     form.title = ''
     form.token = ''
-    await load()
     await router.push(areaPath('admin', `/exams/${created.id}`))
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '创建失败'
+    toast.error(err instanceof Error ? err.message : '创建失败')
   } finally {
     busy.value = false
   }
 }
 
 async function toggleStatus(exam: Exam): Promise<void> {
-  const next =
-    exam.status === EXAM_STATUS.RUNNING ? EXAM_STATUS.FINISHED : EXAM_STATUS.RUNNING
-  // 状态翻转不跨分组，原地替换即可
-  const index = exams.value.findIndex((item) => item.id === exam.id)
-  if (index !== -1) exams.value.splice(index, 1, { ...exam, status: next })
-  try {
-    await updateExam(exam.id, { status: next })
-    toast.success(next === EXAM_STATUS.RUNNING ? '已开放' : '已结束')
-  } catch (err) {
-    if (index !== -1) exams.value.splice(index, 1, exam)
-    error.value = err instanceof Error ? err.message : '操作失败'
-  }
+  await withRowLock(exam.id, async () => {
+    const next =
+      exam.status === EXAM_STATUS.RUNNING ? EXAM_STATUS.FINISHED : EXAM_STATUS.RUNNING
+    const index = exams.value.findIndex((item) => item.id === exam.id)
+    if (index !== -1) exams.value.splice(index, 1, { ...exam, status: next })
+    try {
+      await updateExam(exam.id, { status: next })
+      toast.success(next === EXAM_STATUS.RUNNING ? '已开放' : '已结束')
+    } catch (err) {
+      if (index !== -1) exams.value.splice(index, 1, exam)
+      toast.error(err instanceof Error ? err.message : '操作失败')
+    }
+  })
 }
 
 async function archive(exam: Exam): Promise<void> {
-  const index = removeLocally(exam)
-  try {
-    await setExamArchived(exam.id, !exam.archived)
-  } catch (err) {
-    // 进行中的考试禁止归档，后端会给出明确提示；恢复视图
-    if (index !== -1) restoreLocally(exam, index)
-    error.value = err instanceof Error ? err.message : '操作失败'
-  }
+  await withRowLock(exam.id, async () => {
+    const index = removeLocally(exam)
+    try {
+      await setExamArchived(exam.id, !exam.archived)
+      toast.success(exam.archived ? '已取消归档' : '已归档')
+      stepBackIfEmpty()
+    } catch (err) {
+      // 进行中的考试禁止归档，后端会给出明确提示；恢复视图
+      if (index !== -1) restoreLocally(exam, index)
+      toast.error(err instanceof Error ? err.message : '操作失败')
+    }
+  })
 }
 
 async function remove(exam: Exam): Promise<void> {
-  if (
+  await withRowLock(exam.id, async () => {
+    if (
       !(await dialog.confirm({
         title: `把《${exam.title}》移入回收站？`,
         message: '之后可在回收站还原。',
         confirmText: '移入回收站',
       }))
-    )
-      return
-  const index = removeLocally(exam)
-  try {
-    await deleteExam(exam.id)
-    toast.success('已移入回收站')
-  } catch (err) {
-    // 33007：还有待评判的答卷，删掉就得先还原才能继续评卷，必须显式确认
-    if (err instanceof ApiError && err.code === 33007) {
-      if (
-        !(await dialog.confirm({
-          title: '仍要移入回收站吗？',
-          message: err.message,
-          tone: 'warn',
-          confirmText: '继续',
-        }))
-      ) {
-        if (index !== -1) restoreLocally(exam, index)
-        return
-      }
-      try {
-        const data = await deleteExam(exam.id, true)
-        toast.success(`已移入回收站（含 ${data.pending_reviews} 份待评判答卷）`)
-      } catch (retryErr) {
-        if (index !== -1) restoreLocally(exam, index)
-        error.value = retryErr instanceof Error ? retryErr.message : '删除失败'
-      }
+    ) {
       return
     }
-    if (index !== -1) restoreLocally(exam, index)
-    error.value = err instanceof Error ? err.message : '删除失败'
-  }
+    const index = removeLocally(exam)
+    try {
+      await deleteExam(exam.id)
+      toast.success('已移入回收站')
+      stepBackIfEmpty()
+    } catch (err) {
+      // 33007：还有待评判的答卷，删掉就得先还原才能继续评卷，必须显式确认
+      if (err instanceof ApiError && err.code === 33007) {
+        if (
+          !(await dialog.confirm({
+            title: '仍要移入回收站吗？',
+            message: err.message,
+            tone: 'warn',
+            confirmText: '继续',
+          }))
+        ) {
+          if (index !== -1) restoreLocally(exam, index)
+          return
+        }
+        try {
+          const data = await deleteExam(exam.id, true)
+          toast.success(`已移入回收站（含 ${data.pending_reviews} 份待评判答卷）`)
+          stepBackIfEmpty()
+        } catch (retryErr) {
+          if (index !== -1) restoreLocally(exam, index)
+          toast.error(retryErr instanceof Error ? retryErr.message : '删除失败')
+        }
+        return
+      }
+      if (index !== -1) restoreLocally(exam, index)
+      toast.error(err instanceof Error ? err.message : '删除失败')
+    }
+  })
 }
 
 // ---------------- 彻底删除（规划书 11.9，不可逆） ----------------
@@ -208,6 +243,8 @@ const purgeTarget = ref<Exam | null>(null)
 const purgePreview = ref<PurgePreview | null>(null)
 const purgeTitle = ref('')
 const purgeLoading = ref(false)
+const purgeError = ref<string | null>(null)
+const purgeDialogRef = ref<HTMLElement | null>(null)
 
 const purgeReady = computed(
   () => Boolean(purgePreview.value) && purgeTitle.value.trim() === purgePreview.value?.title,
@@ -217,15 +254,15 @@ async function openPurge(exam: Exam): Promise<void> {
   purgeTarget.value = exam
   purgePreview.value = null
   purgeTitle.value = ''
+  purgeError.value = null
   purgeLoading.value = true
-  error.value = null
   try {
     purgePreview.value = await fetchPurgePreview(exam.id)
     // 预览加载完、输入框挂载后再聚焦
     await nextTick()
     document.querySelector<HTMLInputElement>('.dialog__input')?.focus()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '无法获取删除预览'
+    toast.error(err instanceof Error ? err.message : '无法获取删除预览')
     purgeTarget.value = null
   } finally {
     purgeLoading.value = false
@@ -236,18 +273,40 @@ async function openPurge(exam: Exam): Promise<void> {
 let purgeRestoreFocus: HTMLElement | null = null
 
 function closePurge(): void {
+  if (busy.value) return
   purgeTarget.value = null
   purgePreview.value = null
   purgeTitle.value = ''
+  purgeError.value = null
   purgeRestoreFocus?.focus()
   purgeRestoreFocus = null
 }
 
-/** Esc 关闭。挂在 window 上而不是弹窗 div 上：焦点可能还在弹窗里的输入框。 */
+/** Esc 关闭 + Tab 焦点陷阱。 */
 function onPurgeKeydown(event: KeyboardEvent): void {
-  if (!purgeTarget.value || event.key !== 'Escape') return
-  event.preventDefault()
-  closePurge()
+  if (!purgeTarget.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closePurge()
+    return
+  }
+  if (event.key === 'Tab') {
+    const root = purgeDialogRef.value
+    if (!root) return
+    const items = Array.from(
+      root.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'),
+    )
+    if (!items.length) return
+    const first = items[0]
+    const last = items[items.length - 1]
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
 }
 
 watch(purgeTarget, (target) => {
@@ -267,30 +326,37 @@ onMounted(() => {
 
 async function confirmPurge(): Promise<void> {
   const exam = purgeTarget.value
-  if (!exam || !purgeReady.value) return
+  if (!exam || !purgeReady.value || busy.value) return
   busy.value = true
-  error.value = null
+  purgeError.value = null
   try {
     const data = await purgeExam(exam.id, purgeTitle.value.trim())
     toast.success(`已彻底删除《${data.title}》，同时清理 ${data.removed_files} 个抓拍文件`)
+    busy.value = false
     closePurge()
-    // 不可逆操作不提供撤销，本地移除即可——不重新拉列表
     removeLocally(exam)
+    stepBackIfEmpty()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '彻底删除失败'
+    const msg = err instanceof Error ? err.message : '彻底删除失败'
+    purgeError.value = msg
+    toast.error(msg)
   } finally {
     busy.value = false
   }
 }
 
 async function restore(exam: Exam): Promise<void> {
-  const index = removeLocally(exam)
-  try {
-    await restoreExam(exam.id)
-  } catch (err) {
-    if (index !== -1) restoreLocally(exam, index)
-    error.value = err instanceof Error ? err.message : '还原失败'
-  }
+  await withRowLock(exam.id, async () => {
+    const index = removeLocally(exam)
+    try {
+      await restoreExam(exam.id)
+      toast.success(`已还原《${exam.title}》`)
+      stepBackIfEmpty()
+    } catch (err) {
+      if (index !== -1) restoreLocally(exam, index)
+      toast.error(err instanceof Error ? err.message : '还原失败')
+    }
+  })
 }
 
 async function copyShare(exam: Exam): Promise<void> {
@@ -299,7 +365,7 @@ async function copyShare(exam: Exam): Promise<void> {
     copiedToken.value = exam.token
     window.setTimeout(() => (copiedToken.value = null), 1500)
   } catch {
-    error.value = '复制失败，请手动复制'
+    toast.error('复制失败，请手动复制')
   }
 }
 
@@ -339,7 +405,7 @@ watch(() => route.query, load)
           placeholder="自定义 token（留空随机）"
         />
         <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
-          创建
+          {{ busy ? '创建中…' : '创建' }}
         </button>
       </form>
     </section>
@@ -357,10 +423,9 @@ watch(() => route.query, load)
       </button>
     </div>
 
-    <p v-if="error && exams.length" class="hint hint--error">{{ error }}</p>
     <PageState v-if="loading" kind="loading" title="正在加载考试列表" />
     <PageState
-      v-else-if="error"
+      v-else-if="error && !exams.length"
       kind="error"
       title="考试列表加载失败"
       :description="error"
@@ -409,22 +474,22 @@ watch(() => route.query, load)
           >
             打开
           </a>
-          <button class="link" type="button" :disabled="busy" @click="copyShare(exam)">
+          <button class="link" type="button" :disabled="busy || busyIds.has(exam.id)" @click="copyShare(exam)">
             {{ copiedToken === exam.token ? '已复制' : '复制链接' }}
           </button>
-          <button class="link" type="button" :disabled="busy" @click="toggleStatus(exam)">
+          <button class="link" type="button" :disabled="busy || busyIds.has(exam.id)" @click="toggleStatus(exam)">
             {{ exam.status === EXAM_STATUS.RUNNING ? '结束' : '开放' }}
           </button>
           <button
             v-if="group !== 'trash'"
             class="link"
             type="button"
-            :disabled="busy"
+            :disabled="busy || busyIds.has(exam.id)"
             @click="archive(exam)"
           >
             {{ exam.archived ? '取消归档' : '归档' }}
           </button>
-          <button v-if="group === 'trash'" class="link" type="button" :disabled="busy" @click="restore(exam)">
+          <button v-if="group === 'trash'" class="link" type="button" :disabled="busy || busyIds.has(exam.id)" @click="restore(exam)">
             还原
           </button>
           <span class="item__divider" aria-hidden="true"></span>
@@ -432,7 +497,7 @@ watch(() => route.query, load)
             v-if="group === 'trash'"
             class="link link--danger"
             type="button"
-            :disabled="busy"
+            :disabled="busy || busyIds.has(exam.id)"
             @click="openPurge(exam)"
           >
             彻底删除
@@ -441,7 +506,7 @@ watch(() => route.query, load)
             v-else
             class="link link--danger"
             type="button"
-            :disabled="busy"
+            :disabled="busy || busyIds.has(exam.id)"
             @click="remove(exam)"
           >
             删除
@@ -460,6 +525,7 @@ watch(() => route.query, load)
     <Teleport to="body">
       <div v-if="purgeTarget" class="overlay" @click.self="closePurge">
         <div
+          ref="purgeDialogRef"
           class="dialog"
           role="dialog"
           aria-modal="true"
@@ -498,11 +564,13 @@ watch(() => route.query, load)
             type="text"
             :placeholder="purgePreview.title"
             autocomplete="off"
+            @keydown.enter.prevent="purgeReady && !busy && confirmPurge()"
           />
+          <p v-if="purgeError" class="hint hint--error">{{ purgeError }}</p>
         </template>
 
           <div class="dialog__actions">
-            <button class="button" type="button" @click="closePurge">取消</button>
+            <button class="button" type="button" :disabled="busy" @click="closePurge">取消</button>
             <button
               class="button button--danger"
               type="button"

@@ -13,9 +13,11 @@ import { uploadFile } from '../../api/upload'
 import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import FileUploader from '../../components/FileUploader.vue'
+import PageState from '../../components/PageState.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { pickImageFiles } from '../../utils/clipboard'
 import { areaPath } from '../../utils/nav'
 
 /** 超过该字数提示改用博客（规划书 9.5） */
@@ -40,21 +42,28 @@ const form = reactive({
 })
 
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const saving = ref(false)
 const uploading = ref(false)
 const error = ref<string | null>(null)
 const dirty = ref(false)
+
+let hydrating = false
 
 const charCount = computed(() => form.content.trim().length)
 const overThreshold = computed(() => charCount.value > BLOG_HINT_THRESHOLD)
 const heading = computed(() => (isNew.value ? '发动态' : '编辑动态'))
 
 function handleError(err: unknown, fallback: string): void {
-  toast.error(err instanceof Error ? err.message : fallback)
+  const message = err instanceof Error ? err.message : fallback
+  error.value = message
+  toast.error(message)
 }
 
 async function load(): Promise<void> {
   loading.value = true
+  hydrating = true
+  loadError.value = null
   error.value = null
   try {
     if (!isNew.value) {
@@ -65,13 +74,15 @@ async function load(): Promise<void> {
       dirty.value = false
     }
   } catch (err) {
-    handleError(err, '加载失败')
+    loadError.value = err instanceof Error ? err.message : '加载失败'
   } finally {
+    hydrating = false
     loading.value = false
   }
 }
 
 async function save(): Promise<void> {
+  if (saving.value || uploading.value) return
   if (!form.content.trim() && !form.images.length) {
     error.value = '内容与图片至少填写一项'
     return
@@ -133,10 +144,32 @@ function removeImage(url: string): void {
   dirty.value = true
 }
 
+async function onPaste(event: ClipboardEvent): Promise<void> {
+  const images = pickImageFiles(event.clipboardData?.files)
+  if (!images.length) return
+  event.preventDefault()
+  await onPickImages(images)
+}
+
 /** 把当前内容交接给博客编辑器，实现规划书 9.5 的「改为博客」。 */
-function switchToBlog(): void {
-  const content = form.content.trim()
+async function switchToBlog(): Promise<void> {
+  if (form.mood.trim()) {
+    const confirmed = await dialog.confirm({
+      title: '改为博客文章？',
+      message: '心情字段不会带入博客草稿；已上传的图片会以 Markdown 形式附在正文末尾。',
+      confirmText: '继续转为博客',
+      cancelText: '留在此页',
+    })
+    if (!confirmed) return
+  }
+
+  let content = form.content.trim()
   const firstLine = content.split('\n')[0] ?? ''
+  if (form.images.length) {
+    const imageBlock = form.images.map((url) => `![图片](${url})`).join('\n')
+    content = content ? `${content}\n\n${imageBlock}` : imageBlock
+  }
+
   try {
     sessionStorage.setItem(
       HANDOFF_KEY,
@@ -151,6 +184,16 @@ function switchToBlog(): void {
   void router.push(areaPath('admin', '/posts/new'))
 }
 
+function onKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  if (!(event.ctrlKey || event.metaKey)) return
+  const key = event.key.toLowerCase()
+  if (key === 's' || event.key === 'Enter') {
+    event.preventDefault()
+    void save()
+  }
+}
+
 function beforeUnload(event: BeforeUnloadEvent): void {
   if (!dirty.value) return
   event.preventDefault()
@@ -161,9 +204,13 @@ onMounted(async () => {
   setPageMeta({ title: heading.value })
   await load()
   window.addEventListener('beforeunload', beforeUnload)
+  window.addEventListener('keydown', onKeydown)
 })
 
-onUnmounted(() => window.removeEventListener('beforeunload', beforeUnload))
+onUnmounted(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
+  window.removeEventListener('keydown', onKeydown)
+})
 
 onBeforeRouteLeave(async () => {
   if (!dirty.value) return true
@@ -176,9 +223,13 @@ onBeforeRouteLeave(async () => {
   })
 })
 
-watch(form, () => {
-  if (!loading.value) dirty.value = true
-})
+watch(
+  form,
+  () => {
+    if (!hydrating && !loading.value) dirty.value = true
+  },
+  { flush: 'sync' },
+)
 </script>
 
 <template>
@@ -189,62 +240,85 @@ watch(form, () => {
       <h1 class="title">{{ heading }}</h1>
       <div class="head__actions">
         <span v-if="dirty" class="head__dirty">未保存</span>
-        <button class="button button--sm button--primary" type="button" :disabled="saving" @click="save">
-          {{ saving ? '保存中…' : isNew ? '发布' : '保存' }}
+        <button
+          class="button button--sm button--primary"
+          type="button"
+          :disabled="loading || Boolean(loadError) || saving || uploading"
+          @click="save"
+        >
+          {{ uploading ? '上传图片中…' : saving ? '保存中…' : isNew ? '发布' : '保存' }}
         </button>
         <RouterLink class="button button--sm" :to="areaPath('admin', '/shares')">返回列表</RouterLink>
       </div>
     </div>
 
-    <p v-if="error" class="alert">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载动态" />
+    <PageState
+      v-else-if="loadError"
+      kind="error"
+      title="动态加载失败"
+      :description="loadError"
+      action-label="重试"
+      @action="load"
+    />
 
-    <div class="form">
-      <label class="field">
-        <span class="field__label">
-          正文
-          <span class="counter" :class="{ 'counter--over': overThreshold }">
-            {{ charCount }} 字
+    <template v-else>
+      <p v-if="error" class="alert">{{ error }}</p>
+
+      <div class="form">
+        <label class="field">
+          <span class="field__label">
+            正文
+            <span class="counter" :class="{ 'counter--over': overThreshold }">
+              {{ charCount }} 字
+            </span>
           </span>
-        </span>
-        <textarea
-          v-model="form.content"
-          class="textarea"
-          rows="8"
-          placeholder="记录点什么…"
-        />
-      </label>
+          <textarea
+            v-model="form.content"
+            class="textarea"
+            rows="8"
+            placeholder="记录点什么… 支持粘贴截图或 Ctrl/⌘ + Enter 发布"
+            @paste="onPaste"
+          />
+        </label>
 
-      <p v-if="overThreshold" class="boundary">
-        内容已超过 {{ BLOG_HINT_THRESHOLD }} 字，这类内容更适合作为博客文章。
-        <button class="link" type="button" @click="switchToBlog">改为博客</button>
-      </p>
+        <p v-if="overThreshold" class="boundary">
+          内容已超过 {{ BLOG_HINT_THRESHOLD }} 字，这类内容更适合作为博客文章。
+          <button class="link" type="button" @click="switchToBlog">改为博客</button>
+        </p>
 
-      <div class="field">
-        <span class="field__label">图片（最多 {{ MAX_IMAGES }} 张）</span>
-        <div v-if="form.images.length" class="grid">
-          <div v-for="image in form.images" :key="image" class="grid__item">
-            <img class="grid__image" :src="image" alt="" />
-            <button class="grid__remove" type="button" @click="removeImage(image)">
-              ×
-            </button>
+        <div class="field">
+          <span class="field__label">图片（最多 {{ MAX_IMAGES }} 张）</span>
+          <div v-if="form.images.length" class="grid">
+            <div v-for="image in form.images" :key="image" class="grid__item">
+              <img class="grid__image" :src="image" alt="" />
+              <button
+                class="grid__remove"
+                type="button"
+                aria-label="移除图片"
+                @click="removeImage(image)"
+              >
+                ×
+              </button>
+            </div>
           </div>
+          <FileUploader
+            accept="image/jpeg,image/png,image/webp"
+            multiple
+            :disabled="uploading || form.images.length >= MAX_IMAGES"
+            :label="uploading ? '上传中…' : '添加图片'"
+            :hint="`最多 ${MAX_IMAGES} 张，JPG / PNG / WebP`"
+            compact
+            @select="onPickImages"
+          />
         </div>
-        <FileUploader
-          accept="image/jpeg,image/png,image/webp"
-          multiple
-          :disabled="uploading || form.images.length >= MAX_IMAGES"
-          :label="uploading ? '上传中…' : '添加图片'"
-          :hint="`最多 ${MAX_IMAGES} 张，JPG / PNG / WebP`"
-          compact
-          @select="onPickImages"
-        />
-      </div>
 
-      <label class="field field--narrow">
-        <span class="field__label">心情（可选）</span>
-        <input v-model="form.mood" class="input" type="text" maxlength="32" placeholder="开心" />
-      </label>
-    </div>
+        <label class="field field--narrow">
+          <span class="field__label">心情（可选）</span>
+          <input v-model="form.mood" class="input" type="text" maxlength="32" placeholder="开心" />
+        </label>
+      </div>
+    </template>
   </ContentPage>
 </template>
 
@@ -343,16 +417,16 @@ watch(form, () => {
 
 .grid__remove {
   position: absolute;
-  top: 0.2rem;
-  right: 0.2rem;
-  width: 1.25rem;
-  height: 1.25rem;
+  top: 0.25rem;
+  right: 0.25rem;
+  width: 1.75rem;
+  height: 1.75rem;
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.6);
+  background: rgba(0, 0, 0, 0.65);
   color: #fff;
-  font-size: 0.875rem;
+  font-size: 1rem;
   line-height: 1;
   cursor: pointer;
 }

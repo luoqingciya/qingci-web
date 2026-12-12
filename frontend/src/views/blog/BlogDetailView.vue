@@ -135,13 +135,18 @@ onUnmounted(() => {
   window.removeEventListener('scroll', onScroll)
 })
 
+let loadRequestId = 0
+
 async function load(): Promise<void> {
+  const reqId = ++loadRequestId
   loading.value = true
   error.value = null
   notFound.value = false
+  lightbox.value = null
   resetPageMeta()
   try {
     const data = await fetchPost(slug.value)
+    if (reqId !== loadRequestId) return
     post.value = data
     setPageMeta({
       title: data.title,
@@ -151,14 +156,17 @@ async function load(): Promise<void> {
       type: 'article',
     })
   } catch (err) {
+    if (reqId !== loadRequestId) return
     post.value = null
     error.value = err instanceof Error ? err.message : '文章加载失败'
     notFound.value = /不存在/.test(error.value)
-    setPageMeta({ title: '文章不存在' })
+    setPageMeta({ title: notFound.value ? '文章不存在' : '文章加载失败' })
   } finally {
-    loading.value = false
-    // 正文换了一篇，进度归零（高度也变了）
-    void Promise.resolve().then(onScroll)
+    if (reqId === loadRequestId) {
+      loading.value = false
+      // 正文换了一篇，进度归零（高度也变了）
+      void Promise.resolve().then(onScroll)
+    }
   }
 }
 
@@ -171,6 +179,7 @@ function handleErrorAction(): void {
 function onMarkdownClick(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof HTMLImageElement)) return
+  event.preventDefault()
   const clickedSrc = target.getAttribute('src') || target.src
   if (!clickedSrc) return
   const root = articleRef.value

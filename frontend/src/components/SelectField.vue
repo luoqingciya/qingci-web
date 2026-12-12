@@ -45,46 +45,86 @@ const autoId = useId()
 const triggerId = computed(() => props.id ?? `select-${autoId}`)
 
 const open = ref(false)
+const openUpward = ref(false)
 const activeIndex = ref(-1)
 const rootRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
 const listRef = ref<HTMLElement | null>(null)
 
 const selected = computed(() => props.options.find((o) => o.value === props.modelValue))
+
+function positionList(): void {
+  const root = rootRef.value
+  const list = listRef.value
+  if (!root || !list) return
+  const rect = root.getBoundingClientRect()
+  const listHeight = Math.min(list.scrollHeight || 240, 240)
+  const spaceBelow = window.innerHeight - rect.bottom - 12
+  const spaceAbove = rect.top - 12
+  openUpward.value = spaceBelow < listHeight && spaceAbove > spaceBelow
+}
+
+function firstEnabledIndex(fromStart = true): number {
+  const list = props.options
+  if (!list.length) return -1
+  if (fromStart) {
+    return list.findIndex((o) => !o.disabled)
+  }
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (!list[i].disabled) return i
+  }
+  return -1
+}
 
 function toggle(): void {
   if (props.disabled) return
   open.value = !open.value
   if (open.value) {
-    activeIndex.value = props.options.findIndex((o) => o.value === props.modelValue)
-    void nextTick(scrollActiveIntoView)
+    const idx = props.options.findIndex((o) => o.value === props.modelValue && !o.disabled)
+    activeIndex.value = idx >= 0 ? idx : firstEnabledIndex(true)
+    void nextTick(() => {
+      positionList()
+      scrollActiveIntoView()
+    })
   }
 }
 
-function close(): void {
+function close(restoreFocus = false): void {
   open.value = false
+  if (restoreFocus) triggerRef.value?.focus()
 }
 
 function choose(option: SelectOption): void {
   if (option.disabled) return
   emit('update:modelValue', option.value)
-  close()
+  close(true)
 }
 
 function move(delta: number): void {
   const list = props.options
   if (!list.length) return
   let index = activeIndex.value
+  if (index < 0) {
+    index = delta > 0 ? 0 : list.length - 1
+    if (!list[index].disabled) {
+      activeIndex.value = index
+      void nextTick(scrollActiveIntoView)
+      return
+    }
+  }
   for (let step = 0; step < list.length; step++) {
     index = (index + delta + list.length) % list.length
-    if (!list[index].disabled) break
+    if (!list[index].disabled) {
+      activeIndex.value = index
+      void nextTick(scrollActiveIntoView)
+      return
+    }
   }
-  activeIndex.value = index
-  void nextTick(scrollActiveIntoView)
 }
 
 function scrollActiveIntoView(): void {
   const list = listRef.value
-  if (!list) return
+  if (!list || activeIndex.value < 0) return
   const el = list.children[activeIndex.value] as HTMLElement | undefined
   el?.scrollIntoView({ block: 'nearest' })
 }
@@ -92,7 +132,12 @@ function scrollActiveIntoView(): void {
 function onKeydown(event: KeyboardEvent): void {
   if (props.disabled) return
   if (!open.value) {
-    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+    if (
+      event.key === 'Enter' ||
+      event.key === ' ' ||
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp'
+    ) {
       event.preventDefault()
       toggle()
     }
@@ -109,27 +154,27 @@ function onKeydown(event: KeyboardEvent): void {
       break
     case 'Home':
       event.preventDefault()
-      activeIndex.value = 0
+      activeIndex.value = firstEnabledIndex(true)
       void nextTick(scrollActiveIntoView)
       break
     case 'End':
       event.preventDefault()
-      activeIndex.value = props.options.length - 1
+      activeIndex.value = firstEnabledIndex(false)
       void nextTick(scrollActiveIntoView)
       break
     case 'Enter':
     case ' ':
       event.preventDefault()
-      if (activeIndex.value >= 0) choose(props.options[activeIndex.value])
+      if (activeIndex.value >= 0 && props.options[activeIndex.value]) {
+        choose(props.options[activeIndex.value])
+      }
       break
     case 'Escape':
       event.preventDefault()
-      close()
+      close(true)
       break
     case 'Tab':
-      // 不拦截默认行为（焦点照常前进），只把列表收起——
-      // 否则 Tab 走后列表还挂在页面上，再按 ↑↓ 会操作一个已经不该存在的弹层
-      close()
+      close(false)
       break
     default:
       break
@@ -154,6 +199,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   <div ref="rootRef" class="select" :class="{ 'select--open': open, 'select--disabled': disabled }">
     <button
       :id="triggerId"
+      ref="triggerRef"
       class="select__trigger"
       type="button"
       role="combobox"
@@ -178,8 +224,10 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
         :id="`${triggerId}-list`"
         ref="listRef"
         class="select__list"
+        :class="{ 'select__list--up': openUpward }"
         role="listbox"
       >
+        <li v-if="!options.length" class="select__empty">暂无可选项</li>
         <li
           v-for="(option, index) in options"
           :id="`${triggerId}-opt-${index}`"
@@ -187,13 +235,14 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
           class="select__option"
           role="option"
           :aria-selected="option.value === modelValue"
+          :aria-disabled="option.disabled || undefined"
           :class="{
             'is-active': index === activeIndex,
             'is-selected': option.value === modelValue,
             'is-disabled': option.disabled,
           }"
           @click="choose(option)"
-          @mouseenter="activeIndex = index"
+          @mouseenter="!option.disabled && (activeIndex = index)"
         >
           <span class="select__option-label">{{ option.label }}</span>
           <span v-if="option.hint" class="select__option-hint">{{ option.hint }}</span>
@@ -284,6 +333,18 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   border-radius: var(--radius-md);
   background: var(--color-surface-elevated);
   box-shadow: var(--shadow-popover);
+}
+
+.select__list--up {
+  top: auto;
+  bottom: calc(100% + 0.35rem);
+}
+
+.select__empty {
+  padding: 0.55rem 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  text-align: center;
 }
 
 .select__option {

@@ -5,7 +5,7 @@
  * 拉取考试信息后按模式分流：刷题 → 刷题面板；考试 → 考试面板（名单校验 + 倒计时）。
  * 只请求一次 take info，两个面板都通过 props 接收，避免重复请求。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { ApiError } from '../../api/client'
@@ -25,15 +25,21 @@ const loading = ref(true)
 const unavailable = ref<string | null>(null)
 const error = ref<string | null>(null)
 
+let loadRequestId = 0
+
 async function load(): Promise<void> {
+  const reqId = ++loadRequestId
   loading.value = true
   unavailable.value = null
   error.value = null
+  info.value = null
   try {
     const data = await fetchTakeInfo(token.value)
+    if (reqId !== loadRequestId) return
     info.value = data
     setPageMeta({ title: `${data.title} · ${data.mode_label}` })
   } catch (err) {
+    if (reqId !== loadRequestId) return
     // 33001 不存在/已结束、33003 尚未开放：都属于「链接不可用」，给出友好提示
     if (err instanceof ApiError && [33001, 33003].includes(err.code)) {
       unavailable.value = err.message
@@ -41,11 +47,15 @@ async function load(): Promise<void> {
       error.value = err instanceof Error ? err.message : '加载失败'
     }
   } finally {
-    loading.value = false
+    if (reqId === loadRequestId) loading.value = false
   }
 }
 
 onMounted(() => {
+  void load()
+})
+
+watch(token, () => {
   void load()
 })
 </script>
@@ -80,10 +90,11 @@ onMounted(() => {
 
     <PracticePanel
       v-else-if="info.mode === EXAM_MODE.PRACTICE"
+      :key="token"
       :info="info"
       :token="token"
     />
-    <ExamPanel v-else :info="info" :token="token" />
+    <ExamPanel v-else :key="token" :info="info" :token="token" />
   </div>
 </template>
 

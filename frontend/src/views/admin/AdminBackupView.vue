@@ -7,7 +7,8 @@
  * 2. 一键执行全量备份、增量备份、或扫描远端备份列表（异机灾备恢复）；
  * 3. 在备份历史中选择任意全量或增量节点，通过原生 `<dialog>` 确认并回溯链式恢复。
  */
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 
 import {
   deleteWebDavBackup,
@@ -41,6 +42,8 @@ const testing = ref(false)
 const runningMode = ref<BackupMode | null>(null)
 const syncing = ref(false)
 const deletingId = ref<string | null>(null)
+const configDirty = ref(false)
+let hydrating = false
 
 const form = reactive({
   enabled: false,
@@ -79,9 +82,17 @@ const restoreUploads = ref(true)
 const restoring = ref(false)
 
 const records = computed(() => summary.value?.records ?? [])
-const hasUrl = computed(() => form.url.trim().length > 0)
+/** 「测试连接」使用当前表单的 URL；「同步/执行备份」必须基于服务端已保存的配置。 */
+const formHasUrl = computed(() => form.url.trim().length > 0)
+const savedHasUrl = computed(() => Boolean(summary.value?.config.url?.trim()))
 const isBusy = computed(
-  () => saving.value || testing.value || runningMode.value !== null || syncing.value || restoring.value,
+  () =>
+    saving.value ||
+    testing.value ||
+    runningMode.value !== null ||
+    syncing.value ||
+    restoring.value ||
+    deletingId.value !== null,
 )
 
 function formatBytes(bytes: number): string {
@@ -113,30 +124,44 @@ function triggerLabel(trigger: string): string {
 }
 
 function applyConfigToForm(data: BackupStatusSummary): void {
-  const c = data.config
-  form.enabled = c.enabled
-  form.url = c.url
-  form.username = c.username
-  form.password = ''
-  form.has_password = c.has_password
-  form.remote_dir = c.remote_dir || '/qingci-backup'
-  form.auto_interval_hours = c.auto_interval_hours
-  form.auto_mode = c.auto_mode
-  form.full_every_n = c.full_every_n
-  form.retention_count = c.retention_count
-  form.include_uploads = c.include_uploads
-  form.verify_tls = c.verify_tls
+  hydrating = true
+  try {
+    const c = data.config
+    form.enabled = c.enabled
+    form.url = c.url
+    form.username = c.username
+    form.password = ''
+    form.has_password = c.has_password
+    form.remote_dir = c.remote_dir || '/qingci-backup'
+    form.auto_interval_hours = c.auto_interval_hours
+    form.auto_mode = c.auto_mode
+    form.full_every_n = c.full_every_n
+    form.retention_count = c.retention_count
+    form.include_uploads = c.include_uploads
+    form.verify_tls = c.verify_tls
+    configDirty.value = false
+  } finally {
+    hydrating = false
+  }
 }
 
-async function load(silent = false): Promise<void> {
+async function load(options: { silent?: boolean; keepForm?: boolean } = {}): Promise<void> {
+  const { silent = false, keepForm = false } = options
   if (!silent) loading.value = true
   error.value = null
   try {
     const data = await fetchBackupStatus()
     summary.value = data
-    applyConfigToForm(data)
+    if (!keepForm) {
+      applyConfigToForm(data)
+    }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载 WebDAV 备份状态失败'
+    const msg = err instanceof Error ? err.message : '加载 WebDAV 备份状态失败'
+    if (silent || summary.value) {
+      toast.error(msg)
+    } else {
+      error.value = msg
+    }
   } finally {
     loading.value = false
   }
@@ -159,12 +184,22 @@ async function saveConfig(): Promise<void> {
       verify_tls: form.verify_tls,
     })
     toast.success('WebDAV 备份配置已保存')
-    await load(true)
+    await load({ silent: true, keepForm: false })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '保存配置失败')
   } finally {
     saving.value = false
   }
+}
+
+async function confirmDirtyConfigIfNeeded(actionLabel: string): Promise<boolean> {
+  if (!configDirty.value) return true
+  return dialog.confirm({
+    title: 'WebDAV 配置尚未保存',
+    message: `表单中的配置修改尚未保存，「${actionLabel}」将沿用上次已保存的服务器配置执行，是否继续？`,
+    confirmText: '继续执行',
+    cancelText: '先去保存',
+  })
 }
 
 async function handleTestConnection(): Promise<void> {
@@ -186,6 +221,8 @@ async function handleTestConnection(): Promise<void> {
 }
 
 async function handleRunBackup(mode: BackupMode): Promise<void> {
+  const modeLabel = mode === 'full' ? '全量备份' : '增量备份'
+  if (!(await confirmDirtyConfigIfNeeded(modeLabel))) return
   runningMode.value = mode
   try {
     const res = await runWebDavBackup(mode)
@@ -196,16 +233,17 @@ async function handleRunBackup(mode: BackupMode): Promise<void> {
     toast.success(
       `${modeText}完成${fallbackNote}：${formatBytes(rec.size_bytes)}，变更表 ${rec.db_tables_changed}/${rec.db_tables_total}，变更文件 ${rec.files_changed}${prunedNote}`,
     )
-    await load(true)
+    await load({ silent: true, keepForm: configDirty.value })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '执行备份失败')
-    await load(true)
+    await load({ silent: true, keepForm: configDirty.value })
   } finally {
     runningMode.value = null
   }
 }
 
 async function handleSyncRemote(): Promise<void> {
+  if (!(await confirmDirtyConfigIfNeeded('同步远端'))) return
   syncing.value = true
   try {
     const res = await syncRemoteBackups()
@@ -216,7 +254,7 @@ async function handleSyncRemote(): Promise<void> {
         `远端扫描完成：共 ${res.remote_total} 个文件，新导入 ${res.imported} 条，跳过已存在 ${res.skipped} 条`,
       )
     }
-    await load(true)
+    await load({ silent: true, keepForm: configDirty.value })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '同步远端备份失败')
   } finally {
@@ -263,7 +301,7 @@ async function confirmRestore(): Promise<void> {
     toast.success(
       `恢复成功（回溯 ${res.chain_length} 个包）：还原 ${res.restored_tables} 张表（${res.restored_rows} 行）、${res.restored_files} 个文件`,
     )
-    await load(true)
+    await load({ silent: true, keepForm: configDirty.value })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '恢复备份失败')
   } finally {
@@ -288,7 +326,7 @@ async function handleDelete(rec: BackupRecord): Promise<void> {
   try {
     const res = await deleteWebDavBackup(rec.backup_id, { cascade, delete_remote: true })
     toast.success(`已删除 ${res.deleted_count} 条备份记录`)
-    await load(true)
+    await load({ silent: true, keepForm: configDirty.value })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '删除备份失败')
   } finally {
@@ -296,9 +334,39 @@ async function handleDelete(rec: BackupRecord): Promise<void> {
   }
 }
 
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!configDirty.value || saving.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+watch(
+  form,
+  () => {
+    if (!hydrating && !loading.value) configDirty.value = true
+  },
+  { flush: 'sync' },
+)
+
 onMounted(() => {
   setPageMeta({ title: 'WebDAV 备份' })
+  window.addEventListener('beforeunload', beforeUnload)
   void load()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
+})
+
+onBeforeRouteLeave(async () => {
+  if (!configDirty.value || saving.value) return true
+  return dialog.confirm({
+    title: 'WebDAV 配置尚未保存',
+    message: '离开后未保存的配置修改将会丢失。',
+    tone: 'danger',
+    confirmText: '放弃并离开',
+    cancelText: '留在此页',
+  })
 })
 </script>
 
@@ -317,7 +385,7 @@ onMounted(() => {
         <button
           class="button button--sm"
           type="button"
-          :disabled="isBusy || !hasUrl"
+          :disabled="isBusy || !savedHasUrl"
           @click="handleSyncRemote"
         >
           {{ syncing ? '同步中…' : '同步远端' }}
@@ -325,7 +393,7 @@ onMounted(() => {
         <button
           class="button button--sm"
           type="button"
-          :disabled="isBusy || !hasUrl"
+          :disabled="isBusy || !savedHasUrl"
           @click="handleRunBackup('full')"
         >
           {{ runningMode === 'full' ? '全量备份中…' : '全量备份' }}
@@ -333,7 +401,7 @@ onMounted(() => {
         <button
           class="button button--sm button--primary"
           type="button"
-          :disabled="isBusy || !hasUrl"
+          :disabled="isBusy || !savedHasUrl"
           @click="handleRunBackup('incremental')"
         >
           {{ runningMode === 'incremental' ? '增量备份中…' : '增量备份' }}
@@ -348,7 +416,7 @@ onMounted(() => {
       title="加载失败"
       :description="error"
       action-label="重试"
-      @action="load"
+      @action="load()"
     />
 
     <template v-else-if="summary">
@@ -385,10 +453,13 @@ onMounted(() => {
       </p>
 
       <!-- WebDAV 连接与策略配置 -->
-      <section class="panel">
+      <form class="panel" @submit.prevent="saveConfig">
         <div class="panel__head">
           <div>
-            <h2 class="panel__title">WebDAV 连接与定时策略</h2>
+            <h2 class="panel__title">
+              WebDAV 连接与定时策略
+              <span v-if="configDirty" class="dirty-tag">未保存</span>
+            </h2>
             <p class="panel__desc">
               兼容坚果云、Nextcloud、Alist / OpenList、群晖 / 飞牛 NAS 等标准 WebDAV 服务。密码使用
               <code>FERNET_KEY</code> 加密入库，永不回传明文。
@@ -398,16 +469,15 @@ onMounted(() => {
             <button
               class="button button--sm"
               type="button"
-              :disabled="isBusy || !hasUrl"
+              :disabled="isBusy || !formHasUrl"
               @click="handleTestConnection"
             >
               {{ testing ? '测试中…' : '测试连接' }}
             </button>
             <button
               class="button button--sm button--primary"
-              type="button"
+              type="submit"
               :disabled="isBusy"
-              @click="saveConfig"
             >
               {{ saving ? '保存中…' : '保存配置' }}
             </button>
@@ -515,7 +585,7 @@ onMounted(() => {
             <span>校验 HTTPS 证书（自签名 NAS 可关闭）</span>
           </label>
         </div>
-      </section>
+      </form>
 
       <!-- 备份历史列表 -->
       <section class="panel">
@@ -821,6 +891,17 @@ onMounted(() => {
   font-size: var(--text-sm);
   color: var(--color-text);
   cursor: pointer;
+}
+
+.dirty-tag {
+  margin-left: 0.45rem;
+  padding: 0.08rem 0.45rem;
+  border-radius: var(--radius-xs);
+  background: var(--color-warn-bg);
+  color: var(--color-warn);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  vertical-align: middle;
 }
 
 .empty {

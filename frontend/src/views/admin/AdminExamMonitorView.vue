@@ -43,6 +43,8 @@ const examId = computed(() => Number(route.params.id))
 const exam = ref<Exam | null>(null)
 const overview = ref<MonitorOverview | null>(null)
 const loading = ref(true)
+const refreshing = ref(false)
+const paused = ref(false)
 const error = ref<string | null>(null)
 const updatedAt = ref<string | null>(null)
 const expanded = ref<number | null>(null)
@@ -50,6 +52,8 @@ const snapshots = ref<SubmissionSnapshot[]>([])
 const snapshotLoading = ref(false)
 
 let pollTimer: number | undefined
+let inFlightLoad = false
+let snapshotReqId = 0
 
 const summary = computed(() => overview.value?.summary ?? null)
 const rows = computed<MonitorRow[]>(() => overview.value?.rows ?? [])
@@ -79,24 +83,52 @@ function progressLabel(row: MonitorRow): string {
 }
 
 async function load(showSpinner = false): Promise<void> {
-  if (showSpinner) loading.value = true
+  if (inFlightLoad) return
+  inFlightLoad = true
+  if (showSpinner && !overview.value) loading.value = true
+  else refreshing.value = true
   error.value = null
+  const prevShotCount =
+    expanded.value !== null
+      ? rows.value.find((r) => r.submission_id === expanded.value)?.snapshot_count ?? 0
+      : 0
+
   try {
     overview.value = await fetchMonitorOverview(examId.value)
     updatedAt.value = new Date().toISOString()
     if (!exam.value) exam.value = await fetchExam(examId.value)
+
+    // 轮询时若展开的考生抓拍数量增加，静默同步抓拍列表
+    if (expanded.value !== null) {
+      const currentRow = overview.value.rows.find((r) => r.submission_id === expanded.value)
+      if (currentRow && currentRow.snapshot_count > prevShotCount) {
+        const activeId = expanded.value
+        const reqId = ++snapshotReqId
+        void fetchSubmissionSnapshots(activeId)
+          .then((data) => {
+            if (reqId === snapshotReqId && expanded.value === activeId) {
+              snapshots.value = data.items
+            }
+          })
+          .catch(() => {})
+      }
+    }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (!overview.value) error.value = msg
+    else toast.error(msg)
   } finally {
     loading.value = false
+    refreshing.value = false
+    inFlightLoad = false
   }
 }
 
 function startPolling(): void {
   stopPolling()
   pollTimer = window.setInterval(() => {
-    // 标签页不可见时跳过，省掉无意义的请求
-    if (document.visibilityState === 'visible') void load()
+    // 标签页不可见或已暂停时跳过
+    if (!paused.value && document.visibilityState === 'visible') void load()
   }, POLL_INTERVAL_MS)
 }
 
@@ -107,27 +139,38 @@ function stopPolling(): void {
   }
 }
 
+function togglePause(): void {
+  paused.value = !paused.value
+  if (!paused.value) void load()
+}
+
 function onVisibilityChange(): void {
   // 回到页面立刻补拉一次，不让老师盯着 10 秒前的旧数据
-  if (document.visibilityState === 'visible') void load()
+  if (!paused.value && document.visibilityState === 'visible') void load()
 }
 
 async function toggleRow(row: MonitorRow): Promise<void> {
   if (expanded.value === row.submission_id) {
+    snapshotReqId += 1
     expanded.value = null
     snapshots.value = []
+    snapshotLoading.value = false
     return
   }
-  expanded.value = row.submission_id
+  const targetId = row.submission_id
+  const reqId = ++snapshotReqId
+  expanded.value = targetId
   snapshots.value = []
   snapshotLoading.value = true
   try {
-    const data = await fetchSubmissionSnapshots(row.submission_id)
+    const data = await fetchSubmissionSnapshots(targetId)
+    if (reqId !== snapshotReqId || expanded.value !== targetId) return
     snapshots.value = data.items
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '抓拍加载失败'
+    if (reqId !== snapshotReqId || expanded.value !== targetId) return
+    toast.error(err instanceof Error ? err.message : '抓拍加载失败')
   } finally {
-    snapshotLoading.value = false
+    if (reqId === snapshotReqId) snapshotLoading.value = false
   }
 }
 
@@ -184,7 +227,12 @@ onUnmounted(() => {
         </p>
       </div>
       <div class="head__actions">
-        <button class="button button--sm" type="button" @click="load()">立即刷新</button>
+        <button class="button button--sm" type="button" @click="togglePause">
+          {{ paused ? '恢复自动刷新' : '暂停自动刷新' }}
+        </button>
+        <button class="button button--sm" type="button" :disabled="refreshing" @click="load()">
+          {{ refreshing ? '刷新中…' : '立即刷新' }}
+        </button>
         <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">
           返回考试
         </RouterLink>
@@ -246,7 +294,10 @@ onUnmounted(() => {
               <td class="mono">{{ row.student_no }}</td>
               <td>{{ row.name }}</td>
               <td>
-                <span class="badge" :class="row.online ? 'badge--online' : 'badge--offline'">
+                <span
+                  class="badge"
+                  :class="row.status !== 0 ? '' : row.online ? 'badge--online' : 'badge--offline'"
+                >
                   {{ row.status === 0 ? (row.online ? '在线' : '离线') : row.status_label }}
                 </span>
               </td>

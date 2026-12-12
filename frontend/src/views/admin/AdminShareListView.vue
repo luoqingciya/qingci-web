@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 后台分享管理：列表、编辑、删除、转为博客草稿（规划书 9.7）。 */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { createPostFromShare } from '../../api/blog'
@@ -34,25 +34,83 @@ const error = ref<string | null>(null)
 // 删除走「延迟提交 + 撤销」，load() 需用 isPending 过滤（见 composable 说明）
 const { isPending, scheduleDelete } = useDelayedDelete(deleteShare)
 
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
+const keywordQuery = computed(() => String(route.query.keyword ?? '').trim())
+const searchInput = ref(keywordQuery.value)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
-async function load(): Promise<void> {
-  loading.value = true
+let loadRequestId = 0
+let searchTimer: number | undefined
+
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const reqId = ++loadRequestId
+  const silent = options.silent ?? false
+  if (!silent && shares.value.length === 0) {
+    loading.value = true
+  }
   error.value = null
   try {
-    const data = await fetchShares({ page: page.value, page_size: PAGE_SIZE })
+    const data = await fetchShares({
+      page: page.value,
+      page_size: PAGE_SIZE,
+      ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
+    })
+    if (reqId !== loadRequestId) return
     shares.value = data.items.filter((item) => !isPending(item.id))
     total.value = data.total
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    if (reqId !== loadRequestId) return
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (shares.value.length > 0) {
+      toast.error(msg)
+    } else {
+      error.value = msg
+    }
   } finally {
-    loading.value = false
+    if (reqId === loadRequestId) loading.value = false
   }
 }
 
 function goToPage(next: number): void {
-  void router.push({ path: areaPath('admin', '/shares'), query: { page: next } })
+  void router.push({
+    path: areaPath('admin', '/shares'),
+    query: {
+      ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
+      page: next,
+    },
+  })
+}
+
+function applySearch(): void {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+  const trimmed = searchInput.value.trim()
+  if (trimmed === keywordQuery.value) return
+  void router.push({
+    path: areaPath('admin', '/shares'),
+    query: trimmed ? { keyword: trimmed } : {},
+  })
+}
+
+function onSearchInput(): void {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(applySearch, 300)
+}
+
+function clearSearch(): void {
+  searchInput.value = ''
+  applySearch()
+}
+
+function stepBackIfEmpty(): void {
+  if (shares.value.length === 0 && page.value > 1) {
+    void router.replace({
+      path: areaPath('admin', '/shares'),
+      query: {
+        ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
+        page: page.value - 1,
+      },
+    })
+  }
 }
 
 async function remove(share: Share): Promise<void> {
@@ -74,13 +132,14 @@ async function remove(share: Share): Promise<void> {
     label: '已删除这条动态',
     onUndo: () => {
       total.value += 1
-      void load()
+      void load({ silent: true })
     },
     onFail: () => {
       total.value += 1
-      void load()
+      void load({ silent: true })
     },
   })
+  stepBackIfEmpty()
 }
 
 /** 转为博客草稿：补一个标题即可，分类与标签可在编辑器里再补。 */
@@ -112,7 +171,17 @@ onMounted(() => {
   void load()
 })
 
-watch(() => route.query.page, load)
+onUnmounted(() => {
+  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+})
+
+watch(
+  () => [route.query.page, route.query.keyword],
+  () => {
+    searchInput.value = keywordQuery.value
+    void load()
+  },
+)
 </script>
 
 <template>
@@ -124,11 +193,26 @@ watch(() => route.query.page, load)
       <RouterLink class="button button--primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
     </div>
 
-    <p v-if="error && shares.length" class="alert">{{ error }}</p>
+    <div class="toolbar">
+      <form class="search" @submit.prevent="applySearch">
+        <input
+          v-model="searchInput"
+          class="input"
+          type="search"
+          maxlength="100"
+          placeholder="搜索动态内容或心情…"
+          aria-label="搜索动态"
+          @input="onSearchInput"
+          @search="applySearch"
+        />
+        <button v-if="searchInput" class="link" type="button" @click="clearSearch">清除</button>
+      </form>
+      <span v-if="!loading && shares.length" class="total">共 {{ total }} 条</span>
+    </div>
 
     <PageState v-if="loading" kind="loading" title="正在加载动态" />
     <PageState
-      v-else-if="error"
+      v-else-if="error && !shares.length"
       kind="error"
       title="动态加载失败"
       :description="error"
@@ -138,8 +222,10 @@ watch(() => route.query.page, load)
     <PageState
       v-else-if="!shares.length"
       kind="empty"
-      title="还没有动态"
-      description="点右上角「发动态」记录当下想法。"
+      :title="keywordQuery ? `没有匹配「${keywordQuery}」的动态` : '还没有动态'"
+      :description="keywordQuery ? '换个关键词试试，或清除搜索条件。' : '点右上角「发动态」记录当下想法。'"
+      :action-label="keywordQuery ? '清除筛选' : undefined"
+      @action="clearSearch"
     />
 
     <ul v-else class="list">
@@ -151,6 +237,19 @@ watch(() => route.query.page, load)
             <span v-if="share.images.length">· {{ share.images.length }} 张图</span>
           </p>
           <p class="item__text">{{ share.content || '（仅图片）' }}</p>
+          <div v-if="share.images.length" class="thumbs">
+            <img
+              v-for="img in share.images.slice(0, 4)"
+              :key="img"
+              class="thumbs__img"
+              :src="img"
+              alt=""
+              loading="lazy"
+            />
+            <span v-if="share.images.length > 4" class="thumbs__more">
+              +{{ share.images.length - 4 }}
+            </span>
+          </div>
         </div>
         <div class="item__actions">
           <RouterLink class="link" :to="areaPath('admin', `/shares/${share.id}`)">
@@ -162,7 +261,7 @@ watch(() => route.query.page, load)
             :disabled="busyId === share.id"
             @click="toPost(share)"
           >
-            转为博客草稿
+            {{ busyId === share.id ? '转换中…' : '转为博客草稿' }}
           </button>
           <button
             class="link link--danger"
@@ -185,6 +284,35 @@ watch(() => route.query.page, load)
 </template>
 
 <style scoped>
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 18rem;
+  max-width: 28rem;
+  min-width: 0;
+}
+
+.search .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.total {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .list {
   margin: 0;
   padding: 0;
@@ -235,11 +363,37 @@ watch(() => route.query.page, load)
 }
 
 .item__text {
+  display: -webkit-box;
   margin: 0;
+  overflow: hidden;
   font-size: var(--text-base);
   line-height: 1.8;
   white-space: pre-wrap;
   word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+}
+
+.thumbs__img {
+  width: 3.25rem;
+  height: 3.25rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--color-border-soft);
+  object-fit: cover;
+}
+
+.thumbs__more {
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  padding: 0 0.35rem;
 }
 
 .item__actions {

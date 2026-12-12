@@ -8,7 +8,7 @@
  * 3. 有未保存内容时关闭页面由浏览器提示。
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 
 import {
   createCategory,
@@ -28,6 +28,7 @@ import ContentPage from '../../components/ContentPage.vue'
 import AdminNav from '../../components/AdminNav.vue'
 import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
+import PageState from '../../components/PageState.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useLocalDraft } from '../../composables/useLocalDraft'
@@ -44,7 +45,6 @@ const toast = useToast()
 const HANDOFF_KEY = 'qingci:handoff:post'
 
 const route = useRoute()
-const router = useRouter()
 
 const dialog = useDialog()
 
@@ -88,10 +88,16 @@ const categoryOptions = computed(() => [
 
 const loading = ref(true)
 const saving = ref(false)
+const uploadingCover = ref(false)
+const uploadingImage = ref(false)
 const dirty = ref(false)
 const error = ref<string | null>(null)
 const unauthenticated = ref(false)
 const lastSavedAt = ref<string | null>(null)
+
+let hydrating = false
+let editRevision = 0
+let activeSavePromise: Promise<boolean> | null = null
 
 const contentInput = ref<HTMLTextAreaElement | null>(null)
 
@@ -106,6 +112,7 @@ const previewMode = ref(false)
 const renderedPreview = computed(() => renderMarkdown(form.content))
 
 const selectedText = ref('')
+const selectionRange = ref<{ start: number; end: number } | null>(null)
 
 /**
  * AI 写作助手处理哪段文本：**有选中就处理选中**，否则处理全文。
@@ -119,12 +126,14 @@ const aiApplyLabels = computed(() => ({
 
 function syncSelection(): void {
   const el = contentInput.value
-  if (!el) {
+  if (!el) return
+  if (el.selectionStart !== el.selectionEnd) {
+    selectedText.value = el.value.slice(el.selectionStart, el.selectionEnd)
+    selectionRange.value = { start: el.selectionStart, end: el.selectionEnd }
+  } else {
     selectedText.value = ''
-    return
+    selectionRange.value = null
   }
-  selectedText.value =
-    el.selectionStart !== el.selectionEnd ? el.value.slice(el.selectionStart, el.selectionEnd) : ''
 }
 
 /**
@@ -137,14 +146,14 @@ function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
     toast.success('已填入摘要字段')
     return
   }
-  const el = contentInput.value
-  if (selectedText.value && el) {
-    const { selectionStart, selectionEnd, value } = el
-    form.content = value.slice(0, selectionStart) + payload.text + value.slice(selectionEnd)
+  if (selectedText.value && selectionRange.value) {
+    const { start, end } = selectionRange.value
+    form.content = form.content.slice(0, start) + payload.text + form.content.slice(end)
   } else {
     form.content = payload.text
   }
   selectedText.value = ''
+  selectionRange.value = null
   toast.success('已应用改写')
 }
 /** 发布时是否同时在分享域发一条动态（规划书 9.7） */
@@ -181,13 +190,17 @@ function buildPayload(): PostWritePayload {
 function handleApiError(err: unknown, fallback: string): void {
   if (err instanceof ApiError && err.code === 20000) {
     unauthenticated.value = true
+    toast.error('未登录或会话已过期，请先登录后台')
     return
   }
-  error.value = err instanceof Error ? err.message : fallback
+  const message = err instanceof Error ? err.message : fallback
+  error.value = message
+  toast.error(message)
 }
 
 async function load(): Promise<void> {
   loading.value = true
+  hydrating = true
   error.value = null
   unauthenticated.value = false
   try {
@@ -220,6 +233,7 @@ async function load(): Promise<void> {
         form.title = parsed.title ?? ''
         form.content = parsed.content ?? ''
         dirty.value = true
+        editRevision += 1
         toast.success('已从「发动态」带入内容，请补充标题后保存')
       }
       // 新建页同样要检查本地草稿：否则写了一半关掉页面，30 秒一次的自动落盘
@@ -229,6 +243,7 @@ async function load(): Promise<void> {
   } catch (err) {
     handleApiError(err, '加载失败')
   } finally {
+    hydrating = false
     loading.value = false
   }
 }
@@ -236,54 +251,86 @@ async function load(): Promise<void> {
 /**
  * 保存。`silent` 为 true 时不弹提示（自动保存用）。
  *
- * `deferNavigation` 供「新建后立刻发布」使用：先把 id 记下来继续走发布流程，
- * 路由切换留到流程结束（见 togglePublish）。
+ * 串行化并发保存并在请求期间保护新输入；新建文章保存后只用 history.replaceState
+ * 更新地址栏，避免触发 App.vue 的 `:key="route.path"` 重建组件打断输入。
  */
-async function save(
-  silent = false,
-  options: { deferNavigation?: boolean } = {},
-): Promise<void> {
+async function performSave(silent: boolean): Promise<boolean> {
   if (!form.title.trim()) {
-    if (!silent) error.value = '标题不能为空'
-    return
+    if (!silent) {
+      error.value = '标题不能为空'
+      toast.error('标题不能为空')
+    }
+    return false
   }
   saving.value = true
   if (!silent) error.value = null
+  const saveRev = editRevision
+  const wasNew = isNew.value
   try {
     const payload = buildPayload()
-    const saved = isNew.value
+    const saved = wasNew
       ? await createPost(payload)
       : await updatePost(Number(postId.value), payload)
 
     status.value = saved.status
     lastSavedAt.value = saved.updated_at
-    dirty.value = false
-    clearLocalDraft()
+
+    if (wasNew) {
+      // 先清除旧 `new` key 的草稿，再切换 createdId，避免旧草稿残留
+      clearLocalDraft()
+      createdId.value = saved.id
+      window.history.replaceState(window.history.state, '', areaPath('admin', `/posts/${saved.id}`))
+    }
+
+    if (editRevision === saveRev) {
+      dirty.value = false
+      clearLocalDraft()
+    } else {
+      dirty.value = true
+      persistLocal()
+    }
+
     if (silent) {
       toast.success(`已自动保存于 ${formatDateTime(saved.updated_at)}`)
     } else {
       toast.success('已保存')
     }
-    if (isNew.value) {
-      // 新文章创建后切到编辑态，后续自动保存走 PATCH
-      createdId.value = saved.id
-      if (!options.deferNavigation) {
-        await router.replace(areaPath('admin', `/posts/${saved.id}`))
-      }
-    }
+    return true
   } catch (err) {
     handleApiError(err, '保存失败')
+    return false
   } finally {
     saving.value = false
   }
 }
 
+async function save(silent = false): Promise<boolean> {
+  if (activeSavePromise) {
+    const prev = await activeSavePromise
+    if (!dirty.value) return prev
+  }
+  const run = performSave(silent)
+  activeSavePromise = run
+  try {
+    return await run
+  } finally {
+    if (activeSavePromise === run) activeSavePromise = null
+  }
+}
+
 async function togglePublish(): Promise<void> {
-  const wasNew = isNew.value
-  if (dirty.value) await save(true, { deferNavigation: true })
-  if (!form.title.trim()) return
+  if (!form.title.trim()) {
+    error.value = '标题不能为空'
+    toast.error('标题不能为空')
+    return
+  }
+  if (dirty.value) {
+    const savedOk = await save(true)
+    if (!savedOk) return
+  }
   if (isNew.value) {
     error.value = '请先保存后再发布'
+    toast.error('请先保存后再发布')
     return
   }
   saving.value = true
@@ -314,11 +361,6 @@ async function togglePublish(): Promise<void> {
     handleApiError(err, '操作失败')
   } finally {
     saving.value = false
-    // 新建的文章在发布流程**结束后**才切路由：此时切换只是让地址栏与刷新
-    // 行为正确，不再影响已经完成的发布请求
-    if (wasNew && !isNew.value) {
-      await router.replace(areaPath('admin', `/posts/${postId.value}`))
-    }
   }
 }
 
@@ -326,18 +368,23 @@ async function togglePublish(): Promise<void> {
 
 async function onCoverChange(files: File[]): Promise<void> {
   const file = files[0]
-  if (!file) return
+  if (!file || uploadingCover.value) return
+  uploadingCover.value = true
   try {
     const result = await uploadFile(file, 'blog_cover')
     form.cover = result.url
     dirty.value = true
+    toast.success('封面已上传')
   } catch (err) {
     handleApiError(err, '封面上传失败')
+  } finally {
+    uploadingCover.value = false
   }
 }
 
 async function insertImage(files: File[]): Promise<void> {
-  if (!files.length) return
+  if (!files.length || uploadingImage.value) return
+  uploadingImage.value = true
   try {
     // 一次可以插多张（粘贴截图时常见），逐张上传后在**同一个位置**按顺序插入，
     // 保持用户选择的先后
@@ -352,8 +399,11 @@ async function insertImage(files: File[]): Promise<void> {
     form.content =
       form.content.slice(0, cursor) + snippet + form.content.slice(cursor)
     dirty.value = true
+    toast.success(`已插入 ${snippets.length} 张图片`)
   } catch (err) {
     handleApiError(err, '图片上传失败')
+  } finally {
+    uploadingImage.value = false
   }
 }
 
@@ -443,7 +493,13 @@ function checkLocalDraft(serverUpdatedAt: string | null): void {
 function restoreLocal(): void {
   const restored = localDraftStore.take()
   if (!restored) return
-  Object.assign(form, restored)
+  hydrating = true
+  try {
+    Object.assign(form, restored)
+  } finally {
+    hydrating = false
+  }
+  editRevision += 1
   dirty.value = true
   toast.success('已恢复本地草稿，记得保存')
 }
@@ -452,7 +508,7 @@ function restoreLocal(): void {
 function onKeydown(event: KeyboardEvent): void {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
   event.preventDefault()
-  if (saving.value) return
+  if (saving.value || activeSavePromise) return
   void save()
 }
 
@@ -466,7 +522,9 @@ onMounted(async () => {
   setPageMeta({ title: heading.value })
   await load()
   autosaveTimer = window.setInterval(() => {
-    if (dirty.value && form.title.trim()) void save(true)
+    if (dirty.value && form.title.trim() && !saving.value && !activeSavePromise) {
+      void save(true)
+    }
   }, AUTOSAVE_INTERVAL_MS)
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('keydown', onKeydown)
@@ -489,12 +547,26 @@ onBeforeRouteLeave(async () => {
   })
 })
 
-// 任何表单改动都标记为脏并写一份本地备份
-watch(form, () => {
-  if (loading.value) return
-  dirty.value = true
-  persistLocal()
-})
+// 任何表单改动都标记为脏并写一份本地备份；同步 flush 避免 load() 赋值在下一微任务误触发
+watch(
+  form,
+  () => {
+    if (hydrating || loading.value) return
+    editRevision += 1
+    dirty.value = true
+    persistLocal()
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  () => form.content,
+  () => {
+    if (hydrating) return
+    selectedText.value = ''
+    selectionRange.value = null
+  },
+)
 </script>
 
 <template>
@@ -534,13 +606,16 @@ watch(form, () => {
     </p>
     <p v-else-if="error" class="hint hint--error">{{ error }}</p>
 
-    <div v-if="localDraft" class="restore">
-      <span>检测到本地暂存的草稿（{{ formatDateTime(localDraft.savedAt) }}）</span>
-      <button class="link" type="button" @click="restoreLocal">恢复</button>
-      <button class="link link--danger" type="button" @click="clearLocalDraft">丢弃</button>
-    </div>
+    <PageState v-if="loading" kind="loading" title="正在加载文章" />
 
-    <form class="form" @submit.prevent="save(false)">
+    <template v-else>
+      <div v-if="localDraft" class="restore">
+        <span>检测到本地暂存的草稿（{{ formatDateTime(localDraft.savedAt) }}）</span>
+        <button class="link" type="button" @click="restoreLocal">恢复</button>
+        <button class="link link--danger" type="button" @click="clearLocalDraft">丢弃</button>
+      </div>
+
+      <form class="form" @submit.prevent="save(false)">
       <label class="field">
         <span class="field__label">标题</span>
         <input v-model="form.title" class="field__input" type="text" maxlength="255" />
@@ -595,7 +670,8 @@ watch(form, () => {
         </div>
         <FileUploader
           accept="image/jpeg,image/png,image/webp"
-          label="选择封面图，或拖拽到此处"
+          :disabled="uploadingCover"
+          :label="uploadingCover ? '封面上传中…' : '选择封面图，或拖拽到此处'"
           hint="JPG / PNG / WebP"
           compact
           @select="onCoverChange"
@@ -617,7 +693,8 @@ watch(form, () => {
             <FileUploader
               v-if="!previewMode"
               accept="image/jpeg,image/png,image/webp,image/gif"
-              label="插入图片"
+              :disabled="uploadingImage"
+              :label="uploadingImage ? '上传中…' : '插入图片'"
               compact
               class="field__uploader"
               @select="insertImage"
@@ -647,7 +724,8 @@ watch(form, () => {
           @apply="applyAI"
         />
       </div>
-    </form>
+      </form>
+    </template>
   </ContentPage>
 </template>
 
@@ -719,8 +797,10 @@ watch(form, () => {
 
 .field__labelrow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 0.5rem;
 }
 
 .field__tools {

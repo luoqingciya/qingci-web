@@ -13,6 +13,7 @@ import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 import { areaPath, areaUrl } from '../../utils/nav'
 
@@ -20,6 +21,7 @@ const route = useRoute()
 const router = useRouter()
 
 const dialog = useDialog()
+const toast = useToast()
 
 // 删除走「延迟提交 + 撤销」，load() 需用 isPending 过滤（见 composable 说明）
 const { isPending, scheduleDelete } = useDelayedDelete(deletePost)
@@ -28,6 +30,7 @@ const searchInput = ref<HTMLInputElement | null>(null)
 
 /** 非输入场景下按 / 直接聚焦搜索框——高频动线上唯一缺的键盘入口。 */
 function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.ctrlKey || event.metaKey || event.altKey) return
   if (event.key !== '/') return
   const target = event.target as HTMLElement | null
   if (
@@ -46,6 +49,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
 const posts = ref<PostBrief[]>([])
 const total = ref(0)
 const loading = ref(true)
+const togglingIds = ref<Set<number>>(new Set())
 const error = ref<string | null>(null)
 const unauthenticated = ref(false)
 
@@ -57,7 +61,7 @@ const statusFilter = computed(() => {
   return raw === undefined || raw === '' ? null : Number(raw)
 })
 
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 const keywordQuery = computed(() => String(route.query.keyword ?? '').trim())
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
@@ -84,8 +88,11 @@ function isScheduled(post: PostBrief): boolean {
   return new Date(post.published_at).getTime() > Date.now()
 }
 
-async function load(): Promise<void> {
-  loading.value = true
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const silent = options.silent ?? false
+  if (!silent && posts.value.length === 0) {
+    loading.value = true
+  }
   error.value = null
   unauthenticated.value = false
   try {
@@ -104,7 +111,12 @@ async function load(): Promise<void> {
     if (err instanceof ApiError && err.code === 20000) {
       unauthenticated.value = true
     } else {
-      error.value = err instanceof Error ? err.message : '加载失败'
+      const msg = err instanceof Error ? err.message : '加载失败'
+      if (posts.value.length > 0) {
+        toast.error(msg)
+      } else {
+        error.value = msg
+      }
     }
   } finally {
     loading.value = false
@@ -141,6 +153,23 @@ function goToPage(next: number): void {
   })
 }
 
+function clearFilters(): void {
+  keyword.value = ''
+  void router.push({ query: {} })
+}
+
+function stepBackIfEmpty(): void {
+  if (posts.value.length === 0 && page.value > 1) {
+    void router.replace({
+      query: {
+        ...(statusFilter.value === null ? {} : { status: statusFilter.value }),
+        ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
+        page: page.value - 1,
+      },
+    })
+  }
+}
+
 /** 状态变化后的本地同步：仍匹配当前筛选则原地替换，否则移出视图。 */
 function applyStatusLocally(next: PostBrief): void {
   const index = posts.value.findIndex((item) => item.id === next.id)
@@ -154,6 +183,11 @@ function applyStatusLocally(next: PostBrief): void {
 }
 
 async function toggleStatus(post: PostBrief): Promise<void> {
+  if (togglingIds.value.has(post.id)) return
+  const nextSet = new Set(togglingIds.value)
+  nextSet.add(post.id)
+  togglingIds.value = nextSet
+
   const next =
     post.status === POST_STATUS.PUBLISHED ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
   const prevPosts = [...posts.value]
@@ -161,12 +195,24 @@ async function toggleStatus(post: PostBrief): Promise<void> {
   // 乐观更新：发布/转草稿是单个字段的状态翻转，不需要等一次列表请求
   applyStatusLocally({ ...post, status: next })
   try {
-    await setPostStatus(post.id, next)
+    const updated = await setPostStatus(post.id, next)
+    applyStatusLocally({
+      ...post,
+      status: updated.status,
+      published_at: updated.published_at,
+      updated_at: updated.updated_at,
+    })
+    toast.success(updated.status === POST_STATUS.PUBLISHED ? '已发布' : '已转为草稿')
+    stepBackIfEmpty()
   } catch (err) {
     // 筛选视图下刚才移出的文章已不在 posts 里，applyStatusLocally(post) 找不到索引会彻底丢掉
     posts.value = prevPosts
     total.value = prevTotal
-    error.value = err instanceof Error ? err.message : '操作失败'
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  } finally {
+    const after = new Set(togglingIds.value)
+    after.delete(post.id)
+    togglingIds.value = after
   }
 }
 
@@ -189,13 +235,14 @@ async function remove(post: PostBrief): Promise<void> {
     label: `已删除《${post.title}》`,
     onUndo: () => {
       total.value += 1
-      void load()
+      void load({ silent: true })
     },
     onFail: () => {
       total.value += 1
-      void load()
+      void load({ silent: true })
     },
   })
+  stepBackIfEmpty()
 }
 
 onMounted(() => {
@@ -233,6 +280,7 @@ watch(() => route.query, () => {
           type="search"
           maxlength="100"
           placeholder="按标题或正文搜索…（按 / 快速聚焦）"
+          @search="search"
         />
         <button class="button" type="submit">搜索</button>
       </form>
@@ -316,13 +364,13 @@ watch(() => route.query, () => {
               <button
                 class="link"
                 type="button"
-                
+                :disabled="togglingIds.has(post.id)"
                 @click="toggleStatus(post)"
               >
                 {{ post.status === POST_STATUS.PUBLISHED ? '转草稿' : '发布' }}
               </button>
               <a
-                v-if="post.status === POST_STATUS.PUBLISHED"
+                v-if="post.status === POST_STATUS.PUBLISHED && !isScheduled(post)"
                 class="link"
                 :href="publicPath(post.slug)"
                 target="_blank"
@@ -349,6 +397,8 @@ watch(() => route.query, () => {
       kind="empty"
       :title="keywordQuery ? `没有匹配「${keywordQuery}」的文章` : '还没有文章'"
       :description="keywordQuery ? '换个关键词试试，或清除筛选条件。' : '点右上角「写文章」开始创作。'"
+      :action-label="keywordQuery || statusFilter !== null ? '清除筛选' : undefined"
+      @action="clearFilters"
     />
 
     <Pagination

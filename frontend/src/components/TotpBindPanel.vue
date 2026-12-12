@@ -13,7 +13,8 @@ import { useToast } from '../composables/useToast'
 
 const toast = useToast()
 
-const emit = defineEmits<{ bound: [codes: string[]] }>()
+const props = defineProps<{ cancellable?: boolean }>()
+const emit = defineEmits<{ bound: [codes: string[]]; cancel: [] }>()
 
 const secret = ref('')
 const qrDataUrl = ref('')
@@ -87,14 +88,25 @@ onMounted(() => {
       />
     </label>
 
-    <button
-      class="button button--md"
-      type="button"
-      :disabled="busy || code.trim().length < 6"
-      @click="submit"
-    >
-      {{ busy ? '处理中…' : '确认绑定' }}
-    </button>
+    <div class="actions">
+      <button
+        class="button button--md button--primary"
+        type="button"
+        :disabled="busy || code.trim().length < 6"
+        @click="submit"
+      >
+        {{ busy ? '处理中…' : '确认绑定' }}
+      </button>
+      <button
+        v-if="props.cancellable"
+        class="button button--md"
+        type="button"
+        :disabled="busy"
+        @click="emit('cancel')"
+      >
+        取消
+      </button>
+    </div>
   </div>
 </template>
 

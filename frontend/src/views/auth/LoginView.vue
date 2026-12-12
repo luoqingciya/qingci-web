@@ -31,16 +31,17 @@ const auth = useAuthStore()
 type Method = 'passkey' | 'password'
 type Phase = 'credential' | 'second-factor'
 
-const method = ref<Method>('passkey')
+const webAuthnAvailable = isWebAuthnAvailable()
+const method = ref<Method>(webAuthnAvailable ? 'passkey' : 'password')
 const phase = ref<Phase>('credential')
 const useRecoveryCode = ref(false)
 const password = ref('')
 const code = ref('')
+const passwordInput = ref<HTMLInputElement | null>(null)
 /** 2FA 输入框：进入第二步时自动聚焦，输入满 6 位按回车直接提交 */
 const codeInput = ref<HTMLInputElement | null>(null)
 const busy = ref(false)
 const error = ref<string | null>(null)
-const webAuthnAvailable = isWebAuthnAvailable()
 
 const redirectTarget = computed(() => {
   const target = route.query.redirect
@@ -72,6 +73,9 @@ function switchMethod(next: Method): void {
   if (busy.value) return
   method.value = next
   resetState()
+  if (next === 'password') {
+    void nextTick(() => passwordInput.value?.focus())
+  }
 }
 
 async function loginWithPasskey(): Promise<void> {
@@ -92,6 +96,7 @@ async function loginWithPasskey(): Promise<void> {
 }
 
 async function submitPassword(): Promise<void> {
+  if (busy.value || password.value.length === 0) return
   error.value = null
   busy.value = true
   try {
@@ -111,6 +116,7 @@ async function submitPassword(): Promise<void> {
 }
 
 async function submitSecondFactor(): Promise<void> {
+  if (busy.value || code.value.trim().length < 4) return
   const token = auth.pendingToken
   if (!token) {
     error.value = '第二因子会话已失效，请重新登录'
@@ -134,6 +140,14 @@ async function submitSecondFactor(): Promise<void> {
   }
 }
 
+function toggleSecondFactorMode(): void {
+  if (busy.value) return
+  useRecoveryCode.value = !useRecoveryCode.value
+  code.value = ''
+  error.value = null
+  void nextTick(() => codeInput.value?.focus())
+}
+
 function backToCredential(): void {
   phase.value = 'credential'
   useRecoveryCode.value = false
@@ -142,7 +156,12 @@ function backToCredential(): void {
   auth.setPendingToken(null)
 }
 
-onMounted(() => setPageMeta({ title: '登录 · 清辞' }))
+onMounted(() => {
+  setPageMeta({ title: '登录 · 清辞' })
+  if (method.value === 'password') {
+    void nextTick(() => passwordInput.value?.focus())
+  }
+})
 
 // 第二步出现时把焦点放到动态码上：这一屏只有一个输入框，
 // 还要用户先点一下才能打字，属于纯粹的浪费。
@@ -204,32 +223,31 @@ watch(
       </section>
 
       <!-- 密码 -->
-      <section v-else-if="phase === 'credential'" class="section">
+      <form v-else-if="phase === 'credential'" class="section" @submit.prevent="submitPassword">
         <p class="section__hint">
           输入管理员密码。若已绑定验证器，下一步还会要求一次动态码。
         </p>
         <label class="field">
           <span class="field__label">密码</span>
           <input
+            ref="passwordInput"
             v-model="password"
             class="field__input"
             type="password"
             autocomplete="current-password"
-            @keyup.enter="password && submitPassword()"
           />
         </label>
         <button
           class="button button--md button--primary"
-          type="button"
+          type="submit"
           :disabled="busy || password.length === 0"
-          @click="submitPassword"
         >
           {{ busy ? '登录中…' : '登录' }}
         </button>
-      </section>
+      </form>
 
       <!-- 第二因子 -->
-      <section v-else class="section">
+      <form v-else class="section" @submit.prevent="submitSecondFactor">
         <p class="section__hint">
           密码已通过。请输入{{ secondFactorLabel }}完成登录。
         </p>
@@ -244,31 +262,27 @@ watch(
             :placeholder="useRecoveryCode ? 'XXXX-XXXX' : '000000'"
             maxlength="32"
             autocomplete="one-time-code"
-            @keydown.enter.prevent="submitSecondFactor"
           />
         </label>
         <div class="actions">
           <button
             class="button button--md button--primary"
-            type="button"
+            type="submit"
             :disabled="busy || code.trim().length < 4"
-            @click="submitSecondFactor"
           >
             {{ busy ? '校验中…' : '确认' }}
           </button>
           <button
             class="link"
             type="button"
-            @click="
-              useRecoveryCode = !useRecoveryCode;
-              code = ''
-            "
+            :disabled="busy"
+            @click="toggleSecondFactorMode"
           >
             {{ useRecoveryCode ? '改用验证器动态码' : '使用恢复码' }}
           </button>
-          <button class="link" type="button" @click="backToCredential">返回</button>
+          <button class="link" type="button" :disabled="busy" @click="backToCredential">返回</button>
         </div>
-      </section>
+      </form>
     </div>
   </div>
 </template>

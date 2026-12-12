@@ -10,7 +10,8 @@ import '@xterm/xterm/css/xterm.css'
 
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal, type ITheme } from '@xterm/xterm'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 
 import {
   clearSshFingerprint,
@@ -39,7 +40,11 @@ const toast = useToast()
 const hosts = ref<SshHost[]>([])
 const loadingHosts = ref(true)
 const savingHost = ref(false)
+const deletingHostId = ref<number | null>(null)
+const resettingFingerprint = ref(false)
 const selectedHostId = ref<number | null>(null)
+const formDirty = ref(false)
+let hydratingForm = false
 
 const form = reactive({
   name: '',
@@ -309,12 +314,14 @@ function selectTheme(id: string): void {
   window.localStorage.setItem(THEME_STORAGE_KEY, id)
   if (term) {
     term.options.theme = activePreset.value.theme
+    term.focus()
   }
 }
 
 function toggleAutoColorShell(): void {
   autoColorShell.value = !autoColorShell.value
   window.localStorage.setItem(AUTO_COLOR_STORAGE_KEY, autoColorShell.value ? '1' : '0')
+  term?.focus()
 }
 
 function applyShellColors(): void {
@@ -339,6 +346,23 @@ function adjustFontSize(delta: number): void {
   if (term) {
     term.options.fontSize = next
     syncTerminalSize()
+    term.focus()
+  }
+}
+
+async function pasteToTerminal(): Promise<void> {
+  if (connState.value !== 'connected' || !ws || ws.readyState !== WebSocket.OPEN) {
+    toast.error('请先连接终端后再粘贴')
+    return
+  }
+  try {
+    const text = await navigator.clipboard.readText()
+    if (text) {
+      ws.send(utf8Encoder.encode(text))
+    }
+    term?.focus()
+  } catch {
+    toast.error('无法读取剪贴板，请使用快捷键粘贴或检查浏览器权限')
   }
 }
 
@@ -399,8 +423,10 @@ const statusLabel = computed(() => {
   return '未连接'
 })
 
-async function loadHosts(): Promise<void> {
-  loadingHosts.value = true
+async function loadHosts(silent = false): Promise<void> {
+  if (!silent && hosts.value.length === 0) {
+    loadingHosts.value = true
+  }
   try {
     hosts.value = await fetchSshHosts()
   } catch (err) {
@@ -410,30 +436,63 @@ async function loadHosts(): Promise<void> {
   }
 }
 
-function selectHost(item: SshHost): void {
-  selectedHostId.value = item.id
-  form.name = item.name
-  form.host = item.host
-  form.port = item.port
-  form.username = item.username
-  form.auth_type = item.auth_type
-  form.secret = ''
-  form.passphrase = ''
-  form.jump_host_id = item.jump_host_id
-  connError.value = null
+async function confirmDiscardFormIfNeeded(): Promise<boolean> {
+  if (!formDirty.value) return true
+  return dialog.confirm({
+    title: '放弃未保存的主机配置？',
+    message: '当前表单有未保存的修改，切换后将丢失。',
+    confirmText: '继续切换',
+    cancelText: '留在此处',
+  })
 }
 
-function resetForm(): void {
-  selectedHostId.value = null
-  form.name = ''
-  form.host = ''
-  form.port = 22
-  form.username = 'root'
-  form.auth_type = 'password'
-  form.secret = ''
-  form.passphrase = ''
-  form.jump_host_id = null
-  connError.value = null
+function applyHostToForm(item: SshHost): void {
+  hydratingForm = true
+  try {
+    selectedHostId.value = item.id
+    form.name = item.name
+    form.host = item.host
+    form.port = item.port
+    form.username = item.username
+    form.auth_type = item.auth_type
+    form.secret = ''
+    form.passphrase = ''
+    form.jump_host_id = item.jump_host_id
+    connError.value = null
+    formDirty.value = false
+  } finally {
+    hydratingForm = false
+  }
+}
+
+async function selectHost(item: SshHost): Promise<void> {
+  if (selectedHostId.value === item.id && !formDirty.value) return
+  if (!(await confirmDiscardFormIfNeeded())) return
+  applyHostToForm(item)
+}
+
+function clearFormFields(): void {
+  hydratingForm = true
+  try {
+    selectedHostId.value = null
+    form.name = ''
+    form.host = ''
+    form.port = 22
+    form.username = 'root'
+    form.auth_type = 'password'
+    form.secret = ''
+    form.passphrase = ''
+    form.jump_host_id = null
+    connError.value = null
+    formDirty.value = false
+  } finally {
+    hydratingForm = false
+  }
+}
+
+async function resetForm(): Promise<void> {
+  if (!(await confirmDiscardFormIfNeeded())) return
+  clearFormFields()
 }
 
 async function saveBookmark(): Promise<void> {
@@ -460,8 +519,8 @@ async function saveBookmark(): Promise<void> {
           form.auth_type === 'key' && form.passphrase ? form.passphrase : undefined,
         jump_host_id: form.jump_host_id,
       })
-      await loadHosts()
-      selectHost(updated)
+      await loadHosts(true)
+      applyHostToForm(updated)
       toast.success('已更新主机书签')
     } else {
       const created = await createSshHost({
@@ -474,8 +533,8 @@ async function saveBookmark(): Promise<void> {
         passphrase: form.auth_type === 'key' ? form.passphrase || null : null,
         jump_host_id: form.jump_host_id,
       })
-      await loadHosts()
-      selectHost(created)
+      await loadHosts(true)
+      applyHostToForm(created)
       toast.success('已保存为常用主机')
     }
   } catch (err) {
@@ -486,6 +545,7 @@ async function saveBookmark(): Promise<void> {
 }
 
 async function removeBookmark(item: SshHost): Promise<void> {
+  if (deletingHostId.value !== null) return
   const confirmed = await dialog.confirm({
     title: `删除主机「${item.name}」？`,
     message: '仅删除后台保存的连接配置，不影响远程服务器。',
@@ -493,19 +553,22 @@ async function removeBookmark(item: SshHost): Promise<void> {
     confirmText: '删除',
   })
   if (!confirmed) return
+  deletingHostId.value = item.id
   try {
     await deleteSshHost(item.id)
-    if (selectedHostId.value === item.id) resetForm()
-    await loadHosts()
+    if (selectedHostId.value === item.id) clearFormFields()
+    await loadHosts(true)
     toast.success('已删除主机')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '删除失败')
+  } finally {
+    deletingHostId.value = null
   }
 }
 
 async function resetFingerprint(): Promise<void> {
   const target = selectedHost.value
-  if (!target?.host_key_fingerprint) return
+  if (!target?.host_key_fingerprint || resettingFingerprint.value) return
   const confirmed = await dialog.confirm({
     title: `重置「${target.name}」的主机指纹？`,
     message: '仅在目标服务器重装系统或更换 SSH 主机密钥后操作，下次连接将重新记录指纹。',
@@ -513,13 +576,16 @@ async function resetFingerprint(): Promise<void> {
     confirmText: '重置指纹',
   })
   if (!confirmed) return
+  resettingFingerprint.value = true
   try {
     const updated = await clearSshFingerprint(target.id)
-    await loadHosts()
-    selectHost(updated)
+    await loadHosts(true)
+    applyHostToForm(updated)
     toast.success('已清除主机指纹')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '重置失败')
+  } finally {
+    resettingFingerprint.value = false
   }
 }
 
@@ -570,6 +636,22 @@ function initTerminal(): void {
     }
   })
 
+  term.attachCustomKeyEventHandler((event) => {
+    if (event.type !== 'keydown') return true
+    if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'c') {
+      const sel = term?.getSelection()
+      if (sel) {
+        void navigator.clipboard.writeText(sel).catch(() => {})
+      }
+      return false
+    }
+    if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'v') {
+      void pasteToTerminal()
+      return false
+    }
+    return true
+  })
+
   resizeObserver = new ResizeObserver(() => {
     syncTerminalSize()
   })
@@ -616,6 +698,16 @@ async function connect(): Promise<void> {
   if (!host || !username) {
     connError.value = '请填写主机地址和用户名'
     return
+  }
+
+  if (connState.value === 'connected') {
+    const confirmed = await dialog.confirm({
+      title: '断开当前终端并重新连接？',
+      message: `当前正在连接 ${connTarget.value}，重连会终止正在执行的命令。`,
+      confirmText: '重新连接',
+      cancelText: '保持当前连接',
+    })
+    if (!confirmed) return
   }
 
   connError.value = null
@@ -700,7 +792,7 @@ async function connect(): Promise<void> {
         msg.fingerprint
       ) {
         void pinSshFingerprint(msg.host_id, msg.fingerprint)
-          .then(() => loadHosts())
+          .then(() => loadHosts(true))
           .catch(() => {})
       }
     } else if (type === 'error' && typeof msg.message === 'string') {
@@ -761,23 +853,72 @@ function onFullscreenChange(): void {
   window.setTimeout(syncTerminalSize, 60)
 }
 
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && isFullscreen.value && !document.fullscreenElement) {
+    isFullscreen.value = false
+    void nextTick(() => syncTerminalSize())
+  }
+}
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (connState.value === 'idle' && !formDirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+watch(
+  form,
+  () => {
+    if (!hydratingForm) formDirty.value = true
+  },
+  { flush: 'sync' },
+)
+
 onMounted(async () => {
   setPageMeta({ title: '远程终端' })
   initTerminal()
   document.addEventListener('fullscreenchange', onFullscreenChange)
   document.addEventListener('click', onDocClick)
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', beforeUnload)
   await loadHosts()
 })
 
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   document.removeEventListener('click', onDocClick)
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('beforeunload', beforeUnload)
   cleanupSocket()
   resizeObserver?.disconnect()
   resizeObserver = null
   term?.dispose()
   term = null
   fitAddon = null
+})
+
+onBeforeRouteLeave(async () => {
+  if (connState.value !== 'idle') {
+    const leave = await dialog.confirm({
+      title: '当前 SSH 会话仍在运行',
+      message: '离开页面将断开终端连接，确定离开吗？',
+      tone: 'danger',
+      confirmText: '断开并离开',
+      cancelText: '留在此页',
+    })
+    if (!leave) return false
+    cleanupSocket()
+    return true
+  }
+  if (formDirty.value) {
+    return dialog.confirm({
+      title: '放弃未保存的主机配置？',
+      message: '表单中的修改尚未保存，离开后将丢失。',
+      confirmText: '离开',
+      cancelText: '留在此页',
+    })
+  }
+  return true
 })
 </script>
 
@@ -828,9 +969,10 @@ onUnmounted(() => {
             <button
               class="host-card__del link link--danger"
               type="button"
+              :disabled="deletingHostId === item.id"
               @click="removeBookmark(item)"
             >
-              删
+              {{ deletingHostId === item.id ? '…' : '删' }}
             </button>
           </li>
         </ul>
@@ -976,9 +1118,10 @@ onUnmounted(() => {
               v-if="selectedHost?.host_key_fingerprint"
               class="link link--danger"
               type="button"
+              :disabled="resettingFingerprint"
               @click="resetFingerprint"
             >
-              重置指纹
+              {{ resettingFingerprint ? '重置中…' : '重置指纹' }}
             </button>
           </div>
         </form>
@@ -1096,6 +1239,31 @@ onUnmounted(() => {
                 @click="adjustFontSize(1)"
               >
                 A+
+              </button>
+              <button
+                v-if="connState === 'connected'"
+                class="link"
+                type="button"
+                title="从剪贴板粘贴文本到远程终端（快捷键 Ctrl+Shift+V）"
+                @click="pasteToTerminal"
+              >
+                粘贴
+              </button>
+              <button
+                v-if="connState === 'connected'"
+                class="link"
+                type="button"
+                @click="disconnect()"
+              >
+                断开
+              </button>
+              <button
+                v-else-if="connState === 'idle' && form.host.trim() && form.username.trim()"
+                class="link"
+                type="button"
+                @click="connect"
+              >
+                重连
               </button>
               <button class="link" type="button" @click="clearScreen">清屏</button>
               <button class="link" type="button" @click="toggleFullscreen">

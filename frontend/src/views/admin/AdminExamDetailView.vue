@@ -2,8 +2,8 @@
 /**
  * 考试详情（规划书 11.2 / 11.3）：题目导入与管理、token 分享。
  */
-import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 
 import {
   QUESTION_TEMPLATE_JSON,
@@ -75,13 +75,21 @@ const settings = ref({
   passScore: '',
 })
 const savingSettings = ref(false)
+const settingsDirty = ref(false)
+let hydratingSettings = false
 
 function syncSettingsForm(detail: Exam): void {
-  settings.value = {
-    durationMin: detail.duration_min == null ? '' : String(detail.duration_min),
-    startLocal: toLocalInput(detail.start_at),
-    endLocal: toLocalInput(detail.end_at),
-    passScore: detail.pass_score == null ? '' : String(detail.pass_score),
+  hydratingSettings = true
+  try {
+    settings.value = {
+      durationMin: detail.duration_min == null ? '' : String(detail.duration_min),
+      startLocal: toLocalInput(detail.start_at),
+      endLocal: toLocalInput(detail.end_at),
+      passScore: detail.pass_score == null ? '' : String(detail.pass_score),
+    }
+    settingsDirty.value = false
+  } finally {
+    hydratingSettings = false
   }
 }
 
@@ -98,11 +106,15 @@ async function saveSettings(): Promise<void> {
   const duration = numberOrNull(settings.value.durationMin)
   const passScore = numberOrNull(settings.value.passScore)
   if (Number.isNaN(duration) || (duration !== null && (duration < 1 || duration > 1440))) {
-    error.value = '限时需在 1–1440 分钟之间，或留空表示不限时'
+    const msg = '限时需在 1–1440 分钟之间，或留空表示不限时'
+    error.value = msg
+    toast.error(msg)
     return
   }
   if (Number.isNaN(passScore) || (passScore !== null && passScore < 0)) {
-    error.value = '及格线不能为负数，或留空按满分 60% 计算'
+    const msg = '及格线不能为负数，或留空按满分 60% 计算'
+    error.value = msg
+    toast.error(msg)
     return
   }
   if (
@@ -110,7 +122,9 @@ async function saveSettings(): Promise<void> {
     settings.value.endLocal &&
     new Date(settings.value.startLocal).getTime() >= new Date(settings.value.endLocal).getTime()
   ) {
-    error.value = '截止时间必须晚于开考时间'
+    const msg = '截止时间必须晚于开考时间'
+    error.value = msg
+    toast.error(msg)
     return
   }
 
@@ -129,7 +143,9 @@ async function saveSettings(): Promise<void> {
     syncSettingsForm(updated)
     toast.success('考试设置已保存')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '保存失败'
+    const msg = err instanceof Error ? err.message : '保存失败'
+    error.value = msg
+    toast.error(msg)
   } finally {
     savingSettings.value = false
   }
@@ -149,6 +165,10 @@ const editorOpen = ref(false)
 /** 正在编辑的题目 id；`null` 表示新建。 */
 const editingId = ref<number | null>(null)
 const savingQuestion = ref(false)
+const editorDirty = ref(false)
+let hydratingEditor = false
+const editorRef = ref<HTMLElement | null>(null)
+const stemInputRef = ref<HTMLTextAreaElement | null>(null)
 const editor = ref({
   type: 1,
   stem: '',
@@ -169,41 +189,83 @@ function blankOptions(): { key: string; text: string }[] {
   ]
 }
 
-function openCreate(): void {
-  editingId.value = null
-  editor.value = {
-    type: 1,
-    stem: '',
-    options: blankOptions(),
-    answer: '',
-    analysis: '',
-    score: '5',
-    tags: '',
-  }
-  editorOpen.value = true
-  error.value = null
+async function confirmDiscardEditorIfNeeded(): Promise<boolean> {
+  if (!editorOpen.value || !editorDirty.value) return true
+  return dialog.confirm({
+    title: '放弃当前未保存的题目修改？',
+    message: '切换或关闭编辑器将丢失当前尚未保存的题目内容。',
+    confirmText: '放弃并继续',
+    cancelText: '继续编辑',
+  })
 }
 
-function openEdit(question: ExamQuestion): void {
-  editingId.value = question.id
-  editor.value = {
-    type: question.type,
-    stem: question.stem,
-    options: question.options.length
-      ? question.options.map((option) => ({ key: option.key, text: option.text }))
-      : blankOptions(),
-    answer: question.answer ?? '',
-    analysis: question.analysis ?? '',
-    score: String(question.score ?? 0),
-    tags: question.knowledge_tags.join('、'),
-  }
-  editorOpen.value = true
-  error.value = null
+async function focusEditor(): Promise<void> {
+  await nextTick()
+  editorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  stemInputRef.value?.focus()
 }
 
-function closeEditor(): void {
+async function openCreate(): Promise<void> {
+  if (!(await confirmDiscardEditorIfNeeded())) return
+  hydratingEditor = true
+  try {
+    editingId.value = null
+    editor.value = {
+      type: 1,
+      stem: '',
+      options: blankOptions(),
+      answer: '',
+      analysis: '',
+      score: '5',
+      tags: '',
+    }
+    editorOpen.value = true
+    editorDirty.value = false
+    error.value = null
+  } finally {
+    hydratingEditor = false
+  }
+  await focusEditor()
+}
+
+async function openEdit(question: ExamQuestion): Promise<void> {
+  if (editorOpen.value && editingId.value === question.id) {
+    await focusEditor()
+    return
+  }
+  if (!(await confirmDiscardEditorIfNeeded())) return
+  hydratingEditor = true
+  try {
+    editingId.value = question.id
+    editor.value = {
+      type: question.type,
+      stem: question.stem,
+      options: question.options.length
+        ? question.options.map((option) => ({ key: option.key, text: option.text }))
+        : blankOptions(),
+      answer: question.answer ?? '',
+      analysis: question.analysis ?? '',
+      score: String(question.score ?? 0),
+      tags: question.knowledge_tags.join('、'),
+    }
+    editorOpen.value = true
+    editorDirty.value = false
+    error.value = null
+  } finally {
+    hydratingEditor = false
+  }
+  await focusEditor()
+}
+
+function forceCloseEditor(): void {
   editorOpen.value = false
   editingId.value = null
+  editorDirty.value = false
+}
+
+async function closeEditor(): Promise<void> {
+  if (!(await confirmDiscardEditorIfNeeded())) return
+  forceCloseEditor()
 }
 
 /** 切换题型时重置选项：多选 ↔ 单选可以保留，判断 / 主观题不需要选项。 */
@@ -234,12 +296,24 @@ function addOption(): void {
 
 function removeOption(index: number): void {
   if (editor.value.options.length <= 2) return
+  const removedKey = editor.value.options[index]?.key
   editor.value.options.splice(index, 1)
-  // 重新编号：删掉 B 之后原来的 C 要变成 B，否则答案字母与选项对不上
-  editor.value.options = editor.value.options.map((option, position) => ({
-    key: String.fromCharCode(65 + position),
-    text: option.text,
-  }))
+  // 重新编号：删掉 B 之后原来的 C 要变成 B，并同步修正 answer 字母
+  const keyMap = new Map<string, string>()
+  editor.value.options = editor.value.options.map((option, position) => {
+    const nextKey = String.fromCharCode(65 + position)
+    if (option.key !== removedKey) keyMap.set(option.key, nextKey)
+    return { key: nextKey, text: option.text }
+  })
+  if (editor.value.answer.trim()) {
+    const updatedKeys = editor.value.answer
+      .toUpperCase()
+      .split(/[,，\s]+/)
+      .filter(Boolean)
+      .map((k) => keyMap.get(k))
+      .filter((k): k is string => Boolean(k))
+    editor.value.answer = updatedKeys.join(',')
+  }
 }
 
 function validateEditor(): string | null {
@@ -250,13 +324,13 @@ function validateEditor(): string | null {
     const filled = editor.value.options.filter((option) => option.text.trim())
     if (filled.length < 2) return '选择题至少需要 2 个有内容的选项'
     if (!editor.value.answer.trim()) return '请填写正确答案（如 A 或 A,C）'
-    const keys = new Set(editor.value.options.map((option) => option.key))
+    const keys = new Set(filled.map((option) => option.key))
     const picked = editor.value.answer
       .toUpperCase()
       .split(/[,，\s]+/)
       .filter(Boolean)
     const unknown = picked.filter((key) => !keys.has(key))
-    if (unknown.length) return `答案里的 ${unknown.join('、')} 不在选项中`
+    if (unknown.length) return `答案里的 ${unknown.join('、')} 不在已填写的选项中`
   }
   if (editor.value.type === 3 && !['对', '错'].includes(editor.value.answer.trim())) {
     return '判断题答案只能是「对」或「错」'
@@ -269,6 +343,7 @@ async function saveQuestion(): Promise<void> {
   const problem = validateEditor()
   if (problem) {
     error.value = problem
+    toast.error(problem)
     return
   }
 
@@ -300,10 +375,12 @@ async function saveQuestion(): Promise<void> {
       toast.success('题目已更新')
     }
     await refreshQuestions()
-    closeEditor()
+    forceCloseEditor()
   } catch (err) {
     // 已有答卷时改答案/分值会被后端拒绝（33006），把原因原样展示
-    error.value = err instanceof Error ? err.message : '保存失败'
+    const msg = err instanceof Error ? err.message : '保存失败'
+    error.value = msg
+    toast.error(msg)
   } finally {
     savingQuestion.value = false
   }
@@ -392,17 +469,28 @@ async function renameExam(): Promise<void> {
   }
 }
 
+async function confirmReplaceIfNeeded(): Promise<boolean> {
+  if (!replaceOnImport.value || questions.value.length === 0) return true
+  return dialog.confirm({
+    title: '清空已有题目并导入？',
+    message: `当前勾选了「先清空已有题目」，确认后现有的 ${questions.value.length} 道题目会被全部替换，此操作不可撤销。`,
+    tone: 'danger',
+    confirmText: '清空并导入',
+    cancelText: '取消',
+  })
+}
+
 async function importFromText(): Promise<void> {
-  if (!jsonText.value.trim()) return
-  busy.value = true
+  if (!jsonText.value.trim() || busy.value) return
   error.value = null
 
   let parsed: unknown
   try {
     parsed = JSON.parse(jsonText.value)
   } catch (err) {
-    error.value = `JSON 格式错误：${err instanceof Error ? err.message : ''}`
-    busy.value = false
+    const msg = `JSON 格式错误：${err instanceof Error ? err.message : ''}`
+    error.value = msg
+    toast.error(msg)
     return
   }
   // 允许直接粘贴数组，或 {"questions": [...]}
@@ -410,18 +498,25 @@ async function importFromText(): Promise<void> {
     ? parsed
     : (parsed as { questions?: unknown[] })?.questions
   if (!Array.isArray(list)) {
-    error.value = 'JSON 顶层应为数组，或含 questions 数组的对象'
-    busy.value = false
+    const msg = 'JSON 顶层应为数组，或含 questions 数组的对象'
+    error.value = msg
+    toast.error(msg)
     return
   }
 
+  if (!(await confirmReplaceIfNeeded())) return
+
+  busy.value = true
   try {
     const result = await importQuestions(examId.value, list, replaceOnImport.value)
     toast.success(`已导入 ${result.imported} 题，当前共 ${result.total} 题`)
     jsonText.value = ''
-    await load()
+    replaceOnImport.value = false
+    await refreshQuestions()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '导入失败'
+    const msg = err instanceof Error ? err.message : '导入失败'
+    error.value = msg
+    toast.error(msg)
   } finally {
     busy.value = false
   }
@@ -429,16 +524,20 @@ async function importFromText(): Promise<void> {
 
 async function importFromFile(files: File[]): Promise<void> {
   const file = files[0]
-  if (!file) return
+  if (!file || busy.value) return
+  if (!(await confirmReplaceIfNeeded())) return
 
   busy.value = true
   error.value = null
   try {
     const result = await importQuestionsFile(examId.value, file, replaceOnImport.value)
     toast.success(`已导入 ${result.imported} 题，当前共 ${result.total} 题`)
-    await load()
+    replaceOnImport.value = false
+    await refreshQuestions()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '导入失败'
+    const msg = err instanceof Error ? err.message : '导入失败'
+    error.value = msg
+    toast.error(msg)
   } finally {
     busy.value = false
   }
@@ -446,19 +545,24 @@ async function importFromFile(files: File[]): Promise<void> {
 
 async function removeQuestion(question: ExamQuestion): Promise<void> {
   if (
-      !(await dialog.confirm({
-        title: `删除第 ${question.order_no} 题？`,
-        tone: 'danger',
-        confirmText: '删除',
-      }))
-    )
-      return
+    !(await dialog.confirm({
+      title: `删除第 ${question.order_no} 题？`,
+      tone: 'danger',
+      confirmText: '删除',
+    }))
+  ) {
+    return
+  }
   busy.value = true
   try {
     await deleteExamQuestion(examId.value, question.id)
-    await load()
+    if (editingId.value === question.id) forceCloseEditor()
+    await refreshQuestions()
+    toast.success('已删除题目')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '删除失败'
+    const msg = err instanceof Error ? err.message : '删除失败'
+    error.value = msg
+    toast.error(msg)
   } finally {
     busy.value = false
   }
@@ -470,13 +574,55 @@ async function copyShare(): Promise<void> {
     copied.value = true
     window.setTimeout(() => (copied.value = false), 1500)
   } catch {
-    error.value = '复制失败，请手动复制'
+    toast.error('复制失败，请手动复制')
   }
 }
 
+const hasAnyUnsaved = computed(
+  () => settingsDirty.value || (editorOpen.value && editorDirty.value) || Boolean(jsonText.value.trim()),
+)
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!hasAnyUnsaved.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+watch(
+  settings,
+  () => {
+    if (!hydratingSettings && !loading.value) settingsDirty.value = true
+  },
+  { deep: true, flush: 'sync' },
+)
+
+watch(
+  editor,
+  () => {
+    if (!hydratingEditor && editorOpen.value) editorDirty.value = true
+  },
+  { deep: true, flush: 'sync' },
+)
+
 onMounted(() => {
   setPageMeta({ title: '考试详情' })
+  window.addEventListener('beforeunload', beforeUnload)
   void load()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
+})
+
+onBeforeRouteLeave(async () => {
+  if (!hasAnyUnsaved.value) return true
+  return dialog.confirm({
+    title: '有未保存的修改',
+    message: '考试设置、题目编辑或待导入 JSON 尚未保存，离开后将丢失。',
+    tone: 'danger',
+    confirmText: '放弃并离开',
+    cancelText: '留在此页',
+  })
 })
 </script>
 
@@ -659,13 +805,13 @@ onMounted(() => {
             :disabled="busy || !jsonText.trim()"
             @click="importFromText"
           >
-            导入 JSON
+            {{ busy ? '导入中…' : '导入 JSON' }}
           </button>
           <FileUploader
             class="composer__upload"
             accept=".json,.xlsx"
             :disabled="busy"
-            label="选择题目文件，或拖拽到此处"
+            :label="busy ? '导入中…' : '选择题目文件，或拖拽到此处'"
             hint="支持 .json / .xlsx"
             compact
             @select="importFromFile"
@@ -688,7 +834,7 @@ onMounted(() => {
         </div>
 
         <!-- 行内编辑器：新建与编辑共用 -->
-        <form v-if="editorOpen" class="editor" @submit.prevent="saveQuestion">
+        <form v-if="editorOpen" ref="editorRef" class="editor" @submit.prevent="saveQuestion">
           <div class="editor__grid">
             <div class="field">
               <span class="field__label">题型</span>
@@ -706,7 +852,13 @@ onMounted(() => {
 
           <div class="field">
             <span class="field__label">题干</span>
-            <textarea v-model="editor.stem" class="input" rows="3" placeholder="题目内容" />
+            <textarea
+              ref="stemInputRef"
+              v-model="editor.stem"
+              class="input"
+              rows="3"
+              placeholder="题目内容"
+            />
           </div>
 
           <div v-if="needsOptions" class="field">

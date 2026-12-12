@@ -15,7 +15,7 @@
  * 2. **删除先看影响面**。行上直接显示「被几篇文章使用」，确认弹窗里再写一遍——
  *    删掉分类会让文章变「未分类」，删掉标签会让文章失去该标签。
  */
-import { onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 
 import {
   createCategory,
@@ -31,6 +31,8 @@ import {
 import type { TaxonomyRow } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import PageState from '../../components/PageState.vue'
+import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
@@ -41,11 +43,37 @@ const toast = useToast()
 const categories = ref<TaxonomyRow[]>([])
 const tags = ref<TaxonomyRow[]>([])
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const busy = ref(false)
-const error = ref<string | null>(null)
+const filterText = ref('')
+const onlyUnused = ref(false)
+
+// 合并标签原生弹窗
+const mergeDialogRef = ref<HTMLDialogElement | null>(null)
+const mergeSource = ref<TaxonomyRow | null>(null)
+const mergeTargetId = ref<number | null>(null)
+
+const filteredCategories = computed(() => filterRows(categories.value))
+const filteredTags = computed(() => filterRows(tags.value))
+const mergeTargetOptions = computed(() => {
+  const sourceId = mergeSource.value?.id
+  return tags.value
+    .filter((tag) => tag.id !== sourceId)
+    .map((tag) => ({ value: tag.id, label: `${tag.name}（${tag.post_count} 篇）` }))
+})
+const mergeTarget = computed(() => tags.value.find((tag) => tag.id === mergeTargetId.value) ?? null)
+
+function filterRows(rows: TaxonomyRow[]): TaxonomyRow[] {
+  const q = filterText.value.trim().toLowerCase()
+  return rows.filter((row) => {
+    if (onlyUnused.value && row.post_count > 0) return false
+    if (!q) return true
+    return row.name.toLowerCase().includes(q) || row.slug.toLowerCase().includes(q)
+  })
+}
 
 function showError(message: string): void {
-  error.value = message
+  toast.error(message)
 }
 
 function fail(err: unknown, fallback: string): void {
@@ -58,15 +86,21 @@ function findByName(rows: TaxonomyRow[], name: string): TaxonomyRow | undefined 
   return rows.find((row) => row.name.toLowerCase() === lower)
 }
 
-async function load(): Promise<void> {
-  loading.value = true
-  error.value = null
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const silent = options.silent ?? false
+  if (!silent) loading.value = true
+  loadError.value = null
   try {
     const [categoryRows, tagRows] = await Promise.all([fetchAdminCategories(), fetchAdminTags()])
     categories.value = categoryRows
     tags.value = tagRows
   } catch (err) {
-    fail(err, '加载失败')
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (silent || categories.value.length || tags.value.length) {
+      toast.error(msg)
+    } else {
+      loadError.value = msg
+    }
   } finally {
     loading.value = false
   }
@@ -103,7 +137,7 @@ async function addCategory(): Promise<void> {
   try {
     const created = await createCategory({ name })
     toast.success(`分类「${created.name}」已就绪`)
-    await load()
+    await load({ silent: true })
   } catch (err) {
     fail(err, '创建分类失败')
   } finally {
@@ -124,7 +158,7 @@ async function renameCategory(item: TaxonomyRow): Promise<void> {
   try {
     await updateCategory(item.id, { name })
     toast.success(`分类已改名为「${name}」`)
-    await load()
+    await load({ silent: true })
   } catch (err) {
     fail(err, '改名失败')
   } finally {
@@ -148,7 +182,7 @@ async function removeCategory(item: TaxonomyRow): Promise<void> {
     // 影响面已经在上面展示给用户了，所以直接带 force，不必再让后端拒一次
     await deleteCategory(item.id, item.post_count > 0)
     toast.success(`已删除分类「${item.name}」`)
-    await load()
+    await load({ silent: true })
   } catch (err) {
     fail(err, '删除失败')
   } finally {
@@ -166,7 +200,7 @@ async function addTag(): Promise<void> {
   try {
     const created = await createTag({ name })
     toast.success(`标签「${created.name}」已就绪`)
-    await load()
+    await load({ silent: true })
   } catch (err) {
     fail(err, '创建标签失败')
   } finally {
@@ -187,7 +221,7 @@ async function renameTag(item: TaxonomyRow): Promise<void> {
   try {
     await updateTag(item.id, { name })
     toast.success(`标签已改名为「${name}」`)
-    await load()
+    await load({ silent: true })
   } catch (err) {
     fail(err, '改名失败')
   } finally {
@@ -210,7 +244,7 @@ async function removeTag(item: TaxonomyRow): Promise<void> {
   try {
     await deleteTag(item.id, item.post_count > 0)
     toast.success(`已删除标签「${item.name}」`)
-    await load()
+    await load({ silent: true })
   } catch (err) {
     fail(err, '删除失败')
   } finally {
@@ -220,9 +254,7 @@ async function removeTag(item: TaxonomyRow): Promise<void> {
 
 /**
  * 合并：把本标签的文章挂到另一个标签上，然后删掉本标签。
- *
- * 目标用「输入名称」而不是下拉选择——对话框组件只有文本输入（没有 select），
- * 而本页已经加载了完整标签列表，输入后在前端匹配 id 即可，不必为此改组件。
+ * 下拉直接列出所有候选标签及影响篇数，避免手输名称拼写出错。
  */
 async function mergeTagInto(item: TaxonomyRow): Promise<void> {
   const others = tags.value.filter((tag) => tag.id !== item.id)
@@ -230,40 +262,37 @@ async function mergeTagInto(item: TaxonomyRow): Promise<void> {
     showError('至少要有两个标签才能合并')
     return
   }
+  mergeSource.value = item
+  mergeTargetId.value = others[0]?.id ?? null
+  await nextTick()
+  const el = mergeDialogRef.value
+  if (el && !el.open) el.showModal()
+}
 
-  const input = await dialog.promptOne({
-    title: `把「${item.name}」并入哪个标签？`,
-    label: '目标标签名称',
-    placeholder: others
-      .slice(0, 3)
-      .map((tag) => tag.name)
-      .join(' / '),
-    confirmText: '下一步',
-  })
-  const name = input?.trim()
-  if (!name) return
+function closeMergeDialog(): void {
+  if (busy.value) return
+  mergeDialogRef.value?.close()
+  mergeSource.value = null
+  mergeTargetId.value = null
+}
 
-  const target = findByName(others, name)
-  if (!target) {
-    showError(`没有找到名为「${name}」的标签`)
-    return
-  }
+function onMergeBackdropClick(event: MouseEvent): void {
+  if (event.target === mergeDialogRef.value) closeMergeDialog()
+}
 
-  const confirmed = await dialog.confirm({
-    title: '确认合并？',
-    message:
-      `「${item.name}」下的 ${item.post_count} 篇文章会改挂到「${target.name}」，` +
-      `随后「${item.name}」被删除。此操作不可撤销。`,
-    confirmText: '合并',
-    tone: 'warn',
-  })
-  if (!confirmed) return
+async function confirmMerge(): Promise<void> {
+  const source = mergeSource.value
+  const target = mergeTarget.value
+  if (!source || !target || busy.value) return
 
   busy.value = true
   try {
-    await mergeTag(item.id, target.id)
-    toast.success(`已把「${item.name}」并入「${target.name}」`)
-    await load()
+    await mergeTag(source.id, target.id)
+    mergeDialogRef.value?.close()
+    mergeSource.value = null
+    mergeTargetId.value = null
+    toast.success(`已把「${source.name}」并入「${target.name}」`)
+    await load({ silent: true })
   } catch (err) {
     fail(err, '合并失败')
   } finally {
@@ -290,85 +319,153 @@ onMounted(() => {
       删除前会先告诉你影响几篇文章。标签可以合并——用来收拾重复或语义相近的标签。
     </p>
 
-    <p v-if="error" class="hint hint--error">{{ error }}</p>
+    <div v-if="!loading && !loadError" class="toolbar">
+      <input
+        v-model="filterText"
+        class="input toolbar__search"
+        type="search"
+        maxlength="64"
+        placeholder="过滤分类或标签名称 / slug…"
+        aria-label="过滤分类或标签"
+      />
+      <button
+        class="chip"
+        :class="{ 'is-active': onlyUnused }"
+        type="button"
+        @click="onlyUnused = !onlyUnused"
+      >
+        仅看未使用（0 篇）
+      </button>
+    </div>
 
-    <section class="block">
-      <div class="block__head">
-        <h2 class="block__title">分类（{{ categories.length }}）</h2>
-        <button class="button" type="button" :disabled="busy" @click="addCategory">
-          新建分类
-        </button>
+    <PageState v-if="loading" kind="loading" title="正在加载分类与标签" />
+    <PageState
+      v-else-if="loadError"
+      kind="error"
+      title="分类与标签加载失败"
+      :description="loadError"
+      action-label="重试"
+      @action="load({ silent: false })"
+    />
+
+    <template v-else>
+      <section class="block">
+        <div class="block__head">
+          <h2 class="block__title">分类（{{ categories.length }}）</h2>
+          <button class="button" type="button" :disabled="busy" @click="addCategory">
+            新建分类
+          </button>
+        </div>
+
+        <p v-if="!categories.length" class="hint">还没有分类。</p>
+        <p v-else-if="!filteredCategories.length" class="hint">没有匹配的分类。</p>
+        <ul v-else class="list">
+          <li v-for="item in filteredCategories" :key="item.id" class="item">
+            <div class="item__main">
+              <span class="item__name">{{ item.name }}</span>
+              <code class="item__slug">{{ item.slug }}</code>
+            </div>
+            <span class="item__count" :class="{ 'item__count--zero': !item.post_count }">
+              {{ item.post_count }} 篇
+            </span>
+            <div class="item__ops">
+              <button class="link" type="button" :disabled="busy" @click="renameCategory(item)">
+                改名
+              </button>
+              <button
+                class="link link--danger"
+                type="button"
+                :disabled="busy"
+                @click="removeCategory(item)"
+              >
+                删除
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="block">
+        <div class="block__head">
+          <h2 class="block__title">标签（{{ tags.length }}）</h2>
+          <button class="button" type="button" :disabled="busy" @click="addTag">新建标签</button>
+        </div>
+
+        <p v-if="!tags.length" class="hint">还没有标签。</p>
+        <p v-else-if="!filteredTags.length" class="hint">没有匹配的标签。</p>
+        <ul v-else class="list">
+          <li v-for="item in filteredTags" :key="item.id" class="item">
+            <div class="item__main">
+              <span class="item__name">{{ item.name }}</span>
+              <code class="item__slug">{{ item.slug }}</code>
+            </div>
+            <span class="item__count" :class="{ 'item__count--zero': !item.post_count }">
+              {{ item.post_count }} 篇
+            </span>
+            <div class="item__ops">
+              <button class="link" type="button" :disabled="busy" @click="renameTag(item)">
+                改名
+              </button>
+              <button
+                class="link"
+                type="button"
+                :disabled="busy || tags.length < 2"
+                @click="mergeTagInto(item)"
+              >
+                合并
+              </button>
+              <button
+                class="link link--danger"
+                type="button"
+                :disabled="busy"
+                @click="removeTag(item)"
+              >
+                删除
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </template>
+
+    <!-- 合并标签弹窗：直接下拉选目标，告别盲输 -->
+    <dialog
+      ref="mergeDialogRef"
+      class="merge-dialog"
+      closedby="any"
+      aria-label="合并标签"
+      @click="onMergeBackdropClick"
+      @cancel.prevent="closeMergeDialog"
+    >
+      <div v-if="mergeSource" class="merge-dialog__panel">
+        <h2 class="merge-dialog__title">合并标签「{{ mergeSource.name }}」</h2>
+        <p class="merge-dialog__desc">
+          将该标签下 <strong>{{ mergeSource.post_count }}</strong> 篇文章改挂到目标标签，随后删除
+          「{{ mergeSource.name }}」。此操作不可撤销。
+        </p>
+        <label class="merge-dialog__field">
+          <span class="merge-dialog__label">目标标签</span>
+          <SelectField
+            v-model="mergeTargetId"
+            :options="mergeTargetOptions"
+            placeholder="请选择目标标签"
+          />
+        </label>
+        <div class="merge-dialog__actions">
+          <button class="button button--sm" type="button" :disabled="busy" @click="closeMergeDialog">
+            取消
+          </button>
+          <button
+            class="button button--sm button--primary"
+            type="button"
+            :disabled="busy || !mergeTarget"
+            @click="confirmMerge"
+          >
+            {{ busy ? '合并中…' : '确认合并' }}
+          </button>
+        </div>
       </div>
-
-      <p v-if="loading" class="hint">加载中…</p>
-      <p v-else-if="!categories.length" class="hint">还没有分类。</p>
-      <ul v-else class="list">
-        <li v-for="item in categories" :key="item.id" class="item">
-          <div class="item__main">
-            <span class="item__name">{{ item.name }}</span>
-            <code class="item__slug">{{ item.slug }}</code>
-          </div>
-          <span class="item__count" :class="{ 'item__count--zero': !item.post_count }">
-            {{ item.post_count }} 篇
-          </span>
-          <div class="item__ops">
-            <button class="link" type="button" :disabled="busy" @click="renameCategory(item)">
-              改名
-            </button>
-            <button
-              class="link link--danger"
-              type="button"
-              :disabled="busy"
-              @click="removeCategory(item)"
-            >
-              删除
-            </button>
-          </div>
-        </li>
-      </ul>
-    </section>
-
-    <section class="block">
-      <div class="block__head">
-        <h2 class="block__title">标签（{{ tags.length }}）</h2>
-        <button class="button" type="button" :disabled="busy" @click="addTag">新建标签</button>
-      </div>
-
-      <p v-if="loading" class="hint">加载中…</p>
-      <p v-else-if="!tags.length" class="hint">还没有标签。</p>
-      <ul v-else class="list">
-        <li v-for="item in tags" :key="item.id" class="item">
-          <div class="item__main">
-            <span class="item__name">{{ item.name }}</span>
-            <code class="item__slug">{{ item.slug }}</code>
-          </div>
-          <span class="item__count" :class="{ 'item__count--zero': !item.post_count }">
-            {{ item.post_count }} 篇
-          </span>
-          <div class="item__ops">
-            <button class="link" type="button" :disabled="busy" @click="renameTag(item)">
-              改名
-            </button>
-            <button
-              class="link"
-              type="button"
-              :disabled="busy || tags.length < 2"
-              @click="mergeTagInto(item)"
-            >
-              合并
-            </button>
-            <button
-              class="link link--danger"
-              type="button"
-              :disabled="busy"
-              @click="removeTag(item)"
-            >
-              删除
-            </button>
-          </div>
-        </li>
-      </ul>
-    </section>
+    </dialog>
   </ContentPage>
 </template>
 
@@ -392,6 +489,25 @@ onMounted(() => {
 
 /* 每个分组一张卡：分类与标签是两个独立的管理对象，
    改版前它们只有间距分隔，滚动时分不清「标签」从哪里开始。 */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.toolbar__search {
+  flex: 1 1 14rem;
+  max-width: 22rem;
+  min-width: 0;
+}
+
+.chip {
+  padding: 0.28rem 0.75rem;
+  font-size: var(--text-sm);
+}
+
 .block {
   margin-bottom: 1rem;
   padding: 1.15rem 1.3rem 1.25rem;
@@ -445,14 +561,16 @@ onMounted(() => {
 .item__main {
   display: flex;
   flex: 1;
-  min-width: 10rem;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: baseline;
-  gap: 0.55rem;
+  gap: 0.45rem 0.55rem;
 }
 
 .item__name {
   font-size: var(--text-base);
   font-weight: 500;
+  word-break: break-word;
 }
 
 /* slug 是会被写进链接的机器值，用等宽字 + 凹槽底与中文名区分 */
@@ -463,6 +581,7 @@ onMounted(() => {
   font-family: var(--font-mono);
   font-size: 0.6875rem;
   color: var(--color-text-dim);
+  word-break: break-all;
 }
 
 .item__count {
@@ -485,7 +604,26 @@ onMounted(() => {
 }
 
 @media (max-width: 48rem) {
-  .block {
+  .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.toolbar__search {
+  flex: 1 1 14rem;
+  max-width: 22rem;
+  min-width: 0;
+}
+
+.chip {
+  padding: 0.28rem 0.75rem;
+  font-size: var(--text-sm);
+}
+
+.block {
     padding: 1rem;
   }
 
@@ -497,5 +635,57 @@ onMounted(() => {
     width: 100%;
     justify-content: flex-end;
   }
+}
+
+.merge-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-modal);
+  color: var(--color-text);
+  box-shadow: var(--shadow-modal);
+  overflow: visible;
+}
+
+.merge-dialog::backdrop {
+  background: var(--color-overlay);
+  backdrop-filter: blur(4px);
+}
+
+.merge-dialog__panel {
+  padding: 1.25rem 1.35rem;
+}
+
+.merge-dialog__title {
+  margin: 0 0 0.5rem;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.merge-dialog__desc {
+  margin: 0 0 1rem;
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  color: var(--color-text-muted);
+}
+
+.merge-dialog__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.merge-dialog__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.merge-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1.15rem;
 }
 </style>

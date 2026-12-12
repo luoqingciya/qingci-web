@@ -5,8 +5,8 @@
  * 列表可切换「全部 / 待评判」；展开某份答卷后，对标记为待评判的题目逐题打分与写评语，
  * 全部评完后答卷自动置为「已完成」并重算总分。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import {
   fetchExam,
@@ -37,7 +37,7 @@ const examId = computed(() => Number(route.params.id))
 
 /** 每页条数。与后端 `DEFAULT_PAGE_SIZE` 无关，这里显式指定，翻页靠 URL query。 */
 const PAGE_SIZE = 20
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 
 type Filter = 'all' | 'pending'
 
@@ -50,8 +50,33 @@ const error = ref<string | null>(null)
 const filter = computed<Filter>(() => (route.query.filter === 'pending' ? 'pending' : 'all'))
 
 const detail = ref<SubmissionDetail | null>(null)
+const loadingDetailId = ref<number | null>(null)
+let detailReqId = 0
 const editing = reactive<Record<number, { score: string; comment: string }>>({})
 const editingAnswers = reactive<Record<number, boolean>>({})
+
+function hasUnsavedGrading(): boolean {
+  if (!detail.value) return false
+  return detail.value.answers.some((ans) => {
+    if (!isEditingScore(ans)) return false
+    const draft = editing[ans.id]
+    if (!draft) return false
+    return (
+      draft.score !== String(ans.score) ||
+      draft.comment !== (ans.reviewer_comment ?? '')
+    )
+  })
+}
+
+async function confirmDiscardGradingIfNeeded(): Promise<boolean> {
+  if (!hasUnsavedGrading()) return true
+  return dialog.confirm({
+    title: '放弃未保存的评分或评语？',
+    message: '当前答卷有尚未点击「保存评分」的修改，离开或收起后将丢失。',
+    confirmText: '放弃',
+    cancelText: '继续批改',
+  })
+}
 
 const total = ref(0)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
@@ -68,8 +93,11 @@ const pendingCount = computed(() =>
     : rows.value.filter((row) => row.status === SUBMISSION_STATUS.PENDING_REVIEW).length,
 )
 
-async function load(): Promise<void> {
-  loading.value = true
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const silent = options.silent ?? false
+  if (!silent && rows.value.length === 0) {
+    loading.value = true
+  }
   error.value = null
   try {
     const [examDetail, data] = await Promise.all([
@@ -82,7 +110,12 @@ async function load(): Promise<void> {
     rows.value = data.items
     total.value = data.total
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (rows.value.length > 0) {
+      toast.error(msg)
+    } else {
+      error.value = msg
+    }
   } finally {
     loading.value = false
   }
@@ -90,15 +123,12 @@ async function load(): Promise<void> {
 
 /**
  * 批量结算已超时但仍显示「进行中」的答卷。
- *
- * 超时自动提交是惰性的：考生关掉页面后不再交互，答卷就永远停在「进行中」。
- * 这里给管理端一个按需收尾的入口，不必等考生再进来。
  */
 async function onSettleExpired(): Promise<void> {
   settling.value = true
   try {
     const result = await settleExpiredSubmissions(examId.value)
-    await load()
+    await load({ silent: true })
     toast.success(
       result.settled
         ? `已结算 ${result.settled} 份超时答卷`
@@ -132,11 +162,17 @@ async function onResetSession(row: SubmissionRow): Promise<void> {
 
 async function openDetail(submissionId: number): Promise<void> {
   if (detail.value?.submission_id === submissionId) {
+    if (!(await confirmDiscardGradingIfNeeded())) return
     detail.value = null
     return
   }
+  if (!(await confirmDiscardGradingIfNeeded())) return
+
+  const reqId = ++detailReqId
+  loadingDetailId.value = submissionId
   try {
     const data = await fetchSubmissionDetail(submissionId)
+    if (reqId !== detailReqId) return
     detail.value = data
     for (const key of Object.keys(editing)) delete editing[Number(key)]
     for (const key of Object.keys(editingAnswers)) delete editingAnswers[Number(key)]
@@ -147,7 +183,10 @@ async function openDetail(submissionId: number): Promise<void> {
       }
     }
   } catch (err) {
+    if (reqId !== detailReqId) return
     toast.error(err instanceof Error ? err.message : '加载答卷失败')
+  } finally {
+    if (reqId === detailReqId) loadingDetailId.value = null
   }
 }
 
@@ -200,7 +239,15 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
 
     // 外层列表那一行的统计顺手更新，同样不重建列表
     const row = rows.value.find((item) => item.submission_id === summary.submission_id)
+    const prevStatus = row?.status
     if (row) Object.assign(row, summary)
+    if (
+      filter.value === 'pending' &&
+      prevStatus === SUBMISSION_STATUS.PENDING_REVIEW &&
+      summary.status !== SUBMISSION_STATUS.PENDING_REVIEW
+    ) {
+      total.value = Math.max(0, total.value - 1)
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '评分失败')
   } finally {
@@ -208,17 +255,38 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
   }
 }
 
-function setFilter(next: Filter): void {
+async function setFilter(next: Filter): Promise<void> {
   const queryFilter = next === 'pending' ? 'pending' : undefined
   if (filter.value === next && page.value === 1) return
+  if (!(await confirmDiscardGradingIfNeeded())) return
   detail.value = null
   // 换筛选条件写入 URL query 并回到第 1 页：刷新后可保留筛选，切回时不会落在空白页
   void router.push({ query: { ...route.query, filter: queryFilter, page: undefined } })
 }
 
+async function goToPage(nextPage: number): Promise<void> {
+  if (!(await confirmDiscardGradingIfNeeded())) return
+  void router.push({ query: { ...route.query, page: nextPage } })
+}
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!hasUnsavedGrading()) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
 onMounted(() => {
   setPageMeta({ title: '成绩与评判' })
+  window.addEventListener('beforeunload', beforeUnload)
   void load()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
+})
+
+onBeforeRouteLeave(async () => {
+  return confirmDiscardGradingIfNeeded()
 })
 
 // 筛选与翻页只改 URL query，由这里触发重新加载（与考试列表同一套做法）
@@ -328,8 +396,19 @@ watch(() => route.query, () => {
           >
             成绩报告
           </RouterLink>
-          <button class="link" type="button" @click="openDetail(row.submission_id)">
-            {{ detail?.submission_id === row.submission_id ? '收起' : '查看答卷' }}
+          <button
+            class="link"
+            type="button"
+            :disabled="loadingDetailId === row.submission_id"
+            @click="openDetail(row.submission_id)"
+          >
+            {{
+              loadingDetailId === row.submission_id
+                ? '加载中…'
+                : detail?.submission_id === row.submission_id
+                  ? '收起'
+                  : '查看答卷'
+            }}
           </button>
         </div>
 
@@ -357,7 +436,7 @@ watch(() => route.query, () => {
               <span class="answer__value">{{ answer.reference_answer || '（无）' }}</span>
             </p>
 
-            <div v-if="isEditingScore(answer)" class="scoring">
+            <form v-if="isEditingScore(answer)" class="scoring" @submit.prevent="saveScore(answer)">
               <input
                 v-model="editing[answer.id].score"
                 class="input input--score"
@@ -376,11 +455,10 @@ watch(() => route.query, () => {
               />
               <button
                 class="button button--sm button--primary"
-                type="button"
+                type="submit"
                 :disabled="busy"
-                @click="saveScore(answer)"
               >
-                保存评分
+                {{ busy ? '保存中…' : '保存评分' }}
               </button>
               <button
                 v-if="!needsScore(answer)"
@@ -391,7 +469,7 @@ watch(() => route.query, () => {
               >
                 取消
               </button>
-            </div>
+            </form>
             <div v-else class="answer__reviewed">
               <p v-if="answer.reviewer_comment" class="answer__comment">
                 评语：{{ answer.reviewer_comment }}
@@ -414,7 +492,7 @@ watch(() => route.query, () => {
     <Pagination
       :page="page"
       :total-pages="totalPages"
-      @change="router.push({ query: { ...route.query, page: $event } })"
+      @change="goToPage"
       :info="`共 ${total} 份`"
     />
   </ContentPage>
@@ -540,6 +618,8 @@ watch(() => route.query, () => {
 }
 
 .detail {
+  flex: 0 0 100%;
+  width: 100%;
   margin-top: 0.8rem;
   padding: 0.8rem;
   border: 1px solid var(--color-border);
@@ -642,4 +722,17 @@ watch(() => route.query, () => {
 }
 
 /* 分页：与考试列表同一套外观（`.pager__button` 的视觉由全局基础组件层提供） */
+@media (max-width: 48rem) {
+  .item__actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .answer__row,
+  .answer__reviewed,
+  .scoring {
+    margin-left: 0;
+  }
+}
 </style>

@@ -25,6 +25,7 @@ import type {
   WrongReviewResult,
   WrongSolution,
 } from '../../api/types'
+import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
 import { setPageMeta } from '../../composables/usePageMeta'
 import PageState from '../../components/PageState.vue'
@@ -34,6 +35,7 @@ import { areaPath } from '../../utils/nav'
 
 type Tab = 'due' | 'upcoming' | 'mastered'
 
+const dialog = useDialog()
 const toast = useToast()
 const route = useRoute()
 /** 匿名学习者标识：本地随机 UUID（见 utils/learner.ts） */
@@ -41,8 +43,10 @@ const learnerKey = getLearnerKey()
 
 const data = ref<WrongBookData | null>(null)
 const loading = ref(true)
+const refreshing = ref(false)
 const error = ref<string | null>(null)
 const activeTab = ref<Tab>('due')
+let loadRequestId = 0
 
 /** 每题的作答与复习结果（question_id 为键） */
 const answers = ref<Record<number, string>>({})
@@ -53,6 +57,7 @@ const solutions = ref<Record<number, WrongSolution>>({})
 const itemBucket = ref<Record<number, Tab>>({})
 const submitting = ref<Set<number>>(new Set())
 const revealing = ref<Set<number>>(new Set())
+const deleting = ref<Set<number>>(new Set())
 
 /**
  * 返回刷题页的地址。
@@ -93,21 +98,50 @@ function displayOptions(item: WrongBookItem): { key: string; text: string }[] {
   return item.options
 }
 
-async function load(): Promise<void> {
-  loading.value = true
+function correctKeysFor(item: WrongBookItem): string[] {
+  const answer = results.value[item.question_id]?.answer
+  if (!answer) return []
+  return answer
+    .split(/[,，\s]+/)
+    .map((key) => key.trim())
+    .filter(Boolean)
+}
+
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const reqId = ++loadRequestId
+  const silent = options.silent ?? data.value !== null
+  if (silent) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
   error.value = null
   try {
     const loaded = await fetchWrongBook(learnerKey)
+    if (reqId !== loadRequestId) return
     data.value = loaded
     const buckets: Record<number, Tab> = {}
     for (const item of loaded.due) buckets[item.question_id] = 'due'
     for (const item of loaded.upcoming) buckets[item.question_id] = 'upcoming'
     for (const item of loaded.mastered) buckets[item.question_id] = 'mastered'
     itemBucket.value = buckets
+    // 对齐最新服务端列表后清理旧的本地作答/判题缓存，防止在已掌握等标签展示过期结果
+    results.value = {}
+    solutions.value = {}
+    answers.value = {}
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    if (reqId !== loadRequestId) return
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (data.value === null) {
+      error.value = msg
+    } else {
+      toast.error(msg)
+    }
   } finally {
-    loading.value = false
+    if (reqId === loadRequestId) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -191,12 +225,42 @@ async function reveal(item: WrongBookItem): Promise<void> {
 }
 
 async function removeItem(item: WrongBookItem): Promise<void> {
+  if (deleting.value.has(item.question_id)) return
+  if (
+    !(await dialog.confirm({
+      title: '移出错题本？',
+      message: '移出后将不再安排艾宾浩斯复习提醒。',
+      tone: 'danger',
+      confirmText: '移出',
+    }))
+  ) {
+    return
+  }
+
+  deleting.value = new Set(deleting.value).add(item.question_id)
   try {
     await removeWrongBookEntry(item.question_id, learnerKey)
-    await load()
+    if (data.value) {
+      const bucket = itemBucket.value[item.question_id] ?? activeTab.value
+      const nextData: WrongBookData = {
+        ...data.value,
+        due: data.value.due.filter((x) => x.question_id !== item.question_id),
+        upcoming: data.value.upcoming.filter((x) => x.question_id !== item.question_id),
+        mastered: data.value.mastered.filter((x) => x.question_id !== item.question_id),
+        counts: { ...data.value.counts },
+      }
+      if (bucket in nextData.counts) {
+        nextData.counts[bucket] = Math.max(0, nextData.counts[bucket] - 1)
+      }
+      data.value = nextData
+    }
     toast.success('已移出错题本')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '移除失败')
+  } finally {
+    const next = new Set(deleting.value)
+    next.delete(item.question_id)
+    deleting.value = next
   }
 }
 
@@ -214,7 +278,7 @@ function retry(item: WrongBookItem): void {
 function switchTab(key: Tab): void {
   if (activeTab.value === key) return
   activeTab.value = key
-  void load()
+  void load({ silent: true })
 }
 
 function stageText(result: WrongReviewResult): string {
@@ -240,8 +304,8 @@ onMounted(() => {
       </div>
       <div class="head__actions">
         <RouterLink v-if="backPath" class="button" :to="backPath">返回刷题</RouterLink>
-        <button class="button" type="button" :disabled="loading" @click="load()">
-          刷新列表
+        <button class="button" type="button" :disabled="loading || refreshing" @click="load({ silent: true })">
+          {{ refreshing ? '刷新中…' : '刷新列表' }}
         </button>
       </div>
     </header>
@@ -253,16 +317,18 @@ onMounted(() => {
       title="错题本加载失败"
       :description="error"
       action-label="重试"
-      @action="load()"
+      @action="load({ silent: false })"
     />
 
     <template v-else-if="data">
-      <nav class="tabs">
+      <nav class="tabs" role="tablist" aria-label="错题分组">
         <button
           v-for="tab in TABS"
           :key="tab.key"
           class="tab"
           :class="{ 'is-active': activeTab === tab.key }"
+          role="tab"
+          :aria-selected="activeTab === tab.key"
           type="button"
           @click="switchTab(tab.key)"
         >
@@ -289,28 +355,37 @@ onMounted(() => {
 
           <p class="card__stem">{{ item.stem }}</p>
 
-          <template v-if="!results[item.question_id]">
-            <div v-if="displayOptions(item).length" class="options">
-              <button
-                v-for="option in displayOptions(item)"
-                :key="option.key"
-                class="option"
-                :class="{ 'is-picked': isPicked(item, option.key) }"
-                type="button"
-                @click="pickOption(item, option.key)"
-              >
-                <span class="option__key">{{ option.key }}</span>
-                <span>{{ option.text }}</span>
-              </button>
-            </div>
-            <textarea
-              v-else
-              v-model.trim="answers[item.question_id]"
-              class="input"
-              rows="3"
-              placeholder="凭记忆作答，提交后对照答案与解析"
-            />
+          <div v-if="displayOptions(item).length" class="options">
+            <button
+              v-for="option in displayOptions(item)"
+              :key="option.key"
+              class="option"
+              :class="{
+                'is-picked': !results[item.question_id] && isPicked(item, option.key),
+                'is-correct': Boolean(results[item.question_id]) && correctKeysFor(item).includes(option.key),
+                'is-wrong':
+                  results[item.question_id]?.correct === false &&
+                  isPicked(item, option.key) &&
+                  !correctKeysFor(item).includes(option.key),
+              }"
+              type="button"
+              :disabled="Boolean(results[item.question_id])"
+              @click="pickOption(item, option.key)"
+            >
+              <span class="option__key">{{ option.key }}</span>
+              <span>{{ option.text }}</span>
+            </button>
+          </div>
+          <textarea
+            v-else
+            v-model.trim="answers[item.question_id]"
+            class="input"
+            rows="3"
+            :disabled="Boolean(results[item.question_id])"
+            placeholder="凭记忆作答，提交后对照答案与解析"
+          />
 
+          <template v-if="!results[item.question_id]">
             <!-- 客观题：服务端判卷；主观题：先看解析，再自评 -->
             <div v-if="isObjective(item)" class="actions">
               <button
@@ -395,10 +470,10 @@ onMounted(() => {
             <button
               class="link link--danger"
               type="button"
-              :disabled="submitting.has(item.question_id)"
+              :disabled="submitting.has(item.question_id) || deleting.has(item.question_id)"
               @click="removeItem(item)"
             >
-              移出错题本
+              {{ deleting.has(item.question_id) ? '移出中…' : '移出错题本' }}
             </button>
           </div>
         </li>
@@ -543,6 +618,24 @@ onMounted(() => {
 .option.is-picked {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
+}
+
+.option.is-correct {
+  border-color: var(--color-ok-soft);
+  background: var(--color-ok-bg);
+}
+
+.option.is-correct .option__key {
+  color: var(--color-ok);
+}
+
+.option.is-wrong {
+  border-color: var(--color-danger-soft);
+  background: var(--color-danger-bg);
+}
+
+.option.is-wrong .option__key {
+  color: var(--color-danger);
 }
 
 .option__key {

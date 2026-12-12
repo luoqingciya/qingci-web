@@ -2,16 +2,22 @@
 /**
  * 快速笔记弹层（规划书 10.2）。
  *
+ * 挂载在 `App.vue` 中作为后台全局单例：跨菜单切换不丢草稿。
  * 全局快捷键 ``Ctrl/Cmd + K`` 唤起；正文支持 Markdown 与 ``#标签``；
- * 打开期间每 30 秒自动保存一次，``Ctrl/Cmd + Enter`` 立即保存并关闭。
+ * 打开期间每 30 秒自动保存一次，``Ctrl/Cmd + Enter`` 保存并关闭，``Ctrl/Cmd + S`` 仅保存。
  *
- * 首次保存会创建笔记，后续自动保存改为更新同一条，避免每次自动保存都新建记录。
+ * 防覆盖约定：凡是已保存到服务端且关闭弹层（包括 Esc / Ctrl+K / 点遮罩 / 点关闭 / 保存并关闭）
+ * 都必须清空 `noteId`，确保下一次随手记默认新建一条而不是覆盖上一条；
+ * 只有保存失败时保留正文与 `noteId`，方便下次唤起继续恢复或重试。
  */
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { createNote, updateNote } from '../api/workspace'
+import { useToast } from '../composables/useToast'
 
 const AUTOSAVE_INTERVAL_MS = 30_000
+
+const toast = useToast()
 
 const open = ref(false)
 const content = ref('')
@@ -22,9 +28,11 @@ const error = ref<string | null>(null)
 const status = ref<string | null>(null)
 
 let autosaveTimer: number | undefined
+let activeSavePromise: Promise<boolean> | null = null
+let prevBodyOverflow: string | null = null
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 
-/** 只有**保存成功**之后才清空；关掉弹层不清，草稿留在内存里等下次接着写。 */
+/** 清空当前随手记状态，开启一条全新的草稿。 */
 function reset(): void {
   content.value = ''
   noteId.value = null
@@ -33,13 +41,7 @@ function reset(): void {
   status.value = null
 }
 
-/**
- * 关闭弹层。
- *
- * **不清空正文**：早先关闭时会 reset，于是「再按一次 Ctrl+K」或「按 Esc 没保存上」
- * 都会把刚写的内容抹掉——这是最容易丢东西的一条路径。草稿留在组件状态里，
- * 下次唤起直接接着写；保存成功后由 `save()` 自己 reset。
- */
+/** 仅关闭弹层并归还焦点。 */
 function close(): void {
   open.value = false
   restoreFocus?.focus()
@@ -77,17 +79,6 @@ function trapTab(event: KeyboardEvent): void {
   }
 }
 
-/**
- * 关闭前尽力保存一次（不阻塞关闭）。
- *
- * 保存失败也不拦着——内容还在 `content` 里，下次唤起能看见，
- * 比把人困在一个关不掉的弹层里合理。
- */
-function finish(): void {
-  void save(false)
-  close()
-}
-
 /** 焦点在输入框 / 可编辑区时不要抢 Ctrl+K（编辑器里它有别的含义）。 */
 function isEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -100,16 +91,11 @@ function isEditable(target: EventTarget | null): boolean {
   )
 }
 
-async function save(closeAfter = false): Promise<void> {
-  const text = content.value.trim()
-  if (!text) {
-    if (closeAfter) close()
-    return
-  }
-  if (text === savedContent.value) {
-    if (closeAfter) close()
-    return
-  }
+async function performSave(): Promise<boolean> {
+  const snapshot = content.value
+  const text = snapshot.trim()
+  if (!text) return true
+  if (text === savedContent.value) return true
 
   saving.value = true
   error.value = null
@@ -120,24 +106,81 @@ async function save(closeAfter = false): Promise<void> {
     noteId.value = note.id
     savedContent.value = text
     status.value = `已保存 ${new Date().toLocaleTimeString()}`
-    // 通知笔记页刷新列表：弹层保存后那一页还停在旧数据上（看不到刚记的内容）
     window.dispatchEvent(new CustomEvent('qingci:note-saved', { detail: { id: note.id } }))
-    if (closeAfter) {
-      reset()
-      close()
-    }
+    return true
   } catch (err) {
     error.value = err instanceof Error ? err.message : '保存失败'
+    return false
   } finally {
     saving.value = false
   }
 }
 
+async function save(closeAfter = false): Promise<boolean> {
+  if (activeSavePromise) {
+    await activeSavePromise
+  }
+
+  const text = content.value.trim()
+  if (!text || text === savedContent.value) {
+    if (closeAfter) {
+      reset()
+      close()
+    }
+    return true
+  }
+
+  const run = performSave()
+  activeSavePromise = run
+  let ok = false
+  try {
+    ok = await run
+  } finally {
+    if (activeSavePromise === run) activeSavePromise = null
+  }
+
+  if (closeAfter && ok) {
+    // 只有弹层尚未被重新编辑导致又有新改动时才清空
+    if (content.value.trim() === savedContent.value) {
+      reset()
+      close()
+    }
+  }
+  return ok
+}
+
+/**
+ * Esc / 再次 Ctrl+K / 点击遮罩 / 点「关闭」统一走这里：
+ * - 若无未保存改动且之前保存过（noteId !== null），清空 noteId，防止下次打开覆盖旧笔记；
+ * - 若有未保存改动，先关闭弹层不阻塞用户，并在后台尽力保存；
+ *   保存成功则清空状态，保存失败则保留正文与 noteId 并用 toast 告知。
+ */
+function finish(): void {
+  const hasUnsaved = Boolean(content.value.trim()) && content.value.trim() !== savedContent.value
+  close()
+  if (!hasUnsaved) {
+    if (noteId.value !== null) reset()
+    return
+  }
+  void save(false).then((ok) => {
+    if (open.value) return
+    if (ok) {
+      if (content.value.trim() === savedContent.value) {
+        reset()
+      }
+    } else {
+      toast.error('快速笔记保存失败，按 Ctrl/⌘ + K 可继续恢复')
+    }
+  })
+}
+
 function onKeydown(event: KeyboardEvent): void {
-  const isK = event.key.toLowerCase() === 'k'
-  if ((event.ctrlKey || event.metaKey) && isK) {
+  // 忽略输入法合成态（如中文输入法候选框按 Esc 取消选词）
+  if (event.isComposing || event.keyCode === 229) return
+
+  const lowerKey = event.key.toLowerCase()
+  if ((event.ctrlKey || event.metaKey) && lowerKey === 'k') {
     if (open.value) {
-      // 已经开着：保存并关闭，不要直接 close（那会把当前内容留在孤儿状态）
       event.preventDefault()
       finish()
       return
@@ -150,6 +193,11 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (!open.value) return
 
+  if ((event.ctrlKey || event.metaKey) && lowerKey === 's') {
+    event.preventDefault()
+    void save(false)
+    return
+  }
   if (event.key === 'Tab') {
     trapTab(event)
     return
@@ -165,21 +213,32 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
+function restoreBodyScroll(): void {
+  if (prevBodyOverflow !== null) {
+    document.body.style.overflow = prevBodyOverflow
+    prevBodyOverflow = null
+  }
+}
+
 watch(open, (value) => {
   if (autosaveTimer !== undefined) {
     window.clearInterval(autosaveTimer)
     autosaveTimer = undefined
   }
-  if (!value) return
-  autosaveTimer = window.setInterval(() => {
-    if (content.value.trim()) void save(false)
-  }, AUTOSAVE_INTERVAL_MS)
+  if (value) {
+    prevBodyOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    autosaveTimer = window.setInterval(() => {
+      if (content.value.trim()) void save(false)
+    }, AUTOSAVE_INTERVAL_MS)
+  } else {
+    restoreBodyScroll()
+  }
 })
 
 /**
  * 供触屏设备唤起：手机上按不出 Ctrl+K，后台导航里放了一个「随手记」按钮，
- * 点击时派发这个事件。用自定义事件而不是共享 store，是因为弹层本身就是
- * 单例（挂在 ContentPage 里），再引一层状态反而绕。
+ * 点击时派发这个事件。
  */
 function onExternalOpen(): void {
   if (!open.value) openDialog()
@@ -193,6 +252,7 @@ onUnmounted(() => {
   window.removeEventListener('qingci:quick-note', onExternalOpen)
   window.removeEventListener('keydown', onKeydown)
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
+  restoreBodyScroll()
 })
 </script>
 
@@ -202,7 +262,7 @@ onUnmounted(() => {
       <div class="dialog" role="dialog" aria-modal="true" aria-label="快速笔记">
         <div class="dialog__head">
           <span class="dialog__title">快速笔记</span>
-          <span class="dialog__hint">Ctrl/⌘ + Enter 保存 · Esc 关闭 · 每 30 秒自动保存</span>
+          <span class="dialog__hint">Ctrl/⌘ + Enter 保存并关闭 · Ctrl/⌘ + S 保存 · Esc 保存并关闭</span>
         </div>
 
         <textarea
@@ -217,6 +277,15 @@ onUnmounted(() => {
         <p v-else-if="status" class="dialog__status">{{ status }}</p>
 
         <div class="dialog__actions">
+          <button
+            v-if="content.trim() || noteId !== null"
+            class="button button--sm dialog__clear"
+            type="button"
+            :disabled="saving"
+            @click="reset"
+          >
+            清空新建
+          </button>
           <button class="button button--sm" type="button" :disabled="saving" @click="save(false)">
             {{ saving ? '保存中…' : '保存' }}
           </button>
@@ -239,6 +308,8 @@ onUnmounted(() => {
   align-items: flex-start;
   justify-content: center;
   padding: 12vh var(--space-5) var(--space-8);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--color-overlay);
   backdrop-filter: blur(4px);
 }
@@ -304,9 +375,13 @@ onUnmounted(() => {
 
 .dialog__actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.6rem;
   margin-top: 0.9rem;
 }
 
+.dialog__clear {
+  margin-right: auto;
+}
 </style>

@@ -8,7 +8,7 @@
  * 对外值格式：`YYYY-MM-DDTHH:mm`（**本地时间、无时区**），
  * 与原生 `datetime-local` 的 `value` 完全一致，因此调用方无需改解析逻辑。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = withDefaults(
   defineProps<{
@@ -85,6 +85,7 @@ function syncFromValue(): void {
  * 打开时量一次位置，没空间就翻到右边。
  */
 const alignRight = ref(false)
+const openUpward = ref(false)
 const panelRef = ref<HTMLElement | null>(null)
 
 function positionPanel(): void {
@@ -93,8 +94,13 @@ function positionPanel(): void {
   if (!anchor || !panel) return
   const anchorRect = anchor.getBoundingClientRect()
   const panelWidth = panel.offsetWidth || 280
-  const overflow = anchorRect.left + panelWidth > window.innerWidth - 12
-  alignRight.value = overflow
+  const panelHeight = panel.offsetHeight || 340
+  const rightOverflow = anchorRect.left + panelWidth > window.innerWidth - 12
+  // 只有右对齐后左侧仍在视口内时才右对齐
+  alignRight.value = rightOverflow && anchorRect.right - panelWidth >= 8
+  const spaceBelow = window.innerHeight - anchorRect.bottom - 12
+  const spaceAbove = anchorRect.top - 12
+  openUpward.value = spaceBelow < panelHeight && spaceAbove > spaceBelow
 }
 
 function toggle(): void {
@@ -150,25 +156,34 @@ function confirmClose(): void {
   triggerRef.value?.focus()
 }
 
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Math.trunc(Number(val))
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, n))
+}
+
 function quickPick(offsetDays: number): void {
   const target = new Date()
   target.setDate(target.getDate() + offsetDays)
+  hour.value = clampInt(hour.value, 0, 23, 9)
+  minute.value = clampInt(minute.value, 0, 59, 0)
   emit('update:modelValue', toValue(target, hour.value, minute.value))
   open.value = false
+  triggerRef.value?.focus()
 }
 
 function onTimeChange(): void {
+  hour.value = clampInt(hour.value, 0, 23, 0)
+  minute.value = clampInt(minute.value, 0, 59, 0)
   const p = parsed.value
-  if (!p) return
-  emit(
-    'update:modelValue',
-    toValue(new Date(p.y, p.m - 1, p.d), Number(hour.value), Number(minute.value)),
-  )
+  const baseDate = p ? new Date(p.y, p.m - 1, p.d) : new Date()
+  emit('update:modelValue', toValue(baseDate, hour.value, minute.value))
 }
 
 function clear(): void {
   emit('update:modelValue', '')
   open.value = false
+  triggerRef.value?.focus()
 }
 
 /** Esc 关闭面板并把焦点交回触发器（否则焦点停在已消失的面板里）。 */
@@ -184,6 +199,16 @@ function onDocumentClick(event: MouseEvent): void {
   if (rootRef.value && !rootRef.value.contains(event.target as Node)) open.value = false
 }
 
+watch(open, (isOpen) => {
+  if (isOpen) {
+    window.addEventListener('resize', positionPanel)
+    window.addEventListener('scroll', positionPanel, true)
+  } else {
+    window.removeEventListener('resize', positionPanel)
+    window.removeEventListener('scroll', positionPanel, true)
+  }
+})
+
 onMounted(() => {
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onKeydown)
@@ -191,6 +216,8 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener('click', onDocumentClick)
   document.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('resize', positionPanel)
+  window.removeEventListener('scroll', positionPanel, true)
 })
 </script>
 
@@ -229,7 +256,7 @@ onUnmounted(() => {
         v-if="open"
         ref="panelRef"
         class="dt__panel"
-        :class="{ 'dt__panel--right': alignRight }"
+        :class="{ 'dt__panel--right': alignRight, 'dt__panel--up': openUpward }"
         role="dialog"
         aria-label="选择日期与时间"
       >
@@ -368,6 +395,11 @@ onUnmounted(() => {
 .dt__panel--right {
   left: auto;
   right: 0;
+}
+
+.dt__panel--up {
+  top: auto;
+  bottom: calc(100% + 0.35rem);
 }
 
 .dt__head {

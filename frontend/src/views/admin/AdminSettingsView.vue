@@ -41,9 +41,9 @@ const toast = useToast()
 const dialog = useDialog()
 
 const loading = ref(true)
+const loadError = ref<string | null>(null)
 const saving = ref(false)
 const uploading = ref(false)
-const error = ref<string | null>(null)
 const maintenance = ref<MaintenanceStatus | null>(null)
 const runningMaintenance = ref(false)
 
@@ -180,7 +180,6 @@ async function onUpload(files: File[]): Promise<void> {
   const file = files[0]
   if (!file) return
   uploading.value = true
-  error.value = null
   try {
     const result = await uploadFile(file, 'site_background')
     theme.background_image = result.url
@@ -188,7 +187,7 @@ async function onUpload(files: File[]): Promise<void> {
     applyPreview()
     toast.success('背景图已上传，记得保存')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '上传失败'
+    toast.error(err instanceof Error ? err.message : '上传失败')
   } finally {
     uploading.value = false
   }
@@ -198,7 +197,6 @@ async function onPoliceIconUpload(files: File[]): Promise<void> {
   const file = files[0]
   if (!file) return
   iconUploading.value = true
-  error.value = null
   try {
     // `beian_icon` 场景属 RAW：**不转 WebP**，保留 PNG/SVG 原样
     // （公安备案图标有官方样式，重编码可能失真）。
@@ -208,7 +206,7 @@ async function onPoliceIconUpload(files: File[]): Promise<void> {
     mark('police')
     toast.success('图标已上传，记得保存')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '图标上传失败'
+    toast.error(err instanceof Error ? err.message : '图标上传失败')
   } finally {
     iconUploading.value = false
   }
@@ -218,7 +216,6 @@ async function onFaviconUpload(files: File[]): Promise<void> {
   const file = files[0]
   if (!file) return
   faviconUploading.value = true
-  error.value = null
   try {
     // `site_icon` 属 RAW：png / svg / ico 原样保存，不转 WebP
     // ——部分浏览器不认 WebP 格式的 favicon
@@ -227,7 +224,7 @@ async function onFaviconUpload(files: File[]): Promise<void> {
     mark('favicon')
     toast.success('图标已上传，记得保存')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '图标上传失败'
+    toast.error(err instanceof Error ? err.message : '图标上传失败')
   } finally {
     faviconUploading.value = false
   }
@@ -242,14 +239,13 @@ async function onHeroUpload(files: File[]): Promise<void> {
   const file = files[0]
   if (!file) return
   heroUploading.value = true
-  error.value = null
   try {
     const result = await uploadFile(file, 'site_background')
     heroImages.value = [...heroImages.value, result.url].slice(0, 10)
     mark('hero_images')
     toast.success('轮播图已上传，记得保存')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '上传失败'
+    toast.error(err instanceof Error ? err.message : '上传失败')
   } finally {
     heroUploading.value = false
   }
@@ -302,10 +298,16 @@ async function save(): Promise<void> {
     payload.hero_images = heroImages.value.map((url) => url.trim()).filter(Boolean)
   }
   if (fields.has('social_links')) {
-    // 名称为空或地址为空的半成品行直接丢弃——后端会拒绝空串
-    payload.social_links = socialLinks.value
-      .map((link) => ({ name: link.name.trim(), url: link.url.trim() }))
-      .filter((link) => link.name && link.url)
+    const trimmed = socialLinks.value.map((link) => ({
+      name: link.name.trim(),
+      url: link.url.trim(),
+    }))
+    const hasIncomplete = trimmed.some((link) => Boolean(link.name) !== Boolean(link.url))
+    if (hasIncomplete) {
+      toast.error('有未填完整的社交链接，请补全名称和地址或移除该行后再保存')
+      return
+    }
+    payload.social_links = trimmed.filter((link) => link.name && link.url)
   }
   if (fields.has('icp')) {
     payload.icp_enabled = icp.enabled
@@ -324,21 +326,20 @@ async function save(): Promise<void> {
     // 导致请求体变空、报 10001「没有需要更新的字段」。
     const result = buildThemePatch(theme)
     if (result.error) {
-      error.value = result.error
+      toast.error(result.error)
       return
     }
     payload.theme = result.patch
   }
 
   saving.value = true
-  error.value = null
   try {
     const next: SiteConfig = await updateSiteConfig(payload)
     site.setConfig(next)
     fill(next)
     toast.success('已保存')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '保存失败'
+    toast.error(err instanceof Error ? err.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -368,9 +369,9 @@ function fill(config: SiteConfig): void {
   applyPreview()
 }
 
-async function load(): Promise<void> {
-  loading.value = true
-  error.value = null
+async function load(silent = false): Promise<void> {
+  if (!silent) loading.value = true
+  loadError.value = null
   try {
     // 关于内容不在公开配置里，需要单独取
     const [config, about] = await Promise.all([
@@ -380,14 +381,40 @@ async function load(): Promise<void> {
     fill(config)
     form.about_content = about.about_content
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (silent) {
+      toast.error(msg)
+    } else {
+      loadError.value = msg
+    }
   } finally {
     loading.value = false
   }
 }
 
+async function discardChanges(): Promise<void> {
+  if (!dirty.value.size || saving.value) return
+  const confirmed = await dialog.confirm({
+    title: '放弃未保存的改动？',
+    message: `确定放弃这 ${dirty.value.size} 项未保存的修改并恢复为已保存的配置吗？`,
+    tone: 'danger',
+    confirmText: '放弃改动',
+    cancelText: '继续编辑',
+  })
+  if (!confirmed) return
+  await load(true)
+  toast.success('已恢复为已保存的配置')
+}
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!dirty.value.size || saving.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
 onMounted(() => {
   setPageMeta({ title: '站点设置' })
+  window.addEventListener('beforeunload', beforeUnload)
   void load()
   void loadMaintenance()
 })
@@ -410,6 +437,7 @@ onBeforeRouteLeave(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
   // 离开页面时把预览撤掉，回到已保存的外观
   applyThemeVars(buildThemeVars(site.config?.theme))
 })
@@ -431,16 +459,15 @@ onUnmounted(() => {
 
     <PageState v-if="loading" kind="loading" title="正在加载站点设置" />
     <PageState
-      v-else-if="error && !dirty.size"
+      v-else-if="loadError"
       kind="error"
       title="设置加载失败"
-      :description="error"
+      :description="loadError"
       action-label="重试"
-      @action="load"
+      @action="load(false)"
     />
 
     <template v-else>
-      <p v-if="error" class="hint hint--error">{{ error }}</p>
       <!-- 外观 -->
       <section class="panel">
         <h2 class="panel__title">外观</h2>
@@ -894,7 +921,7 @@ onUnmounted(() => {
     <!-- 吸底保存栏：页面很长，只靠顶部按钮会让「改完底部内容」的人找不到保存 -->
     <div v-if="dirty.size" class="savebar">
       <span class="savebar__count">{{ dirty.size }} 项未保存</span>
-      <button class="button button--sm" type="button" :disabled="saving" @click="load">
+      <button class="button button--sm" type="button" :disabled="saving" @click="discardChanges">
         放弃改动
       </button>
       <button

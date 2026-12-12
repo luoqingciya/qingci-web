@@ -25,16 +25,18 @@ const tags = ref<Tag[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 const activeCategory = computed(() => String(route.query.category ?? ''))
 const activeTag = computed(() => String(route.query.tag ?? ''))
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+let loadRequestId = 0
 
 function postPath(slug: string): string {
   return areaPath('blog', `/${slug}`)
 }
 
 async function load(): Promise<void> {
+  const reqId = ++loadRequestId
   loading.value = true
   error.value = null
   try {
@@ -44,12 +46,14 @@ async function load(): Promise<void> {
       category: activeCategory.value,
       tag: activeTag.value,
     })
+    if (reqId !== loadRequestId) return
     posts.value = data.items
     total.value = data.total
   } catch (err) {
+    if (reqId !== loadRequestId) return
     error.value = err instanceof Error ? err.message : '文章加载失败'
   } finally {
-    loading.value = false
+    if (reqId === loadRequestId) loading.value = false
   }
 }
 
@@ -63,19 +67,17 @@ function goToPage(next: number): void {
   void router.push({ query: { ...route.query, page: next } })
 }
 
-onMounted(async () => {
+onMounted(() => {
   setPageMeta({ title: '博客', description: '长文、笔记与沉淀。' })
-  try {
-    const [categoryList, tagList] = await Promise.all([
-      fetchCategories(),
-      fetchTags(),
-    ])
-    categories.value = categoryList
-    tags.value = tagList
-  } catch {
-    // 分类/标签加载失败不影响正文列表
-  }
-  await load()
+  void Promise.all([fetchCategories(), fetchTags()])
+    .then(([categoryList, tagList]) => {
+      categories.value = categoryList
+      tags.value = tagList
+    })
+    .catch(() => {
+      // 分类/标签加载失败不影响正文列表
+    })
+  void load()
 })
 
 watch(() => route.query, load)
@@ -128,40 +130,54 @@ watch(() => route.query, load)
     <PageState v-if="loading" kind="loading" title="正在加载文章" description="列表加载完成后会显示在这里。" />
     <PageState v-else-if="error" kind="error" title="文章加载失败" :description="error" action-label="重试" @action="load" />
     <PageState v-else-if="!posts.length" kind="empty"
-      :title="activeCategory || activeTag ? '没有符合筛选条件的文章' : '这里还没有文章'"
-      :description="activeCategory || activeTag ? '可以清除分类和标签，浏览全部文章。' : '新的文章发布后会显示在这里。'"
-      :action-label="activeCategory || activeTag ? '清除筛选' : ''"
-      @action="router.push({ query: {} })"
+      :title="
+        activeCategory || activeTag
+          ? '没有符合筛选条件的文章'
+          : page > 1
+            ? '这一页没有文章'
+            : '这里还没有文章'
+      "
+      :description="
+        activeCategory || activeTag
+          ? '可以清除分类和标签，浏览全部文章。'
+          : page > 1
+            ? '可以回到第 1 页查看全部文章。'
+            : '新的文章发布后会显示在这里。'
+      "
+      :action-label="activeCategory || activeTag ? '清除筛选' : page > 1 ? '回到第 1 页' : ''"
+      @action="activeCategory || activeTag ? router.push({ query: {} }) : goToPage(1)"
     />
 
-    <ul v-else class="list">
-      <li v-for="post in posts" :key="post.id" class="item">
-        <RouterLink class="item__link" :to="postPath(post.slug)">
-          <CoverImage
-            v-if="post.cover"
-            class="item__cover"
-            :src="post.cover"
-            :alt="post.title"
-            sizes="(max-width: 34rem) 100vw, 7rem"
-          />
-          <div class="item__body">
-            <h2 class="item__title">{{ post.title }}</h2>
-            <p v-if="post.summary" class="item__summary">{{ post.summary }}</p>
-            <p class="item__meta">
-              <span>{{ formatDate(post.published_at) }}</span>
-              <span v-if="post.category">· {{ post.category.name }}</span>
-              <span v-for="tag in post.tags" :key="tag.id">· #{{ tag.name }}</span>
-            </p>
-          </div>
-        </RouterLink>
-      </li>
-    </ul>
+    <template v-else>
+      <ul class="list">
+        <li v-for="post in posts" :key="post.id" class="item">
+          <RouterLink class="item__link" :to="postPath(post.slug)">
+            <CoverImage
+              v-if="post.cover"
+              class="item__cover"
+              :src="post.cover"
+              :alt="post.title"
+              sizes="(max-width: 48rem) 100vw, 44vw"
+            />
+            <div class="item__body">
+              <h2 class="item__title">{{ post.title }}</h2>
+              <p v-if="post.summary" class="item__summary">{{ post.summary }}</p>
+              <p class="item__meta">
+                <span>{{ formatDate(post.published_at) }}</span>
+                <span v-if="post.category">· {{ post.category.name }}</span>
+                <span v-for="tag in post.tags" :key="tag.id">· #{{ tag.name }}</span>
+              </p>
+            </div>
+          </RouterLink>
+        </li>
+      </ul>
 
-    <Pagination
-      :page="page"
-      :total-pages="totalPages"
-      @change="goToPage"
-    />
+      <Pagination
+        :page="page"
+        :total-pages="totalPages"
+        @change="goToPage"
+      />
+    </template>
   </ContentPage>
 </template>
 

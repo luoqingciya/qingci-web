@@ -31,7 +31,7 @@ const examId = computed(() => Number(route.params.id))
 
 /** 每页条数；翻页靠 URL query，与考试列表同一套做法 */
 const PAGE_SIZE = 20
-const page = computed(() => Number(route.query.page ?? 1) || 1)
+const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 const total = ref(0)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
@@ -39,11 +39,15 @@ const exam = ref<Exam | null>(null)
 const participants = ref<Participant[]>([])
 const loading = ref(true)
 const busy = ref(false)
+const removingId = ref<number | null>(null)
 const replaceOnImport = ref(false)
 const error = ref<string | null>(null)
 
-async function load(): Promise<void> {
-  loading.value = true
+async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const silent = options.silent ?? false
+  if (!silent && participants.value.length === 0) {
+    loading.value = true
+  }
   error.value = null
   try {
     const [detail, data] = await Promise.all([
@@ -54,7 +58,12 @@ async function load(): Promise<void> {
     participants.value = data.items
     total.value = data.total
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败'
+    const msg = err instanceof Error ? err.message : '加载失败'
+    if (participants.value.length > 0) {
+      toast.error(msg)
+    } else {
+      error.value = msg
+    }
   } finally {
     loading.value = false
   }
@@ -62,45 +71,64 @@ async function load(): Promise<void> {
 
 async function importFile(files: File[]): Promise<void> {
   const file = files[0]
-  if (!file) return
+  if (!file || busy.value) return
+
+  if (replaceOnImport.value && total.value > 0) {
+    const confirmed = await dialog.confirm({
+      title: '清空已有名单并导入？',
+      message: `当前勾选了「先清空已有名单」，确认后将先移除全部未交卷考生并按新文件导入。`,
+      tone: 'danger',
+      confirmText: '清空并导入',
+      cancelText: '取消',
+    })
+    if (!confirmed) return
+  }
 
   busy.value = true
-  error.value = null
   try {
     const result = await importParticipantsFile(
       examId.value,
       file,
       replaceOnImport.value,
     )
+    replaceOnImport.value = false
     toast.success(`已导入 ${result.imported} 人，跳过重复 ${result.skipped} 人，当前共 ${result.total} 人`)
-    await load()
+    await load({ silent: true })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '导入失败'
+    toast.error(err instanceof Error ? err.message : '导入失败')
   } finally {
     busy.value = false
   }
 }
 
 async function remove(participant: Participant): Promise<void> {
+  if (busy.value || removingId.value !== null) return
   if (
-      !(await dialog.confirm({
-        title: `移除考生「${participant.name}」？`,
-        message: '移除后该考生将无法再进入这场考试。',
-        tone: 'danger',
-        confirmText: '移除',
-      }))
-    )
-      return
-  busy.value = true
-  error.value = null
+    !(await dialog.confirm({
+      title: `移除考生「${participant.name}」？`,
+      message: '移除后该考生将无法再进入这场考试。',
+      tone: 'danger',
+      confirmText: '移除',
+    }))
+  ) {
+    return
+  }
+  removingId.value = participant.id
   try {
     await deleteParticipant(examId.value, participant.id)
-    await load()
+    participants.value = participants.value.filter((p) => p.id !== participant.id)
+    total.value = Math.max(0, total.value - 1)
+    toast.success(`已移除考生「${participant.name}」`)
+    if (participants.value.length === 0 && page.value > 1) {
+      void router.replace({ query: { ...route.query, page: page.value - 1 } })
+    } else {
+      await load({ silent: true })
+    }
   } catch (err) {
     // 已有答卷的考生不允许移除，后端会给出原因
-    error.value = err instanceof Error ? err.message : '移除失败'
+    toast.error(err instanceof Error ? err.message : '移除失败')
   } finally {
-    busy.value = false
+    removingId.value = null
   }
 }
 
@@ -149,18 +177,17 @@ watch(() => route.query, load)
       <FileUploader
         accept=".csv,.xlsx"
         :disabled="busy"
-        label="选择名单文件，或拖拽到此处"
+        :label="busy ? '导入中…' : '选择名单文件，或拖拽到此处'"
         hint="支持 .csv / .xlsx，表头可为「姓名/学号」或 name/student_no"
         @select="importFile"
       />
     </section>
 
-    <p v-if="error && participants.length" class="hint hint--error">{{ error }}</p>
     <PageState v-if="loading" kind="loading" title="正在加载考生名单" />
     <PageState
-      v-else-if="error"
+      v-else-if="error && !participants.length"
       kind="error"
-      title="名单操作失败"
+      title="名单加载失败"
       :description="error"
       action-label="重新加载"
       @action="load"
@@ -169,7 +196,7 @@ watch(() => route.query, load)
       v-else-if="!participants.length"
       kind="empty"
       title="还没有考生名单"
-      description="可以在上方批量导入 Excel/CSV 名单，或手动逐个添加。"
+      description="可以在上方批量导入 Excel / CSV 名单。"
     />
 
     <div v-else class="table-wrap">
@@ -195,10 +222,11 @@ watch(() => route.query, load)
             <button
               class="link link--danger"
               type="button"
-              :disabled="busy || participant.has_submission"
+              :disabled="busy || removingId === participant.id || participant.has_submission"
+              :title="participant.has_submission ? '已有答卷的考生不可移除' : undefined"
               @click="remove(participant)"
             >
-              移除
+              {{ removingId === participant.id ? '移除中…' : '移除' }}
             </button>
           </td>
         </tr>

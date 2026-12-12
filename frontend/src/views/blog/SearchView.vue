@@ -63,6 +63,7 @@ function hitPath(hit: SearchHit): string {
 
 async function run(): Promise<void> {
   const text = query.value
+  setPageMeta({ title: text ? `搜索：${text}` : '搜索' })
   if (!text) {
     requestId += 1
     result.value = null
@@ -93,9 +94,18 @@ async function run(): Promise<void> {
 
 function submit(): void {
   const text = keyword.value.trim()
+  if (text === query.value && page.value === 1) {
+    void run()
+    return
+  }
   // 清空关键词后按回车也要生效：否则旧结果一直挂在页面上，
   // 用户会以为「清空」没起作用
   void router.push({ path: areaPath('blog', '/search'), query: text ? { q: text } : {} })
+}
+
+function clearKeyword(): void {
+  keyword.value = ''
+  submit()
 }
 
 function goToPage(next: number): void {
@@ -130,7 +140,11 @@ watch([query, page], ([value]) => {
           type="search"
           maxlength="100"
           placeholder="搜索文章标题与正文…"
+          @search="submit"
         />
+        <button v-if="keyword" class="button button--lg" type="button" @click="clearKeyword">
+          清除
+        </button>
         <button class="button button--lg button--primary" type="submit">搜索</button>
       </form>
     </div>

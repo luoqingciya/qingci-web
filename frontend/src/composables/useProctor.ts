@@ -78,7 +78,10 @@ export interface UseProctorReturn {
   windowBlurCount: Ref<number>
   clientInfoSent: Ref<boolean>
   lastError: Ref<string | null>
-  start: (preGrantedStream?: MediaStream | null) => Promise<void>
+  start: (
+    preGrantedStream?: MediaStream | null,
+    options?: { alreadyPrompted?: boolean },
+  ) => Promise<void>
   /** 停止监听并投递最后一批事件；调用方应先 await 它再交卷。 */
   stop: () => Promise<void>
   /**
@@ -532,10 +535,13 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
    * 启动监考。
    *
    * `preGrantedStream` 是调用方**在用户手势里**已经拿到的屏幕流（见
-   * `requestDisplayMedia` 的说明）。传了就直接采用；没传则在这里兜底再试一次，
-   * 但那时通常已不在手势上下文，多半会被浏览器拒绝。
+   * `requestDisplayMedia` 的说明）。传了就直接采用；若 `alreadyPrompted` 为 true
+   * 但流为空，说明用户刚刚已经拒绝或环境不支持，不再二次弹窗，仅记录事件。
    */
-  async function start(preGrantedStream?: MediaStream | null): Promise<void> {
+  async function start(
+    preGrantedStream?: MediaStream | null,
+    options?: { alreadyPrompted?: boolean },
+  ): Promise<void> {
     if (running.value) return
     running.value = true
     stopped = false
@@ -552,9 +558,19 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
 
     if (preGrantedStream) {
       await adoptStream(preGrantedStream)
+    } else if (options?.alreadyPrompted) {
+      const supported =
+        typeof navigator !== 'undefined' &&
+        Boolean(navigator.mediaDevices) &&
+        typeof navigator.mediaDevices.getDisplayMedia === 'function'
+      screenShare.value = supported ? 'denied' : 'unsupported'
+      record(
+        supported
+          ? PROCTOR_EVENT.SCREEN_SHARE_DENIED
+          : PROCTOR_EVENT.SCREEN_SHARE_UNSUPPORTED,
+      )
+      await flush(false)
     } else if (screenShare.value !== 'denied' && screenShare.value !== 'unsupported') {
-      // 已经拒过一次就不再自动弹窗：考生刚点完「拒绝」，立刻再问一次
-      // 只会让人以为界面卡住了。界面上有「重新授权屏幕共享」按钮，把选择权交回去。
       await requestScreenShare()
     }
   }

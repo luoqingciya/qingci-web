@@ -12,6 +12,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 
 import { checkAnswer, fetchTakeQuestions, fetchWrongBook } from '../../api/exam'
 import type { WrongBookCounts } from '../../api/types'
+import PageState from '../../components/PageState.vue'
+import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
 import { areaPath } from '../../utils/nav'
 import { getLearnerKey } from '../../utils/learner'
@@ -19,12 +21,84 @@ import type { ExamQuestion, JudgeResult, QuestionOption, TakeInfo } from '../../
 
 const props = defineProps<{ info: TakeInfo; token: string }>()
 
+const dialog = useDialog()
 const questions = ref<ExamQuestion[]>([])
 const index = ref(0)
 const loading = ref(true)
 const judging = ref(false)
 const toast = useToast()
 const error = ref<string | null>(null)
+
+const storageKey = computed(() => `qingci:practice:${props.token}`)
+
+interface PersistedPractice {
+  index?: number
+  answers?: Record<number, string>
+  results?: Record<number, JudgeResult>
+}
+
+function loadPersisted(): void {
+  if (typeof sessionStorage === 'undefined') return
+  try {
+    const raw = sessionStorage.getItem(storageKey.value)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as PersistedPractice
+    if (parsed.answers && typeof parsed.answers === 'object') {
+      answers.value = parsed.answers
+    }
+    if (parsed.results && typeof parsed.results === 'object') {
+      results.value = parsed.results
+    }
+    if (
+      typeof parsed.index === 'number' &&
+      parsed.index >= 0 &&
+      parsed.index < questions.value.length
+    ) {
+      index.value = parsed.index
+    }
+  } catch {
+    /* 隐私模式或数据损坏时忽略 */
+  }
+}
+
+function savePersisted(): void {
+  if (typeof sessionStorage === 'undefined' || loading.value) return
+  try {
+    const payload: PersistedPractice = {
+      index: index.value,
+      answers: answers.value,
+      results: results.value,
+    }
+    sessionStorage.setItem(storageKey.value, JSON.stringify(payload))
+  } catch {
+    /* 配额满或隐私模式忽略 */
+  }
+}
+
+async function resetProgress(): Promise<void> {
+  if (
+    !(await dialog.confirm({
+      title: '重置本场刷题进度？',
+      message: '已填答案和本地判题记录将被清空，错题本中的记录不受影响。',
+      tone: 'danger',
+      confirmText: '重置',
+    }))
+  ) {
+    return
+  }
+  answers.value = {}
+  results.value = {}
+  selectedKeys.value = []
+  textAnswer.value = ''
+  index.value = 0
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem(storageKey.value)
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 /** 匿名学习者标识：本地随机 UUID，错题本按它归属（见 utils/learner.ts） */
 const learnerKey = getLearnerKey()
@@ -124,6 +198,8 @@ async function load(): Promise<void> {
   error.value = null
   try {
     questions.value = await fetchTakeQuestions(props.token)
+    loadPersisted()
+    syncForm()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
@@ -154,6 +230,19 @@ function syncForm(): void {
   }
 }
 
+function syncDraftToAnswers(): void {
+  const question = current.value
+  if (!question || currentResult.value) return
+  const value = isChoice.value ? selectedKeys.value.join(',') : textAnswer.value
+  if (value) {
+    answers.value = { ...answers.value, [question.id]: value }
+  } else if (question.id in answers.value) {
+    const next = { ...answers.value }
+    delete next[question.id]
+    answers.value = next
+  }
+}
+
 function pickOption(key: string): void {
   if (currentResult.value) return // 已判定的题目不允许改答案
   if (isMulti.value) {
@@ -163,6 +252,7 @@ function pickOption(key: string): void {
   } else {
     selectedKeys.value = [key]
   }
+  syncDraftToAnswers()
 }
 
 function submit(): void {
@@ -192,9 +282,12 @@ function submit(): void {
 function retry(): void {
   const question = current.value
   if (!question) return
-  const next = { ...results.value }
-  delete next[question.id]
-  results.value = next
+  const nextResults = { ...results.value }
+  delete nextResults[question.id]
+  results.value = nextResults
+  const nextAnswers = { ...answers.value }
+  delete nextAnswers[question.id]
+  answers.value = nextAnswers
   selectedKeys.value = []
   textAnswer.value = ''
 }
@@ -226,12 +319,20 @@ onMounted(() => {
 })
 watch(index, syncForm)
 watch(questions, syncForm)
+watch([index, answers, results], savePersisted)
 </script>
 
 <template>
   <div class="practice">
-    <p v-if="loading" class="state">加载中…</p>
-    <p v-else-if="error" class="state">{{ error }}</p>
+    <PageState v-if="loading" kind="loading" title="正在加载题目" />
+    <PageState
+      v-else-if="error"
+      kind="error"
+      title="题目加载失败"
+      :description="error"
+      action-label="重试"
+      @action="load"
+    />
 
     <template v-else>
       <header class="bar">
@@ -242,9 +343,19 @@ watch(questions, syncForm)
             {{ info.total_score }}
           </p>
         </div>
-        <p class="bar__stats">
-          已答 {{ answeredCount }} · 正确 {{ correctCount }} · 正确率 {{ accuracy }}%
-        </p>
+        <div class="bar__right">
+          <p class="bar__stats">
+            已答 {{ answeredCount }} · 正确 {{ correctCount }} · 正确率 {{ accuracy }}%
+          </p>
+          <button
+            v-if="answeredCount > 0 || Object.keys(answers).length > 0"
+            class="link"
+            type="button"
+            @click="resetProgress"
+          >
+            重置进度
+          </button>
+        </div>
       </header>
 
       <!-- 错题本：刷题模式无身份，错题按本机随机标识归属，服务端持久化 -->
@@ -322,6 +433,7 @@ watch(questions, syncForm)
             :rows="current.type === 6 || current.type === 5 ? 6 : 2"
             :disabled="Boolean(currentResult)"
             placeholder="请输入作答"
+            @input="syncDraftToAnswers"
           />
 
           <p v-if="error" class="alert">{{ error }}</p>
@@ -362,17 +474,18 @@ watch(questions, syncForm)
           </div>
         </main>
 
-        <nav class="dots">
+        <nav class="dots" aria-label="题目导航">
           <button
             v-for="(question, position) in questions"
             :key="question.id"
             class="dot"
             :class="{
-              'is-current': position === index,
               'is-correct': results[question.id]?.correct === true,
               'is-wrong': results[question.id]?.correct === false,
               'is-done': results[question.id] && results[question.id].correct === null,
+              'is-current': position === index,
             }"
+            :aria-current="position === index ? 'step' : undefined"
             type="button"
             @click="jump(position)"
           >
@@ -427,6 +540,13 @@ watch(questions, syncForm)
   color: var(--color-text-muted);
 }
 
+.bar__right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 .bar__stats {
   margin: 0;
   font-size: 0.8125rem;
@@ -458,6 +578,8 @@ watch(questions, syncForm)
 }
 
 .search__hits {
+  max-height: 14rem;
+  overflow-y: auto;
   margin: 0 0 1rem;
   padding: 0;
   list-style: none;
@@ -467,6 +589,14 @@ watch(questions, syncForm)
   padding: 0.35rem 0;
   border-bottom: 1px solid var(--color-border-soft);
   font-size: 0.8125rem;
+}
+
+.search__hits .link {
+  display: block;
+  width: 100%;
+  white-space: normal;
+  word-break: break-word;
+  text-align: left;
 }
 
 .card {
@@ -488,6 +618,7 @@ watch(questions, syncForm)
   font-size: 1.0625rem;
   font-weight: 500;
   line-height: 1.7;
+  white-space: pre-wrap;
 }
 
 .badge {
@@ -524,6 +655,25 @@ watch(questions, syncForm)
 .option.is-picked {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
+}
+
+/* 必须排在 .option 之后，避免懒加载 scoped 选择器盖掉 global.css 里的红绿高亮 */
+.option.is-correct {
+  border-color: var(--color-ok-soft);
+  background: var(--color-ok-bg);
+}
+
+.option.is-correct .option__key {
+  color: var(--color-ok);
+}
+
+.option.is-wrong {
+  border-color: var(--color-danger-soft);
+  background: var(--color-danger-bg);
+}
+
+.option.is-wrong .option__key {
+  color: var(--color-danger);
 }
 
 .option__key {
@@ -570,11 +720,6 @@ watch(questions, syncForm)
   cursor: pointer;
 }
 
-.dot.is-current {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
 .dot.is-correct {
   border-color: var(--color-ok-soft);
   color: var(--color-ok);
@@ -588,6 +733,12 @@ watch(questions, syncForm)
 .dot.is-done {
   border-color: var(--color-warn-soft);
   color: var(--color-warn);
+}
+
+.dot.is-current {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .alert {
