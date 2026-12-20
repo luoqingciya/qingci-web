@@ -20,7 +20,7 @@
  * 或 `admin` 子域名（生产）。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 
 import { useSiteStore } from '../stores/site'
 import { areaPath, areaUrl, homeUrl } from '../utils/nav'
@@ -77,12 +77,12 @@ function target(area: Area, path = '/'): { external: boolean; href: string } {
  * - 关于 → www 区 `/about`
  */
 const navItems = computed<NavItem[]>(() => [
-  // 详情页与搜索页都归在「文章」下：它们是文章板块的延伸，归档单列
+  // 详情页归在「文章」下，搜索和归档单列
   { key: 'home', label: '首页', routes: ['home'], ...target('home', '/') },
   {
     key: 'blog',
     label: '文章',
-    routes: ['blog', 'blog-post', 'blog-search'],
+    routes: ['blog', 'blog-post'],
     ...target('blog'),
   },
   { key: 'share', label: '动态', routes: ['share'], ...target('share') },
@@ -97,6 +97,7 @@ const navItems = computed<NavItem[]>(() => [
 
 /** 首页在 www 子域名，始终用绝对地址。 */
 const brandHref = computed(() => homeUrl('/'))
+const search = computed(() => target('blog', '/search'))
 
 const route = useRoute()
 
@@ -211,12 +212,13 @@ onUnmounted(() => {
         <span class="site-header__name">{{ site.config?.site_name ?? '清辞' }}</span>
       </a>
 
-      <nav class="site-header__nav">
+      <nav class="site-header__nav" aria-label="主导航">
         <template v-for="item in navItems" :key="item.key">
           <a
             v-if="item.external"
             class="site-header__link"
             :class="{ 'is-active': isActive(item) }"
+            :aria-current="isActive(item) ? 'page' : undefined"
             :href="item.href"
             @pointerenter="prefetchExternal(item.href)"
             @focus="prefetchExternal(item.href)"
@@ -227,11 +229,21 @@ onUnmounted(() => {
             v-else
             class="site-header__link"
             :class="{ 'is-active': isActive(item) }"
+            :aria-current="isActive(item) ? 'page' : undefined"
             :to="item.href"
           >
             {{ item.label }}
           </RouterLink>
         </template>
+        <component :is="search.external ? 'a' : RouterLink"
+          class="site-header__link site-header__search"
+          v-bind="search.external ? { href: search.href } : { to: search.href }"
+          aria-label="搜索文章" title="搜索文章" :aria-current="route.name === 'blog-search' ? 'page' : undefined"
+          :class="{ 'is-active': route.name === 'blog-search' }">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
+          </svg>
+        </component>
       </nav>
     </div>
   </header>
@@ -294,7 +306,7 @@ onUnmounted(() => {
 
 .site-header__brand {
   display: inline-flex;
-  flex-shrink: 0;
+  min-width: 0;
   align-items: center;
   gap: 0.6rem;
   font-size: 1.25rem;
@@ -311,6 +323,9 @@ onUnmounted(() => {
 }
 
 .site-header__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--color-text);
 }
 
@@ -355,27 +370,35 @@ onUnmounted(() => {
   background: var(--gradient-accent);
 }
 
-/* 窄屏：导航横向滚动，避免换行把顶栏撑成两行 */
+.site-header__search {
+  display: grid;
+  place-items: center;
+  min-height: 2.75rem;
+}
+
 @media (max-width: 34rem) {
-  .site-header__inner {
-    justify-content: flex-start;
-    padding: 0.75rem 0.75rem;
+  .site-header .site-header__inner {
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
   }
-
+  .site-header__mark { display: none; }
+  .site-header__brand { font-size: var(--text-lg); }
   .site-header__nav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    max-width: 100%;
-    padding-bottom: 0.15rem;
-    scrollbar-width: none;
+    flex: 1;
+    justify-content: space-between;
+    gap: 0;
+    min-width: min(74vw, 21rem);
   }
-
-  .site-header__nav::-webkit-scrollbar {
-    display: none;
-  }
-
   .site-header__link {
-    white-space: nowrap;
+    display: grid;
+    place-items: center;
+    flex: 1;
+    padding: 0;
+    min-height: 2.75rem;
   }
+  .site-header__link.is-active::after { inset-inline: 20%; }
+}
+@media (max-width: 21rem) {
+  .site-header__nav { font-size: var(--text-xs); }
 }
 </style>

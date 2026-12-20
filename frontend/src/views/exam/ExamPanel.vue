@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionShortcuts from './QuestionShortcuts.vue'
 /**
  * 考试模式考生面板（规划书 11.3 / 11.10 / 11.11）。
  *
@@ -17,7 +18,7 @@ import {
   startExam,
   submitExam,
 } from '../../api/exam'
-import { ApiError } from '../../api/client'
+import { ApiError, NETWORK_ERROR_CODE } from '../../api/client'
 import type {
   ExamQuestion,
   ExamResult,
@@ -63,20 +64,51 @@ const saving = computed(() => inFlightCount.value > 0)
 /** 已修改但尚未成功同步到服务端的题号；切题/交卷前统一补发，防偶发失败静默丢分。 */
 const dirtyIds = ref<Set<number>>(new Set())
 const failedIds = ref<Set<number>>(new Set())
-/** 刚保存成功的轻提示（1.6 秒后自动消失），替代原来每次保存都弹的 Toast。 */
-const savedHint = ref<string | null>(null)
-let savedHintTimer: number | undefined
+const online = ref(navigator.onLine)
+const marked = ref(new Set<number>())
+const questionCard = ref<HTMLElement | null>(null)
 let submitting = false
 let lastAutoRetryAt = 0
 
-function flashSaved(label: string): void {
-  savedHint.value = `已保存${label}`
-  if (savedHintTimer !== undefined) window.clearTimeout(savedHintTimer)
-  savedHintTimer = window.setTimeout(() => {
-    savedHint.value = null
-    savedHintTimer = undefined
-  }, 1600)
+function onConnectionChange() {
+  online.value = navigator.onLine
+  if (online.value) {
+    retryCount = 0
+    retryNetwork()
+  }
 }
+
+const networkFailures = new Set<number>()
+let retryCount = 0
+let retryTimer: number | undefined
+let disposed = false
+
+function retryNetwork() {
+  window.clearTimeout(retryTimer)
+  retryTimer = undefined
+  if (!online.value || disposed || phase.value !== 'answering' || !networkFailures.size) return
+  if (saving.value || busy.value || submitting) {
+    scheduleRetry()
+    return
+  }
+  retryCount++
+  for (const id of networkFailures) void flushQuestion(id)
+}
+
+function scheduleRetry() {
+  if (disposed || retryTimer !== undefined || !online.value || retryCount >= 3) return
+  retryTimer = window.setTimeout(retryNetwork, 3000 * 2 ** retryCount)
+}
+
+function markKey(id: number) {
+  return 'exam:marks:' + props.token + ':' + id
+}
+
+watch(phase, state => {
+  if (state !== 'submitted' || !session.value) return
+  window.clearTimeout(retryTimer)
+  try { sessionStorage.removeItem(markKey(session.value.submission_id)) } catch { /* 存储不可用 */ }
+})
 
 // 提交后
 const result = ref<ExamResult | null>(null)
@@ -108,6 +140,8 @@ let countdownTimer: number | undefined
 let saveTimer: number | undefined
 /** 正在飞行中的保存请求；提交前必须等它们全部落地，否则会丢分。 */
 const inFlight = new Set<Promise<void>>()
+let revisions: Record<number, number> = {}
+const pendingWrites = new Map<number, { value: string; seconds?: number; task: Promise<void> }>()
 /** 各题累计耗时（秒），随保存一起上报，供报告页展示「每题耗时」。 */
 const timeSpent = ref<Record<number, number>>({})
 /** 当前题开始计时的时刻；切题时结算并重置。 */
@@ -204,8 +238,17 @@ function startCountdown(deadline: string | null): void {
   stopCountdown()
   if (!deadline) return
   const target = new Date(deadline).getTime()
+  let previous = target - serverNowMs()
   const tick = (): void => {
     remainingMs.value = Math.max(0, target - serverNowMs())
+    for (const minutes of [1, 5]) {
+      const threshold = minutes * 60000
+      if (previous > threshold && remainingMs.value > 0 && remainingMs.value <= threshold) {
+        toast.error('考试剩余时间不足 ' + minutes + ' 分钟，请检查作答和保存状态')
+        break
+      }
+    }
+    previous = remainingMs.value
     if (remainingMs.value === 0) {
       // 不提前 stopCountdown()：若自动交卷因偶发网络错误失败，保留定时重试（间隔 >= 5s）
       const now = Date.now()
@@ -238,6 +281,11 @@ async function begin(): Promise<void> {
       consent: consent.value,
     })
     session.value = data
+    try {
+      const ids: unknown = JSON.parse(sessionStorage.getItem(markKey(data.submission_id)) ?? '[]')
+      if (Array.isArray(ids)) marked.value = new Set(data.questions.filter(q => ids.includes(q.id)).map(q => q.id))
+    } catch { /* 存储不可用不影响考试 */ }
+    revisions = { ...data.saved_revisions }
     resultName.value = data.name
     resultStudentNo.value = data.student_no
     answers.value = { ...(data.saved_answers ?? {}) }
@@ -376,6 +424,10 @@ function sendAnswer(
   const sessionData = session.value
   if (!sessionData) return Promise.resolve()
 
+  const pending = pendingWrites.get(questionId)
+  if (pending && pending.value === value && pending.seconds === seconds) return pending.task
+  const revision = (revisions[questionId] ?? 0) + 1
+  revisions[questionId] = revision
   const task = (async () => {
     inFlightCount.value += 1
     try {
@@ -383,20 +435,23 @@ function sendAnswer(
         submission_token: sessionData.submission_token,
         question_id: questionId,
         user_answer: value,
+        revision,
         time_spent_sec: seconds,
       })
+      if (revision !== revisions[questionId]) return
       // 仅当期间未被再次修改时才清除 dirty；同时移除失败标记
       if ((answers.value[questionId] ?? '') === value && dirtyIds.value.has(questionId)) {
         const nextDirty = new Set(dirtyIds.value)
         nextDirty.delete(questionId)
         dirtyIds.value = nextDirty
       }
+      networkFailures.delete(questionId)
+      if (!networkFailures.size) retryCount = 0
       if (failedIds.value.has(questionId)) {
         const nextFailed = new Set(failedIds.value)
         nextFailed.delete(questionId)
         failedIds.value = nextFailed
       }
-      flashSaved(label)
     } catch (err) {
       if (err instanceof ApiError && err.code === 33004) {
         toast.success(err.message)
@@ -406,17 +461,28 @@ function sendAnswer(
         await loadResult()
         return
       }
+      if (revision !== revisions[questionId] || (answers.value[questionId] ?? '') !== value) return
+      if (err instanceof ApiError && err.code === NETWORK_ERROR_CODE &&
+          (!err.status || err.status >= 500 || err.status === 408)) {
+        networkFailures.add(questionId)
+        scheduleRetry()
+      } else networkFailures.delete(questionId)
+      const firstFailure = !failedIds.value.has(questionId)
       const nextFailed = new Set(failedIds.value)
       nextFailed.add(questionId)
       failedIds.value = nextFailed
-      toast.error(`${label}保存失败：${err instanceof Error ? err.message : '网络异常'}`)
+      if (firstFailure || !networkFailures.has(questionId)) toast.error(`${label}保存失败：${err instanceof Error ? err.message : '网络异常'}`)
     } finally {
       inFlightCount.value = Math.max(0, inFlightCount.value - 1)
     }
   })()
 
   inFlight.add(task)
-  void task.finally(() => inFlight.delete(task))
+  pendingWrites.set(questionId, { value, seconds, task })
+  void task.finally(() => {
+    inFlight.delete(task)
+    if (pendingWrites.get(questionId)?.task === task) pendingWrites.delete(questionId)
+  })
   return task
 }
 
@@ -466,6 +532,14 @@ function jump(target: number): void {
 
 // ---------------- 提交 ----------------
 
+function retryFailed() {
+  if (saving.value || busy.value || !online.value) return
+  window.clearTimeout(retryTimer)
+  retryTimer = undefined
+  retryCount = 0
+  for (const id of failedIds.value) void flushQuestion(id)
+}
+
 async function syncAllPendingAnswers(): Promise<void> {
   const pending = new Set<number>([...dirtyIds.value, ...failedIds.value])
   if (current.value) pending.add(current.value.id)
@@ -479,7 +553,7 @@ async function doSubmit(auto = false): Promise<void> {
 
   if (!auto) {
     const unanswered = questions.value.length - answeredCount.value
-    const hint = unanswered > 0 ? `还有 ${unanswered} 题未作答，` : ''
+    const hint = `共 ${questions.value.length} 题，已答 ${answeredCount.value} 题，未答 ${unanswered} 题，标记 ${marked.value.size} 题。`
     if (
       !(await dialog.confirm({ title: '提交答卷？', message: `${hint}提交后不能修改。`, confirmText: '提交' }))
     ) {
@@ -497,6 +571,7 @@ async function doSubmit(auto = false): Promise<void> {
     // 取消防抖并补发当前题及所有此前失败/未同步的题目，避免静默丢分
     cancelPendingSave()
     await syncAllPendingAnswers()
+    if (phase.value !== 'answering') return
 
     if (!auto && failedIds.value.size > 0) {
       const stillSubmit = await dialog.confirm({
@@ -595,12 +670,17 @@ function onBeforeUnload(event: BeforeUnloadEvent): void {
 onMounted(() => {
   resultName.value = ''
   resultStudentNo.value = ''
+  window.addEventListener('online', onConnectionChange)
+  window.addEventListener('offline', onConnectionChange)
   window.addEventListener('beforeunload', onBeforeUnload)
 })
 
 onUnmounted(() => {
+  disposed = true
+  window.clearTimeout(retryTimer)
+  window.removeEventListener('online', onConnectionChange)
+  window.removeEventListener('offline', onConnectionChange)
   window.removeEventListener('beforeunload', onBeforeUnload)
-  if (savedHintTimer !== undefined) window.clearTimeout(savedHintTimer)
   stopCountdown()
   cancelPendingSave()
 })
@@ -626,6 +706,19 @@ watch(index, () => {
   // 切到新题：重新起算计时（离开的那题已在 flushQuestion 里结算过）
   questionEnteredAt = Date.now()
 })
+function toggleMark(id: number) {
+  if (marked.value.has(id)) marked.value.delete(id)
+  else marked.value.add(id)
+  if (session.value) {
+    try { sessionStorage.setItem(markKey(session.value.submission_id), JSON.stringify([...marked.value])) }
+    catch { /* 仍可在本页使用标记 */ }
+  }
+}
+
+watch(index, () => {
+  const card = questionCard.value
+  if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' })
+}, { flush: 'post' })
 </script>
 
 <template>
@@ -760,13 +853,24 @@ watch(index, () => {
         未授权屏幕共享，监考将仅依赖切屏数据，不影响你继续答题。
       </p>
 
-      <main class="card">
+      <div class="sync" role="status">
+        <span :class="{ problem: !online }">{{ online ? '网络在线' : '已离线，请检查网络' }}</span>
+        <span v-if="saving">正在保存…</span>
+        <span v-else-if="failedIds.size" class="problem">{{ failedIds.size }} 题保存失败</span>
+        <span v-else-if="dirtyIds.size">{{ dirtyIds.size }} 题待保存</span>
+        <span v-else>{{ answeredCount ? '答案已保存' : '暂无作答' }}</span>
+        <button v-if="failedIds.size" type="button" class="link" :disabled="!online || saving || busy"
+          @click="retryFailed">重试保存</button>
+      </div>
+
+      <main class="card" ref="questionCard" :inert="busy" :aria-busy="busy">
         <p class="card__meta">
           <span class="badge">{{ current.type_label }}</span>
           <span>第 {{ index + 1 }} / {{ questions.length }} 题</span>
           <span>{{ current.score }} 分</span>
-          <span v-if="saving" class="saving">保存中…</span>
-          <span v-else-if="savedHint" class="saving">{{ savedHint }}</span>
+          <button class="link mark" type="button" :aria-pressed="marked.has(current.id)" @click="toggleMark(current.id)">
+            {{ marked.has(current.id) ? '★ 已标记' : '☆ 标记' }}
+          </button>
         </p>
 
         <h2 class="card__stem">{{ current.stem }}</h2>
@@ -775,7 +879,7 @@ watch(index, () => {
           <button
             v-for="option in displayOptions"
             :key="option.key"
-            class="option"
+            class="option" :aria-pressed="selectedKeys.includes(option.key)"
             :class="{ 'is-picked': selectedKeys.includes(option.key) }"
             type="button"
             @click="pickOption(option.key)"
@@ -790,11 +894,11 @@ watch(index, () => {
           v-model="textAnswer"
           class="input"
           :rows="current.type === 6 || current.type === 5 ? 6 : 2"
-          placeholder="请输入作答"
+          aria-label="作答内容" placeholder="请输入作答"
           @input="commitCurrent"
         />
 
-        <div class="actions">
+        <div class="actions question-actions">
           <button class="button button--sm" type="button" :disabled="index === 0" @click="go(-1)">
             上一题
           </button>
@@ -817,7 +921,9 @@ watch(index, () => {
         </div>
       </main>
 
-      <nav class="dots" aria-label="题目导航">
+      <QuestionShortcuts :questions="questions" :index="index" :answers="answers" :marked="marked" :inert="busy" @jump="jump" />
+      <p class="question-key">题号 · 绿色已答 · 红色保存失败 · ★ 已标记 {{ marked.size }}</p>
+      <nav class="dots" aria-label="题目导航" :inert="busy">
         <button
           v-for="(question, position) in questions"
           :key="question.id"
@@ -825,10 +931,12 @@ watch(index, () => {
           :class="{
             'is-answered': Boolean(answers[question.id]?.trim()),
             'is-error': failedIds.has(question.id),
+            'is-marked': marked.has(question.id),
             'is-current': position === index,
           }"
           :aria-current="position === index ? 'step' : undefined"
           type="button"
+          :aria-label="`第 ${position + 1} 题，${answers[question.id]?.trim() ? '已答' : '未答'}${marked.has(question.id) ? '，已标记' : ''}${failedIds.has(question.id) ? '，保存失败' : ''}`"
           @click="jump(position)"
         >
           {{ position + 1 }}
@@ -1020,10 +1128,6 @@ watch(index, () => {
   color: var(--color-text-muted);
 }
 
-.saving {
-  color: var(--color-warn);
-}
-
 .options {
   display: flex;
   flex-direction: column;
@@ -1081,8 +1185,8 @@ watch(index, () => {
 }
 
 .dot {
-  width: 1.85rem;
-  height: 1.85rem;
+  width: 2.25rem;
+  height: 2.25rem;
   padding: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -1119,4 +1223,21 @@ watch(index, () => {
   font-size: 0.8125rem;
   color: var(--color-ok);
 }
+.sync {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: var(--space-2);
+  background: var(--color-canvas);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  margin: var(--space-3) 0;
+}
+.problem { color: var(--color-danger); }
+.dot.is-answered { background: var(--color-ok-bg); }
+.dot.is-error { background: var(--color-danger-bg); }
 </style>

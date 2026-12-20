@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 待办清单（规划书 10.1）：CRUD、优先级、截止时间、状态流转。
  *
@@ -58,6 +59,9 @@ const todos = ref<Todo[]>([])
 const total = ref(0)
 const loading = ref(true)
 const busy = ref(false)
+const selecting = ref(false)
+const selected = ref<number[]>([])
+const batchStatus = ref<number | null>(null)
 const mutatingIds = ref<Set<number>>(new Set())
 const error = ref<string | null>(null)
 const composerRef = ref<HTMLElement | null>(null)
@@ -94,7 +98,7 @@ const editing = computed(() => form.id !== null)
 //
 // 解析结果只**预填表单**，不直接落库：AI 对时间与优先级的理解并不可靠，
 // 让用户扫一眼再点「添加」比事后去列表里改便宜得多。
-const { enabled: aiEnabled, ensureStatus } = useAI()
+const { enabled: aiEnabled, statusFailed, ensureStatus } = useAI()
 
 const nlText = ref('')
 const parsing = ref(false)
@@ -103,7 +107,7 @@ const parseError = ref<string | null>(null)
 async function parseNaturalLanguage(): Promise<void> {
   const text = nlText.value.trim()
   if (!text || parsing.value) return
-  if (form.title.trim() || editing.value) {
+  if (form.title.trim() || editing.value || form.dueLocal || form.priority) {
     const confirmed = await dialog.confirm({
       title: '用解析结果替换当前表单内容？',
       message: '当前尚未保存的标题、优先级和截止时间将被替换。',
@@ -115,7 +119,13 @@ async function parseNaturalLanguage(): Promise<void> {
   parsing.value = true
   parseError.value = null
   try {
+    const original = { ...form }
     const data = await aiParseTodo(text)
+    if (text !== nlText.value.trim() || original.id !== form.id || original.title !== form.title ||
+        original.priority !== form.priority || original.dueLocal !== form.dueLocal) {
+      parseError.value = '解析期间内容已更改，请重新解析'
+      return
+    }
     form.id = null
     form.title = data.parsed.title
     form.priority = data.parsed.priority
@@ -306,7 +316,7 @@ function applyStatusLocally(next: Todo): void {
  *
  * 回滚**不能**复用 `applyStatusLocally(todo)`：条目已经被移出数组，
  * 那里 `findIndex` 返回 -1 就直接 return 了，界面会永久少一行、计数也对不上。
- * 这里在改动前拍一份快照（一页最多几十条），失败时整份还原。
+ * 失败时只还原当前行，然后静默同步服务端排序。
  */
 async function mutateStatus(todo: Todo, next: number): Promise<void> {
   if (mutatingIds.value.has(todo.id)) return
@@ -314,20 +324,65 @@ async function mutateStatus(todo: Todo, next: number): Promise<void> {
   nextMutating.add(todo.id)
   mutatingIds.value = nextMutating
 
-  const snapshotItems = [...todos.value]
-  const snapshotTotal = total.value
+  const request = loadRequestId
   applyStatusLocally({ ...todo, status: next })
   try {
     await setTodoStatus(todo.id, next)
     stepBackIfEmpty()
   } catch (err) {
-    todos.value = snapshotItems
-    total.value = snapshotTotal
+    // 其他行可能已完成更新，不用旧的整页快照覆盖它们。
+    if (request === loadRequestId) {
+      const position = todos.value.findIndex(item => item.id === todo.id)
+      if (position >= 0) todos.value.splice(position, 1, todo)
+      else {
+        todos.value.unshift(todo)
+        total.value++
+      }
+    }
+    await load({ silent: true })
     toast.error(err instanceof Error ? err.message : '操作失败')
   } finally {
     const after = new Set(mutatingIds.value)
     after.delete(todo.id)
     mutatingIds.value = after
+  }
+}
+
+function exitBatch() {
+  selecting.value = false
+  selected.value = []
+  batchStatus.value = null
+}
+
+async function applyBatch(status: number) {
+  if (busy.value || mutatingIds.value.size || !selected.value.length) return
+  const ids = todos.value.filter(todo => selected.value.includes(todo.id) && todo.status !== status).map(todo => todo.id)
+  if (!ids.length) {
+    toast.success('选中项已是目标状态')
+    return
+  }
+  busy.value = true
+  const query = route.fullPath
+  try {
+    const failed: number[] = []
+    // 同时最多发四个请求。部分失败仅保留失败项，方便重试。
+    for (let i = 0; i < ids.length; i += 4) {
+      const group = ids.slice(i, i + 4)
+      const results = await Promise.allSettled(group.map(id => setTodoStatus(id, status)))
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') failed.push(group[index])
+      })
+    }
+    await load({ silent: true })
+    if (failed.length) toast.error('已更新 ' + (ids.length - failed.length) + ' 项，' + failed.length + ' 项失败')
+    else toast.success('已更新 ' + ids.length + ' 项待办')
+    if (route.fullPath !== query) return
+    selected.value = failed.filter(id => todos.value.some(todo => todo.id === id))
+    if (!selected.value.length) exitBatch()
+    else batchStatus.value = status
+    stepBackIfEmpty()
+  } finally {
+    busy.value = false
   }
 }
 
@@ -387,6 +442,7 @@ onUnmounted(() => {
 watch(
   () => route.query,
   () => {
+    exitBatch()
     searchInput.value = keywordQuery.value
     void load()
   },
@@ -397,13 +453,14 @@ watch(
   <ContentPage area="admin">
     <AdminNav />
 
-    <h1 class="title">待办</h1>
+    <PageHeader title="待办" />
 
     <!-- 添加区收进一张卡片：AI 解析与手动填写是同一件事的两种入口，
          改版前它们分成两块、各自带边框，视觉上像两个无关的控件。 -->
     <section ref="composerRef" class="composer">
       <!-- 自然语言解析（仅 AI 启用时出现） -->
-      <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
+      <button v-if="statusFailed" class="button button--sm" type="button" @click="ensureStatus">AI 状态获取失败，重试</button>
+  <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
         <input
           v-model="nlText"
           class="input nl__input"
@@ -496,6 +553,20 @@ watch(
       </form>
     </div>
 
+    <div v-if="todos.length && !loading" class="batch">
+      <button type="button" class="link" :disabled="busy || !!mutatingIds.size" @click="selecting ? exitBatch() : selecting = true">
+        {{ selecting ? '退出批量' : '批量操作' }}
+      </button>
+      <template v-if="selecting">
+        <label><input type="checkbox" :disabled="busy" :checked="selected.length === todos.length"
+          :indeterminate="selected.length > 0 && selected.length < todos.length"
+          @change="batchStatus = null; selected = selected.length === todos.length ? [] : todos.map(t => t.id)" />
+          本页全选 · 已选 {{ selected.length }}</label>
+        <button v-for="(label, status) in ['设为待办', '批量完成', '批量归档']" :key="label"
+          class="button button--sm" type="button" :disabled="busy || !selected.length" @click="applyBatch(status)">{{ label }}</button>
+        <button v-if="batchStatus !== null" type="button" class="link" :disabled="busy" @click="applyBatch(batchStatus)">重试失败项</button>
+      </template>
+    </div>
     <PageState v-if="loading" kind="loading" title="正在加载待办" />
     <PageState
       v-else-if="error && !todos.length"
@@ -522,7 +593,9 @@ watch(
           'is-editing': form.id === todo.id,
         }"
       >
-        <input
+        <input v-if="selecting" v-model="selected" type="checkbox" :value="todo.id" class="item__check"
+          :aria-label="'选择 ' + todo.title" :disabled="busy" @change="batchStatus = null" />
+        <input v-else
           class="item__check"
           type="checkbox"
           :checked="todo.status === TODO_STATUS.DONE"
@@ -547,7 +620,7 @@ watch(
             <span v-if="todo.status === TODO_STATUS.ARCHIVED">已归档</span>
           </span>
         </div>
-        <div class="item__actions">
+        <div v-if="!selecting" class="item__actions">
           <button class="link" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="edit(todo)">编辑</button>
           <button class="link" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="archive(todo)">
             {{ todo.status === TODO_STATUS.ARCHIVED ? '取消归档' : '归档' }}
@@ -568,6 +641,8 @@ watch(
 </template>
 
 <style scoped>
+.batch { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; margin-block: .75rem; font-size: .8125rem; }
+
 /* ---------- 添加区 ---------- */
 .composer {
   margin-bottom: 1.25rem;

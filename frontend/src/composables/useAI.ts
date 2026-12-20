@@ -7,12 +7,13 @@
  * 状态用模块级单例缓存：一次会话里不会变，没必要每个组件各拉一次；
  * 并发调用共享同一个 in-flight Promise，避免打开页面时连发三次请求。
  */
-import { ref, type Ref } from 'vue'
+import { getCurrentInstance, onMounted, onUnmounted, ref, type Ref } from 'vue'
 
 import { ApiError } from '../api/client'
 import { aiSummarize, fetchAIStatus } from '../api/workspace'
 
 const enabled = ref(false)
+const statusFailed = ref(false)
 const loaded = ref(false)
 let inflight: Promise<void> | null = null
 
@@ -22,11 +23,12 @@ async function loadStatus(): Promise<void> {
     try {
       const data = await fetchAIStatus()
       enabled.value = data.enabled
+      loaded.value = true
+      statusFailed.value = false
     } catch {
-      // 后端不可用时不阻塞页面，按「未启用」处理，AI 入口整体隐藏
+      statusFailed.value = true
       enabled.value = false
     } finally {
-      loaded.value = true
       inflight = null
     }
   })()
@@ -36,6 +38,7 @@ async function loadStatus(): Promise<void> {
 /** 测试用：重置模块级缓存。 */
 export function resetAIStatus(): void {
   enabled.value = false
+  statusFailed.value = false
   loaded.value = false
   inflight = null
 }
@@ -63,6 +66,7 @@ export function describeAIError(error: unknown): string {
 
 export interface UseAIReturn {
   enabled: Ref<boolean>
+  statusFailed: Ref<boolean>
   loaded: Ref<boolean>
   ensureStatus: () => Promise<void>
   summarize: (text: string, mode: 'summary' | 'rewrite', signal?: AbortSignal) => Promise<string>
@@ -83,5 +87,9 @@ export function useAI(): UseAIReturn {
     return data.result
   }
 
-  return { enabled, loaded, ensureStatus, summarize }
+  if (getCurrentInstance()) {
+    onMounted(() => window.addEventListener('online', ensureStatus))
+    onUnmounted(() => window.removeEventListener('online', ensureStatus))
+  }
+  return { enabled, loaded, statusFailed, ensureStatus, summarize }
 }

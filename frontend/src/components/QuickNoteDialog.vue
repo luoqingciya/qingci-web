@@ -12,6 +12,7 @@
  */
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
+import { useAuthStore } from '../stores/auth'
 import { createNote, updateNote } from '../api/workspace'
 import { useToast } from '../composables/useToast'
 
@@ -26,6 +27,17 @@ const savedContent = ref('')
 const saving = ref(false)
 const error = ref<string | null>(null)
 const status = ref<string | null>(null)
+const auth = useAuthStore()
+const draftKey = () => 'quick-note:' + auth.user?.id
+
+watch([content, savedContent], () => {
+  if (!auth.user) return
+  try {
+    if (content.value.trim() && content.value.trim() !== savedContent.value) {
+      sessionStorage.setItem(draftKey(), content.value)
+    } else sessionStorage.removeItem(draftKey())
+  } catch { /* 存储受限时继续使用内存草稿 */ }
+})
 
 let autosaveTimer: number | undefined
 let activeSavePromise: Promise<boolean> | null = null
@@ -52,6 +64,15 @@ function close(): void {
 let restoreFocus: HTMLElement | null = null
 
 function openDialog(): void {
+  if (!content.value && auth.user) {
+    try {
+      const recovered = sessionStorage.getItem(draftKey())
+      if (recovered) {
+        content.value = recovered
+        status.value = '已恢复上次未保存内容，将保存为新笔记'
+      }
+    } catch { /* 存储不可用 */ }
+  }
   error.value = null
   const active = document.activeElement
   restoreFocus = active instanceof HTMLElement ? active : null

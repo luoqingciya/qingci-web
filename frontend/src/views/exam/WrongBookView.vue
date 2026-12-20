@@ -81,7 +81,14 @@ const TABS: { key: Tab; label: (data: WrongBookData) => string }[] = [
   { key: 'mastered', label: (d) => `已掌握 ${d.counts.mastered}` },
 ]
 
-const currentItems = computed<WrongBookItem[]>(() => data.value?.[activeTab.value] ?? [])
+const keyword = ref('')
+const frequent = ref(false)
+const currentItems = computed<WrongBookItem[]>(() => {
+  const term = keyword.value.trim().toLocaleLowerCase()
+  return (data.value?.[activeTab.value] ?? []).filter(item =>
+    (!frequent.value || item.wrong_count >= 2) &&
+    [item.stem, item.exam_title].some(text => text.toLocaleLowerCase().includes(term)))
+})
 /** 客观题（单选/多选/判断）：服务端判卷；其余题型需自评 */
 function isObjective(item: WrongBookItem): boolean {
   return [1, 2, 3].includes(item.type)
@@ -336,8 +343,15 @@ onMounted(() => {
         </button>
       </nav>
 
+      <div class="review-filter">
+        <input v-model="keyword" class="input" type="search" placeholder="搜索题干或试卷" aria-label="搜索题干或试卷" />
+        <label><input type="checkbox" v-model="frequent" /> 多次答错</label>
+        <span aria-live="polite">{{ currentItems.length }} 题</span>
+        <button v-if="keyword || frequent" type="button" class="link" @click="keyword = ''; frequent = false">清除筛选</button>
+      </div>
+      <PageState v-if="!currentItems.length && (keyword || frequent)" kind="empty" title="没有符合条件的错题" />
       <PageState
-        v-if="!currentItems.length"
+        v-else-if="!currentItems.length"
         kind="empty"
         :title="activeTab === 'due' ? '今天没有待复习的错题' : '这个分组还没有内容'"
         :description="activeTab === 'due' ? '去刷题页写两道题吧。' : undefined"
@@ -483,6 +497,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.review-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; margin-block: 1rem; font-size: .875rem; }
+.review-filter input[type=search] { width: min(100%, 18rem); padding: .45rem; }
+
 .wrongbook {
   min-height: 100vh;
   max-width: var(--content-read);

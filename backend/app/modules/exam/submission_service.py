@@ -359,6 +359,7 @@ async def start_exam_session(
         "questions": [question_payload(item, include_answer=False) for item in questions],
         # 断线重连时回填已作答内容与已累计用时
         "saved_answers": saved,
+        "saved_revisions": {item.question_id: item.revision for item in answer_rows},
         "saved_times": saved_times,
     }
     return data, cookie_name, cookie_to_set
@@ -436,17 +437,39 @@ async def save_answer(db: AsyncSession, token: str, payload: SaveAnswerRequest) 
     if question is None or question.exam_id != exam.id:
         raise BizError(ErrorCode.EXAM_NOT_FOUND, "题目不存在")
 
+    # 使用当前读，避免 MySQL 可重复读事务在等待答卷锁后仍看到旧快照。
+    previous = await sub_repo.get_answer_by_question(db, submission.id, question.id)
+    revision = payload.revision or 0
+    # 旧客户端只能继续写未启用版本号的答案，允许相同内容的幂等重试。
+    if (
+        previous
+        and previous.revision
+        and (
+            revision < previous.revision
+            or (
+                revision == previous.revision
+                and payload.user_answer is not None
+                and payload.user_answer != previous.user_answer
+            )
+        )
+    ):
+        raise BizError(ErrorCode.EXAM_STATE_CONFLICT, "答案版本冲突，请重新进入考试核对答案")
+    seconds = payload.time_spent_sec
+    if previous and seconds is not None:
+        seconds = max(seconds, previous.time_spent_sec or 0)
     await sub_repo.upsert_answer(
         db,
+        revision=revision,
         submission_id=submission.id,
         question_id=question.id,
         user_answer=payload.user_answer,
-        time_spent_sec=payload.time_spent_sec,
+        time_spent_sec=seconds,
     )
     await db.commit()
     answered = await sub_repo.count_answers(db, submission.id)
     return {
         "saved": True,
+        "revision": revision,
         "answered": answered,
         "deadline": to_iso8601(_deadline(exam, submission)),
     }

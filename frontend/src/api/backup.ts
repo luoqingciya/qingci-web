@@ -123,18 +123,30 @@ export function runWebDavBackup(
   return http.post<BackupRunResult>('/backup/run', {
     mode,
     ...(includeUploads !== undefined ? { include_uploads: includeUploads } : {}),
-  })
+  }, { timeout: 600_000 })
 }
 
 export function syncRemoteBackups(): Promise<BackupSyncResult> {
-  return http.post<BackupSyncResult>('/backup/sync', {})
+  return http.post<BackupSyncResult>('/backup/sync', {}, { timeout: 600_000 })
+}
+
+export interface RestorePreview {
+  chain: string[]
+  tables: number
+  preserved_tables: string[]
+  skipped_tables: string[]
+  uploads: { add: number; replace: number; remove: number } | null
+}
+
+export function previewRestore(id: string) {
+  return http.get<RestorePreview>(`/backup/records/${encodeURIComponent(id)}/preview`)
 }
 
 export function restoreWebDavBackup(
   backupId: string,
   payload: { restore_db: boolean; restore_uploads: boolean },
 ): Promise<BackupRestoreResult> {
-  return http.post<BackupRestoreResult>(`/backup/records/${encodeURIComponent(backupId)}/restore`, payload)
+  return http.post<BackupRestoreResult>(`/backup/records/${encodeURIComponent(backupId)}/restore`, payload, { timeout: 600_000 })
 }
 
 export function deleteWebDavBackup(

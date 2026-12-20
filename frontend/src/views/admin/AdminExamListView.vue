@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 考试列表（规划书 11.3 / 11.9）：按分组浏览、创建、发布/结束、归档与回收站。
  *
@@ -381,7 +382,7 @@ watch(() => route.query, load)
   <ContentPage area="admin">
     <AdminNav />
 
-    <h1 class="title">考试</h1>
+    <PageHeader title="考试" />
 
     <!-- 创建：收进一张卡片。
          改版前四个控件直接铺在页面顶部，与下方列表没有任何分界，

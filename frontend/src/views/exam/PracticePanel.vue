@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionShortcuts from './QuestionShortcuts.vue'
 /**
  * 刷题面板（规划书 11.1 / 11.4）。
  *
@@ -24,6 +25,8 @@ const props = defineProps<{ info: TakeInfo; token: string }>()
 const dialog = useDialog()
 const questions = ref<ExamQuestion[]>([])
 const index = ref(0)
+const marked = ref(new Set<number>())
+const questionCard = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const judging = ref(false)
 const toast = useToast()
@@ -32,6 +35,7 @@ const error = ref<string | null>(null)
 const storageKey = computed(() => `qingci:practice:${props.token}`)
 
 interface PersistedPractice {
+  marked?: number[]
   index?: number
   answers?: Record<number, string>
   results?: Record<number, JudgeResult>
@@ -43,6 +47,9 @@ function loadPersisted(): void {
     const raw = sessionStorage.getItem(storageKey.value)
     if (!raw) return
     const parsed = JSON.parse(raw) as PersistedPractice
+    if (Array.isArray(parsed.marked)) {
+      marked.value = new Set(questions.value.filter(q => parsed.marked?.includes(q.id)).map(q => q.id))
+    }
     if (parsed.answers && typeof parsed.answers === 'object') {
       answers.value = parsed.answers
     }
@@ -66,6 +73,7 @@ function savePersisted(): void {
   try {
     const payload: PersistedPractice = {
       index: index.value,
+      marked: [...marked.value],
       answers: answers.value,
       results: results.value,
     }
@@ -86,6 +94,7 @@ async function resetProgress(): Promise<void> {
   ) {
     return
   }
+  marked.value.clear()
   answers.value = {}
   results.value = {}
   selectedKeys.value = []
@@ -319,7 +328,16 @@ onMounted(() => {
 })
 watch(index, syncForm)
 watch(questions, syncForm)
-watch([index, answers, results], savePersisted)
+watch([index, answers, results, () => [...marked.value]], savePersisted)
+function toggleMark(id: number) {
+  if (marked.value.has(id)) marked.value.delete(id)
+  else marked.value.add(id)
+}
+
+watch(index, () => {
+  const card = questionCard.value
+  if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' })
+}, { flush: 'post' })
 </script>
 
 <template>
@@ -373,6 +391,7 @@ watch([index, answers, results], savePersisted)
             class="search__input"
             type="search"
             maxlength="100"
+            aria-label="搜索题干或选项"
             placeholder="在本场题目里搜索题干或选项…"
           />
           <button
@@ -395,11 +414,14 @@ watch([index, answers, results], savePersisted)
           没有匹配「{{ searchText.trim() }}」的题目。
         </p>
 
-        <main class="card">
+        <main class="card" ref="questionCard">
           <p class="card__meta">
             <span class="badge">{{ current.type_label }}</span>
             <span>第 {{ index + 1 }} / {{ questions.length }} 题</span>
             <span>{{ current.score }} 分</span>
+            <button class="link mark" type="button" :aria-pressed="marked.has(current.id)" @click="toggleMark(current.id)">
+              {{ marked.has(current.id) ? '★ 已标记' : '☆ 标记' }}
+            </button>
           </p>
 
           <h2 class="card__stem">{{ current.stem }}</h2>
@@ -408,7 +430,7 @@ watch([index, answers, results], savePersisted)
             <button
               v-for="option in displayOptions"
               :key="option.key"
-              class="option"
+              class="option" :aria-pressed="selectedKeys.includes(option.key)"
               :class="{
                 'is-picked': !currentResult && selectedKeys.includes(option.key),
                 'is-correct': Boolean(currentResult) && correctKeys.includes(option.key),
@@ -432,7 +454,7 @@ watch([index, answers, results], savePersisted)
             class="input"
             :rows="current.type === 6 || current.type === 5 ? 6 : 2"
             :disabled="Boolean(currentResult)"
-            placeholder="请输入作答"
+            aria-label="作答内容" placeholder="请输入作答"
             @input="syncDraftToAnswers"
           />
 
@@ -449,7 +471,7 @@ watch([index, answers, results], savePersisted)
             </p>
           </div>
 
-          <div class="actions">
+          <div class="actions question-actions">
             <button class="button button--sm" type="button" :disabled="index === 0" @click="go(-1)">
               上一题
             </button>
@@ -474,19 +496,24 @@ watch([index, answers, results], savePersisted)
           </div>
         </main>
 
+        <QuestionShortcuts :questions="questions" :index="index" :answers="answers" :marked="marked" :results="results" @jump="jump" />
+      <p class="question-key">题号 · 绿色正确 · 红色错误 · ★ 已标记 {{ marked.size }}</p>
         <nav class="dots" aria-label="题目导航">
           <button
             v-for="(question, position) in questions"
             :key="question.id"
             class="dot"
             :class="{
+              'is-answered': !results[question.id] && Boolean(answers[question.id]?.trim()),
               'is-correct': results[question.id]?.correct === true,
               'is-wrong': results[question.id]?.correct === false,
               'is-done': results[question.id] && results[question.id].correct === null,
+              'is-marked': marked.has(question.id),
               'is-current': position === index,
             }"
             :aria-current="position === index ? 'step' : undefined"
             type="button"
+            :aria-label="`第 ${position + 1} 题，${results[question.id] ? '已判定' : answers[question.id]?.trim() ? '已答' : '未答'}${marked.has(question.id) ? '，已标记' : ''}`"
             @click="jump(position)"
           >
             {{ position + 1 }}
@@ -709,8 +736,8 @@ watch([index, answers, results], savePersisted)
 }
 
 .dot {
-  width: 1.85rem;
-  height: 1.85rem;
+  width: 2.25rem;
+  height: 2.25rem;
   padding: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);

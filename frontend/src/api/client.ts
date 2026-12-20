@@ -80,6 +80,18 @@ function notifySessionInvalid(url: string | undefined, code: number): void {
   sessionInvalidHandler()
 }
 
+export function requestFailureMessage(status?: number, code?: string): string {
+  if (code === 'ECONNABORTED' || code === 'ETIMEDOUT' || status === 408 || status === 504)
+    return '请求超时，请稍后重试。'
+  if (status === 401) return '登录已过期，请重新登录。'
+  if (status === 403) return '没有权限执行此操作。'
+  if (status === 404) return '未找到请求的内容。'
+  if (status === 413) return '上传的文件过大，请减小文件后重试。'
+  if (status === 429) return '操作过于频繁，请稍后重试。'
+  if (status && status >= 500) return '服务暂时不可用，请稍后重试。'
+  return status ? '请求失败，请检查输入后重试。' : '无法连接到服务，请检查网络后重试。'
+}
+
 instance.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiEnvelope<unknown>>) => {
@@ -94,7 +106,7 @@ instance.interceptors.response.use(
       )
     }
     return Promise.reject(
-      new ApiError(error.message || '网络异常，请稍后重试', NETWORK_ERROR_CODE, {
+      new ApiError(requestFailureMessage(error.response?.status, error.code), NETWORK_ERROR_CODE, {
         status: error.response?.status,
       }),
     )
@@ -106,7 +118,7 @@ export async function request<T>(config: AxiosRequestConfig): Promise<T> {
   const body = response.data
 
   if (!body || typeof body.code !== 'number') {
-    throw new ApiError('响应格式不符合约定', NETWORK_ERROR_CODE, {
+    throw new ApiError('服务返回异常，请稍后重试。', NETWORK_ERROR_CODE, {
       status: response.status,
     })
   }

@@ -37,46 +37,41 @@ export interface DelayedDeleteHooks {
 }
 
 export function useDelayedDelete(removeApi: (id: number) => Promise<unknown>) {
-  /** 已进入倒计时、但 API 还没真正执行的条目。页面 load() 据此过滤。 */
-  const pending = new Map<number, number>()
+  const pending = new Set<number>()
   const toast = useToast()
 
   function isPending(id: number): boolean {
     return pending.has(id)
   }
 
-  function cancel(id: number): void {
-    const timer = pending.get(id)
-    if (timer !== undefined) {
-      window.clearTimeout(timer)
-      pending.delete(id)
-    }
-  }
-
-  /**
-   * 页面在调用前必须已把条目从本地列表移除。
-   * `onUndo` / `onFail` 里页面负责把视图恢复一致（通常是重新 load）。
-   */
   function scheduleDelete(id: number, hooks: DelayedDeleteHooks): void {
-    const timer = window.setTimeout(() => {
-      pending.delete(id)
-      void removeApi(id)
-        .then(() => hooks.onDone?.())
-        .catch(() => {
-          toast.error('删除失败，条目已恢复')
-          hooks.onFail()
-        })
-    }, UNDO_WINDOW_MS)
-    pending.set(id, timer)
-
+    if (pending.has(id)) return
+    pending.add(id)
+    let settled = false
     toast.success(hooks.label, {
       duration: UNDO_WINDOW_MS,
       action: {
         label: '撤销',
-        handler: () => {
-          cancel(id)
+        handler() {
+          if (settled) return
+          settled = true
+          pending.delete(id)
           hooks.onUndo()
         },
+      },
+      async onExpire() {
+        if (settled) return
+        settled = true
+        try {
+          await removeApi(id)
+        } catch {
+          pending.delete(id)
+          toast.error('删除失败，条目已恢复')
+          hooks.onFail()
+          return
+        }
+        pending.delete(id)
+        hooks.onDone?.()
       },
     })
   }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 博客列表（规划书 8.3：列表页 + 分类 / 标签筛选 + 分页）。 */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { fetchCategories, fetchPosts, fetchTags } from '../../api/blog'
@@ -22,6 +22,30 @@ const posts = ref<PostBrief[]>([])
 const total = ref(0)
 const categories = ref<Category[]>([])
 const tags = ref<Tag[]>([])
+const filtersReady = ref(false)
+const tagList = ref<HTMLElement>()
+const expanded = ref(false)
+const rowLimit = ref(Infinity)
+const orderedTags = computed(() => {
+  const selected = tags.value.find(tag => tag.slug === activeTag.value)
+  return selected ? [selected, ...tags.value.filter(tag => tag !== selected)] : tags.value
+})
+
+// 按实际行高折叠，保留隐藏标签的布局以便窗口变宽时重新测量。
+function measureTags() {
+  if (!tagList.value) return
+  const buttons = Array.from(tagList.value.querySelectorAll('button'))
+  const rows = new Set<number>()
+  const overflow = buttons.findIndex(button => rows.add(button.offsetTop).size > 2)
+  rowLimit.value = overflow < 0 ? Infinity : overflow
+}
+const observer = new ResizeObserver(measureTags)
+watch(tagList, el => {
+  observer.disconnect()
+  if (el) observer.observe(el)
+}, { flush: 'post' })
+watch(orderedTags, measureTags, { flush: 'post' })
+onBeforeUnmount(() => observer.disconnect())
 const loading = ref(true)
 const error = ref<string | null>(null)
 
@@ -77,6 +101,7 @@ onMounted(() => {
     .catch(() => {
       // 分类/标签加载失败不影响正文列表
     })
+    .finally(() => { filtersReady.value = true })
   void load()
 })
 
@@ -84,12 +109,17 @@ watch(() => route.query, load)
 </script>
 
 <template>
-  <ContentPage>
+  <ContentPage :data-list-ready="!loading && filtersReady">
     <div class="head">
       <h1 class="title">文章</h1>
-      <div class="head__links">
-        <RouterLink class="link" :to="areaPath('blog', '/search')">搜索</RouterLink>
-        <RouterLink class="link" :to="areaPath('blog', '/archive')">归档</RouterLink>
+      <div class="filter-actions">
+        <button v-if="activeCategory || activeTag" class="link" type="button" @click="router.push({ query: {} })">
+          清除筛选
+        </button>
+        <button v-if="tags.length > rowLimit" type="button" class="link toggle" aria-controls="blog-tags"
+          :aria-expanded="expanded" @click="expanded = !expanded">
+          {{ expanded ? '收起标签 ↑' : '全部标签 (' + tags.length + ') ↓' }}
+        </button>
       </div>
     </div>
 
@@ -98,9 +128,10 @@ watch(() => route.query, load)
         class="chip"
         :class="{ 'is-active': !activeCategory }"
         type="button"
+        :aria-pressed="!activeCategory"
         @click="applyFilter('category', '')"
       >
-        全部
+        全部分类
       </button>
       <button
         v-for="item in categories"
@@ -108,23 +139,28 @@ watch(() => route.query, load)
         class="chip"
         :class="{ 'is-active': activeCategory === item.slug }"
         type="button"
+        :aria-pressed="activeCategory === item.slug"
         @click="applyFilter('category', item.slug)"
       >
         {{ item.name }}
       </button>
     </div>
 
-    <div v-if="tags.length" class="filters filters--tags">
-      <button
-        v-for="item in tags"
-        :key="item.id"
-        class="chip chip--tag"
-        :class="{ 'is-active': activeTag === item.slug }"
-        type="button"
-        @click="applyFilter('tag', activeTag === item.slug ? '' : item.slug)"
-      >
-        #{{ item.name }}
-      </button>
+    <div v-if="tags.length" class="tag-section">
+      <div id="blog-tags" ref="tagList" class="filters filters--tags" :class="{ collapsed: !expanded }">
+        <button
+          v-for="(item, i) in orderedTags"
+          :style="{ visibility: !expanded && i >= rowLimit ? 'hidden' : undefined }"
+          :aria-pressed="activeTag === item.slug"
+          :key="item.id"
+          class="chip chip--tag"
+          :class="{ 'is-active': activeTag === item.slug }"
+          type="button"
+          @click="applyFilter('tag', activeTag === item.slug ? '' : item.slug)"
+        >
+          #{{ item.name }}
+        </button>
+      </div>
     </div>
 
     <PageState v-if="loading" kind="loading" title="正在加载文章" description="列表加载完成后会显示在这里。" />
@@ -190,11 +226,6 @@ watch(() => route.query, load)
   gap: 1rem;
 }
 
-.head__links {
-  display: flex;
-  gap: 1rem;
-}
-
 /* 列表页是阅读入口，标题按全站统一的页标题尺度（--text-2xl）。
    改版前这里 scoped 覆盖成 1.5rem，比正文只大 1.5 倍，页面没有视觉起点。 */
 .title {
@@ -224,17 +255,16 @@ watch(() => route.query, load)
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 1.35rem;
+  gap: 0 var(--space-4);
   margin-bottom: 1.25rem;
   border-bottom: 1px solid var(--color-border-soft);
 }
 
 .filters--tags {
-  flex-wrap: wrap;
-  flex-wrap: balance;
+  position: relative;
   gap: 0.5rem;
   margin-top: -0.5rem;
-  margin-bottom: 1.75rem;
+  margin-bottom: 0;
   border-bottom: none;
 }
 
@@ -261,7 +291,16 @@ watch(() => route.query, load)
 }
 
 /* 标签是集合型筛选，保留胶囊——它们与分类不是同一类控件 */
+.filter-actions { display: flex; flex-wrap: wrap; align-items: center; }
+.tag-section { margin-bottom: var(--space-5); }
+.filters--tags.collapsed { max-height: 4.5rem; overflow: clip; }
+.toggle { min-height: 2.25rem; color: var(--color-accent); }
 .filters--tags .chip {
+  height: 2rem;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
   padding: 0.15rem 0.6rem;
   border: 1px solid var(--color-border-soft);
   border-radius: var(--radius-pill);
@@ -308,10 +347,8 @@ watch(() => route.query, load)
   gap: var(--space-4);
   width: 100%;
   padding: var(--space-5);
-  border: 1px solid var(--color-border-soft);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
+  background: var(--color-sheen);
   transition:
     transform 0.18s ease,
     border-color 0.18s ease,
@@ -321,9 +358,8 @@ watch(() => route.query, load)
 
 .item__link:hover {
   transform: translateY(-2px);
-  border-color: var(--color-border-strong);
   background: var(--color-surface-soft);
-  box-shadow: var(--shadow-card-hover);
+
 }
 
 .item__cover {
@@ -363,7 +399,7 @@ watch(() => route.query, load)
   margin: 0 0 0.65rem;
   font-size: var(--text-base);
   line-height: 1.75;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
 }
 
 .item__meta {
@@ -371,8 +407,7 @@ watch(() => route.query, load)
   flex-wrap: wrap;
   gap: 0.45rem;
   margin: auto 0 0;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--color-border-soft);
+  padding-top: var(--space-2);
   font-size: var(--text-xs);
   color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
@@ -423,6 +458,7 @@ watch(() => route.query, load)
 }
 
 @media (max-width: 48rem) {
+  .head { gap: var(--space-1); margin-bottom: var(--space-3); }
   .list {
     grid-template-columns: 1fr;
   }

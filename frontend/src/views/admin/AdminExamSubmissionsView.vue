@@ -1,12 +1,13 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 成绩与人工评判（规划书 11.4 / 11.7）。
  *
  * 列表可切换「全部 / 待评判」；展开某份答卷后，对标记为待评判的题目逐题打分与写评语，
  * 全部评完后答卷自动置为「已完成」并重算总分。
  */
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import {
   fetchExam,
@@ -62,13 +63,17 @@ function hasUnsavedGrading(): boolean {
     const draft = editing[ans.id]
     if (!draft) return false
     return (
-      draft.score !== String(ans.score) ||
+      String(draft.score) !== String(ans.score) ||
       draft.comment !== (ans.reviewer_comment ?? '')
     )
   })
 }
 
 async function confirmDiscardGradingIfNeeded(): Promise<boolean> {
+  if (busy.value) {
+    toast.error('请等待当前操作完成')
+    return false
+  }
   if (!hasUnsavedGrading()) return true
   return dialog.confirm({
     title: '放弃未保存的评分或评语？',
@@ -93,7 +98,9 @@ const pendingCount = computed(() =>
     : rows.value.filter((row) => row.status === SUBMISSION_STATUS.PENDING_REVIEW).length,
 )
 
+let listRequest = 0
 async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const request = ++listRequest
   const silent = options.silent ?? false
   if (!silent && rows.value.length === 0) {
     loading.value = true
@@ -106,10 +113,12 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
         ? fetchPendingReviews(examId.value, { page: page.value, page_size: PAGE_SIZE })
         : fetchSubmissions(examId.value, { page: page.value, page_size: PAGE_SIZE }),
     ])
+    if (request !== listRequest) return
     exam.value = examDetail
     rows.value = data.items
     total.value = data.total
   } catch (err) {
+    if (request !== listRequest) return
     const msg = err instanceof Error ? err.message : '加载失败'
     if (rows.value.length > 0) {
       toast.error(msg)
@@ -117,7 +126,7 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
       error.value = msg
     }
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
@@ -214,17 +223,18 @@ function cancelEditScore(answer: SubmissionAnswer): void {
   }
 }
 
-async function saveScore(answer: SubmissionAnswer): Promise<void> {
+async function saveScore(answer: SubmissionAnswer, advance = false): Promise<void> {
   const draft = editing[answer.id]
-  if (!draft) return
+  if (!draft || busy.value) return
   const value = Number(draft.score)
-  if (Number.isNaN(value) || value < 0 || value > answer.max_question_score) {
+  if (!String(draft.score).trim() || !Number.isFinite(value) || !Number.isInteger(value * 2) || value < 0 || value > answer.max_question_score) {
     toast.error(`请输入 0 到 ${answer.max_question_score} 之间的有效分数`)
     return
   }
   busy.value = true
   try {
-    const summary = await scoreAnswer(answer.id, value, draft.comment.trim() || null)
+    const comment = draft.comment.trim() || null
+    const summary = await scoreAnswer(answer.id, value, comment)
     toast.success(`第 ${answer.order_no} 题已评分`)
 
     // ⚠️ 只改本地这几处，**不要**重新拉列表或详情。
@@ -233,7 +243,7 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
     // 那样 Vue 会重建整个答案列表，**滚动位置立刻回到顶部**，而批改时用户正逐题往下
     // 走，每保存一题就被弹回开头，非常难受。接口已经返回了最新汇总，够用了。
     answer.score = value
-    answer.reviewer_comment = draft.comment.trim() || null
+    answer.reviewer_comment = comment
     answer.needs_manual_review = false
     editingAnswers[answer.id] = false
 
@@ -248,6 +258,18 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
     ) {
       total.value = Math.max(0, total.value - 1)
     }
+    if (advance && detail.value) {
+      const answers = detail.value.answers
+      const pos = answers.indexOf(answer)
+      const target = answers.slice(pos + 1).find(needsScore) ?? answers.find(needsScore)
+      if (target) {
+        busy.value = false
+        await nextTick()
+        const field = document.getElementById('score-' + target.id) as HTMLInputElement | null
+        field?.focus()
+        field?.select()
+      } else toast.success('这份答卷已全部评完')
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '评分失败')
   } finally {
@@ -255,17 +277,14 @@ async function saveScore(answer: SubmissionAnswer): Promise<void> {
   }
 }
 
-async function setFilter(next: Filter): Promise<void> {
+function setFilter(next: Filter): void {
   const queryFilter = next === 'pending' ? 'pending' : undefined
   if (filter.value === next && page.value === 1) return
-  if (!(await confirmDiscardGradingIfNeeded())) return
-  detail.value = null
   // 换筛选条件写入 URL query 并回到第 1 页：刷新后可保留筛选，切回时不会落在空白页
   void router.push({ query: { ...route.query, filter: queryFilter, page: undefined } })
 }
 
-async function goToPage(nextPage: number): Promise<void> {
-  if (!(await confirmDiscardGradingIfNeeded())) return
+function goToPage(nextPage: number): void {
   void router.push({ query: { ...route.query, page: nextPage } })
 }
 
@@ -285,12 +304,13 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', beforeUnload)
 })
 
-onBeforeRouteLeave(async () => {
-  return confirmDiscardGradingIfNeeded()
-})
+onBeforeRouteLeave(confirmDiscardGradingIfNeeded)
+onBeforeRouteUpdate(confirmDiscardGradingIfNeeded)
 
 // 筛选与翻页只改 URL query，由这里触发重新加载（与考试列表同一套做法）
-watch(() => route.query, () => {
+watch(() => [route.query, examId.value], () => {
+  detailReqId++
+  loadingDetailId.value = null
   detail.value = null
   void load()
 })
@@ -300,8 +320,7 @@ watch(() => route.query, () => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">成绩与评判{{ exam ? ` · ${exam.title}` : '' }}</h1>
+    <PageHeader :title="exam ? `成绩与评判 · ${exam.title}` : '成绩与评判'">
       <div class="head__actions">
         <button
           class="button button--sm"
@@ -316,7 +335,7 @@ watch(() => route.query, () => {
           返回考试
         </RouterLink>
       </div>
-    </div>
+    </PageHeader>
 
     <div class="filters">
       <button
@@ -399,7 +418,7 @@ watch(() => route.query, () => {
           <button
             class="link"
             type="button"
-            :disabled="loadingDetailId === row.submission_id"
+            :disabled="busy || loadingDetailId === row.submission_id"
             @click="openDetail(row.submission_id)"
           >
             {{
@@ -436,8 +455,12 @@ watch(() => route.query, () => {
               <span class="answer__value">{{ answer.reference_answer || '（无）' }}</span>
             </p>
 
-            <form v-if="isEditingScore(answer)" class="scoring" @submit.prevent="saveScore(answer)">
+            <form v-if="isEditingScore(answer)" class="scoring"
+              @keydown.ctrl.enter.prevent="saveScore(answer, true)"
+              @keydown.meta.enter.prevent="saveScore(answer, true)"
+              @submit.prevent="saveScore(answer, ($event.submitter as HTMLButtonElement | null)?.value === 'next')">
               <input
+                :id="'score-' + answer.id" required :disabled="busy"
                 v-model="editing[answer.id].score"
                 class="input input--score"
                 type="number"
@@ -447,6 +470,7 @@ watch(() => route.query, () => {
                 :aria-label="`第 ${answer.order_no} 题得分`"
               />
               <input
+                :disabled="busy"
                 v-model="editing[answer.id].comment"
                 class="input"
                 type="text"
@@ -460,6 +484,9 @@ watch(() => route.query, () => {
               >
                 {{ busy ? '保存中…' : '保存评分' }}
               </button>
+              <button type="button" class="button button--sm" :disabled="busy" @click="editing[answer.id].score = '0'">零分</button>
+              <button type="button" class="button button--sm" :disabled="busy" @click="editing[answer.id].score = String(answer.max_question_score)">满分</button>
+              <button class="button button--sm" type="submit" value="next" title="Ctrl / ⌘ + Enter" :disabled="busy">保存并评下一题</button>
               <button
                 v-if="!needsScore(answer)"
                 class="button button--sm"

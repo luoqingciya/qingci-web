@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import gzip
@@ -239,9 +240,6 @@ async def test_connection(db: AsyncSession, body: WebDavTestRequest) -> dict[str
 def _build_record_outputs(rows: list[BackupRecord]) -> list[BackupRecordOut]:
     by_id = {row.backup_id: row for row in rows}
     children_count: dict[str, int] = {}
-    for row in rows:
-        if row.parent_backup_id and row.status == "success":
-            children_count[row.parent_backup_id] = children_count.get(row.parent_backup_id, 0) + 1
 
     def calc_depth(rec: BackupRecord) -> int:
         depth = 1
@@ -250,11 +248,15 @@ def _build_record_outputs(rows: list[BackupRecord]) -> list[BackupRecordOut]:
         while cur.parent_backup_id and cur.parent_backup_id in by_id:
             if cur.parent_backup_id in visited:
                 break
-            visited.add(cur.parent_backup_id)
+            parent = cur.parent_backup_id
+            children_count[parent] = children_count.get(parent, 0) + 1
+            visited.add(parent)
             cur = by_id[cur.parent_backup_id]
             depth += 1
         return depth
 
+    # 级联删除包含间接后代，提示数量必须和实际删除范围一致。
+    depths = {r.backup_id: calc_depth(r) for r in rows}
     result: list[BackupRecordOut] = []
     for row in rows:
         result.append(
@@ -277,7 +279,7 @@ def _build_record_outputs(rows: list[BackupRecord]) -> list[BackupRecordOut]:
                 alembic_revision=row.alembic_revision,
                 error_message=row.error_message,
                 created_at=to_iso8601(row.created_at) or "",
-                chain_depth=calc_depth(row) if row.mode == "incremental" else 1,
+                chain_depth=depths[row.backup_id],
                 dependents_count=children_count.get(row.backup_id, 0),
             )
         )
@@ -855,6 +857,59 @@ async def sync_remote_backups(db: AsyncSession) -> dict[str, Any]:
 # ---------------- 恢复备份（全量 + 链式增量） ----------------
 
 
+async def _load_chain(db: AsyncSession, backup_id: str) -> list[BackupRecord]:
+    stmt = select(BackupRecord).where(BackupRecord.status == "success")
+    by_id = {r.backup_id: r for r in (await db.execute(stmt)).scalars()}
+    target = by_id.get(backup_id)
+    if target is None:
+        raise BizError(ErrorCode.RESOURCE_NOT_FOUND, "备份不存在或未成功")
+    return _resolve_chain(target, by_id)
+
+
+def _upload_keys(manifest: dict[str, Any]) -> set[str]:
+    files = manifest.get("files")
+    if manifest.get("include_uploads") is not True or not isinstance(files, dict):
+        raise BizError(ErrorCode.PARAM_INVALID, "此节点没有上传文件快照，请仅恢复数据库")
+    if any(_safe_rel_path(key) != key for key in files):
+        raise BizError(ErrorCode.PARAM_INVALID, "上传文件清单包含异常路径")
+    return set(files)
+
+
+def _current_upload_keys() -> set[str]:
+    root = settings.upload_path
+    return {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if not path.is_symlink() and path.is_file()
+    }
+
+
+async def preview_restore(db: AsyncSession, backup_id: str) -> dict[str, Any]:
+    """只读取本地清单，不下载、不修改文件。实际恢复时再核验远端归档。"""
+    chain = await _load_chain(db, backup_id)
+    manifest = json.loads(chain[-1].manifest_json or "{}")
+    if manifest.get("backup_id") != backup_id:
+        raise BizError(ErrorCode.PARAM_INVALID, "本地备份清单不完整")
+    tables = set(await _list_business_tables(db))
+    snapshot = set(manifest.get("db_tables") or {})
+    uploads = None
+    if manifest.get("include_uploads") is True:
+        needed = _upload_keys(manifest)
+        current = await asyncio.to_thread(_current_upload_keys)
+        uploads = {
+            "add": len(needed - current),
+            "replace": len(needed & current),
+            "remove": len(current - needed),
+        }
+    return {
+        "chain": [rec.backup_id for rec in chain],
+        "tables": len(snapshot & tables),
+        "skipped_tables": sorted(snapshot - tables),
+        "preserved_tables": sorted(tables - snapshot),
+        "uploads": uploads,
+    }
+
+
 async def restore_backup(
     backup_id: str,
     body: BackupRestoreRequest,
@@ -891,23 +946,23 @@ async def _restore_backup_locked(
         cfg = await get_or_create_config(db)
         client = _build_client_from_config(cfg)
 
-        stmt = select(BackupRecord).where(BackupRecord.status == "success")
-        all_rows = list((await db.execute(stmt)).scalars().all())
-        by_id = {r.backup_id: r for r in all_rows}
-        target = by_id.get(backup_id)
-        if target is None:
-            raise BizError(ErrorCode.RESOURCE_NOT_FOUND, f"备份记录 {backup_id} 不存在或未成功")
-
-        chain = _resolve_chain(target, by_id)
+        chain = await _load_chain(db, backup_id)
 
         with tempfile.TemporaryDirectory(prefix="qingci_restore_") as tmp_dir:
             tmp_root = Path(tmp_dir)
             archive_paths: list[tuple[BackupRecord, Path, dict[str, Any]]] = []
 
             for rec in chain:
-                local_arc = tmp_root / rec.filename
+                local_arc = tmp_root / f"{len(archive_paths)}.tar.gz"
                 await client.download_file(rec.filename, local_arc)
                 manifest = _read_manifest_from_archive(local_arc)
+                if (
+                    manifest != json.loads(rec.manifest_json or "{}")
+                    or manifest.get("backup_id") != rec.backup_id
+                ):
+                    raise BizError(
+                        ErrorCode.PARAM_INVALID, "远端归档与本地备份清单不一致，已停止恢复"
+                    )
                 archive_paths.append((rec, local_arc, manifest))
 
             target_manifest = archive_paths[-1][2]
@@ -916,6 +971,12 @@ async def _restore_backup_locked(
             restored_files = 0
             removed_files = 0
 
+            staged = None
+            if body.restore_uploads:
+                staged = await asyncio.to_thread(
+                    _stage_uploads, archive_paths, target_manifest, tmp_root
+                )
+
             # 1. 恢复数据库
             if body.restore_db:
                 restored_tables, restored_rows = await _restore_database(
@@ -923,10 +984,8 @@ async def _restore_backup_locked(
                 )
 
             # 2. 恢复上传目录
-            if body.restore_uploads:
-                restored_files, removed_files = _restore_uploads(
-                    archive_paths, target_manifest, tmp_root
-                )
+            if staged is not None:
+                restored_files, removed_files = _apply_uploads(*staged)
 
         logger.info(
             "WebDAV 恢复完成 | target={} 链长={} 恢复表={} 恢复行={} 恢复文件={} 清理多余文件={}",
@@ -949,6 +1008,47 @@ async def _restore_backup_locked(
         }
 
 
+def _stage_tables(
+    archive_paths: list[tuple[BackupRecord, Path, dict[str, Any]]],
+    metadata: dict[str, Any],
+    existing: set[str],
+) -> dict[str, Path]:
+    """从新到旧顺序读取每个归档一次，所有表校验完毕后才允许开始写库。"""
+    needed = existing.intersection(metadata)
+    staged: dict[str, Path] = {}
+    for _, arc_path, _ in reversed(archive_paths):
+        if not needed:
+            break
+        with tarfile.open(arc_path, "r|gz") as tar:
+            for member in tar:
+                if not member.isfile() or not member.name.startswith("db/"):
+                    continue
+                table = member.name[3:].removesuffix(".jsonl.gz")
+                if table not in needed or member.name != f"db/{table}.jsonl.gz":
+                    continue
+                fh = tar.extractfile(member)
+                if fh is None:
+                    raise BizError(ErrorCode.PARAM_INVALID, f"归档缺少表 {table}")
+                meta = metadata[table]
+                path = arc_path.parent / f"{table}.jsonl"
+                digest = hashlib.sha256()
+                rows = 0
+                with gzip.GzipFile(fileobj=fh) as src, path.open("wb") as dest:
+                    for line in src:
+                        digest.update(line)
+                        dest.write(line)
+                        rows += 1
+                if digest.hexdigest() != meta.get("sha256") or rows != meta.get("rows"):
+                    raise BizError(ErrorCode.PARAM_INVALID, f"表 {table} 校验失败，已停止恢复")
+                staged[table] = path
+                needed.remove(table)
+                if not needed:
+                    break
+    if needed or not staged:
+        raise BizError(ErrorCode.PARAM_INVALID, "归档缺少业务表数据，已停止恢复")
+    return staged
+
+
 async def _restore_database(
     db: AsyncSession,
     archive_paths: list[tuple[BackupRecord, Path, dict[str, Any]]],
@@ -958,45 +1058,19 @@ async def _restore_database(
     existing_tables = set(await _list_business_tables(db))
     target_tables_meta: dict[str, Any] = target_manifest.get("db_tables") or {}
 
-    # 预先定位每张表应该从链上哪一个归档中读取
-    table_sources: dict[str, Path] = {}
-    for tbl in target_tables_meta:
-        if tbl not in existing_tables or not _SAFE_IDENT_RE.match(tbl):
-            continue
-        member_name = f"db/{tbl}.jsonl.gz"
-        for _rec, arc_path, arc_manifest in reversed(archive_paths):
-            meta = (arc_manifest.get("db_tables") or {}).get(tbl)
-            if isinstance(meta, dict) and meta.get("changed"):
-                table_sources[tbl] = arc_path
-                break
-        else:
-            # 兜底：若 manifest 未标 changed 但包内存在该成员
-            for _rec, arc_path, _m in reversed(archive_paths):
-                with tarfile.open(arc_path, "r:gz") as tar:
-                    if member_name in tar.getnames():
-                        table_sources[tbl] = arc_path
-                        break
-
+    staged_tables = await asyncio.to_thread(
+        _stage_tables, archive_paths, target_tables_meta, existing_tables
+    )
     restored_tables = 0
     restored_rows = 0
 
     await db.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
     try:
-        # 先清空全部业务表，避免目标快照不存在的脏数据残留
-        for tbl in sorted(existing_tables):
+        for tbl in staged_tables:
             await db.execute(text(f"DELETE FROM `{tbl}`"))
 
-        # 按表写入目标快照数据
-        for tbl, arc_path in sorted(table_sources.items()):
-            member_name = f"db/{tbl}.jsonl.gz"
-            with tarfile.open(arc_path, "r:gz") as tar:
-                member = tar.getmember(member_name)
-                fh = tar.extractfile(member)
-                if fh is None:
-                    continue
-                raw_jsonl = gzip.decompress(fh.read()).decode("utf-8")
-
-            lines = [line for line in raw_jsonl.splitlines() if line.strip()]
+        for tbl, path in staged_tables.items():
+            lines = path.read_bytes().splitlines()
             restored_tables += 1
             if not lines:
                 continue
@@ -1017,7 +1091,7 @@ async def _restore_database(
             first_obj = json.loads(lines[0])
             insert_cols = [c for c in first_obj if c in valid_cols and _SAFE_IDENT_RE.match(c)]
             if not insert_cols:
-                continue
+                raise BizError(ErrorCode.PARAM_INVALID, f"表 {tbl} 字段不兼容")
 
             cols_sql = ", ".join(f"`{c}`" for c in insert_cols)
             params_sql = ", ".join(f":p_{idx}" for idx in range(len(insert_cols)))
@@ -1038,30 +1112,32 @@ async def _restore_database(
                 await db.execute(insert_stmt, batch)
                 restored_rows += len(batch)
 
+        await db.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
         await db.commit()
-    except Exception:
+    except BaseException:
+        # 会话变量属于物理连接，事务回滚不会自动重置它。
+        try:
+            await db.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        except BaseException:
+            await db.invalidate()
         await db.rollback()
         raise
-    finally:
-        with contextlib.suppress(Exception):
-            await db.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
-            await db.commit()
 
     return restored_tables, restored_rows
 
 
-def _restore_uploads(
+def _stage_uploads(
     archive_paths: list[tuple[BackupRecord, Path, dict[str, Any]]],
     target_manifest: dict[str, Any],
     tmp_root: Path,
-) -> tuple[int, int]:
-    """按目标快照的完整文件清单还原 ``uploads/`` 目录。"""
+) -> tuple[Path, set[str]]:
+    """先验证待恢复的完整文件快照，不修改线上文件。"""
     expected_files: dict[str, Any] = target_manifest.get("files") or {}
     staging = tmp_root / "uploads_staging"
     staging.mkdir(parents=True, exist_ok=True)
 
     # 预先按包顺序建立 files/{rel} 索引：靠后的包覆盖靠前的包
-    needed = {_safe_rel_path(rel) for rel in expected_files}
+    needed = _upload_keys(target_manifest)
     extracted: set[str] = set()
 
     for _rec, arc_path, _arc_manifest in reversed(archive_paths):
@@ -1081,14 +1157,27 @@ def _restore_uploads(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with dest.open("wb") as out_fh:
                     shutil.copyfileobj(fh, out_fh)
+                with dest.open("rb") as check:
+                    digest = hashlib.file_digest(check, "sha256").hexdigest()
+                if digest != expected_files[rel].get("sha256"):
+                    raise BizError(ErrorCode.PARAM_INVALID, f"文件 {rel} 校验失败，已停止恢复")
                 extracted.add(rel)
+    if extracted != needed:
+        raise BizError(ErrorCode.PARAM_INVALID, "备份链缺少上传文件，已停止恢复")
+    for rel in needed:
+        dest = settings.upload_path / rel
+        if dest.resolve() != settings.upload_path.resolve() / rel or dest.is_symlink():
+            raise BizError(ErrorCode.PARAM_INVALID, "恢复路径包含符号链接")
+    return staging, needed
 
+
+def _apply_uploads(staging: Path, needed: set[str]) -> tuple[int, int]:
     upload_root = settings.upload_path
     upload_root.mkdir(parents=True, exist_ok=True)
 
     # 1. 写入还原出的文件
     restored_files = 0
-    for rel in sorted(extracted):
+    for rel in sorted(needed):
         src = staging / rel
         dst = upload_root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)

@@ -129,8 +129,24 @@ function scrollActiveIntoView(): void {
   el?.scrollIntoView({ block: 'nearest' })
 }
 
+let prefix = ''
+let lastKey = 0
 function onKeydown(event: KeyboardEvent): void {
-  if (props.disabled) return
+  if (props.disabled || event.isComposing) return
+  if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault()
+    const now = Date.now()
+    const key = event.key.toLocaleLowerCase()
+    prefix = open.value && now - lastKey < 800 ? prefix + key : key
+    lastKey = now
+    if (!open.value) toggle()
+    const match = props.options.findIndex(o => !o.disabled && o.label.toLocaleLowerCase().includes(prefix))
+    if (match >= 0) {
+      activeIndex.value = match
+      void nextTick(scrollActiveIntoView)
+    }
+    return
+  }
   if (!open.value) {
     if (
       event.key === 'Enter' ||

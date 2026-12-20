@@ -205,6 +205,7 @@ class SaveAnswerRequest(BaseModel):
     submission_token: str = Field(min_length=1)
     question_id: int
     user_answer: str | None = Field(default=None, max_length=20000)
+    revision: int | None = Field(default=None, ge=1, le=9007199254740991)
     time_spent_sec: int | None = Field(default=None, ge=0, le=86400)
 
 

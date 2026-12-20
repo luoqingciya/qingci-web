@@ -140,13 +140,13 @@ const SHOT_PROBE = `(() => {
     link: pick(document.querySelector('.admin-nav__link'), ['color']),
     rootAccent: getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim(),
     /* 后台**不应**出现前台导航：后台已有自己的 AdminNav，两条导航并存是回归
-       （前台五项 + 后台八项堆在一起既冗余又抢焦点）。同时 `--shell-header-h`
+       （前台五项 + 后台八项堆在一起既冗余又抢焦点）。同时 --shell-header-h
        已随「后台不显示前台导航」一并移除，不应再被写入。
        —— 这里同时记录公开页的 site-header 是否存在，供分析脚本按页区分。 */
     hasSiteHeader: !!document.querySelector('.site-header'),
     /* 原子控件（SelectField / DateTimeField）的**根元素**是定位容器，不应带边框——
-       视觉由内部的 trigger 承担。调用方若透传带 border 的 class（如 `.composer__field`、
-       `.field__input`），会与 trigger 的边框叠成「同心双框」，看起来像两个输入框。 */
+       视觉由内部的 trigger 承担。调用方若透传带 border 的 class（如 .composer__field、
+       .field__input），会与 trigger 的边框叠成「同心双框」，看起来像两个输入框。 */
     controlRootBorders: (() => {
       const out = {};
       for (const sel of ['.select', '.dt']) {
@@ -175,6 +175,16 @@ function base32Decode(input) {
     bytes.push(parseInt(bits.slice(i, i + 8), 2))
   }
   return Buffer.from(bytes)
+}
+
+// 同一测试账号连续登录时，等下一个真实时间窗口，避免重复提交已使用的动态码。
+let lastTotpWindow = -1
+async function freshTotpCode(secret) {
+  while (Math.floor(Date.now() / 30000) <= lastTotpWindow) {
+    await sleep(30000 - Date.now() % 30000 + 100)
+  }
+  lastTotpWindow = Math.floor(Date.now() / 30000)
+  return totpCode(secret)
 }
 
 function totpCode(secret) {
@@ -210,7 +220,7 @@ function send(method, params = {}, sessionId) {
         pending.delete(id)
         reject(new Error(`CDP 超时: ${method}`))
       }
-    }, 20000)
+    }, 20000).unref()
   })
 }
 
@@ -230,7 +240,7 @@ async function evaluate(sessionId, expression) {
 async function waitFor(sessionId, expression, label, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (await evaluate(sessionId, expression)) return
+    if (await evaluate(sessionId, `!!document.body && (${expression})`)) return
     await sleep(200)
   }
   const text = await evaluate(sessionId, 'document.body.innerText.slice(0, 400)')
@@ -292,17 +302,6 @@ function setTextarea(selector, value) {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
     setter.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event('input', { bubbles: true }));
-    return true;
-  })()`
-}
-
-function setSelect(selector, value) {
-  return `(() => {
-    const el = document.querySelector(${JSON.stringify(selector)});
-    if (!el) return false;
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-    setter.call(el, ${JSON.stringify(value)});
-    el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   })()`
 }
@@ -433,7 +432,7 @@ async function main() {
 
     // 1) 创建账号与密码
     await evaluate(sessionId, setInput('qingci', 'e2etest'))
-    await evaluate(sessionId, setInput('青瓷', '端到端测试'))
+    await evaluate(sessionId, setInput('清辞', '端到端测试'))
     await evaluate(sessionId, setPasswordInput(0, PASSWORD))
     await evaluate(sessionId, setPasswordInput(1, PASSWORD))
     await evaluate(sessionId, clickByText('创建账号'))
@@ -463,7 +462,7 @@ async function main() {
       `document.querySelector('.secret code').textContent.trim()`,
     )
     if (!secret || secret.includes('生成中')) throw new Error('未取到 TOTP 密钥')
-    await evaluate(sessionId, setInput('000000', totpCode(secret)))
+    await evaluate(sessionId, setInput('000000', await freshTotpCode(secret)))
     await evaluate(sessionId, clickByText('确认绑定'))
     await waitFor(
       sessionId,
@@ -475,7 +474,7 @@ async function main() {
       `[...document.querySelectorAll('.codes li')].map((li) => li.textContent.trim())`,
     )
     console.log('步骤 3 绑定 TOTP：OK')
-    console.log('步骤 4 恢复码数量：', codes.length, '示例：', codes[0])
+    console.log('步骤 4 恢复码数量：', codes.length)
 
     // 5) 进入安全设置并登出
     await send('Page.navigate', { url: `${APP}/admin/security` }, sessionId)
@@ -515,7 +514,7 @@ async function main() {
     await waitFor(
       sessionId,
       `!!document.querySelector('.tabs__item.is-active') &&
-        document.body.innerText.includes('输入账号密码')`,
+        !!document.querySelector('.section input[type=password]')`,
       '切换到密码登录',
     )
     await evaluate(sessionId, setPasswordInput(0, PASSWORD))
@@ -525,7 +524,7 @@ async function main() {
       `document.body.innerText.includes('密码已通过')`,
       '密码通过后要求第二因子',
     )
-    await evaluate(sessionId, setInput('000000', totpCode(secret)))
+    await evaluate(sessionId, setInput('000000', await freshTotpCode(secret)))
     await evaluate(sessionId, clickByText('确认'))
     await waitFor(
       sessionId,
@@ -592,6 +591,20 @@ async function main() {
     // 10) 新建待办
     await send('Page.navigate', { url: `${APP}/admin/todos` }, sessionId)
     await waitFor(sessionId, `!!document.querySelector('.composer__title')`, '待办页')
+    const initialDate = await evaluate(sessionId, "document.querySelector('.dt__trigger').innerText")
+    await evaluate(sessionId, "document.querySelector('.dt__trigger').click()")
+    await waitFor(sessionId, "!!document.querySelector('.dt__panel')", '打开时间面板')
+    await evaluate(sessionId, clickByText('明天'))
+    await evaluate(sessionId, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    await waitFor(sessionId, "!document.querySelector('.dt__panel')", '取消日期')
+    if (await evaluate(sessionId, "document.querySelector('.dt__trigger').innerText") !== initialDate) {
+      throw new Error('取消日期后原值发生了变化')
+    }
+    await evaluate(sessionId, "document.querySelector('.dt__trigger').click()")
+    await waitFor(sessionId, "!!document.querySelector('.dt__panel')", '重新打开时间面板')
+    await evaluate(sessionId, clickByText('明天'))
+    await evaluate(sessionId, "document.querySelector('.dt__quick-btn--confirm').click()")
+    await waitFor(sessionId, `document.querySelector('.dt__trigger').innerText !== ${JSON.stringify(initialDate)}`, '确认日期')
     const todoMarker = '端到端待办'
     await evaluate(sessionId, setInput('要做点什么？', todoMarker))
     await evaluate(sessionId, clickByText('添加'))
@@ -600,7 +613,12 @@ async function main() {
       `document.body.innerText.includes(${JSON.stringify(todoMarker)})`,
       '待办出现在列表',
     )
-    console.log('步骤 12 新建待办：OK')
+    await evaluate(sessionId, clickByText('批量操作'))
+    await waitFor(sessionId, "!!document.querySelector('.batch input')", '进入多选模式')
+    await evaluate(sessionId, "document.querySelector('.batch input').click()")
+    await evaluate(sessionId, clickByText('批量完成'))
+    await waitFor(sessionId, "!!document.querySelector('.item--done') && !document.querySelector('.batch input')", '批量完成待办')
+    console.log('步骤 12 日期取消、确认和批量完成待办：OK')
 
     // 11) Ctrl + K 唤起快速笔记（规划书 10.2）
     const ctrlK = {
@@ -711,11 +729,9 @@ async function main() {
     await send('Page.navigate', { url: `${APP}/admin/exams` }, sessionId)
     await waitFor(sessionId, `!!document.querySelector('.composer__title')`, '考试列表')
     await evaluate(sessionId, setInput('考试名称，如「Python 基础练习」', '端到端考试'))
-    // 第 2 个 select 是模式选择（刷题 / 考试）
-    await evaluate(
-      sessionId,
-      setSelect('.composer select:nth-of-type(1)', '2'),
-    )
+    await evaluate(sessionId, clickSelector('.composer__mode [role="combobox"]'))
+    await waitFor(sessionId, `!!document.querySelector('.composer__mode [role="option"]:nth-child(2)')`, '考试模式选择')
+    await evaluate(sessionId, clickSelector('.composer__mode [role="option"]:nth-child(2)'))
     await evaluate(sessionId, clickByText('创建'))
     await waitFor(sessionId, `!!document.querySelector('.import__input')`, '考试详情页')
 
@@ -843,13 +859,15 @@ async function main() {
       `步骤 22 切屏与失焦上报：OK（切屏 ${before.tab}→${after.tab}，失焦 ${before.blur}→${after.blur}）`,
     )
 
-    // 18) 作答并提交（提交前的确认框由上方的对话框处理器自动确认）
+    // 18) 作答并通过页面确认框提交
     //
     // 刻意停留 1.2 秒再作答：这样「每题耗时」会累计到 ≥1 秒，
     // 报告页的耗时才有一个可断言的真实值（否则可能四舍五入成 0）。
     await sleep(1200)
     await evaluate(sessionId, clickByText('pip'))
     await evaluate(sessionId, clickByText('提交答卷'))
+    await waitFor(sessionId, `!!document.querySelector('.dialog__actions .button--primary')`, '确认交卷')
+    await evaluate(sessionId, clickSelector('.dialog__actions .button--primary'))
     await waitFor(
       sessionId,
       `document.body.innerText.includes('答卷已提交') || document.body.innerText.includes('成绩')`,
@@ -1122,17 +1140,34 @@ async function main() {
     )
     console.log('步骤 31 彻底删除（标题确认）：OK（', purgeText, '）')
 
+    // 空测试库没有已发布文章，先通过真实接口创建一个确定的搜索命中。
+    const seeded = await evaluate(sessionId, `(async () => {
+      const post = async (url, body) => (await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      })).json()
+      const created = await post('/api/blog/admin/posts', { title: '端到端搜索测试', content: '端到端正文' })
+      if (created.code !== 0) return false
+      const result = await post('/api/blog/admin/posts/' + created.data.id + '/publish', { status: 1 })
+      return result.code === 0
+    })()`)
+    if (!seeded) throw new Error('无法发布测试文章')
+
     // 27) 博客搜索页（规划书第十二章）
     //
     // 与题内搜索同理：本机没有 Meilisearch，这里验证的是**页面接线**——
     // 从列表页进入搜索页、查询串回填、提交后要么出结果要么给出可读错误。
     await send('Page.navigate', { url: `${APP}/blog` }, sessionId)
-    await waitFor(sessionId, `!!document.querySelector('.head__links')`, '文章列表页出现搜索入口')
-    // 入口是 <a>（RouterLink），clickByText 只找 button，这里用选择器点
-    await evaluate(sessionId, clickSelector('.head__links a'))
+    await waitFor(sessionId, `!!document.querySelector('.site-header__search')`, '文章列表页出现搜索入口')
+    // 入口是导航栏的 <a>，clickByText 只找 button，这里用选择器点
+    await evaluate(sessionId, clickSelector('.site-header__search'))
     await waitFor(sessionId, `!!document.querySelector('.input')`, '进入搜索页')
     await evaluate(sessionId, setInputBySelector('.input', '端到端'))
-    await evaluate(sessionId, clickByText('搜索'))
+    await evaluate(sessionId, `document.querySelector('.input').focus()`)
+    for (const type of ['keyDown', 'keyUp']) {
+      await send('Input.dispatchKeyEvent', {
+        type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: type === 'keyDown' ? '\r' : '',
+      }, sessionId)
+    }
     await waitFor(
       sessionId,
       `document.body.innerText.includes('共找到') ||
@@ -1140,6 +1175,9 @@ async function main() {
        document.body.innerText.includes('搜索功能未启用')`,
       '搜索页给出结果或可读错误',
     )
+    const searchRequests = await evaluate(sessionId, `performance.getEntriesByType('resource')
+      .filter(entry => new URL(entry.name).pathname === '/api/search').length`)
+    if (searchRequests !== 1) throw new Error('按一次回车触发了 ' + searchRequests + ' 次搜索请求')
     const blogSearchState = await evaluate(
       sessionId,
       `(() => {
@@ -1197,10 +1235,11 @@ async function main() {
     }
 
     await send('Page.navigate', { url: `${APP}/admin/notes` }, sessionId)
-    await waitFor(sessionId, `document.body.innerText.includes('笔记')`, '笔记页')
+    await waitFor(sessionId, clickProbe('新建笔记'), '笔记页')
     await evaluate(sessionId, clickByText('新建笔记'))
-    await waitFor(sessionId, `!!document.querySelector('.editor__input')`, '笔记编辑器打开')
+    await waitFor(sessionId, `!!document.querySelector('.editor-textarea')`, '笔记编辑器打开')
     if (await evaluate(sessionId, `!!document.querySelector('.ai')`)) {
+      await evaluate(sessionId, setTextarea('.editor-textarea', '用于生成摘要的笔记正文。'))
       await evaluate(sessionId, clickByText('摘要'))
       await waitFor(sessionId, `!!document.querySelector('.ai__result-text')`, 'AI 摘要结果出现')
       const summary = await evaluate(
@@ -1208,7 +1247,7 @@ async function main() {
         `document.querySelector('.ai__result-text').innerText.trim()`,
       )
       await evaluate(sessionId, clickByText('插入到开头'))
-      const content = await evaluate(sessionId, `document.querySelector('.editor__input').value`)
+      const content = await evaluate(sessionId, `document.querySelector('.editor-textarea').value`)
       if (!content.includes(summary)) {
         throw new Error(`摘要没有写入正文：${content}`)
       }
@@ -1248,7 +1287,7 @@ async function main() {
     await evaluate(sessionId, clickByText('密码登录'))
     await waitFor(
       sessionId,
-      `document.body.innerText.includes('输入账号密码')`,
+      `!!document.querySelector('.section input[type=password]')`,
       '切换到密码登录',
     )
     await evaluate(sessionId, setPasswordInput(0, 'definitely-wrong-password'))
@@ -1267,7 +1306,7 @@ async function main() {
     await evaluate(sessionId, setPasswordInput(0, PASSWORD))
     await evaluate(sessionId, CLICK_SECTION_PRIMARY)
     await waitFor(sessionId, `document.body.innerText.includes('密码已通过')`, '密码通过')
-    await evaluate(sessionId, setInput('000000', totpCode(secret)))
+    await evaluate(sessionId, setInput('000000', await freshTotpCode(secret)))
     await evaluate(sessionId, clickByText('确认'))
     await waitFor(sessionId, `!!document.querySelector('.shell')`, '进入后台')
 
@@ -1296,7 +1335,7 @@ async function main() {
     await evaluate(sessionId, clickByText('密码登录'))
     await waitFor(
       sessionId,
-      `document.body.innerText.includes('输入账号密码')`,
+      `!!document.querySelector('.section input[type=password]')`,
       '切换到密码登录',
     )
     await evaluate(sessionId, setPasswordInput(0, PASSWORD))
@@ -1307,7 +1346,7 @@ async function main() {
     await evaluate(sessionId, setPasswordInput(0, NEW_PASSWORD))
     await evaluate(sessionId, CLICK_SECTION_PRIMARY)
     await waitFor(sessionId, `document.body.innerText.includes('密码已通过')`, '新密码通过')
-    await evaluate(sessionId, setInput('000000', totpCode(secret)))
+    await evaluate(sessionId, setInput('000000', await freshTotpCode(secret)))
     await evaluate(sessionId, clickByText('确认'))
     await waitFor(
       sessionId,

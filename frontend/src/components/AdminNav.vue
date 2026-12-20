@@ -15,7 +15,17 @@
  * 各视图自己渲染 `<AdminNav />`（15 个视图），改成 fixed 后它们**不需要改动**，
  * 内容区只需用 `--admin-nav-w` 让出左侧宽度（见 ContentPage.vue）。
  */
+import { onMounted, ref } from 'vue'
 import { areaPath, homeUrl } from '../utils/nav'
+
+const nav = ref<HTMLElement | null>(null)
+onMounted(() => {
+  const bar = nav.value
+  const active = bar?.querySelector<HTMLElement>('.router-link-active')
+  if (bar && active && bar.scrollWidth > bar.clientWidth) {
+    bar.scrollLeft = active.offsetLeft - (bar.clientWidth - active.offsetWidth) / 2
+  }
+})
 
 /** 派发事件唤起快速笔记弹层（它挂在 ContentPage 里，见 QuickNoteDialog） */
 function openQuickNote(): void {
@@ -53,7 +63,7 @@ const groups = [
 </script>
 
 <template>
-  <nav class="admin-nav" aria-label="后台导航">
+  <nav ref="nav" class="admin-nav" aria-label="后台导航">
     <div class="admin-nav__brand">
       <span class="admin-nav__mark" aria-hidden="true" />
       <span>后台</span>
@@ -197,11 +207,11 @@ const groups = [
     overflow-y: hidden;
     border-right: none;
     border-bottom: 1px solid var(--color-border-soft);
-    scrollbar-width: none;
+    scrollbar-width: thin;
   }
 
   .admin-nav::-webkit-scrollbar {
-    display: none;
+    height: 3px;
   }
 
   .admin-nav__brand,

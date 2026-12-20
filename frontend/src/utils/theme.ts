@@ -1,5 +1,5 @@
 /**
- * 外观变量推导（夜空深色 + 樱粉/天青）。
+ * 外观变量推导（夜空深色 + 暖金）。
  *
  * 后台只能改**少量**参数（背景图、模糊、遮罩、主色、副色），
  * 但前端需要用到更多派生值（半透明主色、渐变、发光阴影……）。
@@ -11,7 +11,7 @@
  */
 import type { SiteTheme } from '../api/types'
 
-export const DEFAULT_ACCENT = '#d3bc8e'
+export const DEFAULT_ACCENT = '#e8cd95'
 export const DEFAULT_ACCENT_SECONDARY = '#f4ead0'
 /** 渐变中间色。默认配色（原神金）是**单色相**的三档金：
  *  中金 → 浅金 → 最浅金。不要在这里引入第二个色相（早期用过紫），

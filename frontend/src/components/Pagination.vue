@@ -16,10 +16,18 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ change: [page: number] }>()
+
+function jump(event: Event) {
+  const field = event.target as HTMLInputElement
+  const target = Math.min(props.totalPages, Math.max(1, Math.trunc(field.valueAsNumber)))
+  field.value = String(props.page)
+  if (Number.isFinite(target) && target !== props.page) emit('change', target)
+}
 </script>
 
 <template>
-  <nav v-if="totalPages > 1" class="pager">
+  <nav v-if="totalPages > 1" class="pager" aria-label="分页">
+    <button v-if="totalPages > 5" class="pager__button" type="button" :disabled="page <= 1" @click="emit('change', 1)">首页</button>
     <button
       class="pager__button"
       type="button"
@@ -29,7 +37,9 @@ const emit = defineEmits<{ change: [page: number] }>()
       上一页
     </button>
     <span class="pager__info">
-      {{ page }} / {{ totalPages }}<template v-if="info"> · {{ info }}</template>
+      <input v-if="totalPages > 5" type="number" min="1" :max="totalPages" :value="page"
+        aria-label="跳转页码" @change="jump" @keydown.enter.prevent="jump" />
+      <template v-else>{{ page }}</template> / {{ totalPages }}<template v-if="info"> · {{ info }}</template>
     </span>
     <button
       class="pager__button"
@@ -39,5 +49,11 @@ const emit = defineEmits<{ change: [page: number] }>()
     >
       下一页
     </button>
+    <button v-if="totalPages > 5" class="pager__button" type="button" :disabled="page >= totalPages" @click="emit('change', totalPages)">末页</button>
   </nav>
 </template>
+
+<style scoped>
+.pager { flex-wrap: wrap; }
+.pager input { width: 4.5rem; padding: .25rem; color: inherit; background: transparent; border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
+</style>

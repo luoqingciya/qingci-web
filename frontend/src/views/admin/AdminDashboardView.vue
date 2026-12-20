@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 后台仪表盘（规划书 10.4）：登录后的落地页。
  *
@@ -10,7 +11,7 @@
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
-import { fetchDashboard } from '../../api/workspace'
+import { fetchDashboard, setTodoStatus } from '../../api/workspace'
 import type { Dashboard, PostBrief } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
@@ -26,6 +27,30 @@ const loading = ref(true)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
 
+let revision = 0
+const stale = ref(false)
+const completing = ref(new Set<number>())
+
+async function completeTask(id: number) {
+  if (completing.value.has(id)) return
+  completing.value.add(id)
+  try {
+    await setTodoStatus(id, 1)
+    toast.success('待办已完成')
+    await load({ silent: true })
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '更新失败')
+  } finally {
+    completing.value.delete(id)
+  }
+}
+
+function refreshVisible() {
+  if (document.visibilityState === 'visible' && !refreshing.value && !loading.value) {
+    void load({ silent: true })
+  }
+}
+
 const todoStats = computed(() => data.value?.todos ?? { pending: 0, due_today: 0, overdue: 0 })
 
 function isScheduledPost(post: PostBrief): boolean {
@@ -33,6 +58,7 @@ function isScheduledPost(post: PostBrief): boolean {
 }
 
 async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const request = ++revision
   const silent = options.silent ?? false
   if (silent && data.value) {
     refreshing.value = true
@@ -41,14 +67,21 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
   }
   error.value = null
   try {
-    data.value = await fetchDashboard()
+    const result = await fetchDashboard()
+    if (request !== revision) return
+    data.value = result
+    stale.value = false
   } catch (err) {
+    if (request !== revision) return
+    stale.value = true
     const msg = err instanceof Error ? err.message : '加载失败'
     if (data.value) toast.error(msg)
     else error.value = msg
   } finally {
-    loading.value = false
-    refreshing.value = false
+    if (request === revision) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -58,11 +91,16 @@ function onQuickNoteSaved(): void {
 
 onMounted(() => {
   setPageMeta({ title: '仪表盘' })
+  document.addEventListener('visibilitychange', refreshVisible)
+  window.addEventListener('online', refreshVisible)
   window.addEventListener('qingci:note-saved', onQuickNoteSaved)
   void load()
 })
 
 onUnmounted(() => {
+  revision++
+  document.removeEventListener('visibilitychange', refreshVisible)
+  window.removeEventListener('online', refreshVisible)
   window.removeEventListener('qingci:note-saved', onQuickNoteSaved)
 })
 </script>
@@ -71,8 +109,7 @@ onUnmounted(() => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">仪表盘</h1>
+    <PageHeader title="仪表盘">
       <!-- 统计口径是「本次打开时实时计算」，把时间放在标题右侧而不是页尾：
            它修饰的是整页数字，放在最底部会被当成页脚信息忽略。 -->
       <div v-if="data" class="head__meta">
@@ -81,12 +118,13 @@ onUnmounted(() => {
           {{ refreshing ? '刷新中…' : '刷新' }}
         </button>
       </div>
-    </div>
+    </PageHeader>
 
     <PageState v-if="loading" kind="loading" title="正在加载仪表盘" />
     <PageState v-else-if="error" kind="error" title="仪表盘加载失败" :description="error" action-label="重试" @action="load" />
 
     <template v-else-if="data">
+      <p v-if="stale" role="alert" class="muted">刷新未成功，当前数字可能已过期。请重新刷新。</p>
       <!-- 统计 -->
       <section class="stats">
         <RouterLink class="card stat" :to="{ path: areaPath('admin', '/todos'), query: { status: 0 } }">
@@ -120,6 +158,19 @@ onUnmounted(() => {
            被挤到页面最底部——它恰恰是最需要被立刻看到的。 -->
       <div class="grid">
         <div class="grid__main">
+          <section v-if="data.due_tasks?.length" class="block">
+            <h2 class="block__title">今日到期与逾期
+              <RouterLink class="block__more" :to="{ path: areaPath('admin', '/todos'), query: { status: 0 } }">全部待办 →</RouterLink>
+            </h2>
+            <ul class="list">
+              <li v-for="task in data.due_tasks" :key="task.id" class="row">
+                <span class="row__title">{{ task.title }}</span>
+                <span class="row__meta" :class="{ late: task.overdue }">{{ task.overdue ? '逾期 · ' : '' }}{{ formatDateTime(task.due_at) }}</span>
+                <button class="link" type="button" :aria-label="'完成待办 ' + task.title"
+                  :disabled="stale || completing.has(task.id)" @click="completeTask(task.id)">完成</button>
+              </li>
+            </ul>
+          </section>
           <!-- 最近文章 -->
           <section class="block">
             <h2 class="block__title">
@@ -159,6 +210,19 @@ onUnmounted(() => {
         </div>
 
         <div class="grid__side">
+          <section v-if="data.review_groups?.length" class="block">
+            <h2 class="block__title">待评判 · {{ data.pending_reviews }} 份
+              <RouterLink class="block__more" :to="areaPath('admin', '/exams')">全部考试 →</RouterLink>
+            </h2>
+            <ul class="quick">
+              <li v-for="group in data.review_groups" :key="group.exam_id">
+                <RouterLink class="quick__link" :to="{ path: areaPath('admin', '/exams/' + group.exam_id + '/submissions'), query: { filter: 'pending' } }">
+                  <span class="row__title">{{ group.title }}</span><span>{{ group.count }} 份 →</span>
+                </RouterLink>
+              </li>
+            </ul>
+            <p class="muted">主观题尚未计分，统计结果为暂定值。</p>
+          </section>
           <!-- 快捷入口：改版前是四个描边按钮，与「操作」语义不符——
                它们是导航而不是动作。改成带箭头的链接列表，更像一张索引。 -->
           <section class="block">
@@ -193,7 +257,7 @@ onUnmounted(() => {
           </section>
 
           <!-- 待评判考试：有积压时给醒目入口，无积压时保持平静 -->
-          <section class="block">
+          <section v-if="!data.review_groups?.length" class="block">
             <h2 class="block__title">
               待评判考试
               <RouterLink class="block__more" :to="areaPath('admin', '/exams')">考试管理 →</RouterLink>
@@ -221,6 +285,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.late { color: var(--color-danger); }
 .head {
   display: flex;
   flex-wrap: wrap;

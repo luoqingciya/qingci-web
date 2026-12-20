@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useSaveShortcut } from '../../composables/useSaveShortcut'
+
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 站点设置（规划书 7.x / 视觉改版的「外观」部分）。
  *
@@ -43,6 +46,9 @@ const dialog = useDialog()
 const loading = ref(true)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
+const saveButton = ref<HTMLButtonElement | null>(null)
+useSaveShortcut(saveButton)
+const saveFailed = ref(false)
 const uploading = ref(false)
 const maintenance = ref<MaintenanceStatus | null>(null)
 const runningMaintenance = ref(false)
@@ -128,7 +134,7 @@ function mark(field: string): void {
 }
 
 const PRESET_ACCENTS: { label: string; accent: string; secondary: string }[] = [
-  { label: '原神金 · 浅金', accent: '#d3bc8e', secondary: '#f4ead0' },
+  { label: '原神金 · 浅金', accent: DEFAULT_ACCENT, secondary: DEFAULT_ACCENT_SECONDARY },
   { label: '暖橙 · 金', accent: '#ffb178', secondary: '#d3bc8e' },
   { label: '樱粉 · 天青', accent: '#ff9ec7', secondary: '#7fd7ff' },
   { label: '薄荷 · 天青', accent: '#7ee7c7', secondary: '#7fd7ff' },
@@ -332,13 +338,15 @@ async function save(): Promise<void> {
     payload.theme = result.patch
   }
 
+  saveFailed.value = false
   saving.value = true
   try {
     const next: SiteConfig = await updateSiteConfig(payload)
     site.setConfig(next)
-    fill(next)
+    if (dirty.value === fields) fill(next)
     toast.success('已保存')
   } catch (err) {
+    saveFailed.value = true
     toast.error(err instanceof Error ? err.message : '保存失败')
   } finally {
     saving.value = false
@@ -447,15 +455,18 @@ onUnmounted(() => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">站点设置</h1>
+    <PageHeader title="站点设置">
       <div class="head__actions">
-        <span v-if="dirty.size" class="head__dirty">{{ dirty.size }} 项未保存</span>
-        <button class="button button--sm button--primary" type="button" :disabled="saving" @click="save">
+        <span v-if="!loading && !loadError" role="status" :class="{ 'head__dirty': dirty.size }">
+          {{ saving ? '保存中…' : !dirty.size ? '已保存' : saveFailed ? '保存失败，请重试' : dirty.size + ' 项未保存' }}
+        </span>
+        <button ref="saveButton" class="button button--sm button--primary" type="button"
+          aria-keyshortcuts="Control+s Meta+s" title="保存（Ctrl / ⌘ + S）"
+          :disabled="saving || !dirty.size || loading || !!loadError" @click="save">
           {{ saving ? '保存中…' : '保存' }}
         </button>
       </div>
-    </div>
+    </PageHeader>
 
     <PageState v-if="loading" kind="loading" title="正在加载站点设置" />
     <PageState

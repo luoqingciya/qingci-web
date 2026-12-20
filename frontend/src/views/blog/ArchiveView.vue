@@ -148,7 +148,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ContentPage>
+  <ContentPage :data-list-ready="!loading">
     <header class="head">
       <h1 class="head__title">归档</h1>
       <p v-if="groups.length" class="head__meta">

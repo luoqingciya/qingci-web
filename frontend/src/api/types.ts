@@ -355,6 +355,8 @@ export interface Dashboard {
   notes_count: number
   /** 待评判答卷数（规划书 10.4 的红点）。实时统计，不是缓存值。 */
   pending_reviews: number
+  review_groups: { exam_id: number; title: string; count: number }[]
+  due_tasks: Todo[]
   /** 本次团聚数据的服务端时刻。每次请求都重新计算，故它就是「统计截至时间」。 */
   generated_at: string | null
 }
@@ -587,6 +589,7 @@ export interface StartExamResult {
   student_no: string
   questions: ExamQuestion[]
   saved_answers: Record<string, string>
+  saved_revisions: Record<string, number>
   /** 断线重连回填：每题已累计的答题秒数（覆盖写，必须先回填再累加） */
   saved_times: Record<string, number>
 }

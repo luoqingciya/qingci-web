@@ -230,9 +230,10 @@ export function saveExamAnswer(
     submission_token: string
     question_id: number
     user_answer: string
+    revision: number
     time_spent_sec?: number
   },
-): Promise<{ saved: boolean; answered: number; deadline: string | null }> {
+): Promise<{ saved: boolean; revision: number; answered: number; deadline: string | null }> {
   return http.post(`/exam/take/${encodeURIComponent(token)}/save`, payload)
 }
 

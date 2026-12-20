@@ -82,6 +82,14 @@ function progressLabel(row: MonitorRow): string {
   return current ? `第 ${current} 题` : '—'
 }
 
+const anomaliesOnly = ref(false)
+const offlineOnly = ref(false)
+const visibleRows = computed(() => rows.value.filter(row =>
+  (!anomaliesOnly.value || row.anomaly_count > 0) &&
+  (!offlineOnly.value || (row.status === 0 && !row.online))))
+const failures = ref(0)
+let retryAt = 0
+
 async function load(showSpinner = false): Promise<void> {
   if (inFlightLoad) return
   inFlightLoad = true
@@ -97,6 +105,8 @@ async function load(showSpinner = false): Promise<void> {
     overview.value = await fetchMonitorOverview(examId.value)
     updatedAt.value = new Date().toISOString()
     if (!exam.value) exam.value = await fetchExam(examId.value)
+    failures.value = 0
+    retryAt = 0
 
     // 轮询时若展开的考生抓拍数量增加，静默同步抓拍列表
     if (expanded.value !== null) {
@@ -115,8 +125,10 @@ async function load(showSpinner = false): Promise<void> {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : '加载失败'
+    failures.value++
+    retryAt = Date.now() + Math.min(60000, POLL_INTERVAL_MS * 2 ** failures.value)
     if (!overview.value) error.value = msg
-    else toast.error(msg)
+    else if (failures.value === 1) toast.error(msg)
   } finally {
     loading.value = false
     refreshing.value = false
@@ -128,7 +140,7 @@ function startPolling(): void {
   stopPolling()
   pollTimer = window.setInterval(() => {
     // 标签页不可见或已暂停时跳过
-    if (!paused.value && document.visibilityState === 'visible') void load()
+    if (Date.now() >= retryAt && !paused.value && document.visibilityState === 'visible') void load()
   }, POLL_INTERVAL_MS)
 }
 
@@ -222,7 +234,7 @@ onUnmounted(() => {
       <div>
         <h1 class="title">实时监控{{ exam ? ` · ${exam.title}` : '' }}</h1>
         <p class="sub">
-          <template v-if="updatedAt">更新于 {{ formatDateTime(updatedAt) }} · 每 10 秒自动刷新</template>
+          <template v-if="updatedAt">更新于 {{ formatDateTime(updatedAt) }} {{ paused || failures ? '' : '· 每 10 秒自动刷新' }}</template>
           <template v-else>每 10 秒自动刷新</template>
         </p>
       </div>
@@ -263,8 +275,15 @@ onUnmounted(() => {
         </li>
       </ul>
 
+      <p v-if="failures" role="alert">刷新失败，当前显示上次的数据。{{ paused ? '已暂停自动刷新。' : '已降低自动刷新频率，可立即重试。' }}</p>
+      <div v-if="rows.length" class="monitor-filters">
+        <label><input type="checkbox" v-model="anomaliesOnly" /> 仅看异常</label>
+        <label><input type="checkbox" v-model="offlineOnly" /> 仅看离线未交卷</label>
+        <span>{{ visibleRows.length }} / {{ rows.length }} 人</span>
+      </div>
+      <PageState v-if="rows.length && !visibleRows.length" kind="empty" title="没有符合筛选条件的考生" />
       <PageState
-        v-if="!rows.length"
+        v-else-if="!rows.length"
         kind="empty"
         title="还没有考生开始作答"
         description="考生进入考试后会实时出现在这里。"
@@ -289,7 +308,7 @@ onUnmounted(() => {
           </tr>
         </thead>
         <tbody>
-          <template v-for="row in rows" :key="row.submission_id">
+          <template v-for="row in visibleRows" :key="row.submission_id">
             <tr :class="{ 'is-anomaly': row.anomaly_count > 0, 'is-open': expanded === row.submission_id }">
               <td class="mono">{{ row.student_no }}</td>
               <td>{{ row.name }}</td>
@@ -379,6 +398,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.monitor-filters { display: flex; gap: 1rem; flex-wrap: wrap; margin-block: 1rem; font-size: .875rem; }
+
 .sub {
   margin: 0;
   font-size: 0.75rem;

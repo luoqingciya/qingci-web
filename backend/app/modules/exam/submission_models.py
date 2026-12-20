@@ -123,6 +123,7 @@ class ExamAnswer(Base):
         nullable=False,
         index=True,
     )
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     user_answer: Mapped[str | None] = mapped_column(Text)
     score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
     auto_scored: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

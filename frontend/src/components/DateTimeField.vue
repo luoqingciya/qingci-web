@@ -40,18 +40,20 @@ function toValue(date: Date, hour: number, minute: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(hour)}:${pad(minute)}`
 }
 
-const parsed = computed(() => {
-  if (!props.modelValue) return null
-  const [datePart, timePart] = props.modelValue.split('T')
+const draft = ref('')
+function parse(value: string) {
+  if (!value) return null
+  const [datePart, timePart] = value.split('T')
   if (!datePart) return null
   const [y, m, d] = datePart.split('-').map(Number)
   const [h, min] = (timePart ?? '00:00').split(':').map(Number)
   if (!y || !m || !d) return null
   return { y, m, d, h: h || 0, min: min || 0 }
-})
+}
+const parsed = computed(() => parse(draft.value))
 
 const displayText = computed(() => {
-  const p = parsed.value
+  const p = parse(props.modelValue)
   if (!p) return ''
   const week = WEEKDAYS[(new Date(p.y, p.m - 1, p.d).getDay() + 6) % 7]
   return `${p.y}年${p.m}月${p.d}日 周${week} ${pad(p.h)}:${pad(p.min)}`
@@ -62,6 +64,7 @@ const minute = ref(0)
 
 /** 打开时把视图定位到已选月份（或今天），并同步时间。 */
 function syncFromValue(): void {
+  draft.value = props.modelValue
   const p = parsed.value
   const now = new Date()
   if (p) {
@@ -80,7 +83,7 @@ function syncFromValue(): void {
 /**
  * 面板是否改为右对齐。
  *
- * 面板固定宽 17.5rem、默认 `left: 0`。字段若靠近视口右边缘（文章编辑页右侧那一列
+ * 面板默认宽 20rem、默认 `left: 0`。字段若靠近视口右边缘（文章编辑页右侧那一列
  * 就是），展开后直接冲出屏幕——用户看不到「确定」按钮，只能盲点。
  * 打开时量一次位置，没空间就翻到右边。
  */
@@ -94,13 +97,18 @@ function positionPanel(): void {
   if (!anchor || !panel) return
   const anchorRect = anchor.getBoundingClientRect()
   const panelWidth = panel.offsetWidth || 280
-  const panelHeight = panel.offsetHeight || 340
+  const panelHeight = panel.scrollHeight || 340
   const rightOverflow = anchorRect.left + panelWidth > window.innerWidth - 12
   // 只有右对齐后左侧仍在视口内时才右对齐
   alignRight.value = rightOverflow && anchorRect.right - panelWidth >= 8
   const spaceBelow = window.innerHeight - anchorRect.bottom - 12
   const spaceAbove = anchorRect.top - 12
   openUpward.value = spaceBelow < panelHeight && spaceAbove > spaceBelow
+  const left = alignRight.value ? anchorRect.right - panelWidth : anchorRect.left
+  const offset = Math.max(8 - left, Math.min(0, window.innerWidth - 8 - panelWidth - left))
+  panel.style.marginLeft = alignRight.value ? '' : offset + 'px'
+  panel.style.marginRight = alignRight.value ? -offset + 'px' : ''
+  panel.style.maxHeight = Math.max(96, openUpward.value ? spaceAbove : spaceBelow) + 'px'
 }
 
 function toggle(): void {
@@ -148,10 +156,16 @@ function isToday(date: Date): boolean {
 }
 
 function pickDay(date: Date): void {
-  emit('update:modelValue', toValue(date, hour.value, minute.value))
+  draft.value = toValue(date, hour.value, minute.value)
 }
 
 function confirmClose(): void {
+  if (draft.value) onTimeChange()
+  emit('update:modelValue', draft.value)
+  cancel()
+}
+
+function cancel(): void {
   open.value = false
   triggerRef.value?.focus()
 }
@@ -167,9 +181,9 @@ function quickPick(offsetDays: number): void {
   target.setDate(target.getDate() + offsetDays)
   hour.value = clampInt(hour.value, 0, 23, 9)
   minute.value = clampInt(minute.value, 0, 59, 0)
-  emit('update:modelValue', toValue(target, hour.value, minute.value))
-  open.value = false
-  triggerRef.value?.focus()
+  viewYear.value = target.getFullYear()
+  viewMonth.value = target.getMonth()
+  pickDay(target)
 }
 
 function onTimeChange(): void {
@@ -177,21 +191,18 @@ function onTimeChange(): void {
   minute.value = clampInt(minute.value, 0, 59, 0)
   const p = parsed.value
   const baseDate = p ? new Date(p.y, p.m - 1, p.d) : new Date()
-  emit('update:modelValue', toValue(baseDate, hour.value, minute.value))
+  pickDay(baseDate)
 }
 
 function clear(): void {
-  emit('update:modelValue', '')
-  open.value = false
-  triggerRef.value?.focus()
+  draft.value = ''
 }
 
 /** Esc 关闭面板并把焦点交回触发器（否则焦点停在已消失的面板里）。 */
 function onKeydown(event: KeyboardEvent): void {
   if (!open.value || event.key !== 'Escape') return
   event.preventDefault()
-  open.value = false
-  triggerRef.value?.focus()
+  cancel()
 }
 
 function onDocumentClick(event: MouseEvent): void {
@@ -278,6 +289,7 @@ onUnmounted(() => {
               class="dt__day"
               type="button"
               :class="{ 'is-selected': isSelected(cell.date), 'is-today': isToday(cell.date) }"
+              :aria-pressed="isSelected(cell.date)"
               @click="pickDay(cell.date)"
             >
               {{ cell.day }}
@@ -294,7 +306,7 @@ onUnmounted(() => {
               type="number"
               min="0"
               max="23"
-              @change="onTimeChange"
+              @change="onTimeChange" @keydown.enter.stop.prevent="onTimeChange(); confirmClose()"
             />
           </label>
           <label class="dt__time-field">
@@ -305,7 +317,7 @@ onUnmounted(() => {
               type="number"
               min="0"
               max="59"
-              @change="onTimeChange"
+              @change="onTimeChange" @keydown.enter.stop.prevent="onTimeChange(); confirmClose()"
             />
           </label>
         </div>
@@ -317,6 +329,7 @@ onUnmounted(() => {
           <button class="dt__quick-btn dt__quick-btn--muted" type="button" @click="clear">
             清除
           </button>
+          <button class="dt__quick-btn" type="button" @click="cancel">取消</button>
           <button class="dt__quick-btn dt__quick-btn--confirm" type="button" @click="confirmClose">
             确定
           </button>
@@ -381,8 +394,10 @@ onUnmounted(() => {
   z-index: var(--z-dropdown, 40);
   top: calc(100% + 0.35rem);
   left: 0;
-  width: 17.5rem;
-  /* 手机上 17.5rem = 280px 加两侧内边距可能仍然超宽，兜一个上限 */
+  width: 20rem;
+  max-height: 75dvh;
+  overflow: auto;
+  /* 手机上 20rem 加两侧内边距可能仍然超宽，兜一个上限 */
   max-width: calc(100vw - 2rem);
   padding: var(--space-3);
   border: 1px solid var(--color-border);

@@ -141,7 +141,7 @@ describe('buildThemeVars', () => {
 
   it('默认常量与 global.css 保持一致', () => {
     // 这两个值同时写在 global.css 与这里，改一处必须改另一处
-    expect(DEFAULT_ACCENT).toBe('#d3bc8e')
+    expect(DEFAULT_ACCENT).toBe('#e8cd95')
     expect(DEFAULT_ACCENT_SECONDARY).toBe('#f4ead0')
   })
 })

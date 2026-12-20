@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useSaveShortcut } from '../../composables/useSaveShortcut'
+
 /**
  * 后台 WebDAV 全量/增量备份与恢复管理页。
  *
@@ -11,6 +13,8 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { onBeforeRouteLeave } from 'vue-router'
 
 import {
+  previewRestore,
+  type RestorePreview,
   deleteWebDavBackup,
   fetchBackupStatus,
   restoreWebDavBackup,
@@ -24,6 +28,7 @@ import {
 } from '../../api/backup'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import Pagination from '../../components/Pagination.vue'
 import PageState from '../../components/PageState.vue'
 import SelectField, { type SelectOption } from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -37,7 +42,11 @@ const loading = ref(true)
 const error = ref<string | null>(null)
 const summary = ref<BackupStatusSummary | null>(null)
 
+const refreshing = ref(false)
 const saving = ref(false)
+const saveButton = ref<HTMLButtonElement | null>(null)
+useSaveShortcut(saveButton)
+const saveFailed = ref(false)
 const testing = ref(false)
 const runningMode = ref<BackupMode | null>(null)
 const syncing = ref(false)
@@ -83,11 +92,35 @@ const restoring = ref(false)
 
 const records = computed(() => summary.value?.records ?? [])
 /** 「测试连接」使用当前表单的 URL；「同步/执行备份」必须基于服务端已保存的配置。 */
+const historyFilter = ref('all')
+const keyword = ref('')
+const page = ref(1)
+const pageSize = 10
+const filtered = computed(() => {
+  const term = keyword.value.trim().toLowerCase()
+  return records.value.filter(rec =>
+    (historyFilter.value === 'all' || rec.mode === historyFilter.value || rec.status === historyFilter.value) &&
+    [rec.backup_id, rec.filename, rec.error_message].some(value => value?.toLowerCase().includes(term)))
+})
+watch([keyword, historyFilter], () => { page.value = 1 })
+const pageCount = computed(() => Math.ceil(filtered.value.length / pageSize))
+watch(pageCount, count => { page.value = Math.max(1, Math.min(page.value, count)) })
+const visibleRecords = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const syncErrors = ref<string[]>([])
+const preview = ref<RestorePreview | null>(null)
+const restoreError = ref('')
+const acknowledged = ref(false)
+let previewRequest = 0
+watch([restoreDb, restoreUploads], () => { acknowledged.value = false })
+const canRestore = computed(() => Boolean(preview.value && !restoring.value && acknowledged.value &&
+  ((restoreDb.value && preview.value.tables) || (restoreUploads.value && preview.value.uploads))))
+
 const formHasUrl = computed(() => form.url.trim().length > 0)
 const savedHasUrl = computed(() => Boolean(summary.value?.config.url?.trim()))
 const isBusy = computed(
   () =>
     saving.value ||
+    refreshing.value ||
     testing.value ||
     runningMode.value !== null ||
     syncing.value ||
@@ -148,11 +181,12 @@ function applyConfigToForm(data: BackupStatusSummary): void {
 async function load(options: { silent?: boolean; keepForm?: boolean } = {}): Promise<void> {
   const { silent = false, keepForm = false } = options
   if (!silent) loading.value = true
+  else refreshing.value = true
   error.value = null
   try {
     const data = await fetchBackupStatus()
     summary.value = data
-    if (!keepForm) {
+    if (!keepForm && (!configDirty.value || saving.value)) {
       applyConfigToForm(data)
     }
   } catch (err) {
@@ -164,13 +198,16 @@ async function load(options: { silent?: boolean; keepForm?: boolean } = {}): Pro
     }
   } finally {
     loading.value = false
+    refreshing.value = false
   }
 }
 
 async function saveConfig(): Promise<void> {
+  if (isBusy.value) return
+  saveFailed.value = false
   saving.value = true
   try {
-    await updateWebDavConfig({
+    const saved = await updateWebDavConfig({
       enabled: form.enabled,
       url: form.url.trim(),
       username: form.username.trim(),
@@ -183,9 +220,14 @@ async function saveConfig(): Promise<void> {
       include_uploads: form.include_uploads,
       verify_tls: form.verify_tls,
     })
+    if (summary.value) {
+      summary.value.config = saved
+      applyConfigToForm(summary.value)
+    }
     toast.success('WebDAV 备份配置已保存')
     await load({ silent: true, keepForm: false })
   } catch (err) {
+    saveFailed.value = true
     toast.error(err instanceof Error ? err.message : '保存配置失败')
   } finally {
     saving.value = false
@@ -244,9 +286,11 @@ async function handleRunBackup(mode: BackupMode): Promise<void> {
 
 async function handleSyncRemote(): Promise<void> {
   if (!(await confirmDirtyConfigIfNeeded('同步远端'))) return
+  syncErrors.value = []
   syncing.value = true
   try {
     const res = await syncRemoteBackups()
+    syncErrors.value = res.errors
     if (res.errors.length > 0) {
       toast.error(`同步完成（导入 ${res.imported} 条），但有 ${res.errors.length} 个文件解析失败`)
     } else {
@@ -262,17 +306,30 @@ async function handleSyncRemote(): Promise<void> {
   }
 }
 
-function openRestoreDialog(rec: BackupRecord): void {
+async function openRestoreDialog(rec: BackupRecord) {
+  const request = ++previewRequest
+  preview.value = null
+  restoreError.value = ''
+  acknowledged.value = false
   restoreTarget.value = rec
   restoreDb.value = true
-  restoreUploads.value = true
-  void nextTick(() => {
-    restoreDialogRef.value?.showModal()
-  })
+  restoreUploads.value = false
+  await nextTick()
+  if (!restoreDialogRef.value?.open) restoreDialogRef.value?.showModal()
+  try {
+    const result = await previewRestore(rec.backup_id)
+    if (request !== previewRequest) return
+    preview.value = result
+    restoreDb.value = result.tables > 0
+    restoreUploads.value = Boolean(result.uploads)
+  } catch (err) {
+    if (request === previewRequest) restoreError.value = err instanceof Error ? err.message : '无法预览恢复范围'
+  }
 }
 
 function closeRestoreDialog(): void {
   if (restoring.value) return
+  previewRequest++
   restoreDialogRef.value?.close()
   restoreTarget.value = null
 }
@@ -285,7 +342,8 @@ function onRestoreBackdropClick(event: MouseEvent): void {
 
 async function confirmRestore(): Promise<void> {
   const target = restoreTarget.value
-  if (!target) return
+  if (!target || !canRestore.value || isBusy.value) return
+  restoreError.value = ''
   if (!restoreDb.value && !restoreUploads.value) {
     toast.error('请至少勾选「恢复数据库」或「恢复上传文件」')
     return
@@ -303,7 +361,8 @@ async function confirmRestore(): Promise<void> {
     )
     await load({ silent: true, keepForm: configDirty.value })
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '恢复备份失败')
+    restoreError.value = err instanceof Error ? err.message : '恢复备份失败'
+    acknowledged.value = false
   } finally {
     restoring.value = false
   }
@@ -335,7 +394,7 @@ async function handleDelete(rec: BackupRecord): Promise<void> {
 }
 
 function beforeUnload(event: BeforeUnloadEvent): void {
-  if (!configDirty.value || saving.value) return
+  if (!configDirty.value && !isBusy.value) return
   event.preventDefault()
   event.returnValue = ''
 }
@@ -343,7 +402,10 @@ function beforeUnload(event: BeforeUnloadEvent): void {
 watch(
   form,
   () => {
-    if (!hydrating && !loading.value) configDirty.value = true
+    if (!hydrating && !loading.value) {
+      configDirty.value = true
+      saveFailed.value = false
+    }
   },
   { flush: 'sync' },
 )
@@ -359,7 +421,11 @@ onUnmounted(() => {
 })
 
 onBeforeRouteLeave(async () => {
-  if (!configDirty.value || saving.value) return true
+  if (isBusy.value) {
+    toast.error('操作正在进行，请等待完成后离开')
+    return false
+  }
+  if (!configDirty.value) return true
   return dialog.confirm({
     title: 'WebDAV 配置尚未保存',
     message: '离开后未保存的配置修改将会丢失。',
@@ -453,12 +519,14 @@ onBeforeRouteLeave(async () => {
       </p>
 
       <!-- WebDAV 连接与策略配置 -->
-      <form class="panel" @submit.prevent="saveConfig">
+      <form class="panel" :inert="saving" @submit.prevent="saveConfig">
         <div class="panel__head">
           <div>
             <h2 class="panel__title">
               WebDAV 连接与定时策略
-              <span v-if="configDirty" class="dirty-tag">未保存</span>
+              <span role="status" :class="{ 'dirty-tag': configDirty }">
+                {{ saving ? '保存中…' : !configDirty ? '已保存' : saveFailed ? '保存失败，请重试' : '未保存' }}
+              </span>
             </h2>
             <p class="panel__desc">
               兼容坚果云、Nextcloud、Alist / OpenList、群晖 / 飞牛 NAS 等标准 WebDAV 服务。密码使用
@@ -476,8 +544,9 @@ onBeforeRouteLeave(async () => {
             </button>
             <button
               class="button button--sm button--primary"
+              ref="saveButton" title="保存配置（Ctrl / ⌘ + S）" aria-keyshortcuts="Control+s Meta+s"
               type="submit"
-              :disabled="isBusy"
+              :disabled="isBusy || !configDirty"
             >
               {{ saving ? '保存中…' : '保存配置' }}
             </button>
@@ -598,13 +667,29 @@ onBeforeRouteLeave(async () => {
           </div>
         </div>
 
+        <details v-if="syncErrors.length" class="sync-errors">
+          <summary>同步失败 {{ syncErrors.length }} 项</summary>
+          <p v-for="(reason, i) in syncErrors" :key="i">{{ reason }}</p>
+        </details>
+        <div v-if="records.length" class="history-tools">
+          <input v-model="keyword" type="search" class="field__input" aria-label="搜索备份" placeholder="节点编号、文件名或错误信息" />
+          <SelectField v-model="historyFilter" :options="[
+            { label: '全部记录', value: 'all' }, { label: '全量', value: 'full' },
+            { label: '增量', value: 'incremental' }, { label: '失败', value: 'failed' }
+          ]" />
+          <span aria-live="polite">{{ filtered.length }} 条</span>
+          <button class="link" type="button" :disabled="isBusy" @click="load({ silent: true, keepForm: true })">{{ refreshing ? '刷新中…' : '刷新历史' }}</button>
+        </div>
         <div v-if="!records.length" class="empty">
           暂无备份记录。配置好 WebDAV 后，点击右上角「全量备份」创建首个基线，或点「同步远端」拉取已有云端备份。
         </div>
 
+        <div v-else-if="!filtered.length" class="empty">没有匹配的备份
+          <button class="link" type="button" @click="keyword = ''; historyFilter = 'all'">清除筛选</button>
+        </div>
         <div v-else class="record-list">
           <article
-            v-for="rec in records"
+            v-for="rec in visibleRecords"
             :key="rec.backup_id"
             class="record-item"
             :class="{ 'is-failed': rec.status !== 'success' }"
@@ -667,6 +752,7 @@ onBeforeRouteLeave(async () => {
             </div>
           </article>
         </div>
+        <Pagination :page="page" :total-pages="pageCount" @change="page = $event" />
       </section>
     </template>
 
@@ -674,12 +760,13 @@ onBeforeRouteLeave(async () => {
     <dialog
       ref="restoreDialogRef"
       class="restore-dialog"
-      closedby="any"
+      aria-labelledby="restore-title"
       @click="onRestoreBackdropClick"
       @cancel.prevent="closeRestoreDialog"
     >
       <div v-if="restoreTarget" class="restore-dialog__body">
-        <h3 class="restore-dialog__title">确认恢复到此备份节点？</h3>
+        <p v-if="configDirty" class="restore-dialog__desc">本次恢复使用已保存的 WebDAV 配置，当前表单的改动尚未生效。</p>
+        <h3 id="restore-title" class="restore-dialog__title">确认恢复到此备份节点？</h3>
         <p class="restore-dialog__desc">
           目标节点：<code>{{ restoreTarget.backup_id }}</code>
           （{{ restoreTarget.mode === 'full' ? '全量备份' : `增量备份，将自动回溯 ${restoreTarget.chain_depth} 个归档包` }}，创建于
@@ -690,19 +777,32 @@ onBeforeRouteLeave(async () => {
           恢复操作会<strong>覆盖当前站点数据</strong>，但会保留当前的 WebDAV 连接配置与备份历史记录。建议恢复前先执行一次增量备份留底。
         </div>
 
-        <div class="restore-dialog__checks">
+        <p v-if="restoreError" role="alert" class="restore-dialog__desc">{{ restoreError }}
+          <button type="button" class="link" @click="openRestoreDialog(restoreTarget)">重新检查</button>
+        </p>
+        <p v-else-if="!preview" role="status">正在检查本地备份清单…</p>
+        <div v-if="preview" class="restore-dialog__checks">
+          <details><summary>恢复链 · {{ preview.chain.length }} 个包</summary>{{ preview.chain.join(' → ') }}</details>
+          <p v-if="preview.preserved_tables.length">保留当前新增表：{{ preview.preserved_tables.join('、') }}</p>
+          <p v-if="preview.skipped_tables.length">跳过旧表：{{ preview.skipped_tables.join('、') }}</p>
           <label class="check">
-            <input v-model="restoreDb" type="checkbox" :disabled="restoring" />
-            <span>恢复数据库全部业务表（文章、动态、笔记、待办、考试、站点配置等）</span>
+            <input v-model="restoreDb" type="checkbox" :disabled="restoring || !preview.tables" />
+            <span>覆盖 {{ preview.tables }} 张业务表（含账号和站点配置）</span>
           </label>
           <label class="check">
-            <input v-model="restoreUploads" type="checkbox" :disabled="restoring" />
-            <span>恢复上传文件目录（<code>uploads/</code>，精确同步至该节点快照）</span>
+            <input v-model="restoreUploads" type="checkbox" :disabled="restoring || !preview.uploads" />
+            <span v-if="preview.uploads">同步上传目录，预计新增 {{ preview.uploads.add }}、覆盖 {{ preview.uploads.replace }}、移除 {{ preview.uploads.remove }} 个文件</span>
+            <span v-else>此节点没有上传文件快照，保留当前目录</span>
+          </label>
+          <label class="check">
+            <input v-model="acknowledged" type="checkbox" :disabled="restoring" />
+            <span>已核对以上范围，确认覆盖选中的数据</span>
           </label>
         </div>
 
         <div class="restore-dialog__actions">
           <button
+            autofocus
             class="button button--sm"
             type="button"
             :disabled="restoring"
@@ -713,7 +813,7 @@ onBeforeRouteLeave(async () => {
           <button
             class="button button--sm button--danger"
             type="button"
-            :disabled="restoring || (!restoreDb && !restoreUploads)"
+            :disabled="!canRestore || isBusy"
             @click="confirmRestore"
           >
             {{ restoring ? '正在下载并恢复…' : '确认覆盖并恢复' }}
@@ -725,6 +825,12 @@ onBeforeRouteLeave(async () => {
 </template>
 
 <style scoped>
+.history-tools { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-block: 1rem; font-size: var(--text-sm); }
+.history-tools .field__input { width: min(100%, 18rem); }
+.sync-errors, .restore-dialog__checks { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.restore-dialog__checks p { margin: 0; }
+summary { cursor: pointer; }
+
 .head {
   display: flex;
   flex-wrap: wrap;

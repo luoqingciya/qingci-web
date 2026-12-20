@@ -144,7 +144,7 @@ onUnmounted(() => {
 
       <div class="hero__content">
         <h1 class="hero__title">{{ siteName }}</h1>
-        <p v-if="tagline" class="hero__tagline">{{ tagline }}</p>
+        <p v-if="tagline || !heroImages.length" class="hero__tagline">{{ tagline || '写下所思，记录日常。' }}</p>
 
         <div class="hero__actions">
           <a class="button button--primary" :href="blogHome">阅读文章</a>
@@ -176,10 +176,11 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+      <a v-if="latest.length" class="hero__more" href="#latest">向下阅读 <span aria-hidden="true">↓</span></a>
     </section>
 
     <!-- 最近文章：让访客不必先点进「文章」就能开始读 -->
-    <section v-if="latest.length" class="latest">
+    <section v-if="latest.length" class="latest" id="latest">
       <div class="latest__inner">
         <div class="latest__head">
           <h2 class="latest__title">最近写下</h2>
@@ -249,8 +250,21 @@ onUnmounted(() => {
    首页曾经叠了两层深色（兜底渐变 + overlay），实测亮度 0.012、
    近黑像素 98%——就是用户说的「全黑」。 */
 .hero__bg--fallback {
-  background-image: none;
+  background: radial-gradient(ellipse at 50% 45%, var(--color-accent-soft), transparent 54%);
 }
+
+.hero__more {
+  z-index: 2;
+  position: absolute;
+  bottom: 1rem;
+  align-self: center;
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.hero__more:hover { color: var(--color-accent); }
+.hero__more span { margin-left: var(--space-2); }
+
 
 .hero__overlay {
   position: absolute;
@@ -485,10 +499,8 @@ onUnmounted(() => {
   gap: var(--space-2);
   width: 100%;
   padding: var(--space-5) var(--space-6);
-  border: 1px solid var(--color-border-soft);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
+  background: var(--color-sheen);
   transition:
     transform 0.2s var(--ease-out),
     border-color 0.2s var(--ease-out),
@@ -503,9 +515,7 @@ onUnmounted(() => {
 
 .post-row__link:hover {
   transform: translateY(-2px);
-  border-color: var(--color-border-strong);
   background: var(--color-surface-soft);
-  box-shadow: var(--shadow-card-hover);
 }
 
 .post-row__meta {
@@ -565,7 +575,7 @@ onUnmounted(() => {
 
 @media (max-width: 34rem) {
   .post-row__date {
-    width: 4.5rem;
+    white-space: nowrap;
   }
 
   .post-row__link {

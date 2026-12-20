@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import FilterBar from '../../components/FilterBar.vue'
+import PageHeader from '../../components/PageHeader.vue'
 /** 后台文章列表：含草稿，可发布/转草稿/删除。 */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { deletePost, fetchAdminPosts, setPostStatus } from '../../api/blog'
@@ -25,26 +27,6 @@ const toast = useToast()
 
 // 删除走「延迟提交 + 撤销」，load() 需用 isPending 过滤（见 composable 说明）
 const { isPending, scheduleDelete } = useDelayedDelete(deletePost)
-
-const searchInput = ref<HTMLInputElement | null>(null)
-
-/** 非输入场景下按 / 直接聚焦搜索框——高频动线上唯一缺的键盘入口。 */
-function onGlobalKeydown(event: KeyboardEvent): void {
-  if (event.ctrlKey || event.metaKey || event.altKey) return
-  if (event.key !== '/') return
-  const target = event.target as HTMLElement | null
-  if (
-    target &&
-    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-  ) {
-    return
-  }
-  event.preventDefault()
-  searchInput.value?.focus()
-}
-
-onMounted(() => window.addEventListener('keydown', onGlobalKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
 
 const posts = ref<PostBrief[]>([])
 const total = ref(0)
@@ -261,35 +243,21 @@ watch(() => route.query, () => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">文章管理</h1>
+    <PageHeader title="文章管理">
       <RouterLink class="button button--primary" :to="areaPath('admin', '/posts/new')">
         写文章
       </RouterLink>
-    </div>
+    </PageHeader>
 
-    <!-- 搜索、筛选、计数合并成一条工具条。
-         改版前三者各占一行（搜索一行、筛选一行、计数在页尾），
-         页面顶部 160px 全是控件，真正的列表被压到折叠线以下。 -->
-    <div class="toolbar">
-      <form class="search" @submit.prevent="search">
-        <input
-          ref="searchInput"
-          v-model="keyword"
-          class="input"
-          type="search"
-          maxlength="100"
-          placeholder="按标题或正文搜索…（按 / 快速聚焦）"
-          @search="search"
-        />
-        <button class="button" type="submit">搜索</button>
-      </form>
-
+    <FilterBar v-model="keyword" label="搜索文章" placeholder="标题或正文"
+      :filtered="!!keyword || statusFilter !== null" :total="loading ? undefined : total"
+      @search="search" @clear="clearFilters">
       <div class="filters">
         <button
           class="chip"
           :class="{ 'is-active': statusFilter === null }"
           type="button"
+          :aria-pressed="statusFilter === null"
           @click="setFilter(null)"
         >
           全部
@@ -298,6 +266,7 @@ watch(() => route.query, () => {
           class="chip"
           :class="{ 'is-active': statusFilter === POST_STATUS.DRAFT }"
           type="button"
+          :aria-pressed="statusFilter === POST_STATUS.DRAFT"
           @click="setFilter(POST_STATUS.DRAFT)"
         >
           草稿
@@ -306,16 +275,14 @@ watch(() => route.query, () => {
           class="chip"
           :class="{ 'is-active': statusFilter === POST_STATUS.PUBLISHED }"
           type="button"
+          :aria-pressed="statusFilter === POST_STATUS.PUBLISHED"
           @click="setFilter(POST_STATUS.PUBLISHED)"
         >
           已发布
         </button>
       </div>
 
-      <span v-if="!loading && posts.length" class="total">
-        共 {{ total }} 篇
-      </span>
-    </div>
+    </FilterBar>
 
     <PageState v-if="loading" kind="loading" title="正在加载文章列表" />
     <PageState
@@ -410,27 +377,6 @@ watch(() => route.query, () => {
 </template>
 
 <style scoped>
-/* 工具条：搜索框吃掉剩余宽度，筛选与计数靠右，三者只占一行 */
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1rem;
-  margin-bottom: 1rem;
-}
-
-.search {
-  display: flex;
-  gap: 0.6rem;
-  flex: 1 1 20rem;
-  min-width: 0;
-}
-
-.search .input {
-  flex: 1;
-  min-width: 0;
-}
-
 .filters {
   display: flex;
   gap: 0.4rem;
@@ -440,14 +386,6 @@ watch(() => route.query, () => {
 .chip {
   padding: 0.3rem 0.8rem;
   font-size: var(--text-sm);
-}
-
-.total {
-  flex-shrink: 0;
-  margin-left: auto;
-  font-size: var(--text-xs);
-  color: var(--color-text-dim);
-  font-variant-numeric: tabular-nums;
 }
 
 /* 表格的卡片容器与内边距由全局基础组件层的 `.table-wrap` 提供（多个后台页共用）；
@@ -593,8 +531,5 @@ watch(() => route.query, () => {
     padding: 0.45rem 0.5rem;
   }
 
-  .total {
-    margin-left: 0;
-  }
 }
 </style>

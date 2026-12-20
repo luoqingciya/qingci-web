@@ -11,13 +11,18 @@
  * - **处理哪段文本由父组件决定**（选中内容优先、没有选中则整篇），
  *   因为只有父组件知道编辑器里有没有选区。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { useToast } from '../composables/useToast'
 import { describeAIError, isAbortError, useAI } from '../composables/useAI'
 
 const props = defineProps<{
   /** 待处理文本；空串表示没有可处理的内容 */
   text: string
+  /** 全文、文档和选区任一变化，旧结果都不能再应用。 */
+  documentText: string
+  target: string
+  summary?: string
   /** 无内容时的提示文案 */
   emptyHint?: string
   /** 两个动作的应用按钮文案，由父组件决定「应用到哪」 */
@@ -28,7 +33,7 @@ const emit = defineEmits<{
   apply: [payload: { text: string; mode: 'summary' | 'rewrite' }]
 }>()
 
-const { enabled, ensureStatus, summarize } = useAI()
+const { enabled, statusFailed, ensureStatus, summarize } = useAI()
 
 const busy = ref<'summary' | 'rewrite' | null>(null)
 const result = ref<{ text: string; mode: 'summary' | 'rewrite' } | null>(null)
@@ -43,11 +48,22 @@ function cancel(): void {
   busy.value = null
 }
 
+watch(
+  () => [props.documentText, props.target, props.text, props.summary],
+  () => {
+    if (!busy.value && !result.value) return
+    cancel()
+    result.value = null
+    error.value = '原文或选区已变化，请重新生成。'
+  },
+)
+
 async function run(mode: 'summary' | 'rewrite'): Promise<void> {
   if (!canRun.value || busy.value) return
   controller?.abort()
   const active = new AbortController()
   controller = active
+  result.value = null
   busy.value = mode
   error.value = null
   try {
@@ -65,6 +81,16 @@ async function run(mode: 'summary' | 'rewrite'): Promise<void> {
   }
 }
 
+async function copyResult() {
+  if (!result.value) return
+  try {
+    await navigator.clipboard.writeText(result.value.text)
+    useToast().success('已复制 AI 结果')
+  } catch {
+    useToast().error('无法访问剪贴板，请手动复制')
+  }
+}
+
 function apply(): void {
   if (!result.value) return
   emit('apply', result.value)
@@ -79,6 +105,7 @@ onBeforeUnmount(cancel)
 </script>
 
 <template>
+  <button v-if="statusFailed" class="button button--sm" type="button" @click="ensureStatus">AI 状态获取失败，重试</button>
   <div v-if="enabled" class="ai">
     <div class="ai__bar">
       <span class="ai__label">AI 助手</span>
@@ -110,9 +137,10 @@ onBeforeUnmount(cancel)
       <span v-else-if="canRun" class="ai__hint">将处理 {{ text.trim().length }} 字</span>
     </div>
 
-    <p v-if="error" class="ai__error">{{ error }}</p>
+    <p v-if="error" role="status" class="ai__error">{{ error }}</p>
 
     <div v-if="result" class="ai__result">
+      <details><summary>对照原文</summary><p class="ai__result-text">{{ props.text }}</p></details>
       <p class="ai__result-head">
         {{ result.mode === 'summary' ? '摘要结果' : '改写结果' }}
       </p>
@@ -121,6 +149,7 @@ onBeforeUnmount(cancel)
         <button class="button button--primary" type="button" @click="apply">
           {{ props.applyLabels[result.mode] }}
         </button>
+        <button class="button" type="button" @click="copyResult">复制结果</button>
         <button class="button" type="button" @click="result = null">丢弃</button>
       </div>
     </div>

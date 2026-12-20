@@ -27,13 +27,16 @@ export interface ToastAction {
   handler: () => void
 }
 
-export interface ToastItem {
+interface ToastOptions {
+  action?: ToastAction
+  duration?: number
+  onExpire?: () => void
+}
+
+export interface ToastItem extends ToastOptions {
   id: number
   tone: ToastTone
   message: string
-  action?: ToastAction
-  /** 覆盖默认停留时长（毫秒）。撤销类操作必须给更长的窗口。 */
-  duration?: number
 }
 
 /** 同时最多显示几条 —— 再多会把屏幕糊住，旧的自然被挤掉。 */
@@ -82,21 +85,76 @@ let nextId = 1
 /** 当前待展示的提示（供 `ToastHost` 渲染）。 */
 export const activeToasts = readonly(items)
 
-/** 关掉一条（`ToastHost` 在倒计时结束或用户点关闭时调用）。 */
+// 可撤销的删除排队等到有展示空间再开始计时，避免入口被挤掉后静默删除。
+const waiting: ToastItem[] = []
+const clocks = new Map<number, {
+  timer?: ReturnType<typeof setTimeout>
+  remaining: number
+  started: number
+  pauses: Set<string>
+}>()
+
+function start(item: ToastItem) {
+  const clock = clocks.get(item.id)!
+  clock.started = Date.now()
+  clock.timer = setTimeout(() => {
+    dismissToast(item.id)
+    item.onExpire?.()
+  }, clock.remaining)
+}
+
+export function pauseToast(id: number, reason: 'hover' | 'focus', pause: boolean) {
+  const clock = clocks.get(id)
+  if (!clock) return
+  if (pause) {
+    if (!clock.pauses.size) {
+      clearTimeout(clock.timer)
+      clock.remaining = Math.max(0, clock.remaining - (Date.now() - clock.started))
+    }
+    clock.pauses.add(reason)
+  } else if (clock.pauses.delete(reason) && !clock.pauses.size) {
+    start(items.value.find(item => item.id === id)!)
+  }
+}
+
+function stop(id: number) {
+  clearTimeout(clocks.get(id)?.timer)
+  clocks.delete(id)
+}
+
 export function dismissToast(id: number): void {
-  items.value = items.value.filter((item) => item.id !== id)
+  stop(id)
+  items.value = items.value.filter(item => item.id !== id)
+  if (waiting.length && items.value.length < MAX_ACTIONABLE) show(waiting.shift()!)
+}
+
+function show(item: ToastItem) {
+  const next = trim([...items.value, item])
+  for (const old of items.value) {
+    if (!next.includes(old)) stop(old.id)
+  }
+  items.value = next
+  if (!next.includes(item)) return
+  clocks.set(item.id, {
+    remaining: item.duration ?? TOAST_DURATION[item.tone],
+    started: 0,
+    pauses: new Set(),
+  })
+  start(item)
 }
 
 function push(
   tone: ToastTone,
   message: string,
-  options?: { action?: ToastAction; duration?: number },
+  options?: ToastOptions,
 ): number {
   const id = nextId++
-  items.value = trim([
-    ...items.value,
-    { id, tone, message, action: options?.action, duration: options?.duration },
-  ])
+  const item = { id, tone, message, ...options }
+  if (item.action && items.value.length >= MAX_ACTIONABLE && items.value[0]?.onExpire) {
+    waiting.push(item)
+  } else {
+    show(item)
+  }
   return id
 }
 
@@ -105,7 +163,7 @@ export function useToast() {
     /** 操作成功。携带 `action` 时用于「删除撤销」这类可反悔的操作。 */
     success: (
       message: string,
-      options?: { action?: ToastAction; duration?: number },
+      options?: ToastOptions,
     ): number => push('success', message, options),
     /** 操作失败。 */
     error: (message: string): number => push('error', message),

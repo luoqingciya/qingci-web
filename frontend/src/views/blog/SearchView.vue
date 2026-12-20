@@ -95,6 +95,7 @@ async function run(): Promise<void> {
 function submit(): void {
   const text = keyword.value.trim()
   if (text === query.value && page.value === 1) {
+    if (loading.value) return
     void run()
     return
   }
@@ -105,6 +106,7 @@ function submit(): void {
 
 function clearKeyword(): void {
   keyword.value = ''
+  searchInput.value?.focus()
   submit()
 }
 
@@ -118,7 +120,7 @@ onMounted(() => {
   setPageMeta({ title: '搜索' })
   keyword.value = query.value
   // SPA 里原生 autofocus 属性只在首次整页加载时生效，路由进入时要手动聚焦
-  searchInput.value?.focus()
+  if (!query.value) searchInput.value?.focus()
   void run()
 })
 
@@ -129,7 +131,7 @@ watch([query, page], ([value]) => {
 </script>
 
 <template>
-  <ContentPage area="blog">
+  <ContentPage area="blog" :data-list-ready="!loading">
     <div class="head">
       <h1 class="title">搜索</h1>
       <form class="form" @submit.prevent="submit">
@@ -138,11 +140,12 @@ watch([query, page], ([value]) => {
           v-model="keyword"
           class="input"
           type="search"
+          aria-label="搜索文章标题与正文"
           maxlength="100"
           placeholder="搜索文章标题与正文…"
-          @search="submit"
+          @search="!keyword && query && clearKeyword()"
         />
-        <button v-if="keyword" class="button button--lg" type="button" @click="clearKeyword">
+        <button v-if="keyword" class="button button--lg clear" type="button" @click="clearKeyword">
           清除
         </button>
         <button class="button button--lg button--primary" type="submit">搜索</button>
@@ -222,7 +225,7 @@ watch([query, page], ([value]) => {
 
 .input {
   flex: 1;
-  min-width: 12rem;
+  min-width: 0;
   padding: 0.65rem 0.9rem;
   font-size: 1rem;
 }
@@ -306,4 +309,9 @@ watch([query, page], ([value]) => {
   color: var(--color-danger);
 }
 
+/* 手机端使用 search 输入框自带的清空按钮，输入时保持宽度不变。 */
+@media (max-width: 34rem) {
+  .clear { display: none; }
+  .form .button--primary { padding-inline: var(--space-3); }
+}
 </style>

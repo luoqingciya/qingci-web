@@ -235,6 +235,12 @@ async def get_dashboard(db: AsyncSession, *, tz_offset_minutes: int = 0) -> dict
         db, preview, statuses=None, default_sort="updated_at"
     )
     recent_shares, _ = await share_service.list_shares(db, preview)
+    review_groups = await submission_repo.pending_review_groups(db)
+    due = await db.scalars(
+        repo.build_todo_query(statuses=[TodoStatus.PENDING], due_to=day_end)
+        .order_by(Todo.due_at, Todo.priority.desc(), Todo.id)
+        .limit(DASHBOARD_PREVIEW)
+    )
 
     return {
         "recent_posts": recent_posts,
@@ -243,7 +249,9 @@ async def get_dashboard(db: AsyncSession, *, tz_offset_minutes: int = 0) -> dict
         "todos": await repo.todo_dashboard_stats(db, now=now, day_start=day_start, day_end=day_end),
         "notes_count": await repo.count_notes(db),
         # 待评判答卷数（规划书 10.4 的红点）
-        "pending_reviews": await submission_repo.count_pending_review_submissions(db),
+        "pending_reviews": sum(group["count"] for group in review_groups),
+        "review_groups": review_groups[:DASHBOARD_PREVIEW],
+        "due_tasks": [todo_payload(row, now=now) for row in due],
         "generated_at": to_iso8601(now),
     }
 

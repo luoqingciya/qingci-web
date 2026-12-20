@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /** 考生名单（规划书 11.3）：导入 CSV / Excel、查看与移除。 */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -152,12 +153,11 @@ watch(() => route.query, load)
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">考生名单{{ exam ? ` · ${exam.title}` : '' }}</h1>
+    <PageHeader :title="exam ? `考生名单 · ${exam.title}` : '考生名单'">
       <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">
         返回考试
       </RouterLink>
-    </div>
+    </PageHeader>
 
     <section class="block">
       <p class="hint">

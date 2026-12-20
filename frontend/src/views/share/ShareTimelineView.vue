@@ -249,12 +249,12 @@ watch(() => [route.query.page, route.query.mood], load)
 }
 
 .entry__body {
-  padding: var(--space-4) var(--space-5);
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
+  padding: var(--space-3) 0 var(--space-6);
 }
+.entry:not(:last-child) .entry__body {
+  border-bottom: 1px solid var(--color-border-soft);
+}
+.mood.is-active::before { content: '✓ '; }
 
 .entry__dot {
   position: absolute;
@@ -281,6 +281,7 @@ watch(() => [route.query.page, route.query.mood], load)
 }
 
 .mood {
+  min-height: 2rem;
   padding: 0.1rem 0.5rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
@@ -342,6 +343,7 @@ watch(() => [route.query.page, route.query.mood], load)
 
 /* 格子做成按钮：可聚焦、可回车打开，比给 <img> 挂 click 更可访问 */
 .grid__cell {
+  min-width: 0;
   display: block;
   padding: 0;
   border: none;
@@ -350,6 +352,7 @@ watch(() => [route.query.page, route.query.mood], load)
 }
 
 .grid__image {
+  display: block;
   width: 100%;
   aspect-ratio: 1 / 1;
   border-radius: var(--radius-sm);

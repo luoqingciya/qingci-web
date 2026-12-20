@@ -798,6 +798,8 @@ def test_dashboard_counts_pending_reviews(client: TestClient) -> None:
     dashboard = client.get("/api/ws/dashboard").json()["data"]
 
     assert dashboard["pending_reviews"] == 1
+    assert dashboard["review_groups"][0]["exam_id"] == exam["id"]
+    assert dashboard["review_groups"][0]["count"] == 1
 
 
 def test_dashboard_ignores_pending_reviews_of_deleted_exams(client: TestClient) -> None:
@@ -1237,3 +1239,37 @@ def test_get_result_rejects_unpublished_and_auto_settles_ended_exam(client: Test
     )
     assert ended_res.status_code == 200
     assert ended_res.json()["data"]["total_score"] == 5.0
+
+
+def test_answer_revision_survives_resume_and_rejects_late_writes(client: TestClient) -> None:
+    setup_account(client)
+    exam = _setup_exam(client)
+    ids = _question_ids(client, exam["id"])
+    client.cookies.clear()
+    token = _start(client, exam["token"]).json()["data"]["submission_token"]
+
+    def save(question_id: int, revision: int | None, answer: str, seconds: int):
+        return client.post(
+            f"/api/exam/take/{exam['token']}/save",
+            json={
+                "submission_token": token,
+                "question_id": question_id,
+                "user_answer": answer,
+                "revision": revision,
+                "time_spent_sec": seconds,
+            },
+        )
+
+    assert save(ids[0], 2, "B", 15).json()["data"]["revision"] == 2
+    for revision in (1, 2, None):
+        assert save(ids[0], revision, "A", 1).status_code == 409
+    assert save(ids[0], 2, "B", 5).status_code == 200
+    assert save(ids[1], 1, "A", 3).status_code == 200
+    again = _start(client, exam["token"]).json()["data"]
+    key = str(ids[0])
+    assert again["saved_answers"][key] == "B"
+    assert again["saved_revisions"][key] == 2
+    assert again["saved_times"][key] == 15
+    assert save(ids[0], 3, "", 17).status_code == 200
+    assert save(ids[0], 2, "B", 18).status_code == 409
+    assert _start(client, exam["token"]).json()["data"]["saved_answers"][key] == ""

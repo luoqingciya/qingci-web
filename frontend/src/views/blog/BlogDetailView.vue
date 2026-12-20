@@ -3,6 +3,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { ApiError } from '../../api/client'
 import { fetchPost } from '../../api/blog'
 import type { PostDetail } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
@@ -22,7 +23,21 @@ import { areaPath } from '../../utils/nav'
 const route = useRoute()
 const router = useRouter()
 
+const previous = router.options.history.state.back
+const origin = typeof previous === 'string' && previous.startsWith('/') ? router.resolve(previous) : null
+const backLabel = origin?.name === 'blog-search' ? '搜索结果'
+  : String(origin?.name).startsWith('blog-archive') ? '归档' : '文章列表'
+const canReturn = ['blog', 'blog-search', 'blog-archive', 'blog-archive-year'].includes(String(origin?.name))
+function returnToList() {
+  if (canReturn) router.back()
+  else void router.push(areaPath('blog', '/'))
+}
 const post = ref<PostDetail | null>(null)
+const minutes = computed(() => {
+  const text = markdownToPlainText(post.value?.content ?? '')
+  const units = text.match(/[a-zA-Z0-9]+|[^\s\p{P}]/gu)?.length ?? 0
+  return Math.max(1, Math.ceil(units / 300))
+})
 const loading = ref(true)
 const error = ref<string | null>(null)
 const lightbox = ref<{ images: string[]; index: number } | null>(null)
@@ -159,7 +174,7 @@ async function load(): Promise<void> {
     if (reqId !== loadRequestId) return
     post.value = null
     error.value = err instanceof Error ? err.message : '文章加载失败'
-    notFound.value = /不存在/.test(error.value)
+    notFound.value = (err instanceof ApiError && err.status === 404) || /不存在/.test(error.value)
     setPageMeta({ title: notFound.value ? '文章不存在' : '文章加载失败' })
   } finally {
     if (reqId === loadRequestId) {
@@ -172,7 +187,7 @@ async function load(): Promise<void> {
 
 /** 错误态的唯一动作：不存在就回列表，其它错误重试。 */
 function handleErrorAction(): void {
-  if (notFound.value) void router.push(areaPath('blog', '/'))
+  if (notFound.value) returnToList()
   else void load()
 }
 
@@ -215,7 +230,7 @@ watch(slug, load)
       kind="error"
       :title="notFound ? '文章不存在' : '无法加载这篇文章'"
       :description="notFound ? '这个链接可能已经失效，或者文章已被删除。' : error"
-      :action-label="notFound ? '返回文章列表' : '重试'"
+      :action-label="notFound ? '返回' + backLabel : '重试'"
       @action="handleErrorAction"
     />
 
@@ -224,6 +239,7 @@ watch(slug, load)
         <h1 class="post__title">{{ post.title }}</h1>
         <p class="post__meta">
           <span>{{ formatDate(post.published_at) }}</span>
+          <span>· 约 {{ minutes }} 分钟读完</span>
           <span>· 阅读 {{ post.views }}</span>
           <RouterLink
             v-if="post.category"
@@ -292,9 +308,9 @@ watch(slug, load)
         </ul>
       </section>
 
-      <RouterLink class="post__back" :to="areaPath('blog')">
-        ← 返回文章列表
-      </RouterLink>
+      <button class="post__back link" type="button" @click="returnToList">
+        ← 返回{{ backLabel }}
+      </button>
     </article>
 
     <ImageLightbox

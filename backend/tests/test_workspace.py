@@ -406,6 +406,7 @@ def test_dashboard_aggregates_across_modules(client: TestClient) -> None:
 
     assert [item["title"] for item in data["recent_posts"]] == ["草稿文章"]
     assert [item["content"] for item in data["recent_shares"]] == ["一条动态"]
+    assert [item["title"] for item in data["due_tasks"]] == ["逾期事项", "今日事项"]
     assert data["todos"]["pending"] == 3
     assert data["todos"]["due_today"] == 2  # 今日事项 + 已逾期的那项（仍在今天）
     assert data["todos"]["overdue"] == 1

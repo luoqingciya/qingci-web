@@ -60,7 +60,9 @@ watch(
       firstFieldRef.value?.focus()
       firstFieldRef.value?.select?.()
     } else {
-      dialogRef.value?.focus()
+      const cancel = isDanger.value ? dialogRef.value?.querySelector<HTMLButtonElement>('[data-cancel]') : null
+      const focusTarget = cancel ?? dialogRef.value
+      focusTarget?.focus()
     }
   },
   { immediate: true },
@@ -171,11 +173,12 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
       role="dialog"
       aria-modal="true"
       :aria-label="options.title"
+      :aria-describedby="options.message ? 'dialog-description' : undefined"
       tabindex="-1"
       :class="{ 'dialog--danger': isDanger }"
     >
       <h2 class="dialog__title">{{ options.title }}</h2>
-      <p v-if="options.message" class="dialog__message">{{ options.message }}</p>
+      <p v-if="options.message" id="dialog-description" class="dialog__message">{{ options.message }}</p>
 
       <div v-if="FIELDS.length" class="dialog__fields">
         <label v-for="(field, index) in FIELDS" :key="field.key" class="dialog__field">
@@ -184,6 +187,8 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
             v-if="field.multiline"
             :ref="(el) => fieldInputRef(el, index)"
             v-model="values[field.key]"
+            :aria-invalid="!!fieldError(field.key)"
+            :aria-describedby="fieldError(field.key) ? 'dialog-error-' + index : undefined"
             class="field__input dialog__textarea"
             rows="3"
             :placeholder="field.placeholder"
@@ -193,6 +198,8 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
             v-else
             :ref="(el) => fieldInputRef(el, index)"
             v-model="values[field.key]"
+            :aria-invalid="!!fieldError(field.key)"
+            :aria-describedby="fieldError(field.key) ? 'dialog-error-' + index : undefined"
             class="field__input"
             :type="field.secret ? 'password' : 'text'"
             :inputmode="field.inputmode"
@@ -201,7 +208,7 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
             :placeholder="field.placeholder"
             @input="delete fieldErrors[field.key]"
           />
-          <span v-if="fieldError(field.key)" class="dialog__field-error">
+          <span v-if="fieldError(field.key)" :id="'dialog-error-' + index" role="alert" class="dialog__field-error">
             {{ fieldError(field.key) }}
           </span>
         </label>
@@ -212,7 +219,7 @@ const FIELDS = computed<DialogField[]>(() => [...(options.value?.fields ?? [])])
           v-if="activeDialog?.kind !== 'alert'"
           class="button button--sm"
           type="button"
-          @click="onCancel"
+          data-cancel @click="onCancel"
         >
           {{ options.cancelText ?? '取消' }}
         </button>

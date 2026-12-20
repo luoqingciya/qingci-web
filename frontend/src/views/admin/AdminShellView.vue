@@ -38,6 +38,13 @@ const dialog = useDialog()
 const toast = useToast()
 
 const hosts = ref<SshHost[]>([])
+const hostSearch = ref('')
+const hostError = ref('')
+const visibleHosts = computed(() => {
+  const query = hostSearch.value.trim().toLowerCase()
+  return hosts.value.filter(item =>
+    [item.name, item.username + '@' + item.host + ':' + item.port].some(value => value.toLowerCase().includes(query)))
+})
 const loadingHosts = ref(true)
 const savingHost = ref(false)
 const deletingHostId = ref<number | null>(null)
@@ -266,15 +273,23 @@ const THEME_STORAGE_KEY = 'qingci_shell_theme'
 const FONT_SIZE_STORAGE_KEY = 'qingci_shell_font_size'
 const AUTO_COLOR_STORAGE_KEY = 'qingci_shell_auto_color'
 
-const savedThemeId = window.localStorage.getItem(THEME_STORAGE_KEY)
+function readPreference(key: string) {
+  try { return window.localStorage.getItem(key) } catch { return null }
+}
+
+function savePreference(key: string, value: string) {
+  try { window.localStorage.setItem(key, value) } catch { /* 仅在本次连接中使用 */ }
+}
+
+const savedThemeId = readPreference(THEME_STORAGE_KEY)
 const activeThemeId = ref(
   TERMINAL_THEMES.some((t) => t.id === savedThemeId) ? (savedThemeId as string) : 'arch',
 )
-const savedFontSize = Number(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY))
+const savedFontSize = Number(readPreference(FONT_SIZE_STORAGE_KEY))
 const fontSize = ref(
   Number.isFinite(savedFontSize) && savedFontSize >= 12 && savedFontSize <= 20 ? savedFontSize : 14,
 )
-const autoColorShell = ref(window.localStorage.getItem(AUTO_COLOR_STORAGE_KEY) !== '0')
+const autoColorShell = ref(readPreference(AUTO_COLOR_STORAGE_KEY) !== '0')
 const themeMenuOpen = ref(false)
 const themeMenuRef = ref<HTMLElement | null>(null)
 let colorInjected = false
@@ -311,7 +326,7 @@ function onDocClick(event: MouseEvent): void {
 function selectTheme(id: string): void {
   activeThemeId.value = id
   themeMenuOpen.value = false
-  window.localStorage.setItem(THEME_STORAGE_KEY, id)
+  savePreference(THEME_STORAGE_KEY, id)
   if (term) {
     term.options.theme = activePreset.value.theme
     term.focus()
@@ -320,7 +335,7 @@ function selectTheme(id: string): void {
 
 function toggleAutoColorShell(): void {
   autoColorShell.value = !autoColorShell.value
-  window.localStorage.setItem(AUTO_COLOR_STORAGE_KEY, autoColorShell.value ? '1' : '0')
+  savePreference(AUTO_COLOR_STORAGE_KEY, autoColorShell.value ? '1' : '0')
   term?.focus()
 }
 
@@ -342,7 +357,7 @@ function adjustFontSize(delta: number): void {
   const next = Math.min(20, Math.max(12, fontSize.value + delta))
   if (next === fontSize.value) return
   fontSize.value = next
-  window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(next))
+  savePreference(FONT_SIZE_STORAGE_KEY, String(next))
   if (term) {
     term.options.fontSize = next
     syncTerminalSize()
@@ -350,19 +365,46 @@ function adjustFontSize(delta: number): void {
   }
 }
 
-async function pasteToTerminal(): Promise<void> {
-  if (connState.value !== 'connected' || !ws || ws.readyState !== WebSocket.OPEN) {
-    toast.error('请先连接终端后再粘贴')
+const pasteDialog = ref<HTMLDialogElement | null>(null)
+const pasteText = ref('')
+const pendingLines = computed(() => pasteText.value.split(/\r\n?|\n/).length)
+let pasteSocket: WebSocket | null = null
+
+function finishPaste(send = false) {
+  const text = pasteText.value
+  const target = pasteSocket
+  pasteSocket = null
+  pasteText.value = ''
+  pasteDialog.value?.close()
+  if (send && target && target === ws && target.readyState === WebSocket.OPEN) term?.paste(text)
+  if (target && target === ws) term?.focus()
+}
+
+function requestPaste(text: string, target: WebSocket | null) {
+  if (!text || pasteSocket || !target || target !== ws || target.readyState !== WebSocket.OPEN ||
+      connState.value !== 'connected') return
+  if (!/[\r\n\x1b]/.test(text) && text.length <= 500) {
+    term?.paste(text)
+    term?.focus()
     return
   }
+  pasteText.value = text
+  pasteSocket = target
+  pasteDialog.value?.showModal()
+}
+
+function onPaste(event: ClipboardEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+  requestPaste(event.clipboardData?.getData('text/plain') ?? '', ws)
+}
+
+async function pasteToTerminal(): Promise<void> {
+  const target = ws
   try {
-    const text = await navigator.clipboard.readText()
-    if (text) {
-      ws.send(utf8Encoder.encode(text))
-    }
-    term?.focus()
+    requestPaste(await navigator.clipboard.readText(), target)
   } catch {
-    toast.error('无法读取剪贴板，请使用快捷键粘贴或检查浏览器权限')
+    toast.error('无法读取剪贴板，请使用系统粘贴快捷键或检查浏览器权限')
   }
 }
 
@@ -386,6 +428,15 @@ let fitAddon: FitAddon | null = null
 let ws: WebSocket | null = null
 let resizeObserver: ResizeObserver | null = null
 let pingTimer: number | undefined
+let attempt = 0
+let connectTimer: number | undefined
+let sessionTimer: number | undefined
+const elapsed = ref(0)
+const sessionDuration = computed(() => {
+  const seconds = elapsed.value
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(n => String(n).padStart(2, '0')).join(':')
+})
 
 const selectedHost = computed(
   () => hosts.value.find((h) => h.id === selectedHostId.value) ?? null,
@@ -429,8 +480,9 @@ async function loadHosts(silent = false): Promise<void> {
   }
   try {
     hosts.value = await fetchSshHosts()
+    hostError.value = ''
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '加载主机列表失败')
+    hostError.value = err instanceof Error ? err.message : '加载主机列表失败'
   } finally {
     loadingHosts.value = false
   }
@@ -496,6 +548,11 @@ async function resetForm(): Promise<void> {
 }
 
 async function saveBookmark(): Promise<void> {
+  if (savingHost.value) return
+  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) {
+    toast.error('端口应为 1 至 65535 的整数')
+    return
+  }
   const host = form.host.trim()
   const username = form.username.trim()
   const name = form.name.trim() || `${username || 'root'}@${host}`
@@ -646,6 +703,7 @@ function initTerminal(): void {
       return false
     }
     if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'v') {
+      event.preventDefault()
       void pasteToTerminal()
       return false
     }
@@ -659,6 +717,11 @@ function initTerminal(): void {
 }
 
 function cleanupSocket(): void {
+  attempt++
+  if (pasteSocket) finishPaste()
+  window.clearTimeout(connectTimer)
+  window.clearInterval(sessionTimer)
+  elapsed.value = 0
   if (pingTimer !== undefined) {
     window.clearInterval(pingTimer)
     pingTimer = undefined
@@ -694,7 +757,12 @@ function disconnect(notice = '已主动断开连接'): void {
 async function connect(): Promise<void> {
   const host = form.host.trim()
   const username = form.username.trim()
-  const port = Number(form.port) || 22
+  if (connState.value === 'connecting') return
+  const port = form.port
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    connError.value = '端口应为 1 至 65535 的整数'
+    return
+  }
   if (!host || !username) {
     connError.value = '请填写主机地址和用户名'
     return
@@ -715,15 +783,22 @@ async function connect(): Promise<void> {
   initTerminal()
   syncTerminalSize()
 
+  const currentAttempt = attempt
   connState.value = 'connecting'
+  connectTimer = window.setTimeout(() => {
+    if (attempt !== currentAttempt || connState.value !== 'connecting') return
+    connError.value = '连接超时，请检查网络和主机状态后重试'
+    disconnect('连接超时')
+  }, 30000)
   connTarget.value = `${username}@${host}:${port}`
   connFingerprint.value = ''
   term?.reset()
   term?.writeln(`\x1b[90m正在向网关申请一次性加密票据并连接 ${connTarget.value} …\x1b[0m`)
 
-  let ticketRes: { ticket: string; ws_path: string }
+  let socket: WebSocket
+  let ticket: string
   try {
-    ticketRes = await issueSshTicket({
+    const ticketRes = await issueSshTicket({
       host_id: selectedHostId.value,
       jump_host_id: form.jump_host_id,
       host,
@@ -736,7 +811,12 @@ async function connect(): Promise<void> {
       cols: term?.cols ?? 100,
       rows: term?.rows ?? 30,
     })
+    if (currentAttempt !== attempt) return
+    ticket = ticketRes.ticket
+    socket = new WebSocket(shellWsUrl(ticketRes.ws_path))
   } catch (err) {
+    if (currentAttempt !== attempt) return
+    cleanupSocket()
     connState.value = 'idle'
     connTarget.value = ''
     const msg = err instanceof Error ? err.message : '申请连接票据失败'
@@ -745,12 +825,11 @@ async function connect(): Promise<void> {
     return
   }
 
-  const socket = new WebSocket(shellWsUrl(ticketRes.ws_path))
   socket.binaryType = 'arraybuffer'
   ws = socket
 
   socket.onopen = () => {
-    socket.send(JSON.stringify({ type: 'auth', ticket: ticketRes.ticket }))
+    socket.send(JSON.stringify({ type: 'auth', ticket }))
     pingTimer = window.setInterval(() => {
       sendWs({ type: 'ping' })
     }, 25_000)
@@ -777,7 +856,12 @@ async function connect(): Promise<void> {
       return
     }
     const type = msg.type
-    if (type === 'ready') {
+    if (type === 'ready' && connState.value === 'connecting') {
+      window.clearTimeout(connectTimer)
+      const started = Date.now()
+      sessionTimer = window.setInterval(() => {
+        elapsed.value = Math.floor((Date.now() - started) / 1000)
+      }, 1000)
       connState.value = 'connected'
       if (typeof msg.target === 'string') connTarget.value = msg.target
       if (typeof msg.fingerprint === 'string') connFingerprint.value = msg.fingerprint
@@ -799,6 +883,7 @@ async function connect(): Promise<void> {
       connError.value = msg.message
       term?.writeln(`\r\n\x1b[31m[错误] ${msg.message}\x1b[0m`)
     } else if (type === 'closed') {
+      cleanupSocket()
       const reason = typeof msg.reason === 'string' ? msg.reason : '连接已关闭'
       term?.writeln(`\r\n\x1b[33m[${reason}]\x1b[0m`)
       connState.value = 'idle'
@@ -821,6 +906,7 @@ async function connect(): Promise<void> {
       if (event.code === 4429) {
         connError.value = '并发 SSH 会话已达上限，请先关闭其他终端'
       } else if (event.code !== 1000 && !connError.value) {
+        connError.value = '连接异常断开（' + event.code + '），可检查网络后手动重连'
         term?.writeln(`\r\n\x1b[33m[连接已断开 (code ${event.code})]\x1b[0m`)
       }
     }
@@ -901,13 +987,12 @@ onBeforeRouteLeave(async () => {
   if (connState.value !== 'idle') {
     const leave = await dialog.confirm({
       title: '当前 SSH 会话仍在运行',
-      message: '离开页面将断开终端连接，确定离开吗？',
+      message: formDirty.value ? '离开会断开终端并丢弃未保存的主机配置，确定离开吗？' : '离开页面将断开终端连接，确定离开吗？',
       tone: 'danger',
       confirmText: '断开并离开',
       cancelText: '留在此页',
     })
     if (!leave) return false
-    cleanupSocket()
     return true
   }
   if (formDirty.value) {
@@ -936,20 +1021,28 @@ onBeforeRouteLeave(async () => {
 
     <div class="workspace">
       <!-- 左侧：常用主机书签 -->
-      <aside class="hosts" aria-label="常用主机">
+      <aside :inert="savingHost" class="hosts" aria-label="常用主机">
         <div class="hosts__head">
           <h2 class="hosts__title">常用主机</h2>
           <button class="link" type="button" @click="resetForm">＋ 新建</button>
         </div>
 
+        <input v-if="hosts.length" class="field__input host-filter" type="search" v-model="hostSearch"
+          aria-label="搜索主机" placeholder="备注、地址、用户名或端口" />
+        <p v-if="hostError" class="hosts__empty" role="alert">{{ hostError }}
+          <button type="button" class="link" @click="loadHosts()">重试</button>
+        </p>
         <p v-if="loadingHosts" class="hosts__empty">加载中…</p>
-        <p v-else-if="!hosts.length" class="hosts__empty">
+        <p v-else-if="!hosts.length && !hostError" class="hosts__empty">
           还没有保存的主机，可在右侧填写后保存为常用主机。
         </p>
 
+        <p v-else-if="hostSearch && !visibleHosts.length" class="hosts__empty">没有匹配的主机
+          <button class="link" type="button" @click="hostSearch = ''">清除搜索</button>
+        </p>
         <ul v-else class="hosts__list">
           <li
-            v-for="item in hosts"
+            v-for="item in visibleHosts"
             :key="item.id"
             class="host-card"
             :class="{ 'is-active': selectedHostId === item.id }"
@@ -980,7 +1073,7 @@ onBeforeRouteLeave(async () => {
 
       <!-- 右侧：连接表单 + 终端画布 -->
       <div class="main">
-        <form class="connect-card" @submit.prevent="connect">
+        <form :inert="savingHost" class="connect-card" @submit.prevent="connect">
           <div class="connect-grid">
             <label class="field">
               <span class="field__label">备注名（保存书签用）</span>
@@ -1104,7 +1197,7 @@ onBeforeRouteLeave(async () => {
               type="button"
               @click="disconnect()"
             >
-              断开
+              {{ connState === 'connecting' ? '取消连接' : '断开' }}
             </button>
             <button
               class="button button--ghost"
@@ -1168,6 +1261,7 @@ onBeforeRouteLeave(async () => {
               <template v-if="connFingerprint"> · {{ connFingerprint }}</template>
             </span>
             <div class="terminal-bar__actions">
+              <span class="mono" v-if="connState === 'connected'" title="本次连接时长">{{ sessionDuration }}</span>
               <div ref="themeMenuRef" class="theme-dropdown">
                 <button
                   class="theme-trigger"
@@ -1271,7 +1365,14 @@ onBeforeRouteLeave(async () => {
               </button>
             </div>
           </div>
-          <div ref="termMountRef" class="terminal-mount" />
+          <div ref="termMountRef" class="terminal-mount" @paste.capture="onPaste" />
+          <dialog ref="pasteDialog" class="paste-confirm" @cancel.prevent="finishPaste()" aria-labelledby="paste-heading">
+            <h3 id="paste-heading">粘贴到 {{ connTarget }}？</h3>
+            <p>共 {{ pendingLines }} 行，{{ pasteText.length }} 个字符。换行可能立即执行命令，请核对内容。</p>
+            <pre>{{ pasteText }}</pre>
+            <button autofocus type="button" class="button button--sm" @click="finishPaste()">取消</button>
+            <button type="button" class="button button--sm button--primary" @click="finishPaste(true)">确认粘贴</button>
+          </dialog>
         </section>
       </div>
     </div>
@@ -1279,6 +1380,17 @@ onBeforeRouteLeave(async () => {
 </template>
 
 <style scoped>
+.host-filter { margin-block: .5rem; width: 100%; }
+.paste-confirm {
+  margin: auto; width: min(32rem, 92vw); padding: 1.2rem; overflow-wrap: anywhere;
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+  background: var(--color-surface-elevated); color: var(--color-text);
+}
+.paste-confirm::backdrop { background: rgb(0 0 0 / .55); }
+.paste-confirm pre { max-height: 38dvh; overflow: auto; padding: .75rem; white-space: pre-wrap; background: var(--color-input); }
+.paste-confirm p, .paste-confirm pre { margin-block: .8rem; font-size: .875rem; }
+.paste-confirm button + button { margin-left: .6rem; }
+
 .head {
   display: flex;
   flex-wrap: wrap;

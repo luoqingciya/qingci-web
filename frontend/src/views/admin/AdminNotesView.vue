@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import SaveStatus from '../../components/SaveStatus.vue'
+import MarkdownTools from '../../components/MarkdownTools.vue'
+const tools = ref<InstanceType<typeof MarkdownTools> | null>(null)
+const previewEl = ref<HTMLElement | null>(null)
 /**
  * 快速笔记（规划书 10.2）：左右双栏工作台（Markdown、#标签自动归类、防抖自动保存）。
  *
@@ -6,7 +10,7 @@
  * 这里提供浏览、搜索、标签筛选、阅读与编辑一体化的后台笔记工作台。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import { createNote, deleteNote, fetchNotes, updateNote } from '../../api/workspace'
 import type { Note } from '../../api/types'
@@ -16,6 +20,7 @@ import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import Pagination from '../../components/Pagination.vue'
 import { useDialog } from '../../composables/useDialog'
+import { useAuthStore } from '../../stores/auth'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
@@ -29,7 +34,6 @@ const PAGE_SIZE = 20
 
 type ViewMode = 'edit' | 'split' | 'read'
 type MobilePane = 'list' | 'detail'
-type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
 
 const route = useRoute()
 const router = useRouter()
@@ -97,13 +101,14 @@ const lastSavedLabel = ref<string | null>(null)
 
 const draftEl = ref<HTMLTextAreaElement | null>(null)
 const selectedText = ref('')
+const selectionStart = ref(0)
 const renderedHtml = ref('')
 
 let cachedRenderer: ((src: string | null | undefined) => string) | null = null
 let autosaveTimer: number | undefined
 let previewTimer: number | undefined
 let activeSavePromise: Promise<boolean> | null = null
-let suppressingRouteReload = false
+let listRequest = 0
 
 const activeNote = computed(() =>
   activeId.value === null ? null : (notes.value.find((n) => n.id === activeId.value) ?? null),
@@ -112,13 +117,36 @@ const activeNote = computed(() =>
 const hasSelection = computed(() => isCreating.value || activeNote.value !== null)
 const dirty = computed(() => hasSelection.value && draft.value !== savedDraft.value)
 
-const saveState = computed<SaveState>(() => {
-  if (saving.value) return 'saving'
-  if (saveError.value) return 'error'
-  if (dirty.value) return 'dirty'
-  if (lastSavedLabel.value) return 'saved'
-  return 'idle'
+// 异常刷新后的内容以副本恢复，避免覆盖在其他标签页更新过的笔记。
+const recoveryKey = 'notes:recovery:' + useAuthStore().user?.id
+const recovery = ref('')
+try { recovery.value = sessionStorage.getItem(recoveryKey) ?? '' } catch { /* 可继续在线编辑 */ }
+
+function storeRecovery(value: string) {
+  try {
+    if (value) sessionStorage.setItem(recoveryKey, value)
+    else sessionStorage.removeItem(recoveryKey)
+  } catch { /* 存储不可用时仍有离开保护 */ }
+}
+
+watch([draft, savedDraft], () => {
+  if (recovery.value) return
+  storeRecovery(dirty.value && draft.value.trim() ? draft.value : '')
 })
+
+async function recoverCopy() {
+  if (dirty.value || saving.value) return
+  await startNewNote()
+  if (!isCreating.value) return
+  draft.value = recovery.value
+  recovery.value = ''
+}
+
+async function dismissRecovery() {
+  if (!await dialog.confirm({ title: '丢弃未保存的笔记副本？', tone: 'danger', confirmText: '丢弃' })) return
+  recovery.value = ''
+  storeRecovery(dirty.value ? draft.value : '')
+}
 
 const liveTags = computed(() => extractNoteTags(draft.value))
 const liveChars = computed(() => countNoteChars(draft.value))
@@ -183,6 +211,7 @@ function buildQuery(overrides: { page?: number | null; tag?: string | null; keyw
 }
 
 async function load(options: { silent?: boolean; autoSelect?: boolean } = {}): Promise<void> {
+  const request = ++listRequest
   const { silent = false, autoSelect = false } = options
   if (silent) {
     refreshing.value = true
@@ -200,6 +229,7 @@ async function load(options: { silent?: boolean; autoSelect?: boolean } = {}): P
       tag: activeTag.value || undefined,
       keyword: activeKeyword.value || undefined,
     })
+    if (request !== listRequest) return
     notes.value = data.items
     total.value = data.total
 
@@ -224,10 +254,13 @@ async function load(options: { silent?: boolean; autoSelect?: boolean } = {}): P
       }
     }
   } catch (err) {
+    if (request !== listRequest) return
     listError.value = err instanceof Error ? err.message : '加载笔记失败'
   } finally {
-    initialLoading.value = false
-    refreshing.value = false
+    if (request === listRequest) {
+      initialLoading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -407,13 +440,15 @@ async function ensureSavedBeforeLeave(): Promise<boolean> {
   const ok = await save({ manual: false })
   if (ok && !dirty.value) return true
 
-  return dialog.confirm({
+  const discard = await dialog.confirm({
     title: '当前修改未能保存',
     message: '仍然切换或离开的话，未保存的内容将会丢失。',
     tone: 'danger',
     confirmText: '放弃修改并离开',
     cancelText: '留在此页',
   })
+  if (discard && !recovery.value) storeRecovery('')
+  return discard
 }
 
 // ---------------- 交互动作 ----------------
@@ -471,10 +506,6 @@ async function navigateWithQuery(overrides: {
   tag?: string | null
   keyword?: string | null
 }): Promise<void> {
-  if (!(await ensureSavedBeforeLeave())) {
-    searchInput.value = activeKeyword.value
-    return
-  }
   await router.push({
     path: areaPath('admin', '/notes'),
     query: buildQuery(overrides),
@@ -617,12 +648,13 @@ function syncSelection(): void {
     selectedText.value = ''
     return
   }
+  selectionStart.value = el.selectionStart
   selectedText.value =
     el.selectionStart !== el.selectionEnd ? el.value.slice(el.selectionStart, el.selectionEnd) : ''
 }
 
 function onEditorKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Tab') {
+  if (event.key === 'Tab' && !event.shiftKey) {
     const el = draftEl.value
     if (!el) return
     event.preventDefault()
@@ -636,15 +668,17 @@ function onEditorKeydown(event: KeyboardEvent): void {
 }
 
 function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
+  tools.value?.checkpoint('AI 应用前')
   if (payload.mode === 'summary') {
     draft.value = [`> ${payload.text}`, draft.value].join('\n\n').trim()
     toast.success('已插入摘要')
     return
   }
-  const el = draftEl.value
-  if (selectedText.value && el) {
-    const { selectionStart, selectionEnd, value } = el
-    draft.value = value.slice(0, selectionStart) + payload.text + value.slice(selectionEnd)
+  if (selectedText.value) {
+    const start = selectionStart.value
+    const end = start + selectedText.value.length
+    if (draft.value.slice(start, end) !== selectedText.value) return
+    draft.value = draft.value.slice(0, start) + payload.text + draft.value.slice(end)
   } else {
     draft.value = payload.text
   }
@@ -673,6 +707,7 @@ function beforeUnload(event: BeforeUnloadEvent): void {
 // ---------------- Watchers & 生命周期 ----------------
 
 watch(draft, () => {
+  selectedText.value = ''
   if (!hasSelection.value) return
   if (dirty.value) {
     saveError.value = null
@@ -686,7 +721,6 @@ watch(draft, () => {
 watch(
   () => [route.query.page, route.query.tag, route.query.keyword],
   async () => {
-    if (suppressingRouteReload) return
     searchInput.value = activeKeyword.value
     await load({ autoSelect: true })
   },
@@ -709,8 +743,11 @@ onUnmounted(() => {
   window.removeEventListener('qingci:note-saved', onQuickNoteSaved)
 })
 
-onBeforeRouteLeave(async () => {
-  return ensureSavedBeforeLeave()
+onBeforeRouteLeave(ensureSavedBeforeLeave)
+onBeforeRouteUpdate(async () => {
+  const ok = await ensureSavedBeforeLeave()
+  if (!ok) searchInput.value = activeKeyword.value
+  return ok
 })
 </script>
 
@@ -731,6 +768,11 @@ onBeforeRouteLeave(async () => {
       </div>
     </header>
 
+    <div v-if="recovery" class="recovery">
+      <span>发现未保存的笔记 · {{ recovery.slice(0, 36) }}</span>
+      <button class="link" type="button" :disabled="dirty || saving" @click="recoverCopy">恢复为新笔记</button>
+      <button class="link" type="button" @click="dismissRecovery">丢弃副本</button>
+    </div>
     <section class="workbench" :data-mobile-pane="mobilePane">
       <!-- 左栏：搜索、标签筛选、笔记清单 -->
       <aside class="sidebar" aria-label="笔记列表">
@@ -886,19 +928,8 @@ onBeforeRouteLeave(async () => {
                 }}
               </span>
               <span class="workspace__chars">{{ liveChars }} 字</span>
-              <span class="save-badge" :class="`save-badge--${saveState}`">
-                <template v-if="saveState === 'saving'">保存中…</template>
-                <template v-else-if="saveState === 'dirty'">未保存</template>
-                <template v-else-if="saveState === 'saved'">已保存 {{ lastSavedLabel }}</template>
-                <button
-                  v-else-if="saveState === 'error'"
-                  class="save-retry"
-                  type="button"
-                  @click="save({ manual: true })"
-                >
-                  保存失败，点击重试
-                </button>
-              </span>
+              <SaveStatus :saving="saving" :dirty="dirty" :failed="!!saveError"
+                :saved-at="lastSavedLabel" @retry="save({ manual: true })" />
             </div>
 
             <div class="workspace__controls">
@@ -966,6 +997,8 @@ onBeforeRouteLeave(async () => {
             </button>
           </div>
 
+          <MarkdownTools hide-count :key="activeId ?? 'new'" ref="tools" v-model="draft" :input="draftEl"
+            :preview="viewMode === 'split' ? previewEl : null" />
           <div class="workspace__body" :class="`is-${viewMode}`">
             <div v-if="viewMode === 'edit' || viewMode === 'split'" class="pane pane--editor">
               <textarea
@@ -982,7 +1015,7 @@ onBeforeRouteLeave(async () => {
 
             <div
               v-if="viewMode === 'read' || viewMode === 'split'"
-              class="pane pane--reader scroller"
+              ref="previewEl" class="pane pane--reader scroller"
               :title="viewMode === 'read' ? '双击进入编辑' : undefined"
               @dblclick="viewMode === 'read' && setMode('edit')"
             >
@@ -995,6 +1028,8 @@ onBeforeRouteLeave(async () => {
           <footer class="workspace__footer">
             <AiTextAssist
               :text="aiSource"
+              :document-text="draft"
+              :target="[activeId, viewMode, selectedText ? selectionStart : null].join(':')"
               empty-hint="先写点内容"
               :apply-labels="aiApplyLabels"
               @apply="applyAI"
@@ -1010,6 +1045,8 @@ onBeforeRouteLeave(async () => {
 </template>
 
 <style scoped>
+.recovery { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: .75rem; font-size: .875rem; overflow-wrap: anywhere; }
+
 .head {
   display: flex;
   flex-wrap: wrap;
@@ -1392,37 +1429,6 @@ onBeforeRouteLeave(async () => {
   border-radius: var(--radius-xs);
   background: var(--color-surface-soft);
   color: var(--color-text-muted);
-}
-
-.save-badge {
-  font-size: var(--text-xs);
-}
-
-.save-badge--saving {
-  color: var(--color-text-muted);
-}
-
-.save-badge--dirty {
-  color: var(--color-warn);
-}
-
-.save-badge--dirty::before {
-  content: '● ';
-  font-size: 0.6em;
-}
-
-.save-badge--saved {
-  color: var(--color-ok);
-}
-
-.save-retry {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-danger);
-  font: inherit;
-  cursor: pointer;
-  text-decoration: underline;
 }
 
 .workspace__controls {

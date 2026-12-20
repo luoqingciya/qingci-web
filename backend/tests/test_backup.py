@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tarfile
 from datetime import date, datetime, time
@@ -14,12 +15,13 @@ from app.core.errors import BizError
 from app.modules.backup.models import BackupRecord
 from app.modules.backup.schemas import WebDavConfigUpdate
 from app.modules.backup.service import (
+    _apply_uploads,
     _decode_cell,
     _encode_cell,
     _resolve_chain,
-    _restore_uploads,
     _safe_rel_path,
     _scan_uploads_dir,
+    _stage_uploads,
     decrypt_password,
     encrypt_password,
 )
@@ -168,7 +170,7 @@ def test_incremental_upload_scan_and_restore(
     assert set(changed) == {"a.txt", "c.txt"}
 
     arc2 = tmp_path / "inc.tar.gz"
-    manifest2 = {"backup_id": "b2", "mode": "incremental", "files": snap2}
+    manifest2 = {"include_uploads": True, "backup_id": "b2", "mode": "incremental", "files": snap2}
     with tarfile.open(arc2, "w:gz") as tar:
         for rel in changed:
             tar.add(uploads / rel, arcname=f"files/{rel}")
@@ -185,11 +187,22 @@ def test_incremental_upload_scan_and_restore(
     r1 = BackupRecord(backup_id="b1", mode="full", filename="full.tar.gz", created_at=now)
     r2 = BackupRecord(backup_id="b2", mode="incremental", filename="inc.tar.gz", created_at=now)
 
-    restored, removed = _restore_uploads(
+    for manifest in [
+        {"include_uploads": False, "files": {}},
+        {"include_uploads": True, "files": {"missing.txt": {}}},
+        {"include_uploads": True, "files": {"a.txt": {"sha256": "broken"}}},
+    ]:
+        with pytest.raises(BizError):
+            _stage_uploads([(r2, arc2, manifest2)], manifest, tmp_path / "check")
+        assert (uploads / "extra_dirty.txt").exists()
+        assert (uploads / "a.txt").read_text() == "corrupted"
+
+    staged = _stage_uploads(
         [(r1, arc1, manifest1), (r2, arc2, manifest2)],
         manifest2,
         tmp_path / "restore_work",
     )
+    restored, removed = _apply_uploads(*staged)
     assert restored == 2
     assert removed == 1
     assert (uploads / "a.txt").read_text(encoding="utf-8") == "v2-updated"
@@ -216,3 +229,71 @@ def test_config_update_schema_validation() -> None:
 
     # JSON 序列化兼容性检查
     assert json.loads(cfg.model_dump_json())["remote_dir"] == "/qingci-backup"
+
+
+def test_restore_preview_and_roundtrip(
+    client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实测试库 + 临时文件存储。只替换 WebDAV 的传输层。"""
+    from app.core.config import settings
+    from tests.auth_helpers import setup_account
+
+    setup_account(client)
+    uploads = tmp_path / "site"
+    uploads.mkdir()
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(uploads))
+
+    async def put(_self, filename: str, path: Path) -> None:
+        await asyncio.to_thread(
+            (tmp_path / filename).write_bytes, await asyncio.to_thread(path.read_bytes)
+        )
+
+    async def get(_self, filename: str, path: Path) -> int:
+        return await asyncio.to_thread(
+            path.write_bytes, await asyncio.to_thread((tmp_path / filename).read_bytes)
+        )
+
+    monkeypatch.setattr(WebDavClient, "upload_file", put)
+    monkeypatch.setattr(WebDavClient, "download_file", get)
+    prefix = "/api/backup"
+    assert (
+        client.put(prefix + "/config", json={"url": "https://dav.example.org"}).json()["code"] == 0
+    )
+
+    def run(mode: str, uploads: bool = True) -> str:
+        response = client.post(
+            prefix + "/run", json={"mode": mode, "include_uploads": uploads}
+        ).json()
+        assert response["code"] == 0, response["message"]
+        return response["data"]["record"]["backup_id"]
+
+    def preview(node: str) -> dict:
+        return client.get(f"{prefix}/records/{node}/preview").json()["data"]
+
+    assert client.post("/api/ws/todos", json={"title": "保留"}).status_code == 201
+    (uploads / "old").write_text("baseline")
+    base = run("full")
+    (uploads / "new").write_text("delta")
+    inc = run("incremental")
+    db_only = run("incremental", False)
+    assert preview(db_only)["uploads"] is None
+    assert client.post("/api/ws/todos", json={"title": "稍后新增"}).status_code == 201
+    (uploads / "other").write_text("only local")
+    (uploads / "old").unlink()
+    (uploads / "new").write_text("changed")
+    info = preview(inc)
+    assert info["chain"] == [base, inc]
+    assert info["uploads"] == {"add": 1, "replace": 1, "remove": 1}
+    records = client.get(prefix + "/status").json()["data"]["records"]
+    assert next(r for r in records if r["backup_id"] == base)["dependents_count"] == 2
+    blocked = client.post(f"{prefix}/records/{db_only}/restore", json={}).json()
+    assert blocked["code"] != 0
+    assert (uploads / "other").exists()
+    assert client.get("/api/ws/todos").json()["data"]["total"] == 2
+
+    result = client.post(f"{prefix}/records/{inc}/restore", json={}).json()
+    assert result["code"] == 0, result["message"]
+    assert (uploads / "old").read_text() == "baseline"
+    assert (uploads / "new").read_text() == "delta"
+    assert not (uploads / "other").exists()
+    assert client.get("/api/ws/todos").json()["data"]["total"] == 1

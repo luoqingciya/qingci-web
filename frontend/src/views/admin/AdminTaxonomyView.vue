@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 标签与分类管理。
  *
@@ -310,9 +311,7 @@ onMounted(() => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">标签与分类</h1>
-    </div>
+    <PageHeader title="标签与分类" />
 
     <p class="hint">
       新建同名项会直接复用已有的那个（不会重复创建）。改名不改动链接里的 slug。

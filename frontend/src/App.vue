@@ -24,7 +24,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <AppBackground />
+  <AppBackground v-if="!showQuickNote && route.name !== 'exam-take' && route.name !== 'exam-wrongbook'" />
   <!--
     页面切换加淡入淡出。
     `mode="out-in"`：旧页面先淡出、新页面再淡入，否则两个页面会叠在一起。

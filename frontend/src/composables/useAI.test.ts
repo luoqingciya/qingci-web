@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../api/client'
-import { describeAIError } from './useAI'
+import { describeAIError, useAI, resetAIStatus } from './useAI'
 
 describe('describeAIError', () => {
   it('未启用时给出「去哪里打开」的可执行提示', () => {
@@ -27,4 +27,23 @@ describe('describeAIError', () => {
     expect(describeAIError('weird')).toBe('AI 调用失败')
     expect(describeAIError(null)).toBe('AI 调用失败')
   })
+})
+
+vi.mock('../api/workspace', () => ({ fetchAIStatus: vi.fn() }))
+
+it.each([true, false])('AI 查询失败可重试，并发去重并缓存成功状态 %s', async (enabled) => {
+  const { fetchAIStatus } = await import('../api/workspace')
+  resetAIStatus()
+  const request = vi.mocked(fetchAIStatus).mockReset()
+  request.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ enabled })
+  const ai = useAI()
+  await ai.ensureStatus()
+  expect(ai.loaded.value).toBe(false)
+  expect(ai.statusFailed.value).toBe(true)
+  await Promise.all([ai.ensureStatus(), ai.ensureStatus()])
+  await ai.ensureStatus()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(ai.enabled.value).toBe(enabled)
+  expect(ai.loaded.value).toBe(true)
+  expect(ai.statusFailed.value).toBe(false)
 })

@@ -273,6 +273,24 @@ export const router = createRouter({
   routes: buildRoutes(),
   scrollBehavior: (to, _from, savedPosition) => {
     // 浏览器前进/后退要回到原来的位置，否则长列表每次都要重新滚
+    // out-in 切换时旧文章还在，列表也尚未加载。等目标列表渲染后再恢复滚动。
+    if (savedPosition && savedPosition.top > 0 && ['blog', 'blog-search', 'blog-archive', 'blog-archive-year'].includes(String(to.name))) {
+      return new Promise<typeof savedPosition | false>(resolve => {
+        const observer = new MutationObserver(check)
+        const timer = window.setTimeout(() => finish(false), 8000)
+        function finish(ready: boolean) {
+          observer.disconnect()
+          window.clearTimeout(timer)
+          resolve(ready && savedPosition ? savedPosition : false)
+        }
+        function check() {
+          if (router.currentRoute.value !== to) finish(false)
+          else if (document.querySelector('[data-list-ready="true"]')) finish(true)
+        }
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-list-ready'] })
+        check()
+      })
+    }
     if (savedPosition) return savedPosition
     if (to.hash) {
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches

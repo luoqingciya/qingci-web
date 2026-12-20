@@ -15,6 +15,12 @@ import type { MarkdownHeading } from '../composables/useMarkdown'
 
 const props = defineProps<{ headings: MarkdownHeading[] }>()
 
+const open = ref(false)
+const toggle = ref<HTMLButtonElement>()
+function close() {
+  open.value = false
+  toggle.value?.focus({ preventScroll: true })
+}
 const activeId = ref<string | null>(null)
 let observer: IntersectionObserver | null = null
 
@@ -54,6 +60,9 @@ function scrollTo(id: string): void {
   const element = document.getElementById(id)
   if (!element) return
   activeId.value = id
+  open.value = false
+  element.tabIndex = -1
+  element.focus({ preventScroll: true })
   scrollToElement(element)
 }
 
@@ -64,9 +73,12 @@ onBeforeUnmount(teardown)
 </script>
 
 <template>
-  <nav v-if="headings.length" class="toc" aria-label="文章目录">
+  <nav v-if="headings.length" class="toc" aria-label="文章目录" :class="{ 'is-open': open }" @keydown.esc="close"
+    @focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node | null) && (open = false)">
+    <button ref="toggle" class="button toc__toggle" type="button" :aria-expanded="open"
+      aria-controls="post-sections" @click="open = !open">{{ open ? '收起' : '目录' }}</button>
     <p class="toc__title">目录</p>
-    <ul class="toc__list">
+    <ul id="post-sections" class="toc__list">
       <li v-for="heading in headings" :key="heading.id">
         <button
           class="toc__link"
@@ -143,5 +155,26 @@ onBeforeUnmount(teardown)
   background: var(--color-accent-soft);
   color: var(--color-accent);
   font-weight: 500;
+}
+.toc__toggle { display: none; }
+@media (max-width: 65.999rem) {
+  .toc {
+    position: fixed;
+    z-index: var(--z-dropdown);
+    right: 1rem;
+    bottom: calc(5rem + env(safe-area-inset-bottom));
+    margin: 0;
+    padding: 0;
+  }
+  .toc__title, .toc:not(.is-open) .toc__list { display: none; }
+  .toc__toggle { display: block; margin-left: auto; min-height: 2.75rem; }
+  .toc__list {
+    width: min(20rem, 86vw);
+    max-height: 48dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-2);
+  }
+  .toc__link { min-height: 2.75rem; overflow-wrap: anywhere; }
 }
 </style>

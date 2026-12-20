@@ -213,22 +213,21 @@ async def reset_session_nonce(db: AsyncSession, submission_id: int) -> bool:
     return affected_rows(result) > 0
 
 
-async def count_pending_review_submissions(db: AsyncSession) -> int:
-    """全局待评判答卷数（供后台仪表盘红点）。
-
-    **必须排除已软删（回收站）考试的答卷**：回收站里的考试不在使用中，
-    把它算进红点会让计数永远清不掉——考完不评、直接删的卷子会一直挂着。
-    """
+async def pending_review_groups(db: AsyncSession) -> list[dict[str, Any]]:
+    """按考试汇总待评判答卷，剔除回收站中的考试。"""
+    count = func.count()
     result = await db.execute(
-        select(func.count())
+        select(Exam.id, Exam.title, count)
         .select_from(ExamSubmission)
         .join(Exam, Exam.id == ExamSubmission.exam_id)
         .where(
             ExamSubmission.status == int(SubmissionStatus.PENDING_REVIEW),
             Exam.deleted_at.is_(None),
         )
+        .group_by(Exam.id, Exam.title)
+        .order_by(count.desc(), Exam.id.desc())
     )
-    return int(result.scalar_one())
+    return [{"exam_id": id_, "title": title, "count": total} for id_, title, total in result]
 
 
 async def list_pending_review_submissions(db: AsyncSession, exam_id: int) -> list[ExamSubmission]:
@@ -284,10 +283,13 @@ async def get_answer_by_question(
     db: AsyncSession, submission_id: int, question_id: int
 ) -> ExamAnswer | None:
     result = await db.execute(
-        select(ExamAnswer).where(
+        select(ExamAnswer)
+        .where(
             ExamAnswer.submission_id == submission_id,
             ExamAnswer.question_id == question_id,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 
@@ -323,6 +325,7 @@ async def upsert_answer(
     *,
     submission_id: int,
     question_id: int,
+    revision: int,
     user_answer: str | None = None,
     time_spent_sec: int | None = None,
 ) -> None:
@@ -334,13 +337,14 @@ async def upsert_answer(
     只更新**实际传了**的字段——传 ``None`` 表示「这一项不改」，
     否则一次只带耗时的保存会把答案冲成 NULL。
     """
-    updates: dict[str, Any] = {}
+    updates: dict[str, Any] = {"revision": revision}
     if user_answer is not None:
         updates["user_answer"] = user_answer
     if time_spent_sec is not None:
         updates["time_spent_sec"] = time_spent_sec
 
     statement = mysql_insert(ExamAnswer).values(
+        revision=revision,
         submission_id=submission_id,
         question_id=question_id,
         user_answer=user_answer,
@@ -349,8 +353,7 @@ async def upsert_answer(
         auto_scored=False,
         needs_manual_review=False,
     )
-    # 没有要更新的字段时给一个空操作，避免拼出非法的 UPDATE 子句
-    statement = statement.on_duplicate_key_update(**(updates or {"id": ExamAnswer.id}))
+    statement = statement.on_duplicate_key_update(**updates)
     await db.execute(statement)
 
 

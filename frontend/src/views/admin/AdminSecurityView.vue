@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 后台安全设置（规划书 6.2，流程见附录 A D50）。
  *
@@ -357,7 +358,7 @@ onBeforeRouteLeave(async () => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <h1 class="title">安全设置</h1>
+    <PageHeader title="安全设置" />
 
     <p v-if="error" class="alert">{{ error }}</p>
 

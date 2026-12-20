@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 后台「发动态」（规划书 9.3 / 9.4 / 9.5）。
  *
@@ -35,9 +36,16 @@ const dialog = useDialog()
 const shareId = computed(() => String(route.params.id ?? 'new'))
 const isNew = computed(() => shareId.value === 'new')
 
+interface ImageSlot {
+  id: number
+  url: string
+  file?: File
+  error?: string
+}
+let nextImageId = 0
 const form = reactive({
   content: '',
-  images: [] as string[],
+  images: [] as ImageSlot[],
   mood: '',
 })
 
@@ -45,6 +53,8 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
 const uploading = ref(false)
+const incomplete = computed(() => form.images.some(image => !image.url))
+let disposed = false
 const error = ref<string | null>(null)
 const dirty = ref(false)
 
@@ -69,7 +79,7 @@ async function load(): Promise<void> {
     if (!isNew.value) {
       const share = await fetchShare(Number(shareId.value))
       form.content = share.content
-      form.images = [...share.images]
+      form.images = share.images.map(url => ({ id: ++nextImageId, url }))
       form.mood = share.mood ?? ''
       dirty.value = false
     }
@@ -82,7 +92,7 @@ async function load(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (saving.value || uploading.value) return
+  if (saving.value || uploading.value || incomplete.value || loading.value || loadError.value) return
   if (!form.content.trim() && !form.images.length) {
     error.value = '内容与图片至少填写一项'
     return
@@ -92,7 +102,7 @@ async function save(): Promise<void> {
   try {
     const payload = {
       content: form.content.trim(),
-      images: [...form.images],
+      images: form.images.map(image => image.url),
       mood: form.mood.trim() || null,
     }
     if (isNew.value) {
@@ -112,36 +122,42 @@ async function save(): Promise<void> {
   }
 }
 
-async function onPickImages(files: File[]): Promise<void> {
-  if (!files.length) return
-
+async function uploadImages(slots: ImageSlot[]): Promise<void> {
+  if (uploading.value || saving.value || !slots.length) return
   uploading.value = true
   error.value = null
-  let skipped = 0
   try {
-    for (const file of files) {
-      // 超限时不再静默截断：用户选 12 张只会看到 9 张，还以为是上传失败
-      if (form.images.length >= MAX_IMAGES) {
-        skipped += 1
-        continue
+    for (const slot of slots) {
+      if (disposed) break
+      if (!slot.file) continue
+      slot.error = undefined
+      try {
+        const result = await uploadFile(slot.file, 'share_image')
+        slot.url = result.url
+        slot.file = undefined
+      } catch (err) {
+        slot.error = err instanceof Error ? err.message : '图片上传失败'
       }
-      const result = await uploadFile(file, 'share_image')
-      form.images.push(result.url)
-      dirty.value = true
     }
-  } catch (err) {
-    handleError(err, '图片上传失败')
   } finally {
     uploading.value = false
-    if (skipped) {
-      toast.error(`一条动态最多 ${MAX_IMAGES} 张图，已忽略多出的 ${skipped} 张`)
-    }
   }
 }
 
-function removeImage(url: string): void {
-  form.images = form.images.filter((item) => item !== url)
-  dirty.value = true
+async function onPickImages(files: File[]): Promise<void> {
+  if (saving.value || !files.length) return
+  if (uploading.value) {
+    toast.error('请等当前图片上传完成后再添加')
+    return
+  }
+  const start = form.images.length
+  const accepted = files.slice(0, MAX_IMAGES - start)
+  if (files.length > accepted.length) {
+    toast.error(`一条动态最多 ${MAX_IMAGES} 张图，已忽略多出的 ${files.length - accepted.length} 张`)
+  }
+  // 先占位再上传，失败重试仍保留原来的顺序。重复图片也能独立移除。
+  form.images.push(...accepted.map(file => ({ id: ++nextImageId, url: '', file })))
+  await uploadImages(form.images.slice(start))
 }
 
 async function onPaste(event: ClipboardEvent): Promise<void> {
@@ -166,7 +182,7 @@ async function switchToBlog(): Promise<void> {
   let content = form.content.trim()
   const firstLine = content.split('\n')[0] ?? ''
   if (form.images.length) {
-    const imageBlock = form.images.map((url) => `![图片](${url})`).join('\n')
+    const imageBlock = form.images.map(({ url }) => `![图片](${url})`).join('\n')
     content = content ? `${content}\n\n${imageBlock}` : imageBlock
   }
 
@@ -208,6 +224,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('keydown', onKeydown)
 })
@@ -236,21 +253,22 @@ watch(
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">{{ heading }}</h1>
+    <PageHeader :title="heading">
       <div class="head__actions">
-        <span v-if="dirty" class="head__dirty">未保存</span>
+        <span v-if="!loading && !loadError && !saving && (dirty || !isNew)" role="status" :class="{ 'head__dirty': dirty }">
+          {{ dirty ? '未保存' : '已保存' }}
+        </span>
         <button
           class="button button--sm button--primary"
           type="button"
-          :disabled="loading || Boolean(loadError) || saving || uploading"
+          :disabled="loading || Boolean(loadError) || saving || uploading || incomplete"
           @click="save"
         >
           {{ uploading ? '上传图片中…' : saving ? '保存中…' : isNew ? '发布' : '保存' }}
         </button>
         <RouterLink class="button button--sm" :to="areaPath('admin', '/shares')">返回列表</RouterLink>
       </div>
-    </div>
+    </PageHeader>
 
     <PageState v-if="loading" kind="loading" title="正在加载动态" />
     <PageState
@@ -265,7 +283,7 @@ watch(
     <template v-else>
       <p v-if="error" class="alert">{{ error }}</p>
 
-      <div class="form">
+      <div class="form" :inert="saving">
         <label class="field">
           <span class="field__label">
             正文
@@ -284,24 +302,33 @@ watch(
 
         <p v-if="overThreshold" class="boundary">
           内容已超过 {{ BLOG_HINT_THRESHOLD }} 字，这类内容更适合作为博客文章。
-          <button class="link" type="button" @click="switchToBlog">改为博客</button>
+          <button class="link" type="button" :disabled="uploading || incomplete" @click="switchToBlog">改为博客</button>
         </p>
 
         <div class="field">
           <span class="field__label">图片（最多 {{ MAX_IMAGES }} 张）</span>
           <div v-if="form.images.length" class="grid">
-            <div v-for="image in form.images" :key="image" class="grid__item">
-              <img class="grid__image" :src="image" alt="" />
+            <div v-for="(image, index) in form.images" :key="image.id" class="grid__item">
+              <img v-if="image.url" class="grid__image" :src="image.url" :alt="`第 ${index + 1} 张图片`" />
+              <div v-else class="grid__pending" role="status">
+                <span>{{ image.file?.name }}</span>
+                <span v-if="image.error" class="hint--error">{{ image.error }}</span>
+                <button v-if="image.error" class="link" type="button" :disabled="uploading"
+                  @click="uploadImages([image])">重试</button>
+                <span v-else>等待上传完成…</span>
+              </div>
               <button
                 class="grid__remove"
                 type="button"
-                aria-label="移除图片"
-                @click="removeImage(image)"
+                :aria-label="`移除第 ${index + 1} 张图片`"
+                :disabled="uploading"
+                @click="form.images.splice(index, 1)"
               >
                 ×
               </button>
             </div>
           </div>
+          <p v-if="incomplete && !uploading" class="hint hint--error">请重试或移除失败的图片后再发布。</p>
           <FileUploader
             accept="image/jpeg,image/png,image/webp"
             multiple
@@ -406,6 +433,18 @@ watch(
 
 .grid__item {
   position: relative;
+}
+
+.grid__pending {
+  display: grid;
+  align-content: center;
+  gap: var(--space-1);
+  min-height: 6rem;
+  padding: 2rem var(--space-2) var(--space-2);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-sm);
 }
 
 .grid__image {

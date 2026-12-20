@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import SaveStatus from '../../components/SaveStatus.vue'
+import MarkdownTools from '../../components/MarkdownTools.vue'
+const tools = ref<InstanceType<typeof MarkdownTools> | null>(null)
+const previewEl = ref<HTMLElement | null>(null)
+import PageHeader from '../../components/PageHeader.vue'
 /**
  * 后台文章编辑器（规划书 8.4 / 8.5）。
  *
@@ -88,6 +93,7 @@ const categoryOptions = computed(() => [
 
 const loading = ref(true)
 const saving = ref(false)
+const saveFailed = ref(false)
 const uploadingCover = ref(false)
 const uploadingImage = ref(false)
 const dirty = ref(false)
@@ -109,6 +115,7 @@ const contentInput = ref<HTMLTextAreaElement | null>(null)
  * 预览态下纯文本粘贴不会被吃掉：`onPaste` 只在源码态的 textarea 上监听。
  */
 const previewMode = ref(false)
+const split = ref(false)
 const renderedPreview = computed(() => renderMarkdown(form.content))
 
 const selectedText = ref('')
@@ -141,6 +148,7 @@ function syncSelection(): void {
  * 而不是往正文里塞一段；改写则替换选中或全文。
  */
 function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
+  if (payload.mode === 'rewrite') tools.value?.checkpoint('AI 应用前')
   if (payload.mode === 'summary') {
     form.summary = payload.text.slice(0, 500)
     toast.success('已填入摘要字段')
@@ -262,6 +270,7 @@ async function performSave(silent: boolean): Promise<boolean> {
     }
     return false
   }
+  saveFailed.value = false
   saving.value = true
   if (!silent) error.value = null
   const saveRev = editRevision
@@ -297,6 +306,7 @@ async function performSave(silent: boolean): Promise<boolean> {
     }
     return true
   } catch (err) {
+    saveFailed.value = true
     handleApiError(err, '保存失败')
     return false
   } finally {
@@ -333,6 +343,7 @@ async function togglePublish(): Promise<void> {
     toast.error('请先保存后再发布')
     return
   }
+  saveFailed.value = false
   saving.value = true
   try {
     const next = isPublished.value ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
@@ -573,13 +584,10 @@ watch(
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">{{ heading }}</h1>
+    <PageHeader :title="heading">
       <div class="head__actions">
-        <span v-if="lastSavedAt" class="head__saved">
-          上次保存 {{ formatDateTime(lastSavedAt) }}
-        </span>
-        <span v-if="dirty" class="head__dirty">未保存</span>
+        <SaveStatus :saving="saving" :dirty="dirty" :failed="saveFailed"
+          :saved-at="lastSavedAt ? formatDateTime(lastSavedAt) : null" @retry="save(false)" />
         <label v-if="!isPublished" class="head__auto">
           <input v-model="autoShare" type="checkbox" />
           <span>同步发动态</span>
@@ -599,7 +607,7 @@ watch(
         </button>
         <RouterLink class="button button--sm" :to="areaPath('admin', '/posts')">返回列表</RouterLink>
       </div>
-    </div>
+    </PageHeader>
 
     <p v-if="unauthenticated" class="hint hint--error">
       未登录或会话已过期，请先登录后台。
@@ -686,9 +694,12 @@ watch(
               class="link"
               :class="{ 'link--active': previewMode }"
               type="button"
-              @click="previewMode = !previewMode"
+              @click="split = false; previewMode = !previewMode"
             >
               {{ previewMode ? '继续编辑' : '预览' }}
+            </button>
+            <button type="button" class="link" :aria-pressed="split" @click="previewMode = false; split = !split">
+              {{ split ? '关闭分栏' : '分栏' }}
             </button>
             <FileUploader
               v-if="!previewMode"
@@ -701,6 +712,9 @@ watch(
             />
           </div>
         </div>
+        <MarkdownTools ref="tools" :key="route.path" v-model="form.content" :input="contentInput"
+          :preview="split ? previewEl : null" />
+        <div :class="{ 'editor-split': split }">
         <textarea
           v-if="!previewMode"
           ref="contentInput"
@@ -715,10 +729,14 @@ watch(
           @mouseup="syncSelection"
         />
         <!-- 渲染结果已通过 markdown-it(html:false) 与 DOMPurify 双层消毒，v-html 安全 -->
-        <div v-else class="markdown editor-preview" v-html="renderedPreview" />
+        <div v-if="previewMode || split" ref="previewEl" class="markdown editor-preview" v-html="renderedPreview" />
+        </div>
 
         <AiTextAssist
           :text="aiSource"
+          :document-text="form.content"
+          :summary="form.summary"
+          :target="[route.path, previewMode, selectionRange?.start, selectionRange?.end].join(':')"
           empty-hint="先写点正文"
           :apply-labels="aiApplyLabels"
           @apply="applyAI"
@@ -735,16 +753,6 @@ watch(
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-}
-
-.head__saved {
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
-}
-
-.head__dirty {
-  font-size: 0.75rem;
-  color: var(--color-warn);
 }
 
 .head__auto {
@@ -803,7 +811,14 @@ watch(
   gap: 0.5rem;
 }
 
+.editor-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+.editor-split > * { min-height: 0; height: 60dvh; overflow: auto; resize: none; }
+@media (max-width: 48rem) {
+  .editor-split { grid-template-columns: minmax(0, 1fr); }
+  .editor-split > * { height: 34dvh; }
+}
 .field__tools {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 1rem;

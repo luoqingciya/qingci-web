@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import FilterBar from '../../components/FilterBar.vue'
+import PageHeader from '../../components/PageHeader.vue'
 /** 后台分享管理：列表、编辑、删除、转为博客草稿（规划书 9.7）。 */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -188,27 +190,13 @@ watch(
   <ContentPage area="admin">
     <AdminNav />
 
-    <div class="head">
-      <h1 class="title">动态管理</h1>
+    <PageHeader title="动态管理">
       <RouterLink class="button button--primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
-    </div>
+    </PageHeader>
 
-    <div class="toolbar">
-      <form class="search" @submit.prevent="applySearch">
-        <input
-          v-model="searchInput"
-          class="input"
-          type="search"
-          maxlength="100"
-          placeholder="搜索动态内容或心情…"
-          aria-label="搜索动态"
-          @input="onSearchInput"
-          @search="applySearch"
-        />
-        <button v-if="searchInput" class="link" type="button" @click="clearSearch">清除</button>
-      </form>
-      <span v-if="!loading && shares.length" class="total">共 {{ total }} 条</span>
-    </div>
+    <FilterBar v-model="searchInput" label="搜索动态" placeholder="动态内容或心情"
+      :filtered="!!searchInput" :total="loading ? undefined : total"
+      @search="applySearch" @input="onSearchInput" @clear="clearSearch" />
 
     <PageState v-if="loading" kind="loading" title="正在加载动态" />
     <PageState
@@ -284,35 +272,6 @@ watch(
 </template>
 
 <style scoped>
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1rem;
-  margin-bottom: 1rem;
-}
-
-.search {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex: 1 1 18rem;
-  max-width: 28rem;
-  min-width: 0;
-}
-
-.search .input {
-  flex: 1;
-  min-width: 0;
-}
-
-.total {
-  margin-left: auto;
-  font-size: var(--text-xs);
-  color: var(--color-text-dim);
-  font-variant-numeric: tabular-nums;
-}
-
 .list {
   margin: 0;
   padding: 0;

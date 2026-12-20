@@ -1,7 +1,7 @@
 /**
  * 全站主题。
  *
- * 视觉方向：**夜空深色 + 樱粉/天青渐变**。
+ * 视觉方向：**夜空深色 + 暖金渐变**。
  *
  * 三层结构，改外观时按这个顺序找：
  *
@@ -49,45 +49,35 @@
   --color-input: #0f1117;
   /* 顶部高光改成极淡的金，而不是白：白高光在黑色上会发灰，
      与整套暖金体系割裂。 */
-  --color-sheen: rgba(211, 188, 142, 0.05);
+  --color-sheen: rgba(232, 205, 149, 0.05);
 
   /* 悬浮导航专用：比画布更深，让导航里的次要色文字在任何背景图上都读得清。 */
   --color-glass-nav: rgba(8, 9, 13, 0.82);
   --color-glass-nav-strong: rgba(8, 9, 13, 0.95);
 
-  /* ---------- 描边：淡金色 ----------
-     这是原神 UI 最显著的特征——**深色面板 + 细金描边**。
-     0.09 那一档在黑色背景上几乎看不见（实测截图里卡片边界完全消失），
-     所以主体描边定在 0.22：能看清边界，又不会变成「土豪金」。 */
-  --color-border: rgba(211, 188, 142, 0.22);
-  --color-border-soft: rgba(211, 188, 142, 0.12);
-  --color-border-strong: rgba(211, 188, 142, 0.38);
+  /* 中性描边，强调色用于选中状态。 */
+  --color-border: rgba(215, 218, 230, 0.18);
+  --color-border-soft: rgba(215, 218, 230, 0.11);
+  --color-border-strong: rgba(215, 218, 230, 0.32);
 
   /* ---------- 遮罩（弹层、图片底色） ---------- */
   --color-overlay: rgba(3, 4, 7, 0.84);
 
-  /* ---------- 文字：米白 ---------- */
-  /* 不用纯白：米白（#ece5d8）在黑色星空上更柔和，也与金色同属暖调，
-     纯白会显得冷、且与金色描边割裂。 */
-  --color-text: #ece5d8;
-  --color-text-secondary: #cdc5b7;
-  --color-text-muted: #a49c8e;
-  /* 第三级：时间戳、计数、辅助说明。只有两级时「元信息」和「次要说明」
-     抢同一档灰度，页面读起来平。
-     对比度实测 4.5:1（在 --color-canvas 上）——低于这个值，
-     时间戳这类小字在手机上会糊。之前用的 #6f685d 只有 3.5:1。 */
-  --color-text-dim: #857c6f;
+  --color-text: #f5f2eb;
+  --color-text-secondary: #d8d8df;
+  --color-text-muted: #b8b8c3;
+  --color-text-dim: #a5a5b0;
 
   /* ---------- 主色：原神金 ---------- */
-  --color-accent: #d3bc8e;
+  --color-accent: #e8cd95;
   /* 副色是浅金，**同色相**。原神的渐变从不用第二个色相；
      早期这里是「金 → 亮金 → 冷蓝」，结果主按钮和渐变预览都出现一段灰蓝，
      与整套暖金体系割裂（截图里很明显）。 */
   --color-accent-2: #f4ead0;
-  --color-accent-soft: rgba(211, 188, 142, 0.14);
-  --color-accent-border: rgba(211, 188, 142, 0.5);
+  --color-accent-soft: rgba(232, 205, 149, 0.14);
+  --color-accent-border: rgba(232, 205, 149, 0.5);
   /* 中金 → 浅金 → 最浅金。主按钮上的深棕字在三档上分别约 8:1 / 10.5:1 / 12.8:1。 */
-  --gradient-accent: linear-gradient(120deg, #d3bc8e 0%, #e8d8ae 48%, #f4ead0 100%);
+  --gradient-accent: linear-gradient(120deg, #e8cd95 0%, #e8d8ae 52%, #f4ead0 100%);
 
   /* ---------- 语义色（实色用于文字，soft 用于描边与底纹） ---------- */
   --color-ok: #9ed3a6;
@@ -102,7 +92,7 @@
   --color-ok-bg: rgba(158, 211, 166, 0.12);
   --color-warn-bg: rgba(227, 192, 127, 0.12);
   /* 通用 hover 底：语义化，避免各处再写一遍 rgba 金 */
-  --color-hover: rgba(211, 188, 142, 0.08);
+  --color-hover: rgba(232, 205, 149, 0.08);
   /* 悬浮面板（下拉、Toast）与模态弹层（对话框、灯箱）的承载面：逐级提亮表达高度 */
   --color-surface-elevated: #1b1e26;
   --color-surface-modal: #20242e;
@@ -127,16 +117,16 @@
   /* ---------- 同心圆角尺度（Concentric Radius Scale）----------
      遵循外层圆角 ≈ 内层圆角 + 间距的同心几何关系：
      - xs (6px)：行内代码、品牌小印、微型标签
-     - sm (8px)：按钮、输入框、下拉选项、导航项、小缩略图
-     - md (12px)：卡片、面板、表格容器、代码块、下拉菜单、Toast（--radius 别名）
-     - lg (16px)：对话框、模态卡片、重点 Bento 区块
+     - sm (10px)：按钮、输入框、下拉选项、导航项、小缩略图
+     - md (16px)：卡片、面板、表格容器、代码块、下拉菜单、Toast（--radius 别名）
+     - lg (20px)：对话框、模态卡片、重点 Bento 区块
      - xl (20px)：页面大画布（.shell__main / .latest__inner / .about__canvas）
      - pill (9999px)：胶囊标签、状态徽章、滚动条 */
   --radius-xs: 0.375rem;
-  --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
+  --radius-sm: 0.625rem;
+  --radius-md: 1rem;
   --radius: var(--radius-md);
-  --radius-lg: 1rem;
+  --radius-lg: 1.25rem;
   --radius-xl: 1.25rem;
   --radius-pill: 9999px;
 
@@ -177,8 +167,8 @@
     0 12px 32px rgba(0, 0, 0, 0.55),
     0 28px 64px -16px rgba(0, 0, 0, 0.85);
   --shadow-glow: 0 0 0 1px var(--color-accent-border);
-  --shadow-primary: 0 6px 18px -8px rgba(211, 188, 142, 0.45);
-  --shadow-primary-hover: 0 10px 24px -8px rgba(211, 188, 142, 0.58);
+  --shadow-primary: 0 6px 18px -8px rgba(232, 205, 149, 0.45);
+  --shadow-primary-hover: 0 10px 24px -8px rgba(232, 205, 149, 0.58);
   --glass-blur: 16px;
   --glass-saturate: 1.4;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -190,7 +180,7 @@
   /* ---------- 排版尺度 ----------
      改版前标题 1.5rem / 卡片数字 1.5rem / 正文 1rem / 辅助 0.8125rem，
      跨度只有 1.85 倍，眼睛找不到落点。现在标题 1.875rem，与正文拉开 2 倍以上。 */
-  --text-xs: 0.75rem;
+  --text-xs: 0.8125rem;
   --text-sm: 0.8125rem;
   --text-base: 0.9375rem;
   --text-lg: 1.0625rem;
@@ -276,7 +266,7 @@ body {
      整页回到「彩色壁纸」的观感。金色的那一片只到 0.07，作用是与主色呼应。 */
   background:
     radial-gradient(1200px 700px at 50% -18%, rgba(120, 150, 200, 0.14), transparent 68%),
-    radial-gradient(700px 520px at 92% 4%, rgba(211, 188, 142, 0.07), transparent 70%),
+    radial-gradient(700px 520px at 92% 4%, rgba(232, 205, 149, 0.07), transparent 70%),
     radial-gradient(900px 600px at 8% 92%, rgba(80, 100, 145, 0.1), transparent 70%),
     linear-gradient(180deg, #0b0e16 0%, #070910 46%, #040508 100%);
 }
@@ -292,7 +282,7 @@ body {
   background-image:
     radial-gradient(1.7px 1.7px at 50% 50%, rgba(255, 255, 255, 0.95) 50%, transparent 51%),
     radial-gradient(1.1px 1.1px at 50% 50%, rgba(255, 255, 255, 0.6) 50%, transparent 51%),
-    radial-gradient(0.9px 0.9px at 50% 50%, rgba(211, 188, 142, 0.8) 50%, transparent 51%);
+    radial-gradient(0.9px 0.9px at 50% 50%, rgba(232, 205, 149, 0.8) 50%, transparent 51%);
   background-size:
     190px 190px,
     115px 115px,
@@ -366,7 +356,7 @@ button {
 /* ---------- 按钮 ----------
    改版前是全胶囊（`--radius-pill`）+ 玻璃底 + hover 彩色发光。
    三个问题：与导航胶囊撞形状、玻璃底在背景上飘、发光糊成脏边。
-   现在改成 8px 圆角实底，形状上让按钮与「承载层」归为一类，
+   现在改成 10px 圆角实底，形状上让按钮与「承载层」归为一类，
    胶囊只留给标签与状态徽章。 */
 .button,
 .pager__button {
@@ -1525,4 +1515,53 @@ pre,
     border: 1px solid #ccc;
     white-space: pre-wrap;
   }
+}
+
+/* 后台表格共用键盘焦点和悬停反馈。 */
+.shell--admin .table tbody tr:is(:hover, :focus-within) { background: var(--color-hover); }
+.shell--admin .head > * { min-width: 0; overflow-wrap: anywhere; }
+.shell--admin .head .title { font-size: var(--text-2xl); }
+.shell--admin .head__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+[aria-invalid="true"].field__input { border-color: var(--color-danger); }
+
+/* 正式考试与练习共用的题卡和操作栏。 */
+.take main.card { scroll-margin-top: 4rem; }
+.take .card__stem, .take .option { overflow-wrap: anywhere; }
+.take .card__meta { font-size: var(--text-sm); }
+.take .mark { margin-left: auto; }
+.take .mark[aria-pressed="true"] { background: var(--color-accent-soft); }
+.take .question-key { margin: var(--space-6) 0 0; font-size: var(--text-sm); color: var(--color-text-muted); }
+.take .question-key + .dots { margin-top: var(--space-3); gap: var(--space-2); }
+.take .dot.is-marked { position: relative; }
+.take .dot.is-marked::after {
+  content: '★';
+  position: absolute;
+  top: -0.45rem;
+  right: -0.3rem;
+  line-height: 1;
+  color: var(--color-accent);
+  background: var(--color-surface);
+  border-radius: 50%;
+}
+.take .practice .dot.is-answered { background: var(--color-accent-soft); }
+@media screen and (max-width: 48rem) {
+  .take:has(.question-actions) {
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
+  .take > :is(.practice, .exam):has(.question-actions) { padding: var(--space-3); }
+  .take main.card { padding: var(--space-3); }
+  .take .card .card__meta { gap: var(--space-2); }
+  .take .actions.question-actions {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: var(--z-nav);
+    display: grid;
+    grid-template-columns: 1fr 1.25fr 1fr;
+    gap: var(--space-2);
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+    padding: var(--space-2) var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom));
+  }
+  .take .question-actions .button { min-height: 2.75rem; padding-inline: var(--space-1); }
+  .take :is(.option, textarea, .dot) { scroll-margin-bottom: 5rem; }
 }

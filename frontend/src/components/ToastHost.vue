@@ -7,57 +7,12 @@
  *
  * 每条自己计时消失；`error` 停留更久，因为用户往往需要读完才知道怎么办。
  */
-import { onUnmounted, watch } from 'vue'
+import { activeToasts, dismissToast, pauseToast, type ToastItem } from '../composables/useToast'
 
-import {
-  activeToasts,
-  dismissToast,
-  TOAST_DURATION,
-  type ToastItem,
-} from '../composables/useToast'
-
-const timers = new Map<number, number>()
-
-function schedule(item: ToastItem): void {
-  if (timers.has(item.id)) return
-  // 条目自带 duration 优先（撤销类操作需要比默认更长的窗口）
-  const ms = item.duration ?? TOAST_DURATION[item.tone]
-  const handle = window.setTimeout(() => {
-    timers.delete(item.id)
-    dismissToast(item.id)
-  }, ms)
-  timers.set(item.id, handle)
-}
-
-// 有新条目就计时；已消失的把计时器收掉，避免残留
-watch(
-  () => activeToasts.value.map((item) => item.id),
-  (ids) => {
-    for (const item of activeToasts.value) schedule(item)
-    for (const [id, handle] of timers) {
-      if (!ids.includes(id)) {
-        clearTimeout(handle)
-        timers.delete(id)
-      }
-    }
-  },
-  { immediate: true },
-)
-
-onUnmounted(() => {
-  for (const handle of timers.values()) clearTimeout(handle)
-  timers.clear()
-})
-
-/** 执行条目自带操作（撤销等），执行完即关闭——不管 handler 里做了什么。 */
 function runAction(item: ToastItem): void {
-  const handle = timers.get(item.id)
-  if (handle !== undefined) {
-    clearTimeout(handle)
-    timers.delete(item.id)
-  }
-  item.action?.handler()
+  if (!activeToasts.value.some(entry => entry.id === item.id)) return
   dismissToast(item.id)
+  item.action?.handler()
 }
 </script>
 
@@ -73,9 +28,14 @@ function runAction(item: ToastItem): void {
         v-for="item in activeToasts"
         :key="item.id"
         class="toast"
+        @mouseenter="pauseToast(item.id, 'hover', true)"
+        @mouseleave="pauseToast(item.id, 'hover', false)"
+        @focusin="pauseToast(item.id, 'focus', true)"
+        @focusout="pauseToast(item.id, 'focus', false)"
         :class="`toast--${item.tone}`"
         :role="item.tone === 'error' ? 'alert' : 'status'"
       >
+        <span v-if="item.onExpire" aria-hidden="true" class="countdown" :style="{ animationDuration: item.duration + 'ms' }" />
         <span class="toast__text">{{ item.message }}</span>
         <button
           v-if="item.action"
@@ -86,6 +46,7 @@ function runAction(item: ToastItem): void {
           {{ item.action.label }}
         </button>
         <button
+          v-if="!item.onExpire"
           class="toast__close"
           type="button"
           aria-label="关闭提示"
@@ -99,6 +60,19 @@ function runAction(item: ToastItem): void {
 </template>
 
 <style scoped>
+.toast { position: relative; }
+.countdown {
+  position: absolute;
+  inset: auto .5rem 0;
+  height: 2px;
+  background: currentColor;
+  transform-origin: left;
+  animation: countdown linear forwards;
+}
+.toast:hover .countdown, .toast:focus-within .countdown { animation-play-state: paused; }
+@keyframes countdown { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .countdown { display: none; } }
+
 .toasts {
   position: fixed;
   top: 1rem;

@@ -67,6 +67,11 @@ async def sync_remote_backups(
     return ok(await service.sync_remote_backups(db))
 
 
+@router.get("/records/{backup_id}/preview", summary="预览备份恢复范围")
+async def preview_restore(backup_id: str, user: CurrentUser, db: DbSession) -> dict[str, Any]:
+    return ok(await service.preview_restore(db, backup_id))
+
+
 @router.post("/records/{backup_id}/restore", summary="恢复到指定全量或增量备份节点")
 async def restore_backup(
     backup_id: str,
