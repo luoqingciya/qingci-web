@@ -132,17 +132,8 @@ def is_publicly_visible(post: Post) -> bool:
 
 
 def derive_summary(content: str, limit: int = SUMMARY_LIMIT) -> str:
-    """从 Markdown 正文提取纯文本摘要。"""
-    rust_out = accel.derive_summary(content, limit)
-    if rust_out is not None:
-        return rust_out
-    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", content)  # 图片
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # 链接保留文字
-    text = re.sub(r"```[\s\S]*?```", " ", text)  # 代码块
-    text = re.sub(r"<[^>]+>", "", text)  # 内联 HTML
-    text = re.sub(r"[`*_>#~]+", "", text)  # 行内标记
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:limit]
+    """从 Markdown 正文提取纯文本摘要（由 Rust `qingci_accel` 实现）。"""
+    return accel.derive_summary(content, limit)
 
 
 def _slugify(text: str) -> str:

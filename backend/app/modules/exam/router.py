@@ -13,13 +13,12 @@ P7a 覆盖：环境采集、切屏事件、屏幕抓拍、实时监控面板。
 from __future__ import annotations
 
 import json
-from io import BytesIO
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, File, Query, Request, UploadFile
 from fastapi.responses import Response
-from openpyxl import Workbook
 
+from app.core import accel
 from app.core.config import settings
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
@@ -132,18 +131,11 @@ async def download_json_template(user: CurrentUser) -> Response:
 
 @router.get("/questions/template.xlsx", include_in_schema=False)
 async def download_excel_template(user: CurrentUser) -> Response:
-    """Excel 题目模板，含表头与示例行。"""
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "questions"
-    sheet.append(_TEMPLATE_HEADER)
-    for row in _TEMPLATE_SAMPLE_ROWS:
-        sheet.append(row)
-
-    buffer = BytesIO()
-    workbook.save(buffer)
+    """Excel 题目模板，含表头与示例行（由 Rust `qingci_accel` 生成）。"""
+    rows = [_TEMPLATE_HEADER, *_TEMPLATE_SAMPLE_ROWS]
+    content = accel.export_simple_xlsx("questions", json.dumps(rows, ensure_ascii=False))
     return Response(
-        buffer.getvalue(),
+        content,
         media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         headers={"Content-Disposition": 'attachment; filename="questions-template.xlsx"'},
     )
@@ -151,18 +143,11 @@ async def download_excel_template(user: CurrentUser) -> Response:
 
 @router.get("/participants/template.xlsx", include_in_schema=False)
 async def download_participant_template(user: CurrentUser) -> Response:
-    """考生名单模板（中文表头，与导入解析的别名一致）。"""
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "participants"
-    sheet.append(["姓名", "学号"])
-    sheet.append(["张三", "20260001"])
-    sheet.append(["李四", "20260002"])
-
-    buffer = BytesIO()
-    workbook.save(buffer)
+    """考生名单模板（由 Rust `qingci_accel` 生成）。"""
+    rows = [["姓名", "学号"], ["张三", "20260001"], ["李四", "20260002"]]
+    content = accel.export_simple_xlsx("participants", json.dumps(rows, ensure_ascii=False))
     return Response(
-        buffer.getvalue(),
+        content,
         media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         headers={"Content-Disposition": 'attachment; filename="participants-template.xlsx"'},
     )

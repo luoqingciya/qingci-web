@@ -21,15 +21,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import gzip
 import hashlib
 import io
 import json
-import os
 import re
 import secrets
-import shutil
-import tarfile
 import tempfile
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -42,6 +38,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
+from app.core import accel
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.errors import BizError, ErrorCode
@@ -63,7 +60,6 @@ EXCLUDED_TABLES = frozenset({"alembic_version", "webdav_configs", "backup_record
 _SAFE_IDENT_RE = re.compile(r"^[a-zA-Z0-9_]+$")
 _BACKUP_ARCHIVE_RE = re.compile(r"^qingci_[0-9a-zA-Z_-]+\.tar\.gz$")
 _BATCH_INSERT_SIZE = 200
-_HASH_CHUNK_SIZE = 256 * 1024
 
 
 # ---------------- 凭据加解密 ----------------
@@ -131,12 +127,11 @@ def _decode_cell(value: Any) -> Any:
 
 
 def _safe_rel_path(rel_path: str) -> str:
-    """校验归档中的相对路径，防止路径穿越。"""
-    normalized = rel_path.replace("\\", "/").strip("/")
-    parts = [part for part in normalized.split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
-        raise BizError(ErrorCode.PARAM_INVALID, f"备份包含非法文件路径：{rel_path}")
-    return "/".join(parts)
+    """校验归档中的相对路径，防止路径穿越（由 Rust `qingci_accel` 实现）。"""
+    try:
+        return accel.backup_safe_rel_path(rel_path)
+    except ValueError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, f"备份包含非法文件路径：{rel_path}") from exc
 
 
 # ---------------- 配置管理 ----------------
@@ -350,51 +345,9 @@ def _scan_uploads_dir(
     upload_root: Path,
     prev_files: dict[str, dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """扫描上传目录，利用 ``(size, mtime_ns)`` 加速增量哈希计算。"""
-    snapshot: dict[str, dict[str, Any]] = {}
-    if not upload_root.exists():
-        return snapshot
-
-    for root_str, dirnames, filenames in os.walk(upload_root):
-        dirnames.sort()
-        filenames.sort()
-        root_path = Path(root_str)
-        for fname in filenames:
-            full_path = root_path / fname
-            if full_path.is_symlink() or not full_path.is_file():
-                continue
-            rel_path = full_path.relative_to(upload_root).as_posix()
-            st = full_path.stat()
-            prev = prev_files.get(rel_path)
-            if (
-                prev is not None
-                and int(prev.get("size", -1)) == st.st_size
-                and int(prev.get("mtime_ns", -1)) == st.st_mtime_ns
-                and isinstance(prev.get("sha256"), str)
-            ):
-                sha256_hex = prev["sha256"]
-            else:
-                h = hashlib.sha256()
-                with full_path.open("rb") as fh:
-                    while True:
-                        chunk = fh.read(_HASH_CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        h.update(chunk)
-                sha256_hex = h.hexdigest()
-
-            snapshot[rel_path] = {
-                "size": st.st_size,
-                "mtime_ns": st.st_mtime_ns,
-                "sha256": sha256_hex,
-            }
-    return snapshot
-
-
-def _add_bytes_to_tar(tar: tarfile.TarFile, arcname: str, payload: bytes) -> None:
-    info = tarfile.TarInfo(name=arcname)
-    info.size = len(payload)
-    tar.addfile(info, io.BytesIO(payload))
+    """扫描上传目录（由 Rust `qingci_accel` 实现，利用 ``(size, mtime_ns)`` 加速增量哈希）。"""
+    raw = accel.backup_scan_uploads_dir(str(upload_root), json.dumps(prev_files))
+    return json.loads(raw)  # type: ignore[no-any-return]
 
 
 def _resolve_chain(
@@ -557,7 +510,7 @@ async def _run_backup_locked(
             )
 
             db_tables_meta: dict[str, dict[str, Any]] = {}
-            changed_tables_payload: dict[str, bytes] = {}
+            changed_tables_payload: list[tuple[str, bytes]] = []
 
             for tbl in tables:
                 raw_jsonl, row_count, sha256_hex = await _dump_table_jsonl(db, tbl)
@@ -573,7 +526,7 @@ async def _run_backup_locked(
                     "changed": is_changed,
                 }
                 if is_changed:
-                    changed_tables_payload[tbl] = gzip.compress(raw_jsonl, compresslevel=6, mtime=0)
+                    changed_tables_payload.append((tbl, raw_jsonl))
 
             # 2. 扫描上传目录
             prev_files: dict[str, dict[str, Any]] = (
@@ -612,20 +565,17 @@ async def _run_backup_locked(
                 "utf-8"
             )
 
-            # 3. 打成 .tar.gz（manifest.json 放首位，便于远端快速扫描清单）
+            # 3. 打成 .tar.gz（manifest.json 放首位，由 Rust `qingci_accel` 压缩打包）
             with tempfile.TemporaryDirectory(prefix="qingci_backup_") as tmp_dir:
                 archive_path = Path(tmp_dir) / filename
-                with tarfile.open(archive_path, "w:gz", compresslevel=6) as tar:
-                    _add_bytes_to_tar(tar, "manifest.json", manifest_bytes)
-                    for tbl, gz_bytes in changed_tables_payload.items():
-                        _add_bytes_to_tar(tar, f"db/{tbl}.jsonl.gz", gz_bytes)
-                    if use_uploads:
-                        for rel in files_changed:
-                            src = upload_root / rel
-                            if src.is_file():
-                                tar.add(src, arcname=f"files/{rel}", recursive=False)
-
-                archive_size = archive_path.stat().st_size
+                archive_size = await asyncio.to_thread(
+                    accel.backup_create_archive,
+                    str(archive_path),
+                    manifest_bytes,
+                    changed_tables_payload,
+                    str(upload_root),
+                    files_changed if use_uploads else [],
+                )
 
                 # 4. 流式上传到 WebDAV
                 await client.upload_file(filename, archive_path)
@@ -752,20 +702,10 @@ async def _prune_old_backups(
 
 
 def _read_manifest_from_archive(archive_path: Path) -> dict[str, Any]:
-    with tarfile.open(archive_path, "r:gz") as tar:
-        try:
-            member = tar.getmember("manifest.json")
-        except KeyError as exc:
-            raise BizError(
-                ErrorCode.PARAM_INVALID, "归档缺少 manifest.json，非有效清辞备份包"
-            ) from exc
-        fh = tar.extractfile(member)
-        if fh is None:
-            raise BizError(ErrorCode.PARAM_INVALID, "无法读取归档中的 manifest.json")
-        data = json.loads(fh.read().decode("utf-8"))
-        if not isinstance(data, dict) or "backup_id" not in data:
-            raise BizError(ErrorCode.PARAM_INVALID, "manifest.json 格式无效")
-        return data
+    try:
+        return json.loads(accel.backup_read_manifest(str(archive_path)))  # type: ignore[no-any-return]
+    except ValueError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, str(exc)) from exc
 
 
 async def sync_remote_backups(db: AsyncSession) -> dict[str, Any]:
@@ -1013,40 +953,16 @@ def _stage_tables(
     metadata: dict[str, Any],
     existing: set[str],
 ) -> dict[str, Path]:
-    """从新到旧顺序读取每个归档一次，所有表校验完毕后才允许开始写库。"""
-    needed = existing.intersection(metadata)
-    staged: dict[str, Path] = {}
-    for _, arc_path, _ in reversed(archive_paths):
-        if not needed:
-            break
-        with tarfile.open(arc_path, "r|gz") as tar:
-            for member in tar:
-                if not member.isfile() or not member.name.startswith("db/"):
-                    continue
-                table = member.name[3:].removesuffix(".jsonl.gz")
-                if table not in needed or member.name != f"db/{table}.jsonl.gz":
-                    continue
-                fh = tar.extractfile(member)
-                if fh is None:
-                    raise BizError(ErrorCode.PARAM_INVALID, f"归档缺少表 {table}")
-                meta = metadata[table]
-                path = arc_path.parent / f"{table}.jsonl"
-                digest = hashlib.sha256()
-                rows = 0
-                with gzip.GzipFile(fileobj=fh) as src, path.open("wb") as dest:
-                    for line in src:
-                        digest.update(line)
-                        dest.write(line)
-                        rows += 1
-                if digest.hexdigest() != meta.get("sha256") or rows != meta.get("rows"):
-                    raise BizError(ErrorCode.PARAM_INVALID, f"表 {table} 校验失败，已停止恢复")
-                staged[table] = path
-                needed.remove(table)
-                if not needed:
-                    break
-    if needed or not staged:
-        raise BizError(ErrorCode.PARAM_INVALID, "归档缺少业务表数据，已停止恢复")
-    return staged
+    """从新到旧读取每个归档校验表数据（由 Rust `qingci_accel` 实现）。"""
+    try:
+        raw = accel.backup_stage_tables(
+            [str(arc_path) for _, arc_path, _ in archive_paths],
+            json.dumps(metadata),
+            list(existing),
+        )
+    except ValueError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, str(exc)) from exc
+    return {tbl: Path(path) for tbl, path in raw.items()}
 
 
 async def _restore_database(
@@ -1131,77 +1047,25 @@ def _stage_uploads(
     target_manifest: dict[str, Any],
     tmp_root: Path,
 ) -> tuple[Path, set[str]]:
-    """先验证待恢复的完整文件快照，不修改线上文件。"""
-    expected_files: dict[str, Any] = target_manifest.get("files") or {}
+    """先验证待恢复的完整文件快照（由 Rust `qingci_accel` 实现），不修改线上文件。"""
     staging = tmp_root / "uploads_staging"
-    staging.mkdir(parents=True, exist_ok=True)
-
-    # 预先按包顺序建立 files/{rel} 索引：靠后的包覆盖靠前的包
-    needed = _upload_keys(target_manifest)
-    extracted: set[str] = set()
-
-    for _rec, arc_path, _arc_manifest in reversed(archive_paths):
-        if len(extracted) >= len(needed):
-            break
-        with tarfile.open(arc_path, "r:gz") as tar:
-            for member in tar.getmembers():
-                if not member.isfile() or not member.name.startswith("files/"):
-                    continue
-                rel = _safe_rel_path(member.name[len("files/") :])
-                if rel not in needed or rel in extracted:
-                    continue
-                fh = tar.extractfile(member)
-                if fh is None:
-                    continue
-                dest = staging / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                with dest.open("wb") as out_fh:
-                    shutil.copyfileobj(fh, out_fh)
-                with dest.open("rb") as check:
-                    digest = hashlib.file_digest(check, "sha256").hexdigest()
-                if digest != expected_files[rel].get("sha256"):
-                    raise BizError(ErrorCode.PARAM_INVALID, f"文件 {rel} 校验失败，已停止恢复")
-                extracted.add(rel)
-    if extracted != needed:
-        raise BizError(ErrorCode.PARAM_INVALID, "备份链缺少上传文件，已停止恢复")
-    for rel in needed:
-        dest = settings.upload_path / rel
-        if dest.resolve() != settings.upload_path.resolve() / rel or dest.is_symlink():
-            raise BizError(ErrorCode.PARAM_INVALID, "恢复路径包含符号链接")
-    return staging, needed
+    try:
+        needed = accel.backup_stage_uploads(
+            [str(arc_path) for _, arc_path, _ in archive_paths],
+            json.dumps(target_manifest),
+            str(staging),
+            str(settings.upload_path),
+        )
+    except ValueError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, str(exc)) from exc
+    return staging, set(needed)
 
 
 def _apply_uploads(staging: Path, needed: set[str]) -> tuple[int, int]:
-    upload_root = settings.upload_path
-    upload_root.mkdir(parents=True, exist_ok=True)
-
-    # 1. 写入还原出的文件
-    restored_files = 0
-    for rel in sorted(needed):
-        src = staging / rel
-        dst = upload_root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        restored_files += 1
-
-    # 2. 清理目标快照中不存在的多余文件
-    removed_files = 0
-    for root_str, _dirnames, filenames in os.walk(upload_root, topdown=False):
-        root_path = Path(root_str)
-        for fname in filenames:
-            full_path = root_path / fname
-            if full_path.is_symlink() or not full_path.is_file():
-                continue
-            rel = full_path.relative_to(upload_root).as_posix()
-            if rel not in needed:
-                full_path.unlink(missing_ok=True)
-                removed_files += 1
-        # 清理空子目录
-        if root_path != upload_root:
-            with contextlib.suppress(OSError):
-                root_path.rmdir()
-
-    return restored_files, removed_files
+    try:
+        return accel.backup_apply_uploads(str(staging), str(settings.upload_path), sorted(needed))
+    except ValueError as exc:
+        raise BizError(ErrorCode.PARAM_INVALID, str(exc)) from exc
 
 
 # ---------------- 删除备份 ----------------

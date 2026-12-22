@@ -1,14 +1,11 @@
-"""Rust 原生加速桥接层（`qingci_accel`），未编译原生扩展时透明回退纯 Python。"""
+"""Rust 原生扩展桥接层（`qingci_accel` 为必选原生依赖）。"""
 
 from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
 
-try:
-    import qingci_accel as _rust  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - 未构建扩展时的兜底环境
-    _rust = None
+import qingci_accel as _rust  # type: ignore[import-not-found]
 
 
 class AccelImageBombError(ValueError):
@@ -20,16 +17,16 @@ class AccelInvalidImageError(ValueError):
 
 
 def accel_info() -> dict[str, Any]:
-    """供 `/api/health` 观测当前运行的加速后端。"""
+    """供 `/api/health` 观测当前运行的原生扩展版本。"""
     return {
-        "enabled": _rust is not None,
-        "backend": "rust" if _rust is not None else "python",
-        "version": getattr(_rust, "__version__", None) if _rust is not None else None,
+        "enabled": True,
+        "backend": "rust",
+        "version": getattr(_rust, "__version__", None),
     }
 
 
 def is_rust_available() -> bool:
-    return _rust is not None
+    return True
 
 
 def process_static_image(
@@ -40,9 +37,7 @@ def process_static_image(
     max_output_bytes: int | None,
     thumb_max_edge: int | None,
     max_pixels: int,
-) -> tuple[bytes, bytes | None, int] | None:
-    if _rust is None:
-        return None
+) -> tuple[bytes, bytes | None, int]:
     try:
         main_bytes, thumb_bytes, used_quality = _rust.process_static_image(
             data,
@@ -64,61 +59,226 @@ def process_static_image(
     )
 
 
-def sanitize_svg(data: bytes) -> bytes | None:
-    if _rust is None:
-        return None
+def sanitize_svg(data: bytes) -> bytes:
     return bytes(_rust.sanitize_svg(data))
 
 
-def derive_summary(content: str, limit: int) -> str | None:
-    if _rust is None:
-        return None
+def derive_summary(content: str, limit: int) -> str:
     return str(_rust.derive_summary(content, int(limit)))
 
 
-def highlight_html(text: str, keyword: str) -> str | None:
-    if _rust is None:
-        return None
+def highlight_html(text: str, keyword: str) -> str:
     return str(_rust.highlight_html(text, keyword))
 
 
-def extract_snippet(content: str, keyword: str, *, width: int) -> str | None:
-    if _rust is None:
-        return None
+def extract_snippet(content: str, keyword: str, *, width: int) -> str:
     return str(_rust.extract_snippet(content, keyword, int(width)))
 
 
-def neutralize_formula(value: str) -> str | None:
-    if _rust is None:
-        return None
+def neutralize_formula(value: str) -> str:
     return str(_rust.neutralize_formula(value))
 
 
-def compute_score_summary(scores: list[Decimal], max_score: Decimal, pass_score: Decimal) -> (
-    tuple[
-        int,
-        Decimal | None,
-        Decimal | None,
-        Decimal | None,
-        Decimal | None,
-        Decimal | None,
-        list[int],
-    ]
-    | None
-):
-    if _rust is None:
-        return None
-    passed_count, avg_s, med_s, std_s, hi_s, lo_s, buckets = _rust.compute_score_summary(
-        [str(item) for item in scores],
-        str(max_score),
-        str(pass_score),
+def ip2region_resolve_buffer(buffer: bytes, ip: str) -> str | None:
+    result = _rust.ip2region_resolve_buffer(buffer, ip)
+    return str(result) if result is not None else None
+
+
+def ip2region_resolve_file(path: str, ip: str) -> str | None:
+    result = _rust.ip2region_resolve_file(path, ip)
+    return str(result) if result is not None else None
+
+
+def ip2region_clear_cache() -> None:
+    _rust.ip2region_clear_cache()
+
+
+def normalize_judge_answer(value: str) -> str:
+    return str(_rust.normalize_judge_answer(value))
+
+
+def judge_answer(
+    *,
+    question_type: int,
+    reference_answer: str | None,
+    score: str | None,
+    user_answer: str | None,
+) -> tuple[bool, bool | None, Decimal, bool]:
+    auto_scored, correct, score_s, needs_manual = _rust.judge_answer(
+        int(question_type),
+        reference_answer,
+        score,
+        user_answer,
     )
     return (
-        int(passed_count),
-        Decimal(avg_s) if avg_s is not None else None,
-        Decimal(med_s) if med_s is not None else None,
-        Decimal(std_s) if std_s is not None else None,
-        Decimal(hi_s) if hi_s is not None else None,
-        Decimal(lo_s) if lo_s is not None else None,
-        [int(b) for b in buckets],
+        bool(auto_scored),
+        bool(correct) if correct is not None else None,
+        Decimal(score_s),
+        bool(needs_manual),
     )
+
+
+def stats_mean(values: list[str]) -> Decimal | None:
+    res = _rust.stats_mean(values)
+    return Decimal(res) if res is not None else None
+
+
+def stats_median(values: list[str]) -> Decimal | None:
+    res = _rust.stats_median(values)
+    return Decimal(res) if res is not None else None
+
+
+def stats_population_std(values: list[str]) -> Decimal | None:
+    res = _rust.stats_population_std(values)
+    return Decimal(res) if res is not None else None
+
+
+def stats_rate(numerator: str, denominator: str) -> Decimal | None:
+    res = _rust.stats_rate(numerator, denominator)
+    return Decimal(res) if res is not None else None
+
+
+def stats_resolve_pass_score(exam_pass_score: str | None, max_score: str) -> Decimal:
+    return Decimal(_rust.stats_resolve_pass_score(exam_pass_score, max_score))
+
+
+def stats_score_distribution_json(scores: list[str], max_score: str) -> str:
+    return str(_rust.stats_score_distribution_json(scores, max_score))
+
+
+def stats_discrimination_group_size(count: int, ratio: str) -> int:
+    return int(_rust.stats_discrimination_group_size(int(count), ratio))
+
+
+def build_exam_statistics_json(
+    questions_json: str,
+    submissions_json: str,
+    participant_count: int,
+    exam_pass_score: str | None,
+) -> str:
+    return str(
+        _rust.build_exam_statistics_json(
+            questions_json,
+            submissions_json,
+            int(participant_count),
+            exam_pass_score,
+        )
+    )
+
+
+def knowledge_mastery_json(questions_json: str, submissions_json: str) -> str:
+    return str(_rust.knowledge_mastery_json(questions_json, submissions_json))
+
+
+def rank_submissions_json(submissions_json: str) -> str:
+    return str(_rust.rank_submissions_json(submissions_json))
+
+
+def build_student_report_json(
+    questions_json: str,
+    submissions_json: str,
+    submission_id: int,
+) -> str:
+    return str(
+        _rust.build_student_report_json(questions_json, submissions_json, int(submission_id))
+    )
+
+
+def parse_questions_from_json(data: bytes, max_rows: int) -> str:
+    return str(_rust.parse_questions_from_json(data, int(max_rows)))
+
+
+def parse_questions_from_xlsx(data: bytes, max_uncompressed: int, max_rows: int) -> str:
+    return str(_rust.parse_questions_from_xlsx(data, int(max_uncompressed), int(max_rows)))
+
+
+def parse_participants_from_csv(data: bytes, max_rows: int) -> str:
+    return str(_rust.parse_participants_from_csv(data, int(max_rows)))
+
+
+def parse_participants_from_xlsx(data: bytes, max_uncompressed: int, max_rows: int) -> str:
+    return str(_rust.parse_participants_from_xlsx(data, int(max_uncompressed), int(max_rows)))
+
+
+def export_exam_csv(payload_json: str) -> bytes:
+    return bytes(_rust.export_exam_csv(payload_json))
+
+
+def export_exam_xlsx(payload_json: str, site_url: str) -> bytes:
+    return bytes(_rust.export_exam_xlsx(payload_json, site_url))
+
+
+def export_simple_xlsx(sheet_name: str, rows_json: str) -> bytes:
+    return bytes(_rust.export_simple_xlsx(sheet_name, rows_json))
+
+
+def parse_propfind_xml(xml_bytes: bytes, dir_url: str) -> list[tuple[str, int, str | None]]:
+    items = _rust.parse_propfind_xml(xml_bytes, dir_url)
+    return [
+        (str(name), int(size), str(mod) if mod is not None else None) for name, size, mod in items
+    ]
+
+
+def backup_safe_rel_path(rel_path: str) -> str:
+    return str(_rust.backup_safe_rel_path(rel_path))
+
+
+def backup_scan_uploads_dir(upload_root: str, prev_files_json: str) -> str:
+    return str(_rust.backup_scan_uploads_dir(upload_root, prev_files_json))
+
+
+def backup_create_archive(
+    archive_path: str,
+    manifest_bytes: bytes,
+    changed_tables: list[tuple[str, bytes]],
+    upload_root: str,
+    files_changed: list[str],
+) -> int:
+    return int(
+        _rust.backup_create_archive(
+            archive_path,
+            manifest_bytes,
+            changed_tables,
+            upload_root,
+            files_changed,
+        )
+    )
+
+
+def backup_read_manifest(archive_path: str) -> str:
+    return str(_rust.backup_read_manifest(archive_path))
+
+
+def backup_stage_tables(
+    archive_paths: list[str],
+    metadata_json: str,
+    existing_tables: list[str],
+) -> dict[str, str]:
+    raw = _rust.backup_stage_tables(archive_paths, metadata_json, existing_tables)
+    return {str(k): str(v) for k, v in raw.items()}
+
+
+def backup_stage_uploads(
+    archive_paths: list[str],
+    target_manifest_json: str,
+    staging_dir: str,
+    upload_root: str,
+) -> list[str]:
+    return [
+        str(p)
+        for p in _rust.backup_stage_uploads(
+            archive_paths,
+            target_manifest_json,
+            staging_dir,
+            upload_root,
+        )
+    ]
+
+
+def backup_apply_uploads(
+    staging_dir: str,
+    upload_root: str,
+    needed: list[str],
+) -> tuple[int, int]:
+    restored, removed = _rust.backup_apply_uploads(staging_dir, upload_root, needed)
+    return int(restored), int(removed)

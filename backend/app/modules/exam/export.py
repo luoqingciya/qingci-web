@@ -23,15 +23,11 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import math
-from io import BytesIO, StringIO
+from io import BytesIO
 from typing import Any
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 from reportlab.graphics.charts.barcharts import HorizontalBarChart
 from reportlab.graphics.shapes import Drawing
 from reportlab.lib import colors
@@ -55,9 +51,6 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSV_MIME = "text/csv; charset=utf-8"
 JSON_MIME = "application/json; charset=utf-8"
 PDF_MIME = "application/pdf"
-
-#: CSV 的 BOM：让 Excel 认出 UTF-8，否则中文全是乱码
-_UTF8_BOM = "\ufeff"
 
 #: 中文字体（reportlab 内置的 Adobe CID 字体，无需附带字体文件）
 CJK_FONT = "STSong-Light"
@@ -120,16 +113,8 @@ def _number(value: Any) -> str:
     return "—" if value is None else str(value)
 
 
-# 会被 Excel / WPS 当成公式起始的字符
-_FORMULA_PREFIXES = frozenset("=+-@\t\r")
-
-
 def _neutralize(value: Any) -> Any:
-    """中和电子表格公式注入（CSV / Excel DDE Injection）。
-
-    考生姓名、学号、浏览器名、指纹、知识点标签都可能来自**未鉴权**的公开接口，
-    以 ``=``、``+``、``-``、``@`` 开头的单元格会被 Excel / WPS 当作公式执行
-    （可触发外部请求甚至命令）。加前导单引号是最通用的中和方式。
+    """中和电子表格公式注入（CSV / Excel DDE Injection，由 Rust `qingci_accel` 实现）。
 
     纯数字（如区分度 ``-0.25``）保持原样：加引号会失去数值形态，
     影响排序与二次计算。
@@ -143,213 +128,22 @@ def _neutralize(value: Any) -> Any:
             pass
         else:
             return value
-    rust_out = accel.neutralize_formula(value)
-    if rust_out is not None:
-        return rust_out
-    if value[0] not in _FORMULA_PREFIXES:
-        return value
-    return "'" + value
+    return accel.neutralize_formula(value)
 
 
-def score_rows(payload: dict[str, Any]) -> list[list[Any]]:
-    """Sheet1 / CSV 的数据行。"""
-    return [
-        [
-            row.get("student_no") or "",
-            row.get("name") or "",
-            row.get("total_score"),
-            row.get("max_score"),
-            row.get("rank"),
-            _percent(row.get("percentile")),
-            row.get("tab_hidden_count", 0),
-            row.get("snapshot_count", 0),
-            row.get("submitted_at") or "",
-        ]
-        for row in payload.get("students", [])
-    ]
-
-
-def question_rows(payload: dict[str, Any]) -> list[list[Any]]:
-    """Sheet2 的数据行。"""
-    return [
-        [
-            row.get("order_no"),
-            row.get("type_label") or row.get("type"),
-            row.get("score"),
-            _number(row.get("avg_score")),
-            _percent(row.get("correct_rate")),
-            _number(row.get("discrimination")),
-            row.get("answered_count"),
-        ]
-        for row in payload.get("questions", [])
-    ]
-
-
-def knowledge_rows(payload: dict[str, Any]) -> list[list[Any]]:
-    """Sheet3 的数据行。"""
-    return [
-        [
-            row.get("tag"),
-            row.get("question_count"),
-            row.get("answered_count"),
-            row.get("max_score"),
-            row.get("earned"),
-            _percent(row.get("mastery")),
-        ]
-        for row in payload.get("knowledge", [])
-    ]
-
-
-def behavior_rows(payload: dict[str, Any], *, site_url: str = "") -> list[list[Any]]:
-    """Sheet4 的数据行。
-
-    抓拍链接写成绝对地址，但仍**需要管理员登录**才能打开——抓拍是考生屏幕内容，
-    不做匿名可访问的直链（见 docs/dev-guide.md 的「抓拍访问」）。
-    """
-    base = site_url.rstrip("/")
-    rows: list[list[Any]] = []
-    for row in payload.get("students", []):
-        links = "\n".join(
-            f"{base}/api/exam/proctor/snapshots/{snapshot_id}/file"
-            for snapshot_id in row.get("snapshot_ids", [])
-        )
-        rows.append(
-            [
-                row.get("student_no") or "",
-                row.get("name") or "",
-                row.get("tab_hidden_count", 0),
-                links,
-                row.get("ip") or "",
-                row.get("browser") or "",
-                row.get("os") or "",
-                row.get("window_blur_count", 0),
-                row.get("anomaly_count", 0),
-                row.get("fingerprint") or "",
-            ]
-        )
-    return rows
-
-
-# ---------------- Excel ----------------
-
-
-def _write_sheet(
-    sheet: Any, headers: list[str], rows: list[list[Any]], *, widths: list[int] | None = None
-) -> None:
-    sheet.append(headers)
-    for row_index, row in enumerate(rows, start=2):
-        for column_index, value in enumerate(row, start=1):
-            safe = _neutralize(value)
-            cell = sheet.cell(row=row_index, column=column_index, value=safe)
-            if isinstance(safe, str) and safe.startswith("'"):
-                # 显式标成文本，避免 openpyxl 猜成公式
-                cell.data_type = "s"
-
-    header_fill = PatternFill("solid", fgColor="E8EEF9")
-    for index, _ in enumerate(headers, start=1):
-        cell = sheet.cell(row=1, column=index)
-        cell.font = Font(bold=True)
-        cell.fill = header_fill
-        cell.alignment = Alignment(vertical="center")
-
-    sheet.freeze_panes = "A2"
-    if rows:
-        sheet.auto_filter.ref = sheet.dimensions
-
-    for index, header in enumerate(headers, start=1):
-        width = widths[index - 1] if widths else max(10, min(28, len(header) * 2 + 6))
-        sheet.column_dimensions[get_column_letter(index)].width = width
-
-    # 抓拍链接是多行文本，需要允许换行
-    if "抓拍图片链接" in headers:
-        column = headers.index("抓拍图片链接") + 1
-        for row_index in range(2, len(rows) + 2):
-            sheet.cell(row=row_index, column=column).alignment = Alignment(
-                wrap_text=True, vertical="top"
-            )
+# ---------------- Excel / CSV / JSON（Excel 与 CSV 由 Rust `qingci_accel` 生成） ----------------
 
 
 def build_workbook(payload: dict[str, Any], *, site_url: str = "") -> bytes:
     """生成四 Sheet 的 Excel（规划书 11.8）。"""
-    workbook = Workbook()
-    summary = payload.get("summary", {})
-    exam = payload.get("exam", {})
-
-    scores = workbook.active
-    scores.title = "总成绩"
-    _write_sheet(scores, SCORE_HEADERS, score_rows(payload))
-
-    questions = workbook.create_sheet("题目分析")
-    _write_sheet(questions, QUESTION_HEADERS, question_rows(payload))
-
-    knowledge = workbook.create_sheet("知识点分析")
-    _write_sheet(knowledge, KNOWLEDGE_HEADERS, knowledge_rows(payload))
-
-    behavior = workbook.create_sheet("行为异常")
-    _write_sheet(
-        behavior,
-        BEHAVIOR_HEADERS,
-        behavior_rows(payload, site_url=site_url),
-        widths=[12, 10, 10, 46, 16, 22, 20, 10, 10, 20],
-    )
-
-    # 汇总信息挂在「总成绩」表末尾：单独开一页会让人以为有第 5 张表，
-    # 放在同一页最下方既不占表头也不影响 auto_filter 的筛选范围
-    _append_summary_block(scores, exam, summary)
-
-    buffer = BytesIO()
-    workbook.save(buffer)
-    return buffer.getvalue()
-
-
-def _append_summary_block(sheet: Any, exam: dict[str, Any], summary: dict[str, Any]) -> None:
-    """在「总成绩」表下方追加一段统计摘要。
-
-    筛选范围按**摘要块之前**的数据范围设定：若直接用 ``sheet.max_row``，
-    摘要块会被圈进筛选区域，一筛选就跟着消失。
-    """
-    data_last_row = sheet.max_row
-    start = data_last_row + 2
-    lines = [
-        ("考试", exam.get("title") or ""),
-        ("应考人数", summary.get("participant_count", 0)),
-        ("已交卷", summary.get("submitted_count", 0)),
-        ("参考率", _percent(summary.get("participation_rate"))),
-        ("平均分", _number(summary.get("avg_score"))),
-        ("中位数", _number(summary.get("median_score"))),
-        ("标准差", _number(summary.get("std_score"))),
-        ("最高分", _number(summary.get("highest_score"))),
-        ("最低分", _number(summary.get("lowest_score"))),
-        ("及格线", _number(summary.get("pass_score"))),
-        ("及格率", _percent(summary.get("pass_rate"))),
-    ]
-    if summary.get("pending_review_count"):
-        lines.append(("待评判答卷", summary["pending_review_count"]))
-
-    sheet.cell(row=start, column=1, value="统计摘要").font = Font(bold=True)
-    for offset, (label, value) in enumerate(lines, start=1):
-        sheet.cell(row=start + offset, column=1, value=label)
-        cell = sheet.cell(row=start + offset, column=2, value=_neutralize(value))
-        if isinstance(cell.value, str) and cell.value.startswith("'"):
-            cell.data_type = "s"
-
-    # 摘要块要排除在筛选范围之外，否则筛选会把它一起藏掉
-    sheet.auto_filter.ref = f"A1:{get_column_letter(len(SCORE_HEADERS))}{data_last_row}"
-
-
-# ---------------- CSV ----------------
+    payload_json = json.dumps(payload, ensure_ascii=False, default=str)
+    return accel.export_exam_xlsx(payload_json, site_url)
 
 
 def build_scores_csv(payload: dict[str, Any]) -> bytes:
     """总成绩单 CSV（带 BOM，Excel 直接打开不乱码）。"""
-    buffer = StringIO(newline="")
-    writer = csv.writer(buffer)
-    writer.writerow(SCORE_HEADERS)
-    writer.writerows([_neutralize(value) for value in row] for row in score_rows(payload))
-    return (_UTF8_BOM + buffer.getvalue()).encode("utf-8")
-
-
-# ---------------- JSON ----------------
+    payload_json = json.dumps(payload, ensure_ascii=False, default=str)
+    return accel.export_exam_csv(payload_json)
 
 
 def build_json(payload: dict[str, Any]) -> bytes:

@@ -4,7 +4,7 @@
 支持：
 - 流式上传（PUT）与流式下载（GET），大归档不占满内存；
 - 逐级目录创建（MKCOL）；
-- 安全解析 PROPFIND XML（使用 defusedxml 防御 XXE）；
+- 安全解析 PROPFIND XML（由 Rust `qingci_accel` 基于 roxmltree 禁 DTD 防御 XXE）；
 - 连通性检测与远端备份文件枚举。
 """
 
@@ -14,11 +14,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote
 
-import defusedxml.ElementTree as DefusedET
 import httpx
 
+from app.core import accel
 from app.core.errors import BizError, ErrorCode
 
 STREAM_CHUNK_SIZE = 256 * 1024  # 256 KiB
@@ -184,53 +184,13 @@ class WebDavClient:
 
     def _parse_propfind(self, xml_bytes: bytes, dir_url: str) -> list[RemoteFileInfo]:
         try:
-            root = DefusedET.fromstring(xml_bytes)
-        except Exception as exc:
-            raise BizError(
-                ErrorCode.INTERNAL_ERROR,
-                f"解析 WebDAV 目录响应失败：{exc}",
-                http_status=502,
-            ) from exc
-
-        dir_path = unquote(urlparse(dir_url).path).rstrip("/")
-        results: list[RemoteFileInfo] = []
-
-        for resp_el in root.iter():
-            if not resp_el.tag.endswith("}response") and resp_el.tag != "response":
-                continue
-
-            href_text = ""
-            size_val = 0
-            last_mod: str | None = None
-            is_collection = False
-
-            for child in resp_el.iter():
-                local = child.tag.rsplit("}", 1)[-1].lower()
-                if local == "href" and child.text and not href_text:
-                    href_text = child.text.strip()
-                elif local == "collection":
-                    is_collection = True
-                elif local == "getcontentlength" and child.text:
-                    try:
-                        size_val = int(child.text.strip())
-                    except ValueError:
-                        size_val = 0
-                elif local == "getlastmodified" and child.text:
-                    last_mod = child.text.strip()
-
-            if is_collection or not href_text:
-                continue
-
-            item_path = unquote(urlparse(href_text).path).rstrip("/")
-            if item_path == dir_path:
-                continue
-            name = item_path.rsplit("/", 1)[-1]
-            if not name:
-                continue
-            results.append(RemoteFileInfo(name=name, size=size_val, last_modified=last_mod))
-
-        results.sort(key=lambda item: item.name, reverse=True)
-        return results
+            items = accel.parse_propfind_xml(xml_bytes, dir_url)
+        except ValueError as exc:
+            raise BizError(ErrorCode.INTERNAL_ERROR, str(exc), http_status=502) from exc
+        return [
+            RemoteFileInfo(name=name, size=size, last_modified=last_mod)
+            for name, size, last_mod in items
+        ]
 
     async def upload_file(self, filename: str, local_path: Path) -> None:
         """流式上传本地文件到 WebDAV 目录。"""

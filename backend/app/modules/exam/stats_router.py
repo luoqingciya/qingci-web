@@ -78,7 +78,7 @@ async def export_excel(
     db: DbSession,
 ) -> Response:
     payload = await stats_service.get_full_export(db, exam_id)
-    # openpyxl 生成整本工作簿是纯 CPU 的同步调用；一场 100 人的考试要几百毫秒，
+    # 生成整本工作簿放进线程池，避免阻塞事件循环
     # 直接在事件循环里跑会把同 worker 上的其它请求一起挂起。
     content = await asyncio.to_thread(export.build_workbook, payload, site_url=settings.site_url)
     return _attachment(

@@ -22,8 +22,6 @@
 
 from __future__ import annotations
 
-import html
-import re
 from collections.abc import Sequence
 from typing import Any, Literal
 
@@ -552,36 +550,13 @@ async def status() -> dict[str, Any]:
 
 
 def _highlight(text: str, keyword: str) -> str:
-    """把命中词包成 ``<em>``，其余部分转义。
-
-    前端只用 DOMPurify 放行 ``<em>``，所以必须**先转义再插入标记**——
-    反过来就等于把正文里的脚本原样送回浏览器。
-    """
-    rust_out = accel.highlight_html(text or "", keyword)
-    if rust_out is not None:
-        return rust_out
-    escaped = html.escape(text or "")
-    if not keyword:
-        return escaped
-    pattern = re.compile(re.escape(html.escape(keyword)), re.IGNORECASE)
-    return pattern.sub(lambda match: f"<em>{match.group(0)}</em>", escaped)
+    """把命中词包成 ``<em>``，其余部分转义（由 Rust `qingci_accel` 实现）。"""
+    return accel.highlight_html(text or "", keyword)
 
 
 def _snippet(content: str, keyword: str, *, width: int = 160) -> str:
-    """取命中位置附近的一段纯文本（换行压成空格）。"""
-    rust_out = accel.extract_snippet(content or "", keyword, width=width)
-    if rust_out is not None:
-        return rust_out
-    text = " ".join((content or "").split())
-    if not text:
-        return ""
-    if not keyword:
-        return text[:width]
-    position = text.lower().find(keyword.lower())
-    if position < 0:
-        return text[:width]
-    start = max(0, position - width // 3)
-    return text[start : start + width]
+    """取命中位置附近的一段纯文本（换行压成空格，由 Rust `qingci_accel` 实现）。"""
+    return accel.extract_snippet(content or "", keyword, width=width)
 
 
 async def _search_posts_via_sql(

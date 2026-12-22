@@ -339,7 +339,7 @@ async def import_questions_from_file(
 
     逐行校验并在首个错误处中止，事务未提交因此不会留下半截数据。
     """
-    # openpyxl 解析整本 xlsx 是同步阻塞的；大文件能吃掉几百毫秒到数秒
+    # 解析整本 xlsx 放进线程池，避免大文件阻塞事件循环
     raw_items = await asyncio.to_thread(parse_questions, filename, data)
     if not raw_items:
         raise BizError(ErrorCode.EXAM_IMPORT_INVALID, "文件里没有可导入的题目")
