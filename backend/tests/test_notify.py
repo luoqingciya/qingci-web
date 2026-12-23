@@ -7,7 +7,8 @@ SMTP 连接全程 monkeypatch，不真发邮件。
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
+from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
@@ -153,27 +154,28 @@ async def test_todo_digest_lists_due_and_overdue(
     client: TestClient, db, monkeypatch: pytest.MonkeyPatch, smtp_ready: list[dict]
 ) -> None:
     setup_account(client)
-    now = utc_now_naive()
-    # 今日到期（今天之内、尚未过点）与已逾期各一条；未来三天的不到期不发
-    _create_todo(client, title="今天到期事项", due_at=(now + timedelta(hours=1)).isoformat() + "Z")
+    # 固定在东八区 23:30，使用同一时钟判断逾期与本地日界线。
+    now = datetime(2026, 12, 23, 15, 30)
+    monkeypatch.setattr(notify_service, "utc_now_naive", lambda: now)
+    monkeypatch.setattr(
+        notify_service, "client_day_bounds", partial(notify_service.client_day_bounds, now=now)
+    )
+    _create_todo(
+        client, title="今天到期事项", due_at=(now + timedelta(minutes=29)).isoformat() + "Z"
+    )
     _create_todo(client, title="逾期事项", due_at=(now - timedelta(hours=2)).isoformat() + "Z")
-    _create_todo(client, title="未来事项", due_at=(now + timedelta(days=3)).isoformat() + "Z")
+    _create_todo(client, title="未来事项", due_at=(now + timedelta(minutes=30)).isoformat() + "Z")
     await db.rollback()
 
     assert await notify_service.send_todo_digest(db) is True
 
     assert len(smtp_ready) == 1
     body = smtp_ready[0]["body"]
-    assert "今天到期事项" in body
-    assert "逾期事项" in body
+    assert "[今日到期] 今天到期事项" in body
+    assert "[已逾期] 逾期事项" in body
     assert "未来事项" not in body
-    # 「今日 / 逾期」的拆分取决于运行时刻（两道题可能都逾期），
-    # 按同一口径重算期望值，跨零点运行也不脆
-    items = [(now + timedelta(hours=1), "今天到期事项"), (now - timedelta(hours=2), "逾期事项")]
-    overdue_expected = sum(1 for due, _ in items if due < now)
-    today_expected = len(items) - overdue_expected
-    assert f"今日到期 {today_expected}" in smtp_ready[0]["subject"]
-    assert f"已逾期 {overdue_expected}" in smtp_ready[0]["subject"]
+    assert "今日到期 1" in smtp_ready[0]["subject"]
+    assert "已逾期 1" in smtp_ready[0]["subject"]
 
 
 async def test_todo_digest_skips_when_smtp_not_configured(
