@@ -214,11 +214,6 @@
   );
 }
 
-/* 跨子域/跨文档导航平滑过渡（Chrome 126+ / Safari 18.2+ 渐进增强，不闪屏） */
-@view-transition {
-  navigation: auto;
-}
-
 * {
   box-sizing: border-box;
 }
@@ -678,12 +673,12 @@ input[type='radio'] {
   border-color: var(--color-danger-soft);
 }
 
-.card.stat--warn .stat__value,
+.stat--warn .stat__value,
 .review__count {
   color: var(--color-warn);
 }
 
-.card.stat--danger .stat__value {
+.stat--danger .stat__value {
   color: var(--color-danger);
 }
 
@@ -1291,13 +1286,7 @@ img {
 }
 
 /* ---------- 页面切换过渡 ---------- */
-/*
- * 两种切换要走两条路：
- *   - **同板块内**是 SPA 跳转，由 `App.vue` 的 `<Transition name="page">` 接管（下面几行）；
- *   - **跨板块**（首页 → 文章这类）在生产是不同子域名，属于**整页导航**，Vue 管不到 ——
- *     用浏览器原生的 `@view-transition` 让它也平滑，否则会有一下白屏闪烁。
- */
-
+/* Vue 负责站内路由切换。同源整页过渡在 index.html 中提前声明。 */
 .page-enter-active,
 .page-leave-active {
   transition: opacity 0.12s ease;
@@ -1306,14 +1295,6 @@ img {
 .page-enter-from,
 .page-leave-to {
   opacity: 0;
-}
-
-/*
- * 跨文档（整页导航）的过渡。Chrome 126+ / Edge 支持；不支持的浏览器会忽略这条规则，
- * 退化成原来的直接切换，没有副作用。
- */
-@view-transition {
-  navigation: auto;
 }
 
 /* 尊重「减少动态效果」偏好：连原生过渡一起关掉 */
@@ -1564,4 +1545,58 @@ pre,
   }
   .take .question-actions .button { min-height: 2.75rem; padding-inline: var(--space-1); }
   .take :is(.option, textarea, .dot) { scroll-margin-bottom: 5rem; }
+}
+
+/* 后台原生对话框与固定操作栏。 */
+.admin-modal {
+  margin: auto;
+  padding: 1.3rem;
+  width: min(94vw, 38rem);
+  max-height: 86dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--color-text);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+  overflow-wrap: anywhere;
+}
+.admin-modal::backdrop { background: #03050ab8; }
+.shell--admin .admin-sticky {
+  position: sticky;
+  top: 3.35rem;
+  z-index: 16;
+  background: var(--color-canvas-admin);
+  padding-block: .6rem;
+  border-bottom: 1px solid var(--color-border-soft);
+}
+.shell--admin .shell__main { min-width: 0; }
+.shell--admin :is(.table-wrap,.table-wrapper) { max-width: 100%; overflow-x: auto; }
+.shell--admin :is(.table__title,.table__slug,.cell-title,.cell-sub) { overflow-wrap: anywhere; }
+@media(max-width: 60rem) {
+  .shell--admin .admin-sticky { top: 3.45rem; }
+}
+
+.shell--admin .row-check { float:left; margin:.35rem .55rem 0 0; accent-color:var(--color-accent); }
+.shell--admin .data-table .actions-cell { white-space:normal; }
+.shell--admin .data-table .actions-cell button { white-space:nowrap; }
+@media(max-width:75rem) {
+  .shell--admin table.manage-list,
+  .shell--admin table.manage-list :is(tbody,tr,th,td) {
+    display:block; width:auto; min-width:0; max-width:none; white-space:normal; overflow-wrap:anywhere;
+    border:none; padding:.3rem 0;
+  }
+  .shell--admin table.manage-list thead { display:none; }
+  .shell--admin table.manage-list tr { padding:1rem 0; border-bottom:1px solid var(--color-border); }
+  .shell--admin table.manage-list td[data-label]:not(.actions-cell)::before { content:attr(data-label); color:var(--color-text-muted); margin-right:.55rem; }
+  .shell--admin table.manage-list .actions-cell { display:flex; flex-wrap:wrap; gap:.6rem; }
+}
+
+/* 登录与后台共享的入场效果 */
+@keyframes admin-rise {
+  from { opacity:0; transform:translateY(7px); }
+}
+@keyframes admin-dialog {
+  from { opacity:0; transform:translateY(10px) scale(.985); }
 }

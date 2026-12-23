@@ -187,7 +187,7 @@ watch(
 </script>
 
 <template>
-  <ContentPage area="admin">
+  <ContentPage area="admin" :data-list-ready="!loading">
     <AdminNav />
 
     <PageHeader title="动态管理">

@@ -12,7 +12,7 @@ from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 
 from app.core.utils import utc_now_naive
-from app.modules.blog.models import Category, Post, PostStatus, Tag, post_tags
+from app.modules.blog.models import Category, Post, PostRevision, PostStatus, Tag, post_tags
 
 # 排序白名单（规划书 3.2：sort_by 需白名单校验）
 POST_SORT_FIELDS: dict[str, InstrumentedAttribute[Any]] = {
@@ -39,8 +39,9 @@ def _defer_content(stmt: Select) -> Select[Any]:
 # ---------------- posts ----------------
 
 
-async def get_post(db: AsyncSession, post_id: int) -> Post | None:
-    result = await db.execute(select(Post).where(Post.id == post_id))
+async def get_post(db: AsyncSession, post_id: int, *, lock: bool = False) -> Post | None:
+    stmt = select(Post).where(Post.id == post_id)
+    result = await db.execute(stmt.with_for_update() if lock else stmt)
     return result.scalar_one_or_none()
 
 
@@ -467,3 +468,40 @@ async def merge_tag_into(db: AsyncSession, source_id: int, target_id: int) -> No
     )
     await db.execute(delete(Tag).where(Tag.id == source_id))
     await db.flush()
+
+
+async def save_revision(db: AsyncSession, post: Post, snapshot: str) -> None:
+    db.add(
+        PostRevision(
+            post_id=post.id, title=post.title, snapshot=snapshot, created_at=utc_now_naive()
+        )
+    )
+    await db.flush()
+    cutoff = await db.scalar(
+        select(PostRevision.id)
+        .where(PostRevision.post_id == post.id)
+        .order_by(PostRevision.id.desc())
+        .offset(30)
+        .limit(1)
+    )
+    if cutoff is not None:
+        await db.execute(
+            delete(PostRevision).where(PostRevision.post_id == post.id, PostRevision.id <= cutoff)
+        )
+
+
+async def list_revisions(db: AsyncSession, post_id: int) -> Sequence[PostRevision]:
+    stmt = (
+        select(PostRevision)
+        .options(defer(PostRevision.snapshot))
+        .where(PostRevision.post_id == post_id)
+        .order_by(PostRevision.id.desc())
+        .limit(30)
+    )
+    return (await db.scalars(stmt)).all()
+
+
+async def get_revision(db: AsyncSession, post_id: int, revision_id: int) -> PostRevision | None:
+    return await db.scalar(
+        select(PostRevision).where(PostRevision.post_id == post_id, PostRevision.id == revision_id)
+    )

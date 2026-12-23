@@ -8,18 +8,23 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC
 from email.utils import format_datetime
+from html import escape as html_escape
+from urllib.parse import urljoin, urlsplit
 from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Request
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, Response
 
 from app.core.config import settings
 from app.core.utils import to_iso8601, utc_now
 from app.modules.auth.dependencies import DbSession
-from app.modules.blog import service
-from app.modules.blog.urls import blog_base_url, post_url
+from app.modules.blog import repository, service
+from app.modules.blog.urls import area_base, blog_base_url, post_url
+from app.modules.home.service import get_public_config
+from app.modules.ops.models import OpsKvState
 
 router = APIRouter(tags=["seo"])
 
@@ -33,15 +38,43 @@ def _rfc822(value) -> str:
     return format_datetime(aware)
 
 
+async def _modules(db: DbSession) -> dict[str, bool]:
+    row = await db.get(OpsKvState, "platform_modules")
+    try:
+        data = json.loads(row.value_json) if row else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _sitemap_base(sub: str) -> str:
+    return (
+        area_base(sub) if settings.is_production and sub in {"blog", "share"} else settings.site_url
+    )
+
+
 @router.get("/sitemap.xml", include_in_schema=False)
-async def sitemap(db: DbSession) -> Response:
-    """站点地图：首页、关于页与全部已发布文章。"""
-    posts = await service.list_sitemap_entries(db)
+async def sitemap(request: Request, db: DbSession) -> Response:
+    """子域部署时每份站点地图只列出自身域名的公开页面。"""
+    sub = _subdomain_of(request)
+    single = not settings.is_production
+    enabled = await _modules(db)
+    pages = []
+    posts = []
+    if sub not in _ROBOTS_CLOSED_SUBDOMAINS:
+        if single or sub not in {"blog", "share"}:
+            pages.extend([settings.site_url + "/", settings.site_url + "/about"])
+            if enabled.get("enable_portal", True):
+                pages.append(settings.site_url + "/portal")
+        if (single or sub == "share") and enabled.get("enable_share", True):
+            pages.append(settings.site_url + "/share/" if single else area_base("share") + "/")
+        if (single or sub == "blog") and enabled.get("enable_blog", True):
+            pages.extend([blog_base_url() + "/", blog_base_url() + "/archive"])
+            posts = await service.list_sitemap_entries(db)
     lines = [
         _XML_HEADER,
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-        f"  <url><loc>{escape(settings.site_url + '/')}</loc></url>",
-        f"  <url><loc>{escape(settings.site_url + '/about')}</loc></url>",
+        *(f"  <url><loc>{escape(url)}</loc></url>" for url in pages),
     ]
     for post in posts:
         lines.append(
@@ -82,7 +115,7 @@ async def robots(request: Request) -> Response:
             "Disallow: /admin",
             "Disallow: /api/",
             "",
-            f"Sitemap: {settings.site_url}/sitemap.xml",
+            f"Sitemap: {_sitemap_base(_subdomain_of(request))}/sitemap.xml",
             "",
         ]
     )
@@ -92,6 +125,8 @@ async def robots(request: Request) -> Response:
 @router.get("/feed.xml", include_in_schema=False)
 async def feed(db: DbSession) -> Response:
     """RSS 2.0（仅已发布文章，按发布时间倒序）。"""
+    if not (await _modules(db)).get("enable_blog", True):
+        return Response(status_code=404)
     posts = await service.list_feed_entries(db, limit=FEED_LIMIT)
     channel_title = escape(f"{settings.APP_NAME} 博客")
     channel_link = escape(blog_base_url())
@@ -126,3 +161,41 @@ async def feed(db: DbSession) -> Response:
         ]
     )
     return Response(body, media_type="application/rss+xml; charset=utf-8")
+
+
+@router.get("/social-card/{slug}", include_in_schema=False)
+async def social_card(slug: str, db: DbSession) -> Response:
+    """分享链接提供无需执行 JS 的预览信息，访客转至文章原址，不重复计数。"""
+    post = await repository.get_post_by_slug(db, slug)
+    if (
+        not post
+        or not service.is_publicly_visible(post)
+        or not (await _modules(db)).get("enable_blog", True)
+    ):
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    config = await get_public_config(db)
+    url = html_escape(post_url(post.slug))
+    name = html_escape(config["site_name"])
+    title = html_escape(post.title)
+    description = html_escape((post.summary or config.get("tagline") or post.title)[:200])
+    fallback = settings.site_url + "/lake-card.jpg"
+    try:
+        candidate = urljoin(settings.site_url + "/", post.cover or fallback)
+        parsed = urlsplit(candidate)
+        image = candidate if parsed.scheme in ("https", "http") and parsed.hostname else fallback
+    except ValueError:
+        image = fallback
+    image = html_escape(image)
+    return HTMLResponse(
+        f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>{title} · {name}</title>
+<link rel="canonical" href="{url}"><meta name="robots" content="noindex,follow">
+<meta property="og:type" content="article"><meta property="og:site_name" content="{name}">
+<meta property="og:url" content="{url}"><meta property="og:title" content="{title}">
+<meta property="og:description" content="{description}"><meta property="og:image" content="{image}">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{title}">
+<meta name="twitter:description" content="{description}"><meta name="twitter:image" content="{image}">
+<meta http-equiv="refresh" content="0;url={url}"></head>
+<body><a href="{url}">{title}</a></body></html>""",
+        headers={"Cache-Control": "no-store"},
+    )

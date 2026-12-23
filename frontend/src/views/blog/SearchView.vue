@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Search, X, BookOpen, CalendarDays } from '@lucide/vue'
 /**
  * 搜索页（规划书第十二章：`/api/search?q=xxx`，结果按类型分组）。
  *
@@ -134,20 +135,23 @@ watch([query, page], ([value]) => {
   <ContentPage area="blog" :data-list-ready="!loading">
     <div class="head">
       <h1 class="title">搜索</h1>
-      <form class="form" @submit.prevent="submit">
-        <input
-          ref="searchInput"
-          v-model="keyword"
-          class="input"
-          type="search"
-          aria-label="搜索文章标题与正文"
-          maxlength="100"
-          placeholder="搜索文章标题与正文…"
-          @search="!keyword && query && clearKeyword()"
-        />
-        <button v-if="keyword" class="button button--lg clear" type="button" @click="clearKeyword">
-          清除
-        </button>
+      <form class="form" role="search" @submit.prevent="submit">
+        <div class="query-field">
+          <Search :size="18" aria-hidden="true" />
+          <input
+            ref="searchInput"
+            v-model="keyword"
+            class="input"
+            type="search"
+            aria-label="搜索文章标题与正文"
+            maxlength="100"
+            placeholder="搜索文章标题与正文…"
+            @keydown.esc.prevent="clearKeyword"
+          />
+          <button v-if="keyword" class="clear" aria-label="清除关键词" type="button" @click="clearKeyword">
+            <X :size="18" aria-hidden="true" />
+          </button>
+        </div>
         <button class="button button--lg button--primary" type="submit">搜索</button>
       </form>
     </div>
@@ -165,7 +169,7 @@ watch([query, page], ([value]) => {
 
       <PageState
         v-if="!posts.length"
-        kind="empty"
+        kind="empty" :icon="Search"
         :title="page > 1 && postTotal > 0 ? '这一页没有结果' : '没有匹配的文章'"
         :description="page > 1 && postTotal > 0 ? '可以回到第一页查看全部命中结果。' : '试试更短的关键词，或者检查错别字。'"
         :action-label="page > 1 && postTotal > 0 ? '回到第 1 页' : '清除关键词'"
@@ -194,7 +198,10 @@ watch([query, page], ([value]) => {
       </template>
     </template>
 
-    <p v-else class="hint">输入关键词开始搜索。</p>
+    <nav v-else class="browse" aria-label="浏览文章">
+      <RouterLink :to="areaPath('blog', '/')"><BookOpen :size="16" aria-hidden="true" />全部文章</RouterLink>
+      <RouterLink :to="areaPath('blog', '/archive')"><CalendarDays :size="16" aria-hidden="true" />按年份浏览</RouterLink>
+    </nav>
   </ContentPage>
 </template>
 
@@ -218,17 +225,23 @@ watch([query, page], ([value]) => {
 
 .form {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
+  gap: .6rem;
   max-width: 44rem;
 }
 
-.input {
-  flex: 1;
-  min-width: 0;
-  padding: 0.65rem 0.9rem;
-  font-size: 1rem;
+.query-field { position:relative; flex:1; min-width:0; color:var(--color-text-dim); }
+.query-field > svg { position:absolute; left:.85rem; top:50%; translate:0 -50%; pointer-events:none; }
+.query-field:focus-within > svg { color:var(--color-accent); }
+.input { width:100%; height:100%; min-height:2.9rem; padding:.55rem 2.65rem .55rem 2.55rem; font-size:1rem; }
+.input::-webkit-search-cancel-button { appearance:none; }
+.clear {
+  display:grid; place-items:center; position:absolute; right:0; top:0; height:100%; width:2.75rem;
+  background:none; border:none; color:inherit; cursor:pointer; border-radius:var(--radius-sm);
 }
+.browse { display:flex; flex-wrap:wrap; gap:.25rem 1.4rem; }
+.browse a { display:inline-flex; align-items:center; gap:.45rem; min-height:2.75rem; color:var(--color-text-muted); font-size:var(--text-sm); }
+.clear:hover, .browse a:hover { color:var(--color-accent); }
+.count { overflow-wrap:anywhere; }
 
 /* 降级提示：不要做成红色告警——搜索仍然可用，只是覆盖面变小 */
 .degraded {
@@ -309,9 +322,9 @@ watch([query, page], ([value]) => {
   color: var(--color-danger);
 }
 
-/* 手机端使用 search 输入框自带的清空按钮，输入时保持宽度不变。 */
 @media (max-width: 34rem) {
-  .clear { display: none; }
+  .query-field > svg { display:none; }
+  .input { padding-left:.7rem; }
   .form .button--primary { padding-inline: var(--space-3); }
 }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Upload } from '@lucide/vue'
 /**
  * 文件选择 / 拖拽上传（替代裸 `<input type="file">`）。
  *
@@ -117,7 +118,7 @@ const summary = computed(() => {
     class="uploader"
     :class="{ 'uploader--dragging': dragging, 'uploader--disabled': disabled, 'uploader--compact': compact }"
     role="button"
-    tabindex="0"
+    :tabindex="disabled ? -1 : 0"
     :aria-disabled="disabled"
     @click="openPicker"
     @keydown.enter.prevent="openPicker"
@@ -126,7 +127,7 @@ const summary = computed(() => {
     @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
-    <span class="uploader__icon" aria-hidden="true">↑</span>
+    <span class="uploader__icon" aria-hidden="true"><Upload :size="16" /></span>
     <span class="uploader__body">
       <span class="uploader__label">{{ dragging ? '松开即可选择' : label }}</span>
       <span v-if="hint" class="uploader__hint">{{ hint }}</span>
@@ -135,6 +136,7 @@ const summary = computed(() => {
     <input
       ref="inputRef"
       class="uploader__input"
+      @click.stop
       type="file"
       :accept="accept"
       :multiple="multiple"
@@ -220,7 +222,7 @@ const summary = computed(() => {
 }
 
 .uploader__hint {
-  font-size: 0.6875rem;
+  font-size: var(--text-xs);
   color: var(--color-text-muted);
 }
 

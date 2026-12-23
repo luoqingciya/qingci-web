@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { moveTabFocus } from '../../utils/tabKeys'
 /**
  * 后台登录（规划书 6.2，流程见附录 A D50）。
  *
@@ -9,6 +10,8 @@
  *
  * 单账号体系，两条路径都不需要输入用户名。
  */
+import AdminHorizon from '../../components/AdminHorizon.vue'
+import { Eye, EyeOff, Fingerprint, KeyRound } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -36,6 +39,7 @@ const method = ref<Method>(webAuthnAvailable ? 'passkey' : 'password')
 const phase = ref<Phase>('credential')
 const useRecoveryCode = ref(false)
 const password = ref('')
+const revealPassword = ref(false)
 const code = ref('')
 const passwordInput = ref<HTMLInputElement | null>(null)
 /** 2FA 输入框：进入第二步时自动聚焦，输入满 6 位按回车直接提交 */
@@ -64,6 +68,7 @@ function resetState(): void {
   error.value = null
   phase.value = 'credential'
   useRecoveryCode.value = false
+  revealPassword.value = false
   password.value = ''
   code.value = ''
   auth.setPendingToken(null)
@@ -177,18 +182,20 @@ watch(
 <template>
   <div class="login">
     <div class="login__panel">
+      <div class="login__sky"><AdminHorizon /></div>
       <h1 class="login__title">登录后台</h1>
 
-      <div v-if="phase === 'credential'" class="tabs" role="tablist">
+      <div v-if="phase === 'credential'" class="tabs" :class="{ password: method === 'password' }" role="tablist" aria-label="登录方式" @keydown="moveTabFocus">
         <button
           class="tabs__item"
           :class="{ 'is-active': method === 'passkey' }"
           type="button"
           role="tab"
           :aria-selected="method === 'passkey'"
+          :tabindex="method === 'passkey' ? 0 : -1"
           @click="switchMethod('passkey')"
         >
-          Passkey
+          <Fingerprint :size="17" aria-hidden="true" /> Passkey
         </button>
         <button
           class="tabs__item"
@@ -196,13 +203,14 @@ watch(
           type="button"
           role="tab"
           :aria-selected="method === 'password'"
+          :tabindex="method === 'password' ? 0 : -1"
           @click="switchMethod('password')"
         >
-          密码登录
+          <KeyRound :size="17" aria-hidden="true" /> 密码登录
         </button>
       </div>
 
-      <p v-if="error" class="alert">{{ error }}</p>
+      <p v-if="error" class="alert" id="login-error" role="alert">{{ error }}</p>
 
       <!-- Passkey -->
       <section v-if="phase === 'credential' && method === 'passkey'" class="section">
@@ -227,16 +235,18 @@ watch(
         <p class="section__hint">
           输入管理员密码。若已绑定验证器，下一步还会要求一次动态码。
         </p>
-        <label class="field">
-          <span class="field__label">密码</span>
-          <input
-            ref="passwordInput"
-            v-model="password"
-            class="field__input"
-            type="password"
-            autocomplete="current-password"
-          />
-        </label>
+        <div class="field">
+          <label for="login-password" class="field__label">密码</label>
+          <div class="credential">
+            <input id="login-password" ref="passwordInput" v-model="password" class="field__input"
+              :type="revealPassword ? 'text' : 'password'" autocomplete="current-password" required
+              :aria-invalid="!!error" :aria-describedby="error ? 'login-error' : undefined" />
+            <button type="button" class="reveal" :aria-label="revealPassword ? '隐藏密码' : '显示密码'"
+              @click="revealPassword = !revealPassword">
+              <component :is="revealPassword ? EyeOff : Eye" :size="18" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
         <button
           class="button button--md button--primary"
           type="submit"
@@ -288,6 +298,13 @@ watch(
 </template>
 
 <style scoped>
+.credential { position:relative; }
+.credential input { min-height:2.85rem; padding-right:3rem; }
+.reveal { display:grid; place-items:center; position:absolute; right:0; top:0; height:100%; width:2.75rem;
+  color:var(--color-text-muted); background:none; border:none; border-radius:var(--radius-sm); cursor:pointer; }
+.reveal:hover { color:var(--color-accent); }
+.login .tabs__item, .login .button { min-height:44px; }
+
 .login {
   display: flex;
   align-items: center;
@@ -299,14 +316,26 @@ watch(
 .login__panel {
   width: 100%;
   max-width: 26rem;
-  padding: var(--space-8);
+  --inset:clamp(1rem,5vw,2rem);
+  padding:var(--inset);
+  position:relative;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-modal);
+  background:linear-gradient(145deg, #202330, #161922 72%);
   box-shadow: var(--shadow-modal);
 }
 
+.login__sky {
+  position:absolute; inset:0 0 auto; border-radius:inherit; height:5.8rem; overflow:hidden; pointer-events:none;
+  mask-image:linear-gradient(0deg,transparent,black 25%),linear-gradient(90deg,transparent 25%,black 65%);
+  mask-composite:intersect;
+}
+.login__sky svg { position:absolute; right:0; width:100%; top:0; }
 .login__title {
+  position:relative;
+  min-height:2.75rem;
+  display:flex;
+  align-items:center;
   margin: 0 0 1.5rem;
   font-size: var(--text-xl);
   font-weight: 600;
@@ -318,6 +347,7 @@ watch(
    改版前用胶囊 + 主色底纹，与导航、按钮撞形状；现在改成 6px 圆角的分段条，
    选中态用「比槽更亮」的实色，语义上更接近「切换开关」而不是「一排按钮」。 */
 .tabs {
+  position:relative;
   display: flex;
   gap: var(--space-1);
   margin-bottom: var(--space-5);
@@ -328,9 +358,17 @@ watch(
   box-shadow: var(--shadow-inset);
 }
 
+.tabs::before {
+  content:""; position:absolute; inset:var(--space-1) auto var(--space-1) var(--space-1);
+  width:calc((100% - 3 * var(--space-1)) / 2);
+  background:var(--color-surface-strong); border-radius:var(--radius-xs);
+  box-shadow:inset 0 0 0 1px var(--color-border), var(--shadow-card);
+}
+.tabs.password::before { transform:translateX(calc(100% + var(--space-1))); }
 .tabs__item {
-  flex: 1;
-  padding: 0.45rem 0.9rem;
+  position:relative;
+  display:flex; align-items:center; justify-content:center; gap:.4rem;
+  flex:1; padding:.45rem .1rem;
   border: none;
   border-radius: var(--radius-xs);
   background: none;
@@ -348,9 +386,7 @@ watch(
 }
 
 .tabs__item.is-active {
-  background: var(--color-surface-strong);
-  box-shadow: var(--shadow-card);
-  color: var(--color-text);
+  color:var(--color-accent);
   font-weight: 500;
 }
 
@@ -394,4 +430,10 @@ watch(
   padding: 0.6rem 0.8rem;
   font-size: 0.8125rem;
 }
+@media(prefers-reduced-motion:no-preference) {
+  .login__panel { animation:admin-dialog .36s var(--ease-out); }
+  .tabs::before { transition:transform .26s var(--ease-out); }
+  .section { animation:admin-rise .23s var(--ease-out); }
+}
+@media(max-width:24rem) { .tabs__item svg { display:none; } }
 </style>

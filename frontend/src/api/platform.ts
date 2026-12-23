@@ -461,7 +461,7 @@ export interface TrafficSummary {
   status_5xx: number
   avg_latency_ms: number
   top_paths: { path: string; count: number }[]
-  hourly: { hour: string; count: number }[]
+  hourly: { hour: string; count: number; errors?: number; latency_ms?: number }[]
 }
 
 export function fetchTrafficSummary(): Promise<TrafficSummary> {
@@ -470,4 +470,18 @@ export function fetchTrafficSummary(): Promise<TrafficSummary> {
 
 export function resetTrafficSummary(): Promise<TrafficSummary> {
   return http.post<TrafficSummary>('/platform/traffic/reset', {})
+}
+
+export interface SiteRelease {
+  version: number
+  file_count: number
+  total_bytes: number
+}
+
+export function fetchSiteReleases(id: number): Promise<{ site: StaticSite; items: SiteRelease[] }> {
+  return http.get(`/platform/sites/${id}/releases`)
+}
+
+export function restoreSiteRelease(id: number, version: number): Promise<StaticSite> {
+  return http.post(`/platform/sites/${id}/releases/${version}/restore`)
 }

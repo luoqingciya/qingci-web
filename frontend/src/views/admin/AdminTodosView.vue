@@ -450,7 +450,7 @@ watch(
 </script>
 
 <template>
-  <ContentPage area="admin">
+  <ContentPage area="admin" :data-list-ready="!loading">
     <AdminNav />
 
     <PageHeader title="待办" />
@@ -479,7 +479,7 @@ watch(
         <input
           ref="titleInputRef"
           v-model="form.title"
-          class="input composer__title"
+          class="input composer__title" aria-label="待办标题"
           type="text"
           maxlength="255"
           placeholder="要做点什么？"
@@ -590,7 +590,7 @@ watch(
         class="item"
         :class="{
           'item--done': todo.status === TODO_STATUS.DONE,
-          'is-editing': form.id === todo.id,
+          'is-editing': form.id === todo.id || Number(route.query.selected) === todo.id,
         }"
       >
         <input v-if="selecting" v-model="selected" type="checkbox" :value="todo.id" class="item__check"

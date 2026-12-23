@@ -482,6 +482,10 @@ async fn sync_services(
 }
 
 async fn get_modules(State(state): State<Arc<AppState>>) -> Json<Value> {
+    ok(read_modules(&state).await)
+}
+
+pub(crate) async fn read_modules(state: &AppState) -> PlatformModules {
     let row: Option<(String,)> =
         sqlx::query_as("SELECT value_json FROM ops_kv_state WHERE `key` = ? LIMIT 1")
             .bind(MODULES_KV_KEY)
@@ -490,10 +494,8 @@ async fn get_modules(State(state): State<Arc<AppState>>) -> Json<Value> {
             .ok()
             .flatten();
 
-    let cfg: PlatformModules = row
-        .and_then(|(s,)| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    ok(cfg)
+    row.and_then(|(s,)| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 async fn update_modules(

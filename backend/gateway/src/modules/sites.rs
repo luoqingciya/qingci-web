@@ -210,6 +210,11 @@ pub fn router() -> Router<Arc<AppState>> {
                 .delete(delete_site_file)
                 .layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
         )
+        .route("/api/platform/sites/{id}/releases", get(list_releases))
+        .route(
+            "/api/platform/sites/{id}/releases/{version}/restore",
+            post(restore_release),
+        )
         .route("/s/{slug}", get(serve_site_root))
         .route("/s/{slug}/", get(serve_site_root))
         .route("/s/{slug}/{*rest}", get(serve_site_path))
@@ -420,6 +425,7 @@ async fn update_site(
     AxumPath(id): AxumPath<i64>,
     Json(body): Json<SiteUpdate>,
 ) -> Result<Json<Value>, ApiError> {
+    let _guard = site_lock(id).lock().await;
     let mut r = load_site(&state, id).await?;
     if let Some(v) = body.name {
         let trimmed: String = v.trim().chars().take(80).collect();
@@ -511,6 +517,7 @@ async fn delete_site(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<Value>, ApiError> {
+    let _guard = site_lock(id).lock().await;
     let row = load_site(&state, id).await?;
     sqlx::query("DELETE FROM platform_static_sites WHERE id = ?")
         .bind(id)
@@ -519,6 +526,7 @@ async fn delete_site(
         .map_err(|e| ApiError::internal(e.to_string()))?;
     let site_dir = state.config.sites_dir.join(&row.slug);
     let _ = fs::remove_dir_all(&site_dir).await;
+    let _ = fs::remove_dir_all(release_dir(&state, id)).await;
     let reload_msg = sync_sites_tsv_and_reload(&state).await;
     Ok(ok(
         json!({ "deleted_id": id, "reload_message": reload_msg }),
@@ -707,6 +715,7 @@ async fn deploy_archive(
     AxumPath(id): AxumPath<i64>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
+    let _guard = site_lock(id).lock().await;
     let mut row = load_site(&state, id).await?;
     let mut filename = String::new();
     let mut bytes: Option<Vec<u8>> = None;
@@ -763,7 +772,6 @@ async fn deploy_archive(
         ));
     }
 
-    let site_dir = state.config.sites_dir.join(&row.slug);
     let staging_dir = state.config.sites_dir.join(format!(
         ".staging-{}-{}",
         row.slug,
@@ -792,48 +800,13 @@ async fn deploy_archive(
         }
     };
 
-    if mode == "replace" {
-        let bak_dir = state.config.sites_dir.join(format!(
-            ".bak-{}-{}",
-            row.slug,
-            Utc::now().timestamp_millis()
-        ));
-        let had_old = site_dir.exists();
-        if had_old {
-            fs::rename(&site_dir, &bak_dir)
-                .await
-                .map_err(|e| ApiError::internal(e.to_string()))?;
-        }
-        if let Err(e) = fs::rename(&staging_dir, &site_dir).await {
-            if had_old {
-                let _ = fs::rename(&bak_dir, &site_dir).await;
-            }
-            let _ = fs::remove_dir_all(&staging_dir).await;
-            return Err(ApiError::internal(format!("原子替换站点目录失败：{e}")));
-        }
-        if had_old {
-            let _ = fs::remove_dir_all(&bak_dir).await;
-        }
-    } else {
-        fs::create_dir_all(&site_dir)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        let src = staging_dir.clone();
-        let dst = site_dir.clone();
-        tokio::task::spawn_blocking(move || copy_dir_merge(&src, &dst))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .map_err(ApiError::internal)?;
+    if unpacked_files == 0 {
         let _ = fs::remove_dir_all(&staging_dir).await;
+        return Err(ApiError::param_invalid("压缩包没有可部署文件"));
     }
-
-    let sd_clone = site_dir.clone();
-    let (file_count, total_bytes) = tokio::task::spawn_blocking(move || dir_stats_sync(&sd_clone))
-        .await
-        .unwrap_or((unpacked_files as i32, unpacked_bytes as i64));
-
-    let now = Utc::now().naive_utc();
-    r_update_stats(&state, &mut row, file_count, total_bytes, now).await;
+    let result = activate(&state, &mut row, &staging_dir, mode != "replace").await;
+    let _ = fs::remove_dir_all(&staging_dir).await;
+    result?;
 
     Ok(ok(json!({
         "site": site_to_json(row),
@@ -842,9 +815,174 @@ async fn deploy_archive(
     })))
 }
 
+// 版本目录位于站点根目录外，不经 /s/{slug} 或独立域名公开。
+fn release_dir(state: &AppState, id: i64) -> PathBuf {
+    state
+        .config
+        .sites_dir
+        .join(".releases")
+        .join(id.to_string())
+}
+
+fn site_lock(id: i64) -> &'static tokio::sync::Mutex<()> {
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    &LOCKS[id as usize % LOCKS.len()]
+}
+
+fn versions(dir: &Path) -> std::io::Result<Vec<i64>> {
+    let mut keys = Vec::new();
+    if dir.try_exists()? {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                if let Ok(key) = entry.file_name().to_string_lossy().parse::<i64>() {
+                    keys.push(key);
+                }
+            }
+        }
+    }
+    keys.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(keys)
+}
+
+async fn list_releases(
+    _user: AuthUser,
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let _guard = site_lock(id).lock().await;
+    let site = load_site(&state, id).await?;
+    let dir = release_dir(&state, id);
+    let items = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<Value>> {
+        Ok(versions(&dir)?
+            .into_iter()
+            .take(5)
+            .map(|key| {
+                let (files, bytes) = dir_stats_sync(&dir.join(key.to_string()));
+                json!({"version":key,"file_count":files,"total_bytes":bytes})
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(ok(json!({"site":site_to_json(site),"items":items})))
+}
+
+async fn restore_release(
+    _user: AuthUser,
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, version)): AxumPath<(i64, i64)>,
+) -> Result<Json<Value>, ApiError> {
+    let _guard = site_lock(id).lock().await;
+    let mut row = load_site(&state, id).await?;
+    let source = release_dir(&state, id).join(version.to_string());
+    if version <= 0 || !source.is_dir() || source.is_symlink() {
+        return Err(ApiError::not_found("此版本不存在或已清理"));
+    }
+    let stage = state
+        .config
+        .sites_dir
+        .join(format!(".restore-{id}-{}", rand::random::<u64>()));
+    fs::create_dir(&stage)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let result = async {
+        copy_tree(source, stage.clone()).await?;
+        activate(&state, &mut row, &stage, false).await
+    }
+    .await;
+    let _ = fs::remove_dir_all(&stage).await;
+    result?;
+    Ok(ok(site_to_json(row)))
+}
+
+async fn copy_tree(src: PathBuf, dst: PathBuf) -> Result<(), ApiError> {
+    tokio::task::spawn_blocking(move || copy_dir_merge(&src, &dst))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(ApiError::internal)
+}
+
+// 合并发布和回滚也先构造完整目录，失败时不在在线目录中留下部分内容。
+async fn activate(
+    state: &AppState,
+    row: &mut SiteRow,
+    stage: &Path,
+    merge: bool,
+) -> Result<(), ApiError> {
+    let live = state.config.sites_dir.join(&row.slug);
+    let history = release_dir(state, row.id);
+    let io = |e: std::io::Error| ApiError::internal(e.to_string());
+    fs::create_dir_all(&history).await.map_err(io)?;
+    let had_old = live.try_exists().map_err(io)?;
+    if had_old && merge {
+        let combined = stage.with_extension("merged");
+        fs::create_dir(&combined).await.map_err(io)?;
+        let result = async {
+            copy_tree(live.clone(), combined.clone()).await?;
+            copy_tree(stage.to_owned(), combined.clone()).await?;
+            fs::remove_dir_all(stage).await.map_err(io)?;
+            fs::rename(&combined, stage).await.map_err(io)
+        }
+        .await;
+        if result.is_err() {
+            let _ = fs::remove_dir_all(combined).await;
+        }
+        result?;
+    }
+    let temp = stage.to_owned();
+    let (count, bytes) = tokio::task::spawn_blocking(move || dir_stats_sync(&temp))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    if count == 0 {
+        return Err(ApiError::param_invalid("不能发布空目录"));
+    }
+    let now = Utc::now();
+    let previous = history.join(now.timestamp_millis().to_string());
+    if had_old {
+        fs::rename(&live, &previous).await.map_err(io)?;
+    }
+    if let Err(e) = fs::rename(stage, &live).await {
+        if had_old {
+            fs::rename(&previous, &live).await.map_err(io)?;
+        }
+        return Err(io(e));
+    }
+    if let Err(e) = r_update_stats(state, row, count, bytes, now.naive_utc()).await {
+        fs::rename(&live, stage).await.map_err(io)?;
+        if had_old {
+            fs::rename(&previous, &live).await.map_err(io)?;
+        }
+        return Err(e);
+    }
+    if had_old
+        && fs::read_dir(&previous)
+            .await
+            .map_err(io)?
+            .next_entry()
+            .await
+            .map_err(io)?
+            .is_none()
+    {
+        let _ = fs::remove_dir(&previous).await;
+    }
+    for key in versions(&history).unwrap_or_default().into_iter().skip(5) {
+        if let Err(e) = fs::remove_dir_all(history.join(key.to_string())).await {
+            tracing::warn!("清理历史版本失败: {e}");
+        }
+    }
+    Ok(())
+}
+
 fn copy_dir_merge(src: &Path, dst: &Path) -> Result<(), String> {
     let entries = std::fs::read_dir(src).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if !kind.is_file() && !kind.is_dir() {
+            return Err("站点含不支持的文件类型".into());
+        }
         let from = entry.path();
         let to = dst.join(entry.file_name());
         if from.is_dir() {
@@ -866,12 +1004,12 @@ async fn r_update_stats(
     file_count: i32,
     total_bytes: i64,
     now: NaiveDateTime,
-) {
+) -> Result<(), ApiError> {
     row.file_count = file_count;
     row.total_bytes = total_bytes;
     row.last_deployed_at = Some(now);
     row.updated_at = now;
-    let _ = sqlx::query(
+    sqlx::query(
         "UPDATE platform_static_sites SET file_count=?, total_bytes=?, last_deployed_at=?, updated_at=? WHERE id=?",
     )
     .bind(file_count)
@@ -880,7 +1018,8 @@ async fn r_update_stats(
     .bind(now)
     .bind(row.id)
     .execute(&state.db)
-    .await;
+    .await.map_err(|e|ApiError::internal(e.to_string()))?;
+    Ok(())
 }
 
 async fn list_site_files(
@@ -948,6 +1087,7 @@ async fn upload_single_file(
     AxumPath(id): AxumPath<i64>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
+    let _guard = site_lock(id).lock().await;
     let mut row = load_site(&state, id).await?;
     let mut rel_dir = String::new();
     let mut file_name = String::new();
@@ -1004,7 +1144,7 @@ async fn upload_single_file(
         total_bytes,
         Utc::now().naive_utc(),
     )
-    .await;
+    .await?;
     Ok(ok(
         json!({ "path": rel.to_string_lossy().replace('\\', "/"), "file_count": file_count, "total_bytes": total_bytes }),
     ))
@@ -1016,6 +1156,7 @@ async fn delete_site_file(
     AxumPath(id): AxumPath<i64>,
     Query(q): Query<FilePathQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let _guard = site_lock(id).lock().await;
     let mut row = load_site(&state, id).await?;
     let rel_str = q.path.unwrap_or_default();
     let rel = sanitize_rel_path(&rel_str).ok_or_else(|| ApiError::param_invalid("路径无效"))?;
@@ -1041,7 +1182,7 @@ async fn delete_site_file(
         total_bytes,
         Utc::now().naive_utc(),
     )
-    .await;
+    .await?;
     Ok(ok(
         json!({ "deleted": rel_str, "file_count": file_count, "total_bytes": total_bytes }),
     ))

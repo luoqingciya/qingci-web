@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import SelectField from '../../components/SelectField.vue'
+import ConfigReview from '../../components/ConfigReview.vue'
+import AdminListTools from '../../components/AdminListTools.vue'
+import { useAdminPreference } from '../../composables/useAdminPreference'
+
+import { useRoute } from 'vue-router'
+import { homeUrl } from '../../utils/nav'
+import DomainLinks from '../../components/DomainLinks.vue'
+import { hostname, matchesDomain } from '../../utils/domains'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
   createPortalItem,
@@ -66,6 +75,9 @@ function openCreate(): void {
   dialogRef.value?.showModal()
 }
 
+const review = ref<InstanceType<typeof ConfigReview>>()
+let original: Record<string,unknown> = {}
+
 function openEdit(item: PortalItem): void {
   editingId.value = item.id
   Object.assign(form, {
@@ -80,6 +92,7 @@ function openEdit(item: PortalItem): void {
     sort_order: item.sort_order,
     enabled: item.enabled,
   })
+  original = { ...form }
   dialogRef.value?.showModal()
 }
 
@@ -88,6 +101,7 @@ async function submitForm(): Promise<void> {
     toast.error('请填写名称和访问地址')
     return
   }
+  if (editingId.value !== null && !await review.value?.review(original, { ...form })) return
   saving.value = true
   try {
     if (editingId.value === null) {
@@ -144,61 +158,85 @@ async function handleProbe(): Promise<void> {
 }
 
 onMounted(load)
+
+const selected = ref<number[]>([])
+const hidden = useAdminPreference<string[]>('portal-hidden', [])
+const sort = useAdminPreference('portal-sort', '默认排序')
+
+const route = useRoute()
+const domain = computed(() => String(route.query.domain ?? ''))
+const visible = computed(() => {
+  const rows = items.value.filter(r => !domain.value || matchesDomain(domain.value, hostname(r.url)))
+  if (sort.value === '名称升序') return rows.sort((a,b) => a.name.localeCompare(b.name,'zh'))
+  if (sort.value === '异常优先') return rows.sort((a,b) => Number(b.health_status === 'down') - Number(a.health_status === 'down'))
+  return rows
+})
+function batchAction(id: number, action: string) {
+  return updatePortalItem(id, { enabled:action === '启用' })
+}
 </script>
 
 <template>
-  <ContentPage area="admin" title="导航门户管理">
+  <ContentPage area="admin" :data-list-ready="!loading" title="导航门户管理">
     <AdminNav />
+    <ConfigReview ref="review" />
     <div class="portal-admin">
       <header class="page-head">
         <div>
           <h1 class="page-title">个人服务导航门户</h1>
-          <p class="muted">统一收口站内功能、托管静态站与自建反代服务；支持「公开 / 仅管理员」分级展示与健康探针。</p>
+          <p class="muted">管理服务入口、可见范围和健康检查。</p>
         </div>
         <div class="head-actions">
-          <a class="button" href="/portal" target="_blank" rel="noopener">预览门户 ↗</a>
+          <a class="button" :href="homeUrl('/portal')" target="_blank" rel="noopener">预览门户 ↗</a>
           <button class="button" type="button" @click="handleProbe">立即探测</button>
           <button class="button" type="button" @click="handleSync">同步反代/静态站</button>
           <button class="button button--primary" type="button" @click="openCreate">新增卡片</button>
         </div>
       </header>
 
-      <section class="card table-card">
+      <p v-if="domain">{{ domain }} · <RouterLink class="link" :to="route.path">清除域名筛选</RouterLink></p>
+    <AdminListTools v-model:sort="sort" v-model:hidden="hidden" v-model:selected="selected"
+      :ids="visible.map(i => i.id)" :sorts="['默认排序', '名称升序', '异常优先']" :columns="['分类', '可见性', '健康状态', '排序', '状态']"
+      :actions="['启用', '停用']" :apply="batchAction" @reload="load()" />
+      <section class="table-card">
         <p v-if="loading" class="empty-tip">加载中…</p>
         <p v-else-if="!items.length" class="empty-tip">暂无导航卡片，点击「新增卡片」或「同步反代/静态站」。</p>
+        <p v-else-if="!visible.length" class="empty-tip">该域名暂无匹配记录。</p>
         <div v-else class="table-wrapper">
-          <table class="data-table">
+          <table class="data-table manage-list">
             <thead>
               <tr>
                 <th>名称 / 地址</th>
-                <th>分类</th>
-                <th>可见性</th>
-                <th>健康状态</th>
-                <th>排序</th>
-                <th>状态</th>
+                <th v-if="!hidden.includes('分类')">分类</th>
+                <th v-if="!hidden.includes('可见性')">可见性</th>
+                <th v-if="!hidden.includes('健康状态')">健康状态</th>
+                <th v-if="!hidden.includes('排序')">排序</th>
+                <th v-if="!hidden.includes('状态')">状态</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="item in items" :key="item.id">
+              <tr v-for="item in visible" :key="item.id">
                 <th>
+                <input v-model="selected" class="row-check" type="checkbox" :value="item.id" :aria-label="'选择' + item.name" />
                   <div class="cell-title">{{ item.name }}</div>
                   <div class="muted cell-sub">{{ item.url }}</div>
+                  <DomainLinks :domain="hostname(item.url)" from="portal" />
                 </th>
-                <td>{{ item.category }}</td>
-                <td>
+                <td v-if="!hidden.includes('分类')" data-label="分类">{{ item.category }}</td>
+                <td v-if="!hidden.includes('可见性')" data-label="可见性">
                   <span class="pill" :class="item.visibility === 'admin' ? 'pill--warn' : 'pill--ok'">
                     {{ item.visibility === 'admin' ? '仅管理员' : '公开' }}
                   </span>
                 </td>
-                <td>
+                <td v-if="!hidden.includes('健康状态')" data-label="健康状态">
                   <span v-if="!item.health_check_url" class="muted">未配置</span>
                   <span v-else class="pill" :class="item.health_status === 'up' ? 'pill--ok' : item.health_status === 'down' ? 'pill--danger' : 'pill--muted'">
                     {{ item.health_status === 'up' ? `在线 ${item.health_latency_ms ?? ''}ms` : item.health_status === 'down' ? '离线' : '待探测' }}
                   </span>
                 </td>
-                <td>{{ item.sort_order }}</td>
-                <td>{{ item.enabled ? '启用' : '停用' }}</td>
+                <td v-if="!hidden.includes('排序')" data-label="排序">{{ item.sort_order }}</td>
+                <td v-if="!hidden.includes('状态')" data-label="状态">{{ item.enabled ? '启用' : '停用' }}</td>
                 <td class="actions-cell">
                   <button class="link-btn" type="button" @click="openEdit(item)">编辑</button>
                   <button class="link-btn link-btn--danger" type="button" @click="handleDelete(item)">删除</button>
@@ -232,13 +270,11 @@ onMounted(load)
           <input v-model="form.description" class="input" placeholder="一句话说明" />
         </label>
         <div class="form-row">
-          <label class="field">
+          <div class="field">
             <span>可见性</span>
-            <select v-model="form.visibility" class="input">
-              <option value="public">公开可见</option>
-              <option value="admin">仅管理员登录可见</option>
-            </select>
-          </label>
+            <SelectField v-model="form.visibility" aria-label="可见性"
+                :options="[{ value:'public', label:'公开可见' }, { value:'admin', label:'仅管理员登录可见' }]" />
+          </div>
           <label class="field">
             <span>排序权重（越小越靠前）</span>
             <input v-model.number="form.sort_order" class="input" type="number" />
@@ -267,7 +303,7 @@ onMounted(load)
 .page-title { margin: 0; font-size: 1.5rem; font-weight: 600; }
 .head-actions { display: flex; flex-wrap: wrap; gap: 0.55rem; }
 .muted { color: var(--color-text-muted); font-size: var(--text-xs); margin: 0.3rem 0 0; }
-.table-card { padding: 1rem 1.15rem; }
+.table-card { min-width:0; border-top:1px solid var(--color-border); }
 .empty-tip { text-align: center; padding: 2rem; color: var(--color-text-muted); }
 .table-wrapper { overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }

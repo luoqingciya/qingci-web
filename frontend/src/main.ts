@@ -6,6 +6,7 @@ import { onSessionInvalid } from './api/client'
 import { router } from './router'
 import { useAuthStore } from './stores/auth'
 import './styles/global.css'
+import './styles/public.css'
 
 const pinia = createPinia()
 

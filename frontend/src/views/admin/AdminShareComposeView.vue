@@ -247,6 +247,11 @@ watch(
   },
   { flush: 'sync' },
 )
+function returnToList() {
+  const list = areaPath('admin','/shares')
+  if (window.history.state?.back?.split('?')[0] === list) router.back()
+  else void router.push(list)
+}
 </script>
 
 <template>
@@ -266,7 +271,7 @@ watch(
         >
           {{ uploading ? '上传图片中…' : saving ? '保存中…' : isNew ? '发布' : '保存' }}
         </button>
-        <RouterLink class="button button--sm" :to="areaPath('admin', '/shares')">返回列表</RouterLink>
+        <button type="button" class="button button--sm" @click="returnToList">返回列表</button>
       </div>
     </PageHeader>
 

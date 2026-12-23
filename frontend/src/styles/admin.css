@@ -1,0 +1,146 @@
+/* 管理端共用控件。保留 input 原生语义、焦点与表单行为。 */
+.shell--admin {
+  --control-line: color-mix(in srgb, var(--color-text-muted) 52%, transparent);
+  --tap-size: 2rem;
+  --admin-bar-height: 3.5rem;
+  --admin-scroll-top: calc(var(--admin-bar-height) + .75rem);
+  --admin-scroll-bottom: 1rem;
+  min-height:100dvh;
+  background:var(--color-canvas-admin);
+}
+.shell--admin:has(.admin-sticky) { --admin-scroll-top: 10rem; }
+.shell--admin:has(.submit-bar,.savebar) { --admin-scroll-bottom: 7rem; }
+.shell--admin :is(input, textarea, button, a, [tabindex], summary) {
+  scroll-margin-block:var(--admin-scroll-top) var(--admin-scroll-bottom);
+}
+.shell--admin :is(dialog, nav) :is(input, textarea, button, a, [tabindex], summary) { scroll-margin-block:.65rem; }
+.shell--admin :is(input, textarea, button, a, [tabindex], summary):focus-visible {
+  outline:2px solid var(--color-accent);
+  outline-offset:2px;
+}
+.shell--admin input:is([type=checkbox],[type=radio]):not(.st-switch__input) {
+  appearance:none;
+  display:inline-grid;
+  place-content:center;
+  vertical-align:middle;
+  flex:none;
+  width:1.1rem;
+  height:1.1rem;
+  border:1px solid var(--control-line);
+  border-radius:.29rem;
+  padding:0;
+  background:var(--color-input);
+  box-shadow:none;
+  transition:background-color .14s ease, border-color .14s ease;
+}
+.shell--admin input[type=radio]:not(.st-switch__input) { border-radius:50%; }
+.shell--admin input:is([type=checkbox],[type=radio]):not(.st-switch__input):is(:checked,:indeterminate) {
+  background:var(--color-accent);
+  border-color:var(--color-accent);
+}
+.shell--admin input[type=checkbox]:not(.st-switch__input):checked::after {
+  content:""; width:.3rem; height:.56rem; margin-top:-.12rem;
+  border:solid var(--color-bg-deep); border-width:0 2px 2px 0;
+  transform:rotate(45deg);
+}
+.shell--admin input[type=checkbox]:indeterminate::after {
+  content:""; width:.6rem; height:2px; background:var(--color-bg-deep);
+}
+.shell--admin input[type=radio]:checked::after {
+  content:""; width:.45rem; height:.45rem; background:var(--color-bg-deep); border-radius:50%;
+}
+.shell--admin input:is([type=checkbox],[type=radio]):not(.st-switch__input):enabled:hover {
+  border-color:var(--color-accent);
+}
+.shell--admin :is(input, textarea):disabled:not(.st-switch__input) { cursor:not-allowed; opacity:.55; }
+.shell--admin :is(input.input,input.field__input,textarea,button.select__trigger,.dt__trigger):enabled {
+  border-color:var(--control-line);
+}
+.shell--admin :is(input,textarea)::placeholder { color:var(--color-text-dim); opacity:1; }
+.shell--admin :is(.link-btn,.actions-cell button,.table__actions button) {
+  min-height:var(--tap-size);
+  padding-inline:.3rem;
+  border-radius:var(--radius-sm);
+  cursor:pointer;
+}
+.shell--admin :is(.link-btn,.actions-cell button,.table__actions button):enabled:hover { background:var(--color-hover); }
+.shell--admin .data-table td.actions-cell { display:table-cell; vertical-align:middle; }
+.shell--admin .data-table td.actions-cell button + button { margin-left:.35rem; }
+.shell--admin :is(.data-table,.table) :is(th,td) { overflow-wrap:anywhere; }
+.shell--admin .manage-list tbody tr:last-child > * { border-bottom:0; }
+.shell--admin .checks-row, .shell--admin .modal__actions { flex-wrap:wrap; }
+.shell--admin .modal { overscroll-behavior:contain; max-height:90dvh; }
+.shell--admin .modal .field { min-width:0; }
+.shell--admin .modal__form { overflow-wrap:anywhere; }
+.shell--admin input[type=number] { appearance:textfield; }
+.shell--admin input[type=number]::-webkit-inner-spin-button { appearance:none; }
+.shell--admin input[type=range] { accent-color:var(--color-accent); }
+.shell--admin .admin-top { min-height:var(--admin-bar-height); }
+.shell--admin .shell__main > .admin-sticky { top:var(--admin-bar-height); }
+.shell--admin.writing .shell__main > .admin-sticky { top:0; }
+@media(max-width:60rem) {
+  .shell--admin { --tap-size:2.75rem; --admin-bar-height:3.6rem; }
+  .shell--admin:has(.admin-sticky) { --admin-scroll-top:12rem; }
+  .shell--admin:has(.submit-bar,.savebar) { --admin-scroll-bottom:10rem; }
+  .shell--admin :is(.button,button.link,button.chip,.check,.admin-top button,.admin-nav a,.admin-nav button,.admin-nav summary,.dt__trigger) { min-height:var(--tap-size); }
+  .shell--admin .admin-top button { min-width:var(--tap-size); justify-content:center; }
+  .shell--admin :is(.input,.field__input,.field__textarea,.field input:not([type=checkbox],[type=radio],[type=range],[type=color])) {
+    min-height:var(--tap-size); font-size:1rem;
+  }
+  .shell--admin .admin-nav footer { padding-bottom:calc(.55rem + env(safe-area-inset-bottom)); }
+  .shell--admin .modal__actions .button { flex:1 1 auto; }
+  .shell--admin .table-wrapper table.manage-list tr:last-child { border-bottom:none; }
+}
+@media(max-width:40rem) {
+  .shell--admin .modal .form-row { grid-template-columns:minmax(0,1fr); }
+  .shell--admin .modal .modal__form { padding:1rem; }
+  .shell--admin .modal .checks-row { gap:.2rem .8rem; }
+  .shell--admin .modal .file-row { flex-wrap:wrap; }
+}
+@media(max-height:32rem) {
+  .shell--admin .shell__main > .admin-sticky,
+  .shell--admin .shell__main :is(.submit-bar,.savebar) { position:static; }
+}
+@media(forced-colors:active) {
+  .shell--admin input:is([type=checkbox],[type=radio]):not(.st-switch__input) { appearance:auto; }
+  .shell--admin input:is([type=checkbox],[type=radio])::after { display:none; }
+}
+
+/* 路由切换时保持导航稳定，入场位移只应用在内容上，避免改变固定定位的参照系。 */
+.shell--admin:is(.page-enter-active,.page-leave-active) { transition:none; opacity:1; }
+.shell--admin :is(.tab, [role=tab], .chip) { min-height:var(--tap-size); }
+.shell--admin :is(.tab,[role=tab]):hover:not(:disabled) { color:var(--color-accent); border-color:var(--color-accent-border); }
+.shell--admin :is(.input,.field__input,textarea,.select__trigger):enabled:focus-visible {
+  border-color:var(--color-accent);
+  box-shadow:0 0 0 4px var(--color-accent-soft);
+}
+@keyframes admin-drawer {
+  from { transform:translateX(-100%); }
+}
+@keyframes admin-fade { from { opacity:0; } }
+@keyframes admin-check { from { scale:.45; opacity:0; } }
+@media (prefers-reduced-motion:no-preference) {
+  .shell--admin .shell__main > :is(.head,.dashboard-head) > .title { animation:admin-rise .28s var(--ease-out); }
+  .shell--admin .disclosure[open] .options { animation:admin-rise .2s var(--ease-out); }
+  .shell--admin .disclosure summary svg { transition:transform .2s var(--ease-out); }
+  .shell--admin input:is([type=checkbox],[type=radio]):checked::after { animation:admin-check .18s var(--ease-out); }
+  .shell--admin :is(.button,.pager__button,.chip,.tab,[role=tab],.link-btn,.actions-cell button,.table__actions button),
+  .login .button {
+    transition:transform .18s var(--ease-out), background-color .17s, color .17s, box-shadow .17s, border-color .17s;
+  }
+  .shell--admin :is(.button,.pager__button,.chip,.tab,[role=tab],.link-btn,.admin-top button):active:not(:disabled),
+  .login .button:active:not(:disabled) { transform:scale(.975); }
+  .shell--admin :is(.data-table,.table) tbody tr { transition:background-color .15s; }
+  body:has(.shell--admin) dialog[open]:not(.admin-nav) { animation:admin-dialog .24s var(--ease-out); }
+  body:has(.shell--admin) dialog[open]::backdrop { animation:admin-fade .2s ease-out; }
+  .shell--admin dialog.admin-nav[open] { animation:admin-drawer .28s var(--ease-out); }
+}
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  .shell--admin .button:hover:not(:disabled,:active), .login .button:hover:not(:disabled,:active) {
+    transform:translateY(-1px);
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  :is(.shell--admin, .login), :is(.shell--admin,.login) *,
+  body:has(.shell--admin) :is(dialog,dialog *,[popover]) { transition:none !important; }
+}

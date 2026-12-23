@@ -425,7 +425,7 @@ onBeforeRouteLeave(async () => {
           v-model="newDeviceName"
           class="input"
           type="text"
-          placeholder="新设备别名，如 MacBook"
+          aria-label="新设备别名" placeholder="新设备别名，如 MacBook"
         />
         <button class="button button--sm" type="button" :disabled="busy || passkeyBusy" @click="addPasskey">
           {{ passkeyBusy ? '等待设备确认…' : '注册新设备' }}

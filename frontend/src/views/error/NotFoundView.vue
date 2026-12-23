@@ -5,27 +5,35 @@
  * 「返回首页」必须是**跨区域**的绝对地址：生产环境各板块在不同子域，
  * 用 ``to="/"`` 会在 exam. 子域原地打转，点几次都还是 404。
  */
+import LakeNight from '../../components/LakeNight.vue'
+import { beginPage, setPageMeta } from '../../composables/usePageMeta'
 import { computed } from 'vue'
 import { homeUrl, resolveArea } from '../../utils/nav'
 
+beginPage(false)
+setPageMeta({ title:'没有找到这个页面' })
+const canGoBack = history.length > 1
 const area = computed(() => resolveArea(window.location.hostname))
 const backUrl = computed(() => homeUrl('/'))
 const backLabel = computed(() => (area.value === 'home' ? '返回首页' : '返回主站'))
 </script>
 
 <template>
-  <div class="not-found">
+  <div class="not-found public-site">
+    <LakeNight distant />
     <p class="not-found__code" aria-hidden="true">404</p>
-    <p class="not-found__text">这个页面不存在，或者已经被移走了。</p>
+    <h1>没有找到这个页面</h1>
+    <p class="not-found__text">地址可能有误，或内容已经移走。</p>
     <div class="not-found__actions">
       <a v-if="area !== 'home'" class="button" :href="backUrl">{{ backLabel }}</a>
       <RouterLink v-else class="button" to="/">{{ backLabel }}</RouterLink>
-      <button class="button" type="button" @click="$router.back()">返回上一页</button>
+      <button v-if="canGoBack" class="button" type="button" @click="$router.back()">返回上一页</button>
     </div>
   </div>
 </template>
 
 <style scoped>
+h1 { margin:0; font-size:var(--text-xl); }
 .not-found {
   display: flex;
   flex-direction: column;

@@ -1,5 +1,16 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import FileUploader from '../../components/FileUploader.vue'
+import { Folder } from '@lucide/vue'
+import SelectField from '../../components/SelectField.vue'
+import ConfigReview from '../../components/ConfigReview.vue'
+import AdminListTools from '../../components/AdminListTools.vue'
+import { useAdminPreference } from '../../composables/useAdminPreference'
+
+import { useRoute } from 'vue-router'
+import DomainLinks from '../../components/DomainLinks.vue'
+import SiteHistory from '../../components/SiteHistory.vue'
+import { matchesDomain } from '../../utils/domains'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
   createStaticSite,
@@ -27,6 +38,7 @@ const sites = ref<StaticSite[]>([])
 const loading = ref(true)
 const saving = ref(false)
 const siteDialogRef = ref<HTMLDialogElement | null>(null)
+const deployAttempt = ref(0)
 const deployDialogRef = ref<HTMLDialogElement | null>(null)
 const filesDialogRef = ref<HTMLDialogElement | null>(null)
 const editingId = ref<number | null>(null)
@@ -91,6 +103,9 @@ function openCreate(): void {
   siteDialogRef.value?.showModal()
 }
 
+const review = ref<InstanceType<typeof ConfigReview>>()
+let original: Record<string,unknown> = {}
+
 function openEdit(site: StaticSite): void {
   editingId.value = site.id
   Object.assign(form, {
@@ -106,6 +121,7 @@ function openEdit(site: StaticSite): void {
     cache_assets: site.cache_assets,
     remark: site.remark,
   })
+  original = { ...form }
   siteDialogRef.value?.showModal()
 }
 
@@ -114,6 +130,7 @@ async function submitForm(): Promise<void> {
     toast.error('请填写站点名称与标识 slug')
     return
   }
+  if (editingId.value !== null && !await review.value?.review(original, { ...form })) return
   saving.value = true
   try {
     if (editingId.value === null) {
@@ -139,7 +156,7 @@ async function submitForm(): Promise<void> {
 async function handleDelete(site: StaticSite): Promise<void> {
   const ok = await dialog.confirm({
     title: '删除静态站点',
-    message: `确认删除「${site.name}」及其所有静态文件吗？`,
+    message: `确认删除「${site.name}」及所有静态文件和历史版本吗？`,
     confirmText: '确认删除',
     tone: 'danger',
   })
@@ -155,16 +172,13 @@ async function handleDelete(site: StaticSite): Promise<void> {
 
 function openDeploy(site: StaticSite): void {
   deploySite.value = site
+  deployAttempt.value++
   deployMode.value = 'replace'
   deployStripRoot.value = true
   deployFile.value = null
   deployDialogRef.value?.showModal()
 }
 
-function onPickArchive(e: Event): void {
-  const input = e.target as HTMLInputElement
-  deployFile.value = input.files?.[0] ?? null
-}
 
 async function submitDeploy(): Promise<void> {
   if (!deploySite.value || !deployFile.value) {
@@ -190,6 +204,7 @@ async function submitDeploy(): Promise<void> {
 }
 
 async function openFiles(site: StaticSite, path = ''): Promise<void> {
+  confirmPath.value = undefined
   filesSite.value = site
   filesPath.value = path
   try {
@@ -238,44 +253,70 @@ async function handleDeleteFile(entry: SiteFileEntry): Promise<void> {
 }
 
 onMounted(load)
+
+const selected = ref<number[]>([])
+const hidden = useAdminPreference<string[]>('sites-hidden', [])
+const sort = useAdminPreference('sites-sort', '默认排序')
+const historySite = ref<StaticSite>()
+const confirmPath = ref<string>()
+
+const route = useRoute()
+const domain = computed(() => String(route.query.domain ?? ''))
+const visible = computed(() => {
+  const rows = sites.value.filter(r => !domain.value || matchesDomain(domain.value, r.domain ?? ''))
+  if (sort.value === '名称升序') return rows.sort((a,b) => a.name.localeCompare(b.name,'zh'))
+  if (sort.value === '最近部署') return rows.sort((a,b) => (b.last_deployed_at ?? '').localeCompare(a.last_deployed_at ?? ''))
+  return rows
+})
+function batchAction(id: number, action: string) {
+  return updateStaticSite(id, { enabled:action === '启用' })
+}
 </script>
 
 <template>
-  <ContentPage area="admin" title="静态网站托管">
+  <ContentPage area="admin" :data-list-ready="!loading" title="静态网站托管">
     <AdminNav />
+    <ConfigReview ref="review" />
     <div class="sites-page">
       <header class="page-head">
         <div>
-          <h1 class="page-title">静态网站托管（Rust 引擎）</h1>
-          <p class="muted">支持上传 <code>.zip</code> / <code>.tar.gz</code> 原子部署、子路径 <code>/s/slug/</code> 与独立域名自动匹配 SSL、SPA 回退及统一 SSO 保护。</p>
+          <h1 class="page-title">静态网站托管</h1>
+          <p class="muted">上传发布包，配置域名、访问权限或回滚到历史版本。</p>
         </div>
         <button class="button button--primary" type="button" @click="openCreate">新建静态站点</button>
       </header>
 
-      <section class="card table-card">
+      <p v-if="domain">{{ domain }} · <RouterLink class="link" :to="route.path">清除域名筛选</RouterLink></p>
+    <AdminListTools v-model:sort="sort" v-model:hidden="hidden" v-model:selected="selected"
+      :ids="visible.map(i => i.id)" :sorts="['默认排序', '名称升序', '最近部署']" :columns="['模式 / 特性', '文件 / 体积', '最近部署']"
+      :actions="['启用', '停用']" :apply="batchAction" @reload="load()" />
+      <section class="table-card">
         <p v-if="loading" class="empty-tip">加载中…</p>
         <p v-else-if="!sites.length" class="empty-tip">暂无托管站点，点击右上角「新建静态站点」开始。</p>
+        <p v-else-if="!visible.length" class="empty-tip">该域名暂无匹配记录。</p>
         <div v-else class="table-wrapper">
-          <table class="data-table">
+          <table class="data-table manage-list">
             <thead>
               <tr>
                 <th>名称 / 访问入口</th>
-                <th>模式 / 特性</th>
-                <th>文件 / 体积</th>
-                <th>最近部署</th>
+                <th v-if="!hidden.includes('模式 / 特性')">模式 / 特性</th>
+                <th v-if="!hidden.includes('文件 / 体积')">文件 / 体积</th>
+                <th v-if="!hidden.includes('最近部署')">最近部署</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in sites" :key="s.id">
+              <tr v-for="s in visible" :key="s.id">
                 <th>
+                <input v-model="selected" class="row-check" type="checkbox" :value="s.id" :aria-label="'选择' + s.name" />
                   <div class="cell-title">{{ s.name }} <span class="muted">({{ s.slug }})</span></div>
                   <div class="cell-links">
                     <a v-if="s.mount_mode !== 'domain'" :href="s.subpath_url" target="_blank" rel="noopener">{{ s.subpath_url }}</a>
                     <a v-if="s.domain" :href="`https://${s.domain}`" target="_blank" rel="noopener">{{ s.domain }}</a>
                   </div>
+                  <DomainLinks :domain="s.domain ?? ''" from="sites" />
                 </th>
-                <td>
+                <td v-if="!hidden.includes('模式 / 特性')" data-label="模式 / 特性">
                   <div class="pill-row">
                     <span class="pill" :class="s.enabled ? 'pill--ok' : 'pill--muted'">{{ s.enabled ? '启用' : '停用' }}</span>
                     <span v-if="s.spa_fallback" class="pill pill--info">SPA</span>
@@ -283,10 +324,11 @@ onMounted(load)
                     <span v-if="s.autoindex" class="pill pill--muted">目录浏览</span>
                   </div>
                 </td>
-                <td>{{ s.file_count }} 文件 · {{ fmtBytes(s.total_bytes) }}</td>
-                <td class="muted">{{ s.last_deployed_at ? formatDateTime(s.last_deployed_at) : '未部署' }}</td>
+                <td v-if="!hidden.includes('文件 / 体积')" data-label="文件 / 体积">{{ s.file_count }} 文件 · {{ fmtBytes(s.total_bytes) }}</td>
+                <td v-if="!hidden.includes('最近部署')" data-label="最近部署" class="muted">{{ s.last_deployed_at ? formatDateTime(s.last_deployed_at) : '未部署' }}</td>
                 <td class="actions-cell">
                   <button class="link-btn" type="button" @click="openDeploy(s)">上传发布包</button>
+                  <button class="link-btn" type="button" @click="historySite = s">部署历史</button>
                   <button class="link-btn" type="button" @click="openFiles(s)">文件</button>
                   <button class="link-btn" type="button" @click="openEdit(s)">设置</button>
                   <button class="link-btn link-btn--danger" type="button" @click="handleDelete(s)">删除</button>
@@ -298,6 +340,7 @@ onMounted(load)
       </section>
     </div>
 
+    <SiteHistory v-if="historySite" :site="historySite" @close="historySite = undefined" @restored="load" />
     <!-- 新建/编辑弹窗 -->
     <dialog ref="siteDialogRef" class="modal" aria-labelledby="site-dlg-title">
       <form class="modal__form" @submit.prevent="submitForm">
@@ -317,14 +360,11 @@ onMounted(load)
             <span>独立域名（可选，自动匹配 SSL 证书）</span>
             <input v-model="form.domain" class="input" placeholder="docs.example.com" />
           </label>
-          <label class="field">
+          <div class="field">
             <span>挂载模式</span>
-            <select v-model="form.mount_mode" class="input">
-              <option value="both">域名 + 子路径 (/s/slug/)</option>
-              <option value="subpath">仅子路径 (/s/slug/)</option>
-              <option value="domain">仅独立域名</option>
-            </select>
-          </label>
+            <SelectField v-model="form.mount_mode" aria-label="访问模式"
+                :options="[{ value:'both', label:'域名 + 子路径 (/s/slug/)' }, { value:'subpath', label:'仅子路径 (/s/slug/)' }, { value:'domain', label:'仅独立域名' }]" />
+          </div>
         </div>
         <div class="form-row">
           <label class="field">
@@ -354,26 +394,24 @@ onMounted(load)
     <dialog ref="deployDialogRef" class="modal" aria-labelledby="deploy-dlg-title">
       <form class="modal__form" @submit.prevent="submitDeploy">
         <h2 id="deploy-dlg-title" class="modal__title">发布静态包：{{ deploySite?.name }}</h2>
-        <label class="field">
-          <span>选择 <code>.zip</code> / <code>.tar.gz</code> / <code>.tgz</code>（最大 200 MB，防路径穿越与符号链接）</span>
-          <input class="input" type="file" accept=".zip,.tar.gz,.tgz" @change="onPickArchive" required />
-        </label>
+        <FileUploader :key="deployAttempt" accept=".zip,.tar.gz,.tgz" :disabled="deploying"
+          label="选择或拖入发布包" hint="支持 ZIP、TAR.GZ 和 TGZ，最大 200 MB"
+          :max-size="200 * 1024 * 1024" @select="deployFile = $event[0]" />
         <div class="form-row">
-          <label class="field">
+          <div class="field">
             <span>发布模式</span>
-            <select v-model="deployMode" class="input">
-              <option value="replace">原子全量替换（推荐）</option>
-              <option value="merge">增量覆盖合并</option>
-            </select>
-          </label>
+            <SelectField v-model="deployMode" aria-label="发布模式"
+                :options="[{ value:'replace', label:'原子全量替换（推荐）' }, { value:'merge', label:'增量覆盖合并' }]" />
+          </div>
           <label class="check" style="align-self: end; padding-bottom: 0.45rem">
             <input v-model="deployStripRoot" type="checkbox" />
             <span>自动剥离顶层目录（如 dist/）</span>
           </label>
         </div>
+        <p class="muted">{{ deployMode === 'replace' ? '将替换全部线上文件' : '同名文件将被覆盖，其他文件保留' }}，自动保存最近 5 份历史快照。</p>
         <div class="modal__actions">
           <button class="button" type="button" @click="deployDialogRef?.close()">取消</button>
-          <button class="button button--primary" type="submit" :disabled="deploying">{{ deploying ? '解压部署中…' : '开始发布' }}</button>
+          <button class="button button--primary" type="submit" :disabled="deploying || !deployFile">{{ deploying ? '解压部署中…' : '开始发布' }}</button>
         </div>
       </form>
     </dialog>
@@ -394,12 +432,16 @@ onMounted(load)
         <ul v-else class="file-list">
           <li v-for="entry in filesEntries" :key="entry.path" class="file-row">
             <button v-if="entry.is_dir && filesSite" class="link-btn" type="button" @click="openFiles(filesSite, entry.path)">
-              📁 {{ entry.name }}/
+              <Folder :size="16" aria-hidden="true" /> {{ entry.name }}/
             </button>
             <span v-else>{{ entry.name }}</span>
             <div class="file-meta">
               <span class="muted">{{ entry.is_dir ? '目录' : fmtBytes(entry.size) }}</span>
-              <button class="link-btn link-btn--danger" type="button" @click="handleDeleteFile(entry)">删除</button>
+              <template v-if="confirmPath === entry.path">
+                <button class="link-btn" @click="confirmPath = undefined">取消</button>
+                <button class="link-btn link-btn--danger" @click="handleDeleteFile(entry)">确认删除{{ entry.is_dir ? '整个目录' : '文件' }}</button>
+              </template>
+              <button v-else class="link-btn link-btn--danger" @click="confirmPath = entry.path">删除</button>
             </div>
           </li>
         </ul>
@@ -413,7 +455,7 @@ onMounted(load)
 .page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem; }
 .page-title { margin: 0; font-size: 1.5rem; font-weight: 600; }
 .muted { color: var(--color-text-muted); font-size: var(--text-xs); margin: 0.3rem 0 0; }
-.table-card { padding: 1rem 1.15rem; }
+.table-card { min-width:0; border-top:1px solid var(--color-border); }
 .empty-tip { text-align: center; padding: 2rem; color: var(--color-text-muted); }
 .table-wrapper { overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }

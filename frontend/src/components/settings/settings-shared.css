@@ -216,10 +216,29 @@
 }
 
 .st-range {
-  width: 100%;
-  accent-color: var(--color-accent);
-  cursor: pointer;
+  width:100%;
+  height:2rem;
+  appearance:none;
+  cursor:pointer;
+  background:linear-gradient(to right, var(--color-accent) 0 var(--filled), var(--color-border-strong) var(--filled) 100%) center / 100% .3rem no-repeat;
 }
+.st-range::-webkit-slider-thumb {
+  appearance:none;
+  width:1.05rem;
+  height:1.05rem;
+  border:2px solid var(--color-bg);
+  border-radius:50%;
+  background:var(--color-accent);
+  box-shadow:0 0 0 1px var(--color-accent-border);
+}
+.st-range::-moz-range-thumb {
+  width:.9rem;
+  height:.9rem;
+  border:2px solid var(--color-bg);
+  border-radius:50%;
+  background:var(--color-accent);
+}
+@media(forced-colors:active) { .st-range { appearance:auto; } }
 
 @media (max-width: 62rem) {
   .st-grid-2 {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Feather, ArrowUpRight, ArrowLeft } from '@lucide/vue'
 /**
  * 关于页（规划书 7.2：独立路由 /about）。
  *
@@ -18,6 +19,7 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
 
 const site = useSiteStore()
+const links = computed(() => (site.config?.social_links ?? []).filter(link => /^(https?:\/\/|mailto:)/i.test(link.url)))
 const content = ref('')
 const loading = ref(true)
 const error = ref<string | null>(null)
@@ -47,7 +49,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="about">
+  <div class="about public-site">
     <!-- 全站统一导航，与首页同一套菜单。area=home：关于页属 home 区域 -->
     <SiteHeader area="home" />
 
@@ -55,7 +57,18 @@ onMounted(() => {
       <!-- 画布：与其它内容页同一套承载面。关于页是纯阅读页，画布比列表页窄
            （--content-read + 内边距），宽度本身就在提示「这里读，不用扫」。 -->
       <div class="about__canvas">
-        <h1 class="about__title">关于</h1>
+        <header class="profile">
+          <div class="identity" aria-hidden="true"><Feather :size="32" /></div>
+          <div>
+            <h1 class="about__title">关于 {{ site.config?.site_name }}</h1>
+            <p v-if="site.config?.tagline">{{ site.config.tagline }}</p>
+            <nav v-if="links.length" aria-label="社交主页">
+              <a v-for="link in links" :key="link.url" :href="link.url" target="_blank" rel="noopener noreferrer">
+                {{ link.name }} <ArrowUpRight :size="14" />
+              </a>
+            </nav>
+          </div>
+        </header>
 
         <PageState v-if="loading" kind="loading" title="正在加载内容" />
         <PageState
@@ -70,15 +83,14 @@ onMounted(() => {
           v-else-if="!content.trim()"
           kind="empty"
           title="暂时还没有关于页内容"
-          description="这里留着一段空白。"
         />
         <div v-else class="markdown" v-html="html" />
 
-        <RouterLink class="about__back" to="/">← 返回首页</RouterLink>
+        <RouterLink class="about__back" to="/"><ArrowLeft :size="16" /> 返回首页</RouterLink>
       </div>
     </main>
 
-    <SiteFooter :config="site.config" />
+    <SiteFooter :config="site.config" landscape />
     <BackToTop />
   </div>
 </template>
@@ -146,4 +158,12 @@ onMounted(() => {
     padding: 1.25rem 1.25rem 2rem;
   }
 }
+.profile { display:flex; align-items:center; gap:1.4rem; padding-bottom:1.5rem; margin-bottom:1.5rem; border-bottom:1px solid var(--color-border-soft); overflow-wrap:anywhere; }
+.profile h1 { margin:0; font-size:clamp(1.4rem,3vw,2rem); }
+.profile p { color:var(--color-text-muted); margin:.35rem 0 0; }
+.identity { flex:none; border:1px solid var(--color-accent-border); color:var(--color-accent); border-radius:50%; display:grid; place-items:center;
+  width:4.5rem; aspect-ratio:1; background:radial-gradient(circle,var(--color-accent-soft),transparent); }
+.profile nav { display:flex; flex-wrap:wrap; gap:.2rem 1rem; }
+.profile a,.about__back { display:inline-flex; align-items:center; gap:.3rem; min-height:44px; color:var(--color-accent); font-size:var(--text-sm); }
+@media(max-width:34rem){.profile { flex-direction:column; align-items:flex-start; gap:.8rem; }}
 </style>

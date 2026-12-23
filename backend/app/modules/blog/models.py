@@ -94,3 +94,16 @@ class Tag(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+
+
+class PostRevision(Base):
+    """保存修改前的内容，文章删除时一并清理。"""
+
+    __tablename__ = "post_revisions"
+    __table_args__ = (Index("ix_post_revisions_post_id_id", "post_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    post_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("posts.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(255))
+    snapshot: Mapped[str] = mapped_column(LONGTEXT)
+    created_at: Mapped[datetime] = mapped_column(DateTime)

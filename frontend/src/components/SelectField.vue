@@ -16,7 +16,8 @@
  *    就成了 `undefined-opt-0`，同一页两个下拉就撞 id，`aria-activedescendant`
  *    指向谁全看浏览器心情。现在用 `useId()` 兜底。
  */
-import { computed, nextTick, onUnmounted, ref, useId, watch } from 'vue'
+import { positionFloatingPanel } from '../utils/floatingPanel'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 
 export interface SelectOption {
   value: string | number | null
@@ -31,14 +32,17 @@ const props = withDefaults(
     modelValue: string | number | null
     options: SelectOption[]
     placeholder?: string
-    /** 无选中项时的占位是否也作为可选项 */
+    ariaLabel?: string
     disabled?: boolean
     id?: string
   }>(),
   { placeholder: '请选择', disabled: false },
 )
 
-const emit = defineEmits<{ 'update:modelValue': [value: string | number | null] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: SelectOption['value']]
+  change: [value: SelectOption['value']]
+}>()
 
 /** 调用方没给 id 时自己生成一个（Vue 3.5 的 useId 保证同页唯一） */
 const autoId = useId()
@@ -58,10 +62,9 @@ function positionList(): void {
   const list = listRef.value
   if (!root || !list) return
   const rect = root.getBoundingClientRect()
-  const listHeight = Math.min(list.scrollHeight || 240, 240)
-  const spaceBelow = window.innerHeight - rect.bottom - 12
-  const spaceAbove = rect.top - 12
-  openUpward.value = spaceBelow < listHeight && spaceAbove > spaceBelow
+  if (positionFloatingPanel(list, rect, Math.max(rect.width, 156), 260)) return
+  const below = window.innerHeight - rect.bottom - 12
+  openUpward.value = below < Math.min(list.scrollHeight, 240) && rect.top > below
 }
 
 function firstEnabledIndex(fromStart = true): number {
@@ -97,6 +100,7 @@ function close(restoreFocus = false): void {
 function choose(option: SelectOption): void {
   if (option.disabled) return
   emit('update:modelValue', option.value)
+  if (option.value !== props.modelValue) emit('change', option.value)
   close(true)
 }
 
@@ -126,7 +130,11 @@ function scrollActiveIntoView(): void {
   const list = listRef.value
   if (!list || activeIndex.value < 0) return
   const el = list.children[activeIndex.value] as HTMLElement | undefined
-  el?.scrollIntoView({ block: 'nearest' })
+  if (!el) return
+  if (el.offsetTop < list.scrollTop) list.scrollTop = el.offsetTop
+  else if (el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight) {
+    list.scrollTop = el.offsetTop + el.offsetHeight - list.clientHeight
+  }
 }
 
 let prefix = ''
@@ -186,6 +194,7 @@ function onKeydown(event: KeyboardEvent): void {
       }
       break
     case 'Escape':
+      event.stopPropagation()
       event.preventDefault()
       close(true)
       break
@@ -197,18 +206,26 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-/** 点击外部关闭。 */
-function onDocumentClick(event: MouseEvent): void {
-  if (!open.value) return
-  if (rootRef.value && !rootRef.value.contains(event.target as Node)) close()
+function outside(event: Event) {
+  if (rootRef.value && !event.composedPath().includes(rootRef.value)) close()
 }
-
-watch(open, (value) => {
-  if (value) document.addEventListener('click', onDocumentClick)
-  else document.removeEventListener('click', onDocumentClick)
+function onScroll(event: Event) {
+  if (event.target !== listRef.value) close()
+}
+watch(open, (value, _, cleanup) => {
+  if (!value) return
+  document.addEventListener('pointerdown', outside, true)
+  document.addEventListener('focusin', outside)
+  document.addEventListener('scroll', onScroll, true)
+  window.addEventListener('resize', positionList)
+  cleanup(() => {
+    document.removeEventListener('pointerdown', outside, true)
+    document.removeEventListener('focusin', outside)
+    document.removeEventListener('scroll', onScroll, true)
+    window.removeEventListener('resize', positionList)
+  })
 })
-
-onUnmounted(() => document.removeEventListener('click', onDocumentClick))
+watch(() => props.disabled, value => { if (value) close() })
 </script>
 
 <template>
@@ -219,6 +236,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
       class="select__trigger"
       type="button"
       role="combobox"
+      :aria-label="ariaLabel"
       aria-haspopup="listbox"
       :aria-expanded="open"
       :aria-controls="open ? `${triggerId}-list` : undefined"
@@ -242,6 +260,9 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
         class="select__list"
         :class="{ 'select__list--up': openUpward }"
         role="listbox"
+        popover="manual"
+        :aria-label="ariaLabel"
+        @mousedown.prevent
       >
         <li v-if="!options.length" class="select__empty">暂无可选项</li>
         <li
@@ -257,7 +278,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
             'is-selected': option.value === modelValue,
             'is-disabled': option.disabled,
           }"
-          @click="choose(option)"
+          @click.prevent="choose(option)"
           @mouseenter="!option.disabled && (activeIndex = index)"
         >
           <span class="select__option-label">{{ option.label }}</span>
@@ -272,6 +293,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 <style scoped>
 .select {
   position: relative;
+  min-width: 0;
 }
 
 .select__trigger {
@@ -295,6 +317,7 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
     box-shadow 0.2s ease;
 }
 
+.select__value, .select__placeholder, .select__option-label { min-width:0; overflow-wrap:anywhere; }
 .select__trigger:hover:not(:disabled) {
   border-color: var(--color-border-strong);
 }
@@ -351,6 +374,13 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
   box-shadow: var(--shadow-popover);
 }
 
+.select__list:popover-open {
+  position:fixed;
+  right:auto;
+  bottom:auto;
+  color:var(--color-text);
+  overscroll-behavior:contain;
+}
 .select__list--up {
   top: auto;
   bottom: calc(100% + 0.35rem);
@@ -411,5 +441,8 @@ onUnmounted(() => document.removeEventListener('click', onDocumentClick))
 .select-pop-leave-to {
   opacity: 0;
   transform: translateY(-4px);
+}
+@media (max-width:60rem) {
+  .select__trigger, .select__option { min-height:44px; }
 }
 </style>

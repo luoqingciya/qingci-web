@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import PageHeader from '../../components/PageHeader.vue'
+import AdminDisclosure from '../../components/AdminDisclosure.vue'
+import {
+  ArrowUp, ArrowDown, ArrowUpRight, Settings, Globe, RefreshCw, ListChecks, CalendarClock, AlarmClock, Notebook,
+  Files, ClipboardCheck, Activity, DatabaseBackup, SquarePen, Send, ListPlus, NotebookPen,
+  CloudUpload, Link2, Terminal, Cpu, MemoryStick, HardDrive, Database, ShieldCheck,
+} from '@lucide/vue'
+import AdminHorizon from '../../components/AdminHorizon.vue'
 /**
  * 后台仪表盘（规划书 10.4）：登录后的落地页。
  *
@@ -12,7 +18,10 @@ import PageHeader from '../../components/PageHeader.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import { fetchDashboard, setTodoStatus } from '../../api/workspace'
-import { fetchServerStatus, type ServerStatus } from '../../api/system'
+import { fetchAdminPosts } from '../../api/blog'
+import AdminInsights from '../../components/AdminInsights.vue'
+import { useAdminHealth } from '../../stores/adminHealth'
+import { useAdminPreference } from '../../composables/useAdminPreference'
 import type { Dashboard, PostBrief } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
@@ -20,11 +29,48 @@ import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 import { formatDate, formatDateTime } from '../../utils/format'
+import { serverAlerts } from '../../utils/serverAlerts'
 import { areaPath } from '../../utils/nav'
 
+const management = [
+  { path: '/portal', label: '管理服务导航' },
+  { path: '/sites', label: '静态站点' },
+  { path: '/shell', label: '远程终端' },
+  { path: '/backup', label: '备份与恢复' },
+]
 const toast = useToast()
 const data = ref<Dashboard | null>(null)
-const serverStatus = ref<ServerStatus | null>(null)
+const health = useAdminHealth()
+const serverStatus = computed(() => health.server)
+const overviewFailed = computed(() => !health.loading && !health.server)
+const drafts = ref<number>()
+const shortcuts = [
+  { name:'写文章', icon:SquarePen, path:'/posts/new' },
+  { name:'发动态', icon:Send, path:'/shares/new' },
+  { name:'新建待办', icon:ListPlus, path:'/todos' },
+  { name:'随手记', icon:NotebookPen, path:'' },
+  { name:'上传文件', icon:CloudUpload, path:'/tools?tab=drops' },
+  { name:'创建短链', icon:Link2, path:'/tools?tab=links' },
+  { name:'终端', icon:Terminal, path:'/shell' },
+  { name:'静态站点', icon:Globe, path:'/sites' },
+  { name:'备份与恢复', icon:DatabaseBackup, path:'/backup' },
+  { name:'站点设置', icon:Settings, path:'/settings' },
+]
+const defaults = shortcuts.slice(0,7).map(s => s.name)
+const selected = useAdminPreference<string[]>('shortcuts', defaults.slice())
+const pinned = computed(() => shortcuts.filter(s => selected.value.includes(s.name)))
+const panels = ['工作概览', '服务器与证书', '流量与活动', '内容与待办']
+const order = useAdminPreference('dashboard-order', panels.slice())
+const hidden = useAdminPreference<string[]>('dashboard-hidden', [])
+const layout = computed(() => [...new Set([...order.value, ...panels])].filter(k => panels.includes(k)))
+function move(index: number, offset: number) {
+  const list = layout.value.slice()
+  list.splice(index + offset, 0, ...list.splice(index, 1))
+  order.value = list
+}
+const down = computed(() => health.services?.filter(s => s.health_status === 'down').length)
+const latest = computed(() => health.backups?.[0])
+const alerts = computed(() => serverStatus.value ? serverAlerts(serverStatus.value) : [])
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
@@ -55,6 +101,25 @@ function refreshVisible() {
 
 const todoStats = computed(() => data.value?.todos ?? { pending: 0, due_today: 0, overdue: 0 })
 
+const stats = computed(() => {
+  const { pending, due_today, overdue } = todoStats.value
+  const backup = latest.value
+  return [
+    { label: '待办中', value: pending, path: '/todos?status=0', icon: ListChecks },
+    { label: '今日到期', value: due_today, path: '/todos?due=today', icon: CalendarClock, warn: due_today },
+    { label: '已逾期', value: overdue, path: '/todos?due=overdue', icon: AlarmClock, danger: overdue },
+    { label: '笔记', value: data.value?.notes_count, path: '/notes', icon: Notebook },
+    { label: '草稿', value: drafts.value, path: '/posts?status=0', icon: Files },
+    { label: '待评判', value: data.value?.pending_reviews, path: '/exams', icon: ClipboardCheck, warn: data.value?.pending_reviews },
+    { label: '异常服务', value: down.value, path: '/portal', icon: Activity, danger: down.value },
+    {
+      label: '最近备份', date: backup && formatDate(backup.created_at), path: '/backup', icon: DatabaseBackup,
+      value: backup ? (backup.status === 'success' ? '成功' : '失败') : health.backups ? '暂无' : undefined,
+      danger: backup?.status === 'failed',
+    },
+  ]
+})
+
 function isScheduledPost(post: PostBrief): boolean {
   return post.status === 1 && Boolean(post.published_at) && new Date(post.published_at!).getTime() > Date.now()
 }
@@ -79,14 +144,6 @@ const rootDisk = computed(() => {
   return list.find((d) => d.mount_point === '/') ?? list[0] ?? null
 })
 
-async function loadServerOverview(): Promise<void> {
-  try {
-    serverStatus.value = await fetchServerStatus()
-  } catch {
-    // 服务器概览为辅助信息，不阻塞仪表盘主体加载
-  }
-}
-
 async function load(options: { silent?: boolean } = {}): Promise<void> {
   const request = ++revision
   const silent = options.silent ?? false
@@ -101,7 +158,10 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
     if (request !== revision) return
     data.value = result
     stale.value = false
-    void loadServerOverview()
+    void health.refresh(true)
+    void fetchAdminPosts({ status: 0, page_size: 1 }).then(page => {
+      if (request === revision) drafts.value = page.total
+    }).catch(() => { if (request === revision) drafts.value = undefined })
   } catch (err) {
     if (request !== revision) return
     stale.value = true
@@ -114,6 +174,10 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
       refreshing.value = false
     }
   }
+}
+
+function openQuickNote() {
+  window.dispatchEvent(new CustomEvent('qingci:quick-note'))
 }
 
 function onQuickNoteSaved(): void {
@@ -140,52 +204,68 @@ onUnmounted(() => {
   <ContentPage area="admin">
     <AdminNav />
 
-    <PageHeader title="仪表盘">
+    <header class="dashboard-head">
+      <div class="sky"><AdminHorizon /></div>
+      <h1 class="title">仪表盘</h1>
       <!-- 统计口径是「本次打开时实时计算」，把时间放在标题右侧而不是页尾：
            它修饰的是整页数字，放在最底部会被当成页脚信息忽略。 -->
       <div v-if="data" class="head__meta">
-        <span>统计截至 {{ formatDateTime(data.generated_at) }}</span>
-        <button class="link" type="button" :disabled="refreshing" @click="load({ silent: true })">
-          {{ refreshing ? '刷新中…' : '刷新' }}
+        <span><span class="as-of">统计截至 </span>{{ formatDateTime(data.generated_at) }}</span>
+        <button class="link refresh" aria-label="刷新" type="button" :aria-busy="refreshing" :disabled="refreshing" @click="load({ silent: true })">
+          <RefreshCw :size="15" aria-hidden="true" /> 刷新
         </button>
+        <AdminDisclosure class="layout" label="自定义布局">
+            <div class="layout-row" v-for="(key,i) in layout" :key="key">
+              <label><input type="checkbox" :checked="!hidden.includes(key)"
+                @change="hidden = hidden.includes(key) ? hidden.filter(k => k !== key) : [...hidden,key]" /> {{ key }}</label>
+              <button :disabled="!i" :aria-label="'上移' + key" @click="move(i,-1)"><ArrowUp :size="16" /></button>
+              <button :disabled="i === layout.length-1" :aria-label="'下移' + key" @click="move(i,1)"><ArrowDown :size="16" /></button>
+            </div>
+            <fieldset class="shortcuts">
+              <legend>常用操作 · 本机保存</legend>
+              <label v-for="s in shortcuts" :key="s.name">
+                <input type="checkbox" v-model="selected" :value="s.name" /> {{ s.name }}
+              </label>
+            </fieldset>
+            <button class="link" @click="hidden = []; order = panels.slice(); selected = defaults.slice(); toast.success('已恢复默认布局')">重置布局</button>
+        </AdminDisclosure>
       </div>
-    </PageHeader>
+    </header>
 
     <PageState v-if="loading" kind="loading" title="正在加载仪表盘" />
     <PageState v-else-if="error" kind="error" title="仪表盘加载失败" :description="error" action-label="重试" @action="load" />
 
     <template v-else-if="data">
       <p v-if="stale" role="alert" class="muted">刷新未成功，当前数字可能已过期。请重新刷新。</p>
-      <!-- 统计 -->
-      <section class="stats">
-        <RouterLink class="card stat" :to="{ path: areaPath('admin', '/todos'), query: { status: 0 } }">
-          <span class="stat__value">{{ todoStats.pending }}</span>
-          <span class="stat__label">待办中</span>
+      <div v-if="pinned.length" class="actions" :class="{ custom: pinned.length !== 7 }" aria-label="常用操作">
+        <template v-for="(item,i) in pinned" :key="item.name">
+          <RouterLink v-if="item.path" class="button" :class="{ 'button--primary': !i }" :to="areaPath('admin', item.path)">
+            <component :is="item.icon" :size="17" aria-hidden="true" />{{ item.name }}
+          </RouterLink>
+          <button v-else class="button" type="button" @click="openQuickNote"><NotebookPen :size="17" aria-hidden="true" />随手记</button>
+        </template>
+      </div>
+      <div v-if="alerts.length || overviewFailed" class="alerts" role="status">
+        <strong>需要关注</strong>
+        <RouterLink v-if="overviewFailed" class="is-warn" :to="areaPath('admin', '/server')">
+          未能获取服务器状态，查看详情 →
         </RouterLink>
-        <RouterLink
-          class="card stat"
-          :class="{ 'stat--warn': todoStats.due_today > 0 }"
-          :to="{ path: areaPath('admin', '/todos'), query: { due: 'today' } }"
-        >
-          <span class="stat__value">{{ todoStats.due_today }}</span>
-          <span class="stat__label">今日到期</span>
-        </RouterLink>
-        <RouterLink
-          class="card stat"
-          :class="{ 'stat--danger': todoStats.overdue > 0 }"
-          :to="{ path: areaPath('admin', '/todos'), query: { due: 'overdue' } }"
-        >
-          <span class="stat__value">{{ todoStats.overdue }}</span>
-          <span class="stat__label">已逾期</span>
-        </RouterLink>
-        <RouterLink class="card stat" :to="areaPath('admin', '/notes')">
-          <span class="stat__value">{{ data.notes_count }}</span>
-          <span class="stat__label">笔记</span>
+        <RouterLink v-for="(alert, i) in alerts" :key="i" :class="'is-' + alert.level"
+          :to="areaPath('admin', alert.path)">{{ alert.message }} →</RouterLink>
+      </div>
+      <template v-for="panel in layout.filter(k => !hidden.includes(k))" :key="panel">
+      <section v-if="panel === panels[0]" class="stats card" aria-label="工作概览">
+        <RouterLink v-for="(item, i) in stats" :key="item.path" class="stat" :style="{ '--index': i }"
+          :class="{ 'stat--warn': item.warn, 'stat--danger': item.danger }" :to="areaPath('admin', item.path)">
+          <span class="stat__icon"><component :is="item.icon" :size="20" aria-hidden="true" /></span>
+          <span class="stat__label">{{ item.label }} <small v-if="item.date">{{ item.date }}</small></span>
+          <span class="stat__value">{{ item.value ?? '—' }}</span>
+          <ArrowUpRight class="stat__arrow" :size="16" aria-hidden="true" />
         </RouterLink>
       </section>
 
       <!-- 服务器与证书实时概览 -->
-      <section v-if="serverStatus" class="card server-strip" aria-label="服务器与证书概览">
+      <section v-else-if="panel === panels[1] && serverStatus" class="card server-strip" aria-label="服务器与证书概览">
         <div class="server-strip__head">
           <div class="server-strip__title">
             <span class="server-dot" :class="{ 'server-dot--warn': serverStatus.database.status !== 'up' }" aria-hidden="true" />
@@ -199,28 +279,31 @@ onUnmounted(() => {
         </div>
         <div class="server-strip__grid">
           <div class="mini-metric">
-            <span class="mini-metric__label">CPU</span>
+            <span class="mini-metric__label"><Cpu :size="15" aria-hidden="true" />CPU</span>
             <strong class="mini-metric__val" :class="{ 'is-warn': serverStatus.cpu.usage_percent >= 75, 'is-danger': serverStatus.cpu.usage_percent >= 90 }">
               {{ serverStatus.cpu.usage_percent.toFixed(1) }}%
             </strong>
+            <span class="meter" aria-hidden="true"><i :style="{ transform: 'scaleX(' + serverStatus.cpu.usage_percent / 100 + ')' }" /></span>
             <span class="mini-metric__sub">{{ serverStatus.cpu.logical_cores }} 核 · 负载 {{ serverStatus.load_avg.one.toFixed(2) }}</span>
           </div>
           <div class="mini-metric">
-            <span class="mini-metric__label">内存</span>
+            <span class="mini-metric__label"><MemoryStick :size="15" aria-hidden="true" />内存</span>
             <strong class="mini-metric__val" :class="{ 'is-warn': serverStatus.memory.usage_percent >= 75, 'is-danger': serverStatus.memory.usage_percent >= 90 }">
               {{ serverStatus.memory.usage_percent.toFixed(1) }}%
             </strong>
+            <span class="meter" aria-hidden="true"><i :style="{ transform: 'scaleX(' + serverStatus.memory.usage_percent / 100 + ')' }" /></span>
             <span class="mini-metric__sub">{{ formatBytesShort(serverStatus.memory.used_bytes) }} / {{ formatBytesShort(serverStatus.memory.total_bytes) }}</span>
           </div>
           <div v-if="rootDisk" class="mini-metric">
-            <span class="mini-metric__label">磁盘 ({{ rootDisk.mount_point }})</span>
+            <span class="mini-metric__label"><HardDrive :size="15" aria-hidden="true" />磁盘 ({{ rootDisk.mount_point }})</span>
             <strong class="mini-metric__val" :class="{ 'is-warn': rootDisk.usage_percent >= 80, 'is-danger': rootDisk.usage_percent >= 92 }">
               {{ rootDisk.usage_percent.toFixed(1) }}%
             </strong>
+            <span class="meter" aria-hidden="true"><i :style="{ transform: 'scaleX(' + rootDisk.usage_percent / 100 + ')' }" /></span>
             <span class="mini-metric__sub">{{ formatBytesShort(rootDisk.used_bytes) }} / {{ formatBytesShort(rootDisk.total_bytes) }}</span>
           </div>
           <div class="mini-metric">
-            <span class="mini-metric__label">数据库</span>
+            <span class="mini-metric__label"><Database :size="15" aria-hidden="true" />数据库</span>
             <strong class="mini-metric__val" :class="serverStatus.database.status === 'up' ? 'is-ok' : 'is-danger'">
               {{ serverStatus.database.status === 'up' ? '正常' : '异常' }}
             </strong>
@@ -230,31 +313,37 @@ onUnmounted(() => {
             </span>
           </div>
           <div class="mini-metric">
-            <span class="mini-metric__label">SSL 证书</span>
+            <span class="mini-metric__label"><ShieldCheck :size="15" aria-hidden="true" />SSL 证书</span>
             <strong
               class="mini-metric__val"
               :class="{
-                'is-ok': serverStatus.ssl.expired === 0 && serverStatus.ssl.failed === 0 && serverStatus.ssl.expiring_soon === 0,
+                'is-ok': serverStatus.ssl.total > 0 && serverStatus.ssl.expired === 0 && serverStatus.ssl.failed === 0 && serverStatus.ssl.expiring_soon === 0,
                 'is-warn': serverStatus.ssl.expiring_soon > 0,
                 'is-danger': serverStatus.ssl.expired > 0 || serverStatus.ssl.failed > 0,
               }"
             >
-              {{ serverStatus.ssl.active }}/{{ serverStatus.ssl.total }} 有效
+              {{ serverStatus.ssl.total ? serverStatus.ssl.active + '/' + serverStatus.ssl.total + ' 有效' : '—' }}
             </strong>
             <span class="mini-metric__sub">
               <template v-if="serverStatus.ssl.expired > 0">{{ serverStatus.ssl.expired }} 已过期</template>
               <template v-else-if="serverStatus.ssl.expiring_soon > 0">{{ serverStatus.ssl.expiring_soon }} 即将到期</template>
               <template v-else-if="serverStatus.ssl.failed > 0">{{ serverStatus.ssl.failed }} 签发失败</template>
-              <template v-else>状态正常</template>
+              <template v-else>{{ serverStatus.ssl.total ? '状态正常' : '暂无证书' }}</template>
             </span>
           </div>
         </div>
+        <div class="health-links">
+          <RouterLink :to="areaPath('admin','/portal')">服务在线 {{ health.services?.filter(s=>s.health_status === 'up').length ?? '—' }} / {{ health.services?.length ?? '—' }}</RouterLink>
+          <RouterLink :to="areaPath('admin','/certs?tab=proxy')">代理在线 {{ health.proxies?.filter(s=>s.health_status === 'up').length ?? '—' }} / {{ health.proxies?.length ?? '—' }}</RouterLink>
+          <span class="muted">共计已启用项，未检测项不计入在线</span>
+        </div>
       </section>
+      <AdminInsights v-else-if="panel === panels[2]" :data="data" />
 
       <!-- 两栏：左侧是「读」，右侧是「做」。
            改版前全部单列堆叠，1440px 屏上右侧空掉一半，且待评判入口
            被挤到页面最底部——它恰恰是最需要被立刻看到的。 -->
-      <div class="grid">
+      <div v-else-if="panel === panels[3]" class="grid">
         <div class="grid__main">
           <section v-if="data.due_tasks?.length" class="block">
             <h2 class="block__title">今日到期与逾期
@@ -321,34 +410,12 @@ onUnmounted(() => {
             </ul>
             <p class="muted">主观题尚未计分，统计结果为暂定值。</p>
           </section>
-          <!-- 快捷入口：改版前是四个描边按钮，与「操作」语义不符——
-               它们是导航而不是动作。改成带箭头的链接列表，更像一张索引。 -->
           <section class="block">
             <h2 class="block__title">快捷入口</h2>
             <ul class="quick">
-              <li>
-                <RouterLink class="quick__link" :to="areaPath('admin', '/posts/new')">
-                  写文章 <span class="quick__arrow" aria-hidden="true">→</span>
-                </RouterLink>
-              </li>
-              <li>
-                <RouterLink class="quick__link" :to="areaPath('admin', '/shares/new')">
-                  发动态 <span class="quick__arrow" aria-hidden="true">→</span>
-                </RouterLink>
-              </li>
-              <li>
-                <RouterLink class="quick__link" :to="areaPath('admin', '/todos')">
-                  新建待办 <span class="quick__arrow" aria-hidden="true">→</span>
-                </RouterLink>
-              </li>
-              <li>
-                <RouterLink class="quick__link" :to="areaPath('admin', '/notes')">
-                  记笔记 <span class="quick__arrow" aria-hidden="true">→</span>
-                </RouterLink>
-              </li>
-              <li>
-                <RouterLink class="quick__link" :to="areaPath('admin', '/shell')">
-                  远程终端 <span class="quick__arrow" aria-hidden="true">→</span>
+              <li v-for="link in management" :key="link.path">
+                <RouterLink class="quick__link" :to="areaPath('admin', link.path)">
+                  {{ link.label }} <span class="quick__arrow" aria-hidden="true">→</span>
                 </RouterLink>
               </li>
             </ul>
@@ -378,11 +445,44 @@ onUnmounted(() => {
           </section>
         </div>
       </div>
+      </template>
     </template>
   </ContentPage>
 </template>
 
 <style scoped>
+.head__meta,.layout-row,.health-links { display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; }
+.health-links { margin-top:1rem; font-size:var(--text-xs); }
+.layout-row { gap:.2rem; }
+.layout label { flex:1; }
+.layout button { display:inline-grid; place-items:center; padding:.45rem; min-height:2.25rem; min-width:2.25rem;
+  background:none; border:none; color:var(--color-accent); cursor:pointer; border-radius:var(--radius-sm); }
+.layout button:hover:not(:disabled) { background:var(--color-hover); }
+.layout button:disabled { opacity:.35; cursor:default; }
+.layout button.link { width:100%; border-top:1px solid var(--color-border-soft); }
+.grid { margin-bottom:var(--space-6); }
+.actions, .alerts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem;
+  align-items: center;
+  margin-bottom: var(--space-5);
+}
+.alerts {
+  padding: .85rem 1rem;
+  font-size: var(--text-sm);
+  background: var(--color-warn-bg);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+.alerts a:hover { text-decoration: underline; }
+@media (max-width: 34rem) {
+  .as-of { display:none; }
+  .layout-row button { min-width:2.6rem; min-height:2.6rem; }
+  .layout :deep(summary) { font-size:.78rem; }
+  .stats .stat__value { font-size:1.4rem; overflow-wrap:anywhere; }
+  .alerts { flex-direction: column; align-items: start; }
+}
 .late { color: var(--color-danger); }
 
 .server-strip {
@@ -423,28 +523,29 @@ onUnmounted(() => {
 .server-strip__grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-block:1px solid var(--color-border-soft);
+  padding-block:.6rem;
   gap: 0.85rem;
 }
 .mini-metric {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
-  padding: 0.65rem 0.8rem;
-  border-radius: var(--radius-sm);
-  background: var(--color-input);
-  border: 1px solid var(--color-border-soft);
+  min-width:0;
+  padding:.45rem 0;
+  overflow-wrap:anywhere;
 }
 .mini-metric__label {
   font-size: var(--text-xs);
   color: var(--color-text-dim);
 }
 .mini-metric__val {
-  font-size: 1.05rem;
+  font-size: 1.21rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .mini-metric__sub {
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -453,64 +554,134 @@ onUnmounted(() => {
 .is-danger { color: var(--color-danger); }
 @media (max-width: 64rem) {
   .server-strip__grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   }
 }
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 1.5rem;
+/* 标题和布局菜单在插画上方，只有插画裁切。 */
+.dashboard-head {
+  position:relative;
+  background:linear-gradient(112deg, #1f212c, #141926 58%, #222335);
+  border-radius:var(--radius-lg);
+  box-shadow:inset 0 0 0 1px var(--color-border-soft);
+  padding:1.4rem 1.65rem;
+  min-height:8rem;
+  margin-bottom:1rem;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  justify-content:center;
+  gap:.5rem;
 }
-
-.head .title {
-  margin: 0;
-}
-
+.sky { position:absolute; inset:0; overflow:hidden; border-radius:inherit; pointer-events:none; }
+.sky svg { position:absolute; bottom:0; right:0; height:100%; }
+@media(min-width:48.01rem) and (max-width:74rem) { .sky svg { height:auto; width:63%; } }
+.dashboard-head .title { position:relative; margin:0; font-size:var(--text-2xl); }
 .head__meta {
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--color-text-dim);
-  font-variant-numeric: tabular-nums;
+  position:relative; color:var(--color-text-muted); font-size:var(--text-xs);
+  font-variant-numeric:tabular-nums;
 }
-
+.refresh { display:flex; align-items:center; gap:.35rem; }
+.layout :deep(summary) { background:#161922a6; }
+.actions .button { flex:1 1 auto; padding-inline:.55rem; }
+.actions :is(a,button):not(.button--primary) svg { color:var(--color-accent); }
 .stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--grid-gutter);
-  margin-bottom: var(--space-6);
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  margin-bottom:var(--space-5);
+  padding:.3rem;
 }
-
 .stat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-4) var(--space-5);
-  transition:
-    transform 0.18s ease,
-    border-color 0.18s ease,
-    box-shadow 0.18s ease;
+  --tint:var(--color-accent);
+  position:relative;
+  min-width:0; display:grid; grid-template-columns:auto minmax(0,1fr);
+  align-items:center; gap:.2rem .9rem;
+  padding:1rem 1.25rem;
+  border-radius:var(--radius-sm);
+  transition:background-color .18s;
 }
+.stat:nth-child(2),.stat:nth-child(5) { --tint:#a2c7ef; }
+.stat:nth-child(4),.stat:nth-child(7) { --tint:#94d4c1; }
+.stat:nth-child(3),.stat:nth-child(6) { --tint:#c3b4f4; }
+.stat.stat--danger { --tint:var(--color-danger); }
+.stat.stat--warn { --tint:var(--color-warn); }
+.stat__icon {
+  grid-row:span 2; width:2.5rem; aspect-ratio:1; display:grid; place-items:center;
+  background:color-mix(in srgb, var(--tint) 11%, transparent);
+  color:var(--tint); border-radius:.8rem;
+}
+.stat__value { font-size:1.55rem; font-weight:600; line-height:1.15; font-variant-numeric:tabular-nums; }
+.stat:last-child .stat__value { font-size:1.24rem; }
+.stat__label { font-size:var(--text-sm); }
+.stat__label small { display:block; }
+.stat__arrow { position:absolute; right:.8rem; top:1rem; color:var(--tint); opacity:0; }
+.stat:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--tint) 7%,transparent); }
+.stat:is(:hover,:focus-visible) .stat__arrow { opacity:1; }
+.stat:nth-child(n+5)::before {
+  content:""; height:1px; position:absolute; inset:0 0 auto; background:var(--color-border-soft);
+}
+.mini-metric__label { display:flex; align-items:center; gap:.4rem; }
 
-.stat:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-card-hover);
-}
+.meter { height:4px; width:88%; margin:.2rem 0; background:var(--color-border-soft); border-radius:4px; overflow:hidden; }
+.meter i { display:block; height:100%; background:var(--tone,var(--color-accent)); transform-origin:left; border-radius:inherit; }
+.mini-metric:nth-child(2) { --tone:#94d4c1; }
+.mini-metric:nth-child(3) { --tone:#a2c7ef; }
+.is-warn + .meter { --tone:var(--color-warn); }
+.is-danger + .meter { --tone:var(--color-danger); }
 
-/* 数字是仪表盘上唯一需要「一眼读到」的信息，给它 2rem； */
-.stat__value {
-  font-size: 2rem;
-  font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
+@media(max-width:74rem) {
+  .sky { mask-image:linear-gradient(90deg, transparent 46%, black 74%); }
+  .stat { padding:1rem .7rem; gap:.2rem .6rem; }
+  .stat__arrow { display:none; }
+  .actions .button { font-size:.82rem; padding-inline:.4rem; }
 }
-
-.stat__label {
-  font-size: var(--text-xs);
+@media(max-width:48rem) {
+  .actions { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:.45rem; }
+  .actions .button { grid-column:span 4; }
+  .actions .button:nth-child(-n+4) { grid-column:span 3; }
+  .sky svg { height:auto; width:76%; }
+  .head__meta { gap:.45rem; }
+  .dashboard-head { padding:1rem; min-height:7rem; }
 }
+@media(max-width:42rem) {
+  .stat:nth-child(n+3) { border-top:1px solid var(--color-border-soft); border-radius:0; }
+  .stat:nth-child(n+5)::before { display:none; }
+  .sky { bottom:3rem; mask-image:linear-gradient(0deg,transparent,black 30%),linear-gradient(90deg, transparent 24%,black 57%); mask-composite:intersect; }
+  .sky svg { width:min(100%,26rem); }
+  .dashboard-head { min-height:0; padding:.85rem .8rem .55rem; gap:1rem; }
+  .dashboard-head .title { font-size:1.45rem; }
+  .head__meta { width:100%; justify-content:space-between; gap:.2rem; }
+  .head__meta > span { margin-right:auto; font-size:.72rem; }
+  .refresh { font-size:.78rem; }
+  .layout :deep(summary) { padding-inline:.4rem; gap:.25rem; }
+  .stats .stat { padding:.75rem .55rem; gap:.2rem .55rem; }
+  .stat__icon { width:2rem; border-radius:.6rem; }
+  .stat__icon svg { width:17px; }
+  .stat__label { font-size:.8rem; overflow-wrap:anywhere; }
+  .actions .button { padding-inline:.1rem; gap:.28rem; border-color:var(--color-border); }
+  .actions .button:nth-child(-n+4) { flex-direction:column; }
+  .actions .button--primary { border-color:transparent; }
+  .refresh { justify-content:center; min-width:44px; }
+  .stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
+}
+@media(max-width:24rem) {
+  .refresh { font-size:0; gap:0; }
+  .head__meta > span { font-size:.68rem; }
+  .layout :deep(summary) { font-size:.75rem; }
+  .actions .button { font-size:.76rem; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .stat, .server-strip, .actions { animation:admin-rise 360ms var(--ease-out) backwards; }
+  .stat { animation-delay:calc(40ms + 24ms * var(--index)); }
+  .server-strip { animation-delay:130ms; }
+  .stat__icon, .stat__arrow { transition:transform .25s var(--ease-out), opacity .18s; }
+  .stat__arrow { transform:translate(-4px,4px); }
+  .stat:is(:hover,:focus-visible) .stat__arrow { transform:none; }
+  .stat:is(:hover,:focus-visible) .stat__icon { transform:translateY(-2px); }
+  .meter i { transition:transform .5s var(--ease-out); animation:fill-meter .78s .16s var(--ease-out) backwards; }
+  .refresh[aria-busy=true] svg { animation:refresh .9s linear infinite; }
+}
+@keyframes fill-meter { from { transform:scaleX(0); } }
+@keyframes refresh { to { transform:rotate(1turn); } }
 
 /* 12 列黄金分栏（8 : 4）：左「读」右「做」 */
 .grid {
@@ -537,10 +708,6 @@ onUnmounted(() => {
 }
 
 @media (max-width: 64rem) {
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .grid__main,
   .grid__side {
     grid-column: span 12 / span 12;
@@ -742,4 +909,10 @@ onUnmounted(() => {
     padding: var(--space-4);
   }
 }
+.shortcuts { display:grid; grid-template-columns:1fr 1fr; padding:.4rem 0; margin:.5rem 0 0; border:none; min-width:0; font-size:.82rem; }
+.shortcuts legend { font-size:.78rem; color:var(--color-text-muted); padding:.25rem .45rem; }
+.layout :deep(.options) { overscroll-behavior:contain; }
+.actions.custom { display:flex; flex-wrap:wrap; }
+.actions.custom .button { flex:1 1 7rem; max-width:14rem; flex-direction:row; padding-inline:.45rem; }
+@media(max-width:25rem) { .layout :deep(.options) { max-width:calc(100vw - 3rem); } }
 </style>

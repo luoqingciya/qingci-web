@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 from collections.abc import Sequence
@@ -434,8 +435,23 @@ async def create_post(db: AsyncSession, payload: PostCreate) -> dict[str, Any]:
     return await _detail_payload(db, post)
 
 
+async def list_revisions(db: AsyncSession, post_id: int) -> list[dict[str, Any]]:
+    return [
+        {"id": row.id, "title": row.title, "created_at": to_iso8601(row.created_at)}
+        for row in await repo.list_revisions(db, post_id)
+    ]
+
+
+async def get_revision(db: AsyncSession, post_id: int, revision_id: int) -> dict[str, Any]:
+    row = await repo.get_revision(db, post_id, revision_id)
+    if row is None:
+        raise BizError(ErrorCode.POST_NOT_FOUND)
+    snapshot: dict[str, Any] = json.loads(row.snapshot)
+    return snapshot
+
+
 async def update_post(db: AsyncSession, post_id: int, payload: PostUpdate) -> dict[str, Any]:
-    post = await repo.get_post(db, post_id)
+    post = await repo.get_post(db, post_id, lock=True)
     if post is None:
         raise BizError(ErrorCode.POST_NOT_FOUND)
 
@@ -456,6 +472,10 @@ async def update_post(db: AsyncSession, post_id: int, payload: PostUpdate) -> di
     if tag_ids is not None:
         await _validate_taxonomy_refs(db, category_id=None, tag_ids=tag_ids)
 
+    previous = await _detail_payload(db, post)
+    tags_changed = tag_ids is not None and set(tag_ids) != {t["id"] for t in previous["tags"]}
+    if tags_changed or any(getattr(post, key) != val for key, val in values.items()):
+        await repo.save_revision(db, post, json.dumps(previous, ensure_ascii=False))
     apply_patch(post, values)
 
     # 正文变更且摘要为空时自动补一个，避免列表页出现空白摘要

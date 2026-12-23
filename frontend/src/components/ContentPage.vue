@@ -44,7 +44,7 @@ const isAdmin = computed(() => props.area === 'admin')
 </script>
 
 <template>
-  <div class="shell" :class="{ 'shell--admin': isAdmin }">
+  <div class="shell" :class="{ 'shell--admin': isAdmin, 'public-site': !isAdmin }">
     <!-- 后台只显示 AdminNav（各视图自己渲染），不叠前台导航 -->
     <SiteHeader v-if="!isAdmin" :area="props.area" />
 
@@ -54,7 +54,7 @@ const isAdmin = computed(() => props.area === 'admin')
 
     <!-- 后台不显示前台页脚：页脚属于「对外站点」的收尾，放在工具型界面里
          既没有信息价值，又会在左侧栏让位后偏到内容区中间，看着像错位。 -->
-    <SiteFooter v-if="!isAdmin" :config="site.config" />
+    <SiteFooter v-if="!isAdmin" :config="site.config" landscape />
     <BackToTop v-if="!isAdmin" />
   </div>
 </template>
@@ -80,7 +80,7 @@ const isAdmin = computed(() => props.area === 'admin')
   margin-top: auto;
 }
 
-/* 后台：让出左侧固定导航的宽度，内容区**也**坐在画布上。 */
+/* 后台以整个工作区作为底色，内容区只约束宽度。 */
 .shell--admin {
   padding-left: calc(var(--admin-nav-w) + var(--space-6));
   padding-right: var(--space-6);
@@ -90,22 +90,25 @@ const isAdmin = computed(() => props.area === 'admin')
   flex: 1;
   width: 100%;
   max-width: var(--content-admin-max);
-  margin: var(--space-5) auto var(--space-8);
-  padding: var(--space-6) var(--space-8) var(--space-8);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  background: var(--color-canvas-admin);
-  box-shadow: var(--shadow-canvas);
+  margin: 0 auto;
+  padding: 0 var(--space-4) var(--space-8);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* 窄屏：画布去掉左右外边距，把宽度全部让给内容。
    卡片本身已有内边距，再套一层画布内边距会让正文窄到 20 个汉字以内。 */
+.shell--admin:has(.admin-chrome.slim) { --admin-nav-w: 4rem; }
 @media (max-width: 48rem) {
   .shell__main {
     width: calc(100% - 1rem);
     padding: 1.25rem 1rem 2rem;
   }
 
+}
+@media (max-width: 60rem) {
   /*
    * 窄屏下后台**改成通栏**：
    *

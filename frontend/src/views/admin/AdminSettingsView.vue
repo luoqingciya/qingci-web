@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { moveTabFocus } from '../../utils/tabKeys'
+import ConfigReview from '../../components/ConfigReview.vue'
 /**
  * 站点设置中心（5 大分栏）：
  * 基础与品牌 / 外观与主题 / 首页与页脚 / 平台模块 / 备案与维护。
@@ -71,6 +73,7 @@ const router = useRouter()
 const site = useSiteStore()
 const toast = useToast()
 const dialog = useDialog()
+const review = ref<InstanceType<typeof ConfigReview>>()
 
 function parseInitialTab(): SettingsTab {
   const q = String(route.query.tab ?? '')
@@ -324,6 +327,7 @@ async function loadPlatformMods(): Promise<void> {
 }
 
 async function triggerMaintenance(): Promise<void> {
+  if (!await dialog.confirm({ title:'运行数据库规整', message:'将清理过期会话、过期快照与孤立文件，已清理的内容无法撤销。', tone:'danger', confirmText:'开始规整' })) return
   runningMaintenance.value = true
   try {
     const res = await runMaintenanceNow()
@@ -370,6 +374,11 @@ function fill(config: SiteConfig): void {
   applyPreview()
 }
 
+function snapshot() {
+  return JSON.parse(JSON.stringify({ ...form, theme, hero_images:heroImages.value, social_links:socialLinks.value, icp, police })) as Record<string,unknown>
+}
+let savedSite: Record<string,unknown> = {}
+
 async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true
   loadError.value = null
@@ -380,6 +389,7 @@ async function load(silent = false): Promise<void> {
     ])
     fill(config)
     form.about_content = about.about_content
+    savedSite = snapshot()
     dirty.value = new Set()
   } catch (err) {
     const msg = err instanceof Error ? err.message : '加载失败'
@@ -394,6 +404,7 @@ async function load(silent = false): Promise<void> {
 }
 
 async function save(): Promise<void> {
+  if (saving.value) return
   const fields = dirty.value
   if (!fields.size) {
     toast.success('没有需要保存的改动')
@@ -443,6 +454,9 @@ async function save(): Promise<void> {
   const needModulesSave = fields.has('modules') || fields.has('home_mode')
   const needSiteSave = Object.keys(payload).length > 0
 
+  const before = { ...savedSite, ...savedModulesSnapshot.value }
+  const after = { ...snapshot(), ...platformMods }
+  if (!await review.value?.review(before, after)) return
   saveFailed.value = false
   saving.value = true
   try {
@@ -452,6 +466,7 @@ async function save(): Promise<void> {
         updateSiteConfig(payload).then((next) => {
           site.setConfig(next)
           fill(next)
+          savedSite = snapshot()
         }),
       )
     }
@@ -524,8 +539,9 @@ onUnmounted(() => {
 <template>
   <ContentPage area="admin">
     <AdminNav />
+    <ConfigReview ref="review" />
 
-    <PageHeader title="站点设置" subtitle="统一管理站点品牌、主题外观、首页布局、功能模块及备案维护">
+    <PageHeader class="admin-sticky" title="站点设置" subtitle="统一管理站点品牌、主题外观、首页布局、功能模块及备案维护">
       <div class="head__actions">
         <span
           v-if="!loading && !loadError"
@@ -568,7 +584,7 @@ onUnmounted(() => {
     />
 
     <template v-else>
-      <div class="settings-tabs" role="tablist" aria-label="站点设置分组">
+      <div class="settings-tabs" role="tablist" @keydown="moveTabFocus" aria-label="站点设置分组">
         <button
           v-for="tab in TABS"
           :key="tab.key"
@@ -577,6 +593,7 @@ onUnmounted(() => {
           type="button"
           role="tab"
           :aria-selected="activeTab === tab.key"
+          :tabindex="activeTab === tab.key ? 0 : -1"
           @click="selectTab(tab.key)"
         >
           <span>{{ tab.label }}</span>
@@ -776,8 +793,9 @@ onUnmounted(() => {
   color: var(--color-text-secondary);
 }
 
-@media (max-width: 48rem) {
+@media (max-width: 65rem) {
   .settings-tabs {
+    flex-wrap: wrap;
     width: 100%;
     border-radius: var(--radius-md);
   }

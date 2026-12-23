@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { MessagesSquare } from '@lucide/vue'
 /**
  * 生活分享时间线（规划书 9.3：时间线流 + 图片墙）。
  *
@@ -114,7 +115,7 @@ watch(() => [route.query.page, route.query.mood], load)
     <PageState v-else-if="error" kind="error" title="动态加载失败" :description="error" action-label="重试" @action="load" />
     <PageState
       v-else-if="!shares.length"
-      kind="empty"
+      kind="empty" :icon="MessagesSquare"
       :title="activeMood ? '没有匹配的动态' : page > 1 ? '这一页没有动态' : '还没有动态'"
       :description="
         activeMood
@@ -129,11 +130,11 @@ watch(() => [route.query.page, route.query.mood], load)
 
     <template v-else>
       <ol class="timeline">
-        <li v-for="share in shares" :key="share.id" class="entry">
+        <li v-for="(share,i) in shares" :key="share.id" class="entry" :style="{ '--row': i }">
           <div class="entry__dot" />
           <div class="entry__body">
             <div class="entry__meta">
-              <time>{{ formatDateTime(share.created_at) }}</time>
+              <time :datetime="share.created_at ?? undefined">{{ formatDateTime(share.created_at) }}</time>
               <button
                 v-if="share.mood"
                 class="mood"
@@ -389,4 +390,16 @@ watch(() => [route.query.page, route.query.mood], load)
   font-size: 0.8125rem;
   color: var(--color-text-muted);
 }
+
+.timeline { margin-left:.5rem; }
+.entry__dot { top:1.48rem; }
+.entry__meta { min-height:2rem; font-size:var(--text-sm); }
+.entry__body { overflow-wrap:anywhere; }
+.entry__text { line-height:1.9; }
+.mood { color:var(--color-accent); font-size:var(--text-xs); padding-inline:.8rem; }
+@media(prefers-reduced-motion:no-preference) {
+  .entry__dot { transition:transform .24s var(--ease-out),box-shadow .24s; }
+  .entry:is(:focus-within,:hover) .entry__dot { transform:scale(1.25); box-shadow:0 0 0 6px var(--color-accent-soft); }
+}
+
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { CalendarDays, ArrowUpRight } from '@lucide/vue'
 /**
  * 归档（规划书 8.3）。
  *
@@ -158,7 +159,7 @@ onBeforeUnmount(() => {
 
     <PageState v-if="loading" kind="loading" title="正在加载归档" />
     <PageState v-else-if="error" kind="error" title="归档加载失败" :description="error" action-label="重试" @action="load" />
-    <PageState v-else-if="!groups.length" kind="empty" title="还没有已发布的文章" description="文章发布后会按年份整理在这里。" />
+    <PageState v-else-if="!groups.length" kind="empty" :icon="CalendarDays" title="还没有已发布的文章" description="文章发布后会按年份整理在这里。" />
 
     <div v-else class="archive">
       <nav class="archive__nav" aria-label="年份导航">
@@ -189,6 +190,7 @@ onBeforeUnmount(() => {
               <RouterLink class="item__link" :to="postPath(post.slug)">
                 <span class="item__date">{{ formatMonthDay(post.published_at) }}</span>
                 <span class="item__title">{{ post.title }}</span>
+                <ArrowUpRight :size="16" aria-hidden="true" />
               </RouterLink>
             </li>
           </ul>
@@ -313,8 +315,11 @@ onBeforeUnmount(() => {
   transition: background 0.2s ease;
 }
 
-.item__link:hover {
-  background: var(--color-surface);
+.item__link svg { color:var(--color-text-dim); flex:none; margin:.27rem 0 0 auto; }
+.item__link:is(:hover,:focus-visible) { background:var(--color-hover); color:var(--color-accent); }
+@media(prefers-reduced-motion:no-preference) {
+  .item__link svg { transition:transform .2s var(--ease-out); }
+  .item__link:is(:hover,:focus-visible) svg { transform:translate(2px,-2px); color:var(--color-accent); }
 }
 
 .item__date {
@@ -331,6 +336,7 @@ onBeforeUnmount(() => {
 
 /* ---------- 窄屏：年份列退化为顶部横向胶囊条 ---------- */
 @media (max-width: 48rem) {
+  .item__link, .year { min-height:2.75rem; }
   .archive {
     flex-direction: column;
     gap: 1.25rem;

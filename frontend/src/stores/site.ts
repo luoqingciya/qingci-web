@@ -21,6 +21,7 @@ const DEFAULT_MODULES: PlatformModules = {
 export const useSiteStore = defineStore('site', () => {
   const config = ref<SiteConfig | null>(null)
   const modules = ref<PlatformModules>({ ...DEFAULT_MODULES })
+  const modulesReady = ref(false)
   const loading = ref(false)
   const error = ref<string | null>(null)
 
@@ -120,9 +121,16 @@ export const useSiteStore = defineStore('site', () => {
     appliedSiteName = name
   }
 
+  let pending: Promise<SiteConfig | null> | undefined
   async function load(force = false): Promise<SiteConfig | null> {
     if (config.value && !force) return config.value
 
+    if (pending) return pending
+    pending = refreshConfig().finally(() => { pending = undefined })
+    return pending
+  }
+
+  async function refreshConfig(): Promise<SiteConfig | null> {
     loading.value = true
     error.value = null
     try {
@@ -132,7 +140,6 @@ export const useSiteStore = defineStore('site', () => {
       applySiteName(data.site_name)
       applyTheme(data)
       applyFavicon(data.favicon)
-      void loadModules()
       return data
     } catch (err) {
       error.value = err instanceof Error ? err.message : '站点配置加载失败'
@@ -155,17 +162,18 @@ export const useSiteStore = defineStore('site', () => {
 
   async function loadModules(): Promise<PlatformModules> {
     try {
-      const next = await fetchPlatformModules()
-      modules.value = { ...DEFAULT_MODULES, ...next }
+      setModules(await fetchPlatformModules())
     } catch {
-      // 非阻断项，默认全开
+      // 网关暂不可用时，仍可按默认配置浏览经典首页。
+      modulesReady.value = true
     }
     return modules.value
   }
 
   function setModules(next: PlatformModules): void {
     modules.value = { ...DEFAULT_MODULES, ...next }
+    modulesReady.value = true
   }
 
-  return { config, modules, loading, error, load, loadModules, setModules, hydrateFromCache, setConfig }
+  return { config, modules, modulesReady, loading, error, load, loadModules, setModules, hydrateFromCache, setConfig }
 })

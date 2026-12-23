@@ -12,6 +12,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      '^/(sitemap\\.xml|feed\\.xml|robots\\.txt|social-card/)': 'http://127.0.0.1:8000',
       '/api/shell/ws': { target: 'http://127.0.0.1:8001', changeOrigin: true, ws: true },
       '/api/platform': { target: 'http://127.0.0.1:8001', changeOrigin: true },
       '/api/gateway': { target: 'http://127.0.0.1:8001', changeOrigin: true },
@@ -31,6 +32,8 @@ export default defineConfig({
       output: {
         // 手动分包：框架与重组件各自成块，改业务代码不再击穿 vendor 的长期缓存
         manualChunks(id: string) {
+          // 启动时总会用到的请求模块合并为一个文件。
+          if (/\/src\/api\/(client|home)\.ts$/.test(id)) return 'site-api'
           if (!id.includes('node_modules')) return undefined
           if (id.includes('@xterm/')) return 'vendor-xterm'
           if (id.includes('echarts') || id.includes('zrender')) return 'vendor-echarts'
@@ -42,7 +45,14 @@ export default defineConfig({
             return 'vendor-markdown'
           }
           if (id.includes('axios')) return 'vendor-http'
-          if (id.includes('vue') || id.includes('pinia')) return 'vendor-vue'
+          // 首页图标和公共绘制函数合并，后台专用图标仍按路由加载。
+          if (id.includes('@lucide/')) {
+            if (!id.includes('/icons/') || /\/(arrow-down|arrow-right|arrow-up-right|book-open|compass|messages-square|chevron-down)\.mjs$/.test(id)) {
+              return 'vendor-vue'
+            }
+            return undefined
+          }
+          if (id.includes('/vue/') || id.includes('/@vue/') || id.includes('/vue-router/') || id.includes('/pinia/')) return 'vendor-vue'
           return undefined
         },
       },

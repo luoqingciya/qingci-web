@@ -296,3 +296,15 @@ async def admin_merge_tag(
     merged = await service.merge_tag(db, tag_id, body.target_id)
     search_service.schedule_posts_sync(background, post_ids)
     return ok(merged)
+
+
+@router.get("/admin/posts/{post_id}/revisions", summary="最近 30 个文章版本")
+async def admin_revisions(post_id: int, user: CurrentUser, db: DbSession) -> dict[str, Any]:
+    return ok(await service.list_revisions(db, post_id))
+
+
+@router.get("/admin/posts/{post_id}/revisions/{revision_id}", summary="读取文章历史版本")
+async def admin_revision(
+    post_id: int, revision_id: int, user: CurrentUser, db: DbSession
+) -> dict[str, Any]:
+    return ok(await service.get_revision(db, post_id, revision_id))

@@ -149,3 +149,15 @@ export function createPostFromShare(payload: {
 }): Promise<PostDetail> {
   return http.post<PostDetail>('/blog/admin/posts/from-share', payload)
 }
+
+export interface PostRevision {
+  id: number
+  title: string
+  created_at: string
+}
+export function fetchRevisions(id: number): Promise<PostRevision[]> {
+  return http.get('/blog/admin/posts/' + id + '/revisions')
+}
+export function fetchRevision(id: number, version: number): Promise<PostDetail> {
+  return http.get('/blog/admin/posts/' + id + '/revisions/' + version)
+}

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import AdminListTools from '../../components/AdminListTools.vue'
+import { useAdminPreference } from '../../composables/useAdminPreference'
+
 import FilterBar from '../../components/FilterBar.vue'
 import PageHeader from '../../components/PageHeader.vue'
 /** 后台文章列表：含草稿，可发布/转草稿/删除。 */
@@ -70,7 +73,9 @@ function isScheduled(post: PostBrief): boolean {
   return new Date(post.published_at).getTime() > Date.now()
 }
 
+let requestId = 0
 async function load(options: { silent?: boolean } = {}): Promise<void> {
+  const request = ++requestId
   const silent = options.silent ?? false
   if (!silent && posts.value.length === 0) {
     loading.value = true
@@ -83,13 +88,16 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
       ...query,
       page: page.value,
       page_size: PAGE_SIZE,
-      sort_by: 'updated_at',
+      sort_by: sort.value === '最近更新' ? 'updated_at' : sort.value === '标题升序' ? 'title' : 'created_at',
+      order: sort.value === '最近更新' ? 'desc' : 'asc',
       // 后端 PageDep 支持 keyword，走的是文章标题/正文模糊匹配
       ...(keywordQuery.value ? { keyword: keywordQuery.value } : {}),
     })
+    if (request !== requestId) return
     posts.value = data.items.filter((item) => !isPending(item.id))
     total.value = data.total
   } catch (err) {
+    if (request !== requestId) return
     if (err instanceof ApiError && err.code === 20000) {
       unauthenticated.value = true
     } else {
@@ -101,7 +109,7 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
       }
     }
   } finally {
-    loading.value = false
+    if (request === requestId) loading.value = false
   }
 }
 
@@ -234,13 +242,24 @@ onMounted(() => {
 
 // 筛选、搜索、翻页都体现在 URL 上，前进/后退与刷新都能还原
 watch(() => route.query, () => {
+  selected.value = []
   keyword.value = keywordQuery.value
   void load()
 })
+
+const selected = ref<number[]>([])
+const hidden = useAdminPreference<string[]>('posts-hidden', [])
+const sort = useAdminPreference('posts-sort', '最近更新')
+watch(sort, () => { selected.value = []; void load() })
+function batchAction(id: number, action: string) {
+  const status = action === '发布' ? POST_STATUS.PUBLISHED : POST_STATUS.DRAFT
+  if (posts.value.find(p => p.id === id)?.status === status) return Promise.resolve()
+  return setPostStatus(id, status)
+}
 </script>
 
 <template>
-  <ContentPage area="admin">
+  <ContentPage area="admin" :data-list-ready="!loading">
     <AdminNav />
 
     <PageHeader title="文章管理">
@@ -284,6 +303,9 @@ watch(() => route.query, () => {
 
     </FilterBar>
 
+    <AdminListTools v-model:sort="sort" v-model:hidden="hidden" v-model:selected="selected"
+      :ids="posts.map(i => i.id)" :sorts="['最近更新', '最早创建', '标题升序']" :columns="['状态', '更新时间']"
+      :actions="['发布', '转草稿']" :apply="batchAction" @reload="load()" />
     <PageState v-if="loading" kind="loading" title="正在加载文章列表" />
     <PageState
       v-else-if="unauthenticated"
@@ -305,20 +327,21 @@ watch(() => route.query, () => {
         <thead>
           <tr>
             <th>标题</th>
-            <th class="col-status">状态</th>
-            <th class="col-time">更新时间</th>
+            <th v-if="!hidden.includes('状态')" class="col-status">状态</th>
+            <th v-if="!hidden.includes('更新时间')" class="col-time">更新时间</th>
             <th class="col-actions">操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="post in posts" :key="post.id">
             <td>
+                <input v-model="selected" class="row-check" type="checkbox" :value="post.id" :aria-label="'选择' + post.title" />
               <RouterLink class="table__title" :to="editPath(post.id)">
                 {{ post.title }}
               </RouterLink>
               <span class="table__slug">{{ post.slug }}</span>
             </td>
-            <td class="col-status">
+            <td v-if="!hidden.includes('状态')" class="col-status">
               <span class="badge" :class="post.status === POST_STATUS.PUBLISHED ? 'badge--on' : ''">
                 {{ post.status === POST_STATUS.PUBLISHED ? '已发布' : '草稿' }}
               </span>
@@ -326,7 +349,7 @@ watch(() => route.query, () => {
                 定时发布
               </span>
             </td>
-            <td class="col-time table__time">{{ formatDateTime(post.updated_at) }}</td>
+            <td v-if="!hidden.includes('更新时间')" class="col-time table__time">{{ formatDateTime(post.updated_at) }}</td>
             <td class="col-actions table__actions">
               <button
                 class="link"
@@ -475,7 +498,7 @@ watch(() => route.query, () => {
   font-size: var(--text-xs);
 }
 
-@media (max-width: 48rem) {
+@media (max-width: 70rem) {
   /* 表格在手机上无法保持可读：4 列挤进 390px 后标题列只剩 60px，
      每行只能放两三个字，操作列还会被容器裁掉。
      这里把表格**重排成卡片列表**：thead 隐藏，每行变成一张卡，
@@ -515,12 +538,7 @@ watch(() => route.query, () => {
     margin-top: 0.5rem;
   }
 
-  /* 更新时间在手机上价值最低，直接省掉。
-     ⚠️ 必须写成 `.table td.col-time`：上面 `.table td { display: block }` 的
-     特异性（0,1,1）高于 `.col-time`（0,1,0），只写类名会被它盖掉。 */
-  .table td.col-time {
-    display: none;
-  }
+  .table td.col-time { font-size:var(--text-xs); }
 
   .col-actions {
     text-align: left;

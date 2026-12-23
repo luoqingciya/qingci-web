@@ -1,12 +1,13 @@
 <script setup lang="ts">
 /** 页面级状态保持内联；仅明显等待才出现静态骨架，不制造短请求闪烁。 */
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch, type Component } from 'vue'
 
 const props = withDefaults(defineProps<{
   kind: 'loading' | 'error' | 'empty'
   title: string
   description?: string
   actionLabel?: string
+  icon?: Component
 }>(), { description: '', actionLabel: '' })
 const emit = defineEmits<{ action: [] }>()
 const showSkeleton = ref(false)
@@ -21,6 +22,9 @@ onBeforeUnmount(() => clearTimeout(timer))
 
 <template>
   <section class="page-state" :class="`page-state--${kind}`" :aria-busy="kind === 'loading'">
+    <div v-if="icon" class="state-art" aria-hidden="true">
+      <component :is="icon" :size="35" :stroke-width="1.45" />
+    </div>
     <div :role="kind === 'error' ? 'alert' : 'status'" aria-atomic="true">
       <p class="page-state__title">{{ title }}</p>
       <p v-if="description" class="page-state__description">{{ description }}</p>
@@ -79,4 +83,29 @@ onBeforeUnmount(() => clearTimeout(timer))
 .page-state__skeleton span:nth-child(3) {
   width: 65%;
 }
+
+.state-art {
+  position:relative; display:grid; place-items:center; width:5.25rem; aspect-ratio:1;
+  color:var(--color-accent); margin:1rem 0 .7rem;
+  border:1px solid var(--color-accent-border); border-radius:50%;
+  background:radial-gradient(circle, var(--color-accent-soft),transparent);
+  box-shadow:0 0 70px 8px var(--color-accent-soft);
+}
+.state-art::before, .state-art::after { content:""; position:absolute; }
+.state-art::before { inset:-.6rem; border-radius:50%; border:1px dashed var(--color-accent-border); opacity:.6; }
+.state-art::after {
+  top:0; right:-.3rem; width:1.15rem; height:1.2rem; background:var(--color-accent-2);
+  clip-path:polygon(50% 0,61% 39%,100% 50%,61% 61%,50% 100%,39% 61%,0 50%,39% 39%);
+}
+@media(prefers-reduced-motion:no-preference) {
+  .state-art::before { animation:orbit .9s var(--ease-out); }
+}
+@keyframes orbit { from { opacity:0; transform:scale(.8) rotate(-24deg); } }
+
+@media(prefers-reduced-motion:no-preference) {
+  .page-state__skeleton span { animation:loading-fade 1.45s ease-in-out 3; }
+  .page-state__skeleton span:nth-child(2) { animation-delay:.12s; }
+  .page-state__skeleton span:nth-child(3) { animation-delay:.24s; }
+}
+@keyframes loading-fade { 50% {opacity:.35;} }
 </style>

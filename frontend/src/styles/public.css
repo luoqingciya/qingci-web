@@ -1,0 +1,61 @@
+/* 前台阅读页面与首页共用的间距、焦点和动效。 */
+.public-site {
+  position:relative;
+  isolation:isolate;
+  min-height:100svh;
+}
+.public-site > .night.distant { z-index:-1; }
+.public-site :is(.shell__main, .about__canvas) {
+  background:linear-gradient(135deg,var(--color-sheen),transparent 32rem),var(--color-canvas);
+  border-color:var(--color-border-soft);
+  box-shadow:var(--shadow-card);
+}
+.public-site .shell__main:has(.list .item__body) { background:none; border:0; box-shadow:none; padding:1rem 0 2rem; }
+.public-site :is(.head > h1, .about__title, .directory-head h1, .latest__title) {
+  font-size:clamp(1.6rem,2.5vw,2.1rem);
+  letter-spacing:.02em;
+  line-height:1.4;
+}
+.public-site :is(.head > h1, .directory-head h1, .latest__title)::before {
+  content:""; display:inline-block; vertical-align:.02em;
+  width:.14em; height:.86em; border-radius:1rem; margin-right:.45em;
+  background:var(--gradient-accent); box-shadow:0 0 18px var(--color-accent-soft);
+}
+.public-site .page-state--empty { min-height:clamp(16rem,34vh,24rem); }
+.public-site :is(.head, .item, .entry, .post-row, .directory-head) { min-width:0; overflow-wrap:anywhere; }
+.public-site :is(.head, .group, .latest, h2[id], h3[id]) { scroll-margin-top:6rem; }
+.public-site :is(a,button,input,summary,[tabindex]):focus-visible { outline:2px solid var(--color-accent); outline-offset:3px; }
+.public-site :is(a,button,input,summary,[tabindex]) { scroll-margin-block:5.5rem 1.5rem; }
+.public-site .hero__actions a:focus-visible { outline-color:var(--color-accent-2); }
+.public-site .footer { border-top-color:var(--color-border-soft); }
+@media(max-width:48rem) {
+  .public-site .shell__main:has(.list .item__body) { width:calc(100% - 2rem); }
+  .public-site :is(.mood,.categories button,.portal-search,.about__back,.pager__button,.post__back,.filter-actions button) { min-height:2.75rem; }
+  .public-site .about__back { display:inline-flex; align-items:center; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .public-site :is(.head > h1,.about__title,.directory-head h1,.post__header) {
+    animation:reader-enter .35s var(--ease-out) backwards;
+  }
+  .public-site :is(.list > .item,.timeline > .entry,.portal-card,.page-state--empty,.archive__body > .group) {
+    animation:reader-enter .38s var(--ease-out) backwards;
+    animation-delay:calc(min(var(--row,0), 5) * 42ms);
+  }
+  .public-site :is(.hero__actions a,.button,.categories button) {
+    transition:transform .2s var(--ease-out), background-color .18s,border-color .18s,color .18s,box-shadow .18s;
+  }
+  .public-site :is(.button,.hero__actions a,.categories button):active:not(:disabled) { transform:scale(.976); }
+  .public-site .hero__actions a:hover:not(:active) { transform:translateY(-2px); }
+  .public-site .item__cover img { transition:transform .5s var(--ease-out); }
+  .public-site .item__link:is(:focus-visible,:hover) .item__cover img { transform:scale(1.035); }
+}
+@keyframes reader-enter {
+  from { opacity:0; translate:0 8px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .public-site, .public-site *, .public-site *::after, .public-site *::before { transition:none !important; }
+  .public-site :is(.post-row__link,.item__link,.portal-card,.grid__image,.neighbor):is(:hover,:focus-visible) { transform:none; }
+}
+@media print {
+  .public-site .night, .public-site .state-art { display:none; }
+}

@@ -80,7 +80,7 @@ const aboutLength = computed(() => props.form.about_content.length)
           </span>
           <input
             v-model="form.favicon"
-            class="field__input st-icon-input"
+            class="field__input st-icon-input" aria-label="站点图标地址"
             type="text"
             placeholder="留空则使用默认图标，或点击右侧上传"
             @input="emit('mark', 'favicon')"

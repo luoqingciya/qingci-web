@@ -234,6 +234,11 @@ async function load(options: { silent?: boolean; autoSelect?: boolean } = {}): P
     total.value = data.total
 
     if (!isCreating.value) {
+      const requested = data.items.find(n => n.id === Number(route.query.selected))
+      if (autoSelect && requested && !dirty.value) {
+        applyNoteToWorkspace(requested, { mode:'read', openMobile:true })
+        return
+      }
       if (activeId.value !== null) {
         const matched = data.items.find((n) => n.id === activeId.value)
         if (matched) {
@@ -719,7 +724,7 @@ watch(draft, () => {
 })
 
 watch(
-  () => [route.query.page, route.query.tag, route.query.keyword],
+  () => [route.query.page, route.query.tag, route.query.keyword, route.query.selected],
   async () => {
     searchInput.value = activeKeyword.value
     await load({ autoSelect: true })
@@ -752,7 +757,7 @@ onBeforeRouteUpdate(async () => {
 </script>
 
 <template>
-  <ContentPage area="admin">
+  <ContentPage area="admin" :data-list-ready="!initialLoading">
     <AdminNav />
 
     <header class="head">

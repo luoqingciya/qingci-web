@@ -392,7 +392,7 @@ watch(() => route.query, load)
       <form class="composer__form" @submit.prevent="submit">
         <input
           v-model="form.title"
-          class="input composer__name"
+          class="input composer__name" aria-label="考试名称"
           type="text"
           maxlength="255"
           placeholder="考试名称，如「Python 基础练习」"
@@ -400,7 +400,7 @@ watch(() => route.query, load)
         <SelectField v-model.number="form.mode" class="composer__mode" :options="MODE_OPTIONS" />
         <input
           v-model="form.token"
-          class="input composer__token"
+          class="input composer__token" aria-label="考试标识（留空随机）"
           type="text"
           maxlength="32"
           placeholder="自定义 token（留空随机）"

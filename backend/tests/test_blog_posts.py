@@ -499,3 +499,22 @@ def test_related_posts_exclude_scheduled(client: TestClient) -> None:
     detail = client.get(f"/api/blog/posts/{target['slug']}").json()["data"]
 
     assert detail["related"] == []
+
+
+def test_article_history(client: TestClient) -> None:
+    assert client.get("/api/blog/admin/posts/1/revisions").status_code == 401
+    setup_account(client)
+    post = _create(client)
+    url = f"/api/blog/admin/posts/{post['id']}"
+    client.patch(url, json={"title": post["title"]})
+    assert client.get(url + "/revisions").json()["data"] == []
+    for index in range(31):
+        assert client.patch(url, json={"content": str(index)}).status_code == 200
+    rows = client.get(url + "/revisions").json()["data"]
+    assert len(rows) == 30
+    path = f"/revisions/{rows[0]['id']}"
+    assert client.get(url + path).json()["data"]["content"] == "29"
+    other = _create(client, title="Other")
+    assert client.get(f"/api/blog/admin/posts/{other['id']}" + path).status_code == 404
+    assert client.delete(url).status_code == 200
+    assert client.get(url + "/revisions").json()["data"] == []

@@ -1,29 +1,19 @@
 <script setup lang="ts">
-/**
- * 首页（规划书 7.1 / 7.2）：全屏大图轮播 + 站点名/签名 + 导航 + **最近文章**。
- *
- * ## 改版要点（2026-11）
- *
- * 改版前首页是一整屏居中的站名，占 100vh，下方什么都没有——作为「门面」
- * 它只完成了自我介绍，没有给访客任何下一步。现在分两段：
- * 1. **hero**：品牌展示，但补上两个明确出口（读文章 / 关于我）；
- * 2. **最近写下**：一张画布，列出最近 5 篇文章，让访客能直接开始读。
- *
- * hero 高度从 100vh 收到 88vh：留出下沿的一截内容区，暗示「下面还有」，
- * 而不是让人以为页面到此为止。
- *
- * 文章列表失败时**静默降级**——首页不因博客接口不可用而白屏。
- */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+// 经典首页保留轮播和文章入口，门户首页优先展示可搜索的服务目录。
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 
+import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, Compass, MessagesSquare } from '@lucide/vue'
+import LakeNight from '../../components/LakeNight.vue'
+import { setPageMeta } from '../../composables/usePageMeta'
 import { fetchPosts } from '../../api/blog'
-import { fetchPublicPortal, type PortalItem } from '../../api/platform'
 import type { PostBrief } from '../../api/types'
 import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
 import { formatDate } from '../../utils/format'
 import { areaUrl } from '../../utils/nav'
+
+const PortalDirectory = defineAsyncComponent(() => import('../../components/PortalDirectory.vue'))
 
 // 规划书 7.2：轮播间隔 5–8 秒，取 6 秒
 const ROTATE_INTERVAL_MS = 6000
@@ -33,11 +23,30 @@ const site = useSiteStore()
 const activeIndex = ref(0)
 
 const heroImages = computed(() => site.config?.hero_images ?? [])
+const defaultNight = computed(() => !heroImages.value.length && !site.config?.theme?.background_image)
 const siteName = computed(() => site.config?.site_name ?? '清辞')
 const tagline = computed(() => site.config?.tagline ?? '')
 
+watch([siteName,tagline,heroImages], () => {
+  setPageMeta({ title:siteName.value, siteName:siteName.value, description:tagline.value || '写下所思，记录日常。', image:heroImages.value[0] })
+}, { immediate:true })
+
 const latest = ref<PostBrief[]>([])
-const portalCards = ref<PortalItem[]>([])
+let frame = 0
+function followPointer(event: PointerEvent) {
+  if (event.pointerType !== 'mouse' || !defaultNight.value || reducedMotion.value) return
+  const hero = event.currentTarget as HTMLElement
+  cancelAnimationFrame(frame)
+  frame = requestAnimationFrame(() => {
+    const rect = hero.getBoundingClientRect()
+    const reset = event.type === 'pointerleave'
+    hero.style.setProperty('--look-x', (reset ? 0 : (event.clientX / rect.width - .5) * 18) + 'px')
+    hero.style.setProperty('--look-y', (reset ? 0 : ((event.clientY - rect.top) / rect.height - .5) * 12) + 'px')
+  })
+}
+const portalMode = computed(() => site.modulesReady && site.modules.enable_portal && site.modules.home_mode === 'portal')
+const blogEnabled = computed(() => site.modulesReady && site.modules.enable_blog)
+const shareHome = areaUrl('share', '/')
 const blogHome = areaUrl('blog', '/')
 
 const manuallyPaused = ref(false)
@@ -93,33 +102,29 @@ function heroBackgroundUrl(index: number): string {
   return ''
 }
 
-onMounted(async () => {
+onMounted(() => {
   mounted = true
   motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
   reducedMotion.value = motionPreference.matches
   motionPreference.addEventListener('change', onMotionChange)
   document.addEventListener('visibilitychange', startRotation)
 
-  // 两条请求互不阻塞：站点配置决定外观，文章列表只是内容。
-  void site.load().then(async () => {
-    startRotation()
-    if (site.modules.enable_portal) {
-      try {
-        const res = await fetchPublicPortal()
-        portalCards.value = res.items.slice(0, 8)
-      } catch {
-        portalCards.value = []
-      }
-    }
-  })
+  startRotation()
+})
+
+// 模块开关与站点外观并行加载。开关确认前不请求文章，关闭时丢弃未完成的请求。
+watch(blogEnabled, async (enabled, _, onCleanup) => {
+  latest.value = []
+  if (!enabled) return
+  let active = true
+  onCleanup(() => { active = false })
   try {
     const data = await fetchPosts({ page: 1, page_size: LATEST_COUNT })
-    latest.value = data.items
+    if (active) latest.value = data.items
   } catch {
-    // 首页不因博客接口不可用而报错，静默隐藏该区块
-    latest.value = []
+    // 首页仍可访问，文章列表页会提供重试入口。
   }
-})
+}, { immediate: true })
 
 // 配置异步到达或图片数量变化时，重置轮播
 watch(heroImages, () => {
@@ -130,6 +135,7 @@ watch([manuallyPaused, reducedMotion], startRotation, { flush: 'sync' })
 
 onUnmounted(() => {
   mounted = false
+  cancelAnimationFrame(frame)
   stopRotation()
   motionPreference?.removeEventListener('change', onMotionChange)
   document.removeEventListener('visibilitychange', startRotation)
@@ -137,8 +143,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="home">
-    <section class="hero" :class="{ 'hero--plain': !heroImages.length }">
+  <div class="home public-site">
+    <section class="hero" @pointermove="followPointer" @pointerleave="followPointer" :class="{ 'hero--plain': !heroImages.length, 'hero--portal': portalMode, 'hero--night': defaultNight }">
       <!-- 背景：多张图交叉淡入；无图时用渐变兜底 -->
       <div
         v-for="(image, index) in heroImages"
@@ -147,7 +153,8 @@ onUnmounted(() => {
         :class="{ 'is-active': index === activeIndex }"
         :style="{ backgroundImage: heroBackgroundUrl(index) }"
       />
-      <div v-if="!heroImages.length" class="hero__bg hero__bg--fallback is-active" />
+      <LakeNight v-if="defaultNight" />
+      <div v-else-if="!heroImages.length" class="hero__bg hero__bg--fallback is-active" />
       <div class="hero__overlay" />
 
       <!-- 全站统一导航：浮在 hero 大图上方。area 必须是 home（首页属 home 区域），
@@ -158,9 +165,18 @@ onUnmounted(() => {
         <h1 class="hero__title">{{ siteName }}</h1>
         <p v-if="tagline || !heroImages.length" class="hero__tagline">{{ tagline || '写下所思，记录日常。' }}</p>
 
-        <div class="hero__actions">
-          <a class="button button--primary" :href="blogHome">阅读文章</a>
-          <RouterLink class="hero__secondary" to="/about">关于我 →</RouterLink>
+        <div v-if="site.modulesReady" class="hero__actions">
+          <template v-if="portalMode">
+            <a class="button button--primary" href="#portal-launchpad"><Compass :size="18" aria-hidden="true" />浏览服务</a>
+            <a v-if="blogEnabled" class="hero__secondary" :href="blogHome">阅读文章 <ArrowRight :size="17" aria-hidden="true" /></a>
+            <RouterLink v-else class="hero__secondary" to="/about">关于我 <ArrowRight :size="17" aria-hidden="true" /></RouterLink>
+          </template>
+          <template v-else>
+            <a v-if="blogEnabled" class="button button--primary" :href="blogHome"><BookOpen :size="18" aria-hidden="true" />阅读文章</a>
+            <a v-else-if="site.modules.enable_share" class="button button--primary" :href="shareHome"><MessagesSquare :size="18" aria-hidden="true" />查看动态</a>
+            <RouterLink v-else-if="site.modules.enable_portal" class="button button--primary" to="/portal"><Compass :size="18" aria-hidden="true" />浏览服务</RouterLink>
+            <RouterLink class="hero__secondary" to="/about">关于我 <ArrowRight :size="17" aria-hidden="true" /></RouterLink>
+          </template>
         </div>
 
         <div v-if="heroImages.length > 1" class="hero__controls">
@@ -188,45 +204,19 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-      <a v-if="latest.length" class="hero__more" href="#latest">向下阅读 <span aria-hidden="true">↓</span></a>
+      <a v-if="!portalMode && blogEnabled && latest.length" class="hero__more" href="#latest">向下阅读 <ArrowDown :size="15" aria-hidden="true" /></a>
     </section>
 
-    <!-- 个人服务导航门户（首页模式为 portal 时置顶展示） -->
-    <section
-      v-if="site.modules.home_mode === 'portal' && site.modules.enable_portal && portalCards.length"
-      class="latest"
-      id="portal-launchpad"
-    >
-      <div class="latest__inner">
-        <div class="latest__head">
-          <h2 class="latest__title">服务导航</h2>
-          <RouterLink class="latest__more" to="/portal">全部服务 →</RouterLink>
-        </div>
-        <div class="launchpad-grid">
-          <a
-            v-for="item in portalCards"
-            :key="item.id"
-            class="launchpad-card"
-            :href="item.url"
-            :target="item.open_in_new_tab ? '_blank' : undefined"
-            :rel="item.open_in_new_tab ? 'noopener noreferrer' : undefined"
-          >
-            <div class="launchpad-card__head">
-              <strong>{{ item.name }}</strong>
-              <span class="launchpad-card__cat">{{ item.category }}</span>
-            </div>
-            <p class="launchpad-card__desc">{{ item.description || item.url }}</p>
-          </a>
-        </div>
-      </div>
+    <section v-if="portalMode" id="portal-launchpad" class="latest">
+      <PortalDirectory class="latest__inner" compact />
     </section>
 
     <!-- 最近文章：让访客不必先点进「文章」就能开始读 -->
-    <section v-if="latest.length && site.modules.enable_blog" class="latest" id="latest">
+    <section v-if="latest.length && blogEnabled" class="latest" id="latest">
       <div class="latest__inner">
         <div class="latest__head">
           <h2 class="latest__title">最近写下</h2>
-          <a class="latest__more" :href="blogHome">全部文章 →</a>
+          <a class="latest__more" :href="blogHome">全部文章 <ArrowRight :size="16" aria-hidden="true" /></a>
         </div>
         <ul class="latest__list">
           <li v-for="post in latest" :key="post.id" class="post-row">
@@ -238,6 +228,8 @@ onUnmounted(() => {
                 <span v-if="post.category" class="post-row__category">· {{ post.category.name }}</span>
               </div>
               <span class="post-row__title">{{ post.title }}</span>
+              <span v-if="post.summary" class="post-row__summary">{{ post.summary }}</span>
+              <ArrowUpRight class="post-row__arrow" :size="19" aria-hidden="true" />
             </a>
           </li>
         </ul>
@@ -264,14 +256,13 @@ onUnmounted(() => {
   margin-top: auto;
 }
 
-/* hero 从 100vh 收到 78vh：下沿露出内容区的一截，暗示「下面还有」。
-   88vh 在 900px 高的屏幕上仍会把「最近写下」压到折叠线以下，等于白做。 */
+/* 经典模式保留大图，门户模式为服务入口留出首屏空间。 */
 .hero {
   position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  min-height: 82dvh;
+  min-height: 86svh;
   overflow: clip;
 }
 
@@ -305,7 +296,7 @@ onUnmounted(() => {
   font-size: var(--text-sm);
 }
 .hero__more:hover { color: var(--color-accent); }
-.hero__more span { margin-left: var(--space-2); }
+
 
 
 .hero__overlay {
@@ -361,7 +352,10 @@ onUnmounted(() => {
   font-size: clamp(3.25rem, 8vw, 6.25rem);
   font-weight: 700;
   letter-spacing: -0.04em;
-  line-height: 1;
+  /* 渐变文字需要为 q、g 等字母的下伸部预留绘制空间。 */
+  line-height: 1.32;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   /* 主色渐变文字；照片模式下退回白色，避免叠在照片上看不清 */
   background: var(--gradient-accent);
   -webkit-background-clip: text;
@@ -370,9 +364,10 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .hero__content {
-    animation: hero-enter 0.55s var(--ease-out) both;
-  }
+  .hero__title, .hero__tagline, .hero__actions, .hero__controls { animation:hero-enter .62s var(--ease-out) backwards; }
+  .hero__tagline { animation-delay:.08s; }
+  .hero__actions { animation-delay:.16s; }
+  .hero__controls { animation-delay:.22s; }
 }
 
 @keyframes hero-enter {
@@ -394,7 +389,7 @@ onUnmounted(() => {
 }
 
 .hero__tagline {
-  margin: 1.25rem 0 0;
+  margin: .65rem 0 0;
   max-width: 34rem;
   font-size: clamp(0.9375rem, 1.6vw, 1.0625rem);
   line-height: 1.8;
@@ -485,11 +480,7 @@ onUnmounted(() => {
 }
 
 .latest__inner {
-  padding: var(--space-8);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  background: var(--color-canvas);
-  box-shadow: var(--shadow-canvas);
+  min-width:0;
 }
 
 .latest__head {
@@ -597,55 +588,28 @@ onUnmounted(() => {
   color: var(--color-accent);
 }
 
-.launchpad-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
-  gap: var(--grid-gutter);
-}
-.launchpad-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  padding: var(--space-4) var(--space-5);
-  border-radius: var(--radius-md);
-  background: var(--color-sheen);
-  transition: transform 0.18s ease, background-color 0.18s ease;
-}
-.launchpad-card:hover {
-  transform: translateY(-2px);
-  background: var(--color-surface-soft);
-}
-.launchpad-card__head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.5rem;
-}
-.launchpad-card__cat {
-  font-size: 0.7rem;
-  color: var(--color-text-dim);
-}
-.launchpad-card__desc {
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--color-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.hero--portal { min-height: clamp(400px, 51dvh, 570px); }
+.hero--portal .hero__content { padding: 6rem 1rem 2.4rem; }
+.hero--portal .hero__title { font-size: clamp(2.85rem, 6vw, 5rem); }
+.hero--portal .hero__tagline { margin-top: .45rem; }
+.hero--portal .hero__actions { margin-top: 1.5rem; }
+.hero--portal .hero__actions .button { padding: .55rem 1.2rem; }
+.hero--portal .hero__controls { margin-top: 1rem; }
+#portal-launchpad { scroll-margin-top: 1rem; margin-bottom: .75rem; }
+.post-row__title, .hero__tagline { overflow-wrap: anywhere; }
 
 @media (max-width: 48rem) {
   .hero {
-    min-height: 72vh;
+    min-height: 83svh;
   }
 
+  .hero--portal { min-height: clamp(320px, 40dvh, 420px); }
+  .hero--portal .hero__content { padding: 5rem .9rem 1.7rem; }
+  .hero:not(.hero--portal) .hero__title { font-size: clamp(2.8rem, 13vw, 4rem); }
   .latest {
     padding: 0 var(--space-2);
   }
 
-  .latest__inner {
-    padding: var(--space-5) var(--space-4) var(--space-6);
-  }
 
   .latest__list {
     grid-template-columns: 1fr;
@@ -661,4 +625,52 @@ onUnmounted(() => {
     gap: 0.75rem;
   }
 }
+
+.hero--night .hero__title { filter:drop-shadow(0 4px 24px #ffda8a1a); }
+.hero--night .hero__tagline { color:var(--color-text-secondary); letter-spacing:.16em; text-wrap:balance; }
+.hero--night .hero__content { padding-block:6.5rem 9rem; }
+.hero--night.hero--portal .hero__content { padding-block:5.5rem 5rem; }
+.hero__actions .button { gap:.65rem; min-height:2.8rem; border-radius:var(--radius-pill); }
+.hero__secondary, .hero__more, .latest__more { display:inline-flex; align-items:center; gap:.45rem; min-height:2.75rem; }
+.hero__secondary { padding-inline:1.15rem; background:#090d187a; border:1px solid var(--color-border); border-radius:var(--radius-pill); color:#f6f5f1; }
+.hero__more { font-size:var(--text-xs); letter-spacing:.08em; }
+
+.latest__head { align-items:center; }
+.post-row__link {
+  position:relative; justify-content:flex-start;
+  background:var(--color-canvas); border:1px solid var(--color-border-soft);
+}
+.post-row__title { flex:0 1 auto; }
+.post-row__summary {
+  font-size:var(--text-sm); color:var(--color-text-muted); line-height:1.8;
+  overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+}
+.post-row__meta { padding-right:1.6rem; }
+.post-row__arrow { position:absolute; top:1.35rem; right:1.35rem; color:var(--color-accent); }
+.post-row__link:is(:hover,:focus-visible) { border-color:var(--color-accent-border); }
+@media(max-width:48rem) {
+  .latest { padding-inline:1rem; }
+  .hero__actions { gap:.6rem; }
+  .hero__secondary { padding-inline:.8rem; }
+  .hero__actions .button { padding-inline:1.1rem; }
+  .hero--night .hero__content { padding:8rem .8rem 6rem; }
+  .hero--night.hero--portal .hero__content { padding-block:7rem 4rem; }
+  .post-row:first-child:nth-last-child(odd) .post-row__link { padding:1.25rem; }
+  .post-row:first-child:nth-last-child(odd) .post-row__title { font-size:var(--text-lg); }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .hero__secondary svg, .latest__more svg, .post-row__arrow { transition:transform .25s var(--ease-out); }
+  .hero__secondary:hover svg, .latest__more:hover svg { transform:translateX(4px); }
+  .post-row__link:is(:hover,:focus-visible) .post-row__arrow { transform:translate(3px,-3px); }
+  .hero__more svg { animation:invite 1.6s ease-in-out 2; }
+  @supports (animation-timeline:view()) {
+    .post-row {
+      animation:hero-enter linear both;
+      animation-timeline:view();
+      animation-range:entry 0% entry 70%;
+    }
+    .post-row:focus-within { animation:none; }
+  }
+}
+@keyframes invite { 50% { transform:translateY(4px); } }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { CalendarDays, Clock3, Eye } from '@lucide/vue'
 /** 博客详情（规划书 8.3：详情页 + SEO meta / Open Graph）。 */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -6,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '../../api/client'
 import { fetchPost } from '../../api/blog'
 import type { PostDetail } from '../../api/types'
+import ReaderTools from '../../components/ReaderTools.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import CoverImage from '../../components/CoverImage.vue'
 import ImageLightbox from '../../components/ImageLightbox.vue'
@@ -15,7 +17,7 @@ import {
   markdownToPlainText,
   renderMarkdownWithHeadings,
 } from '../../composables/useMarkdown'
-import { resetPageMeta, setPageMeta } from '../../composables/usePageMeta'
+import { beginPage, setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 import { formatDate } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
@@ -60,6 +62,12 @@ const headings = computed(() => rendered.value.headings)
 
 const articleRef = ref<HTMLElement | null>(null)
 const progress = ref(0)
+const readerStyle = ref<Record<string,string>>({})
+const observer = new ResizeObserver(onScroll)
+watch(articleRef, el => {
+  observer.disconnect()
+  if (el) observer.observe(el)
+})
 
 function onScroll(): void {
   const article = articleRef.value
@@ -147,6 +155,8 @@ watch(html, () => {
 })
 
 onUnmounted(() => {
+  loadRequestId++
+  observer.disconnect()
   window.removeEventListener('scroll', onScroll)
 })
 
@@ -158,7 +168,7 @@ async function load(): Promise<void> {
   error.value = null
   notFound.value = false
   lightbox.value = null
-  resetPageMeta()
+  beginPage(true)
   try {
     const data = await fetchPost(slug.value)
     if (reqId !== loadRequestId) return
@@ -167,7 +177,6 @@ async function load(): Promise<void> {
       title: data.title,
       description: data.summary ?? markdownToPlainText(data.content).slice(0, 150),
       image: data.cover,
-      url: window.location.href,
       type: 'article',
     })
   } catch (err) {
@@ -175,6 +184,7 @@ async function load(): Promise<void> {
     post.value = null
     error.value = err instanceof Error ? err.message : '文章加载失败'
     notFound.value = (err instanceof ApiError && err.status === 404) || /不存在/.test(error.value)
+    beginPage(false)
     setPageMeta({ title: notFound.value ? '文章不存在' : '文章加载失败' })
   } finally {
     if (reqId === loadRequestId) {
@@ -238,9 +248,9 @@ watch(slug, load)
       <header class="post__header">
         <h1 class="post__title">{{ post.title }}</h1>
         <p class="post__meta">
-          <span>{{ formatDate(post.published_at) }}</span>
-          <span>· 约 {{ minutes }} 分钟读完</span>
-          <span>· 阅读 {{ post.views }}</span>
+          <time :datetime="post.published_at ?? ''"><CalendarDays :size="15" aria-hidden="true" />{{ formatDate(post.published_at) }}</time>
+          <span><Clock3 :size="15" aria-hidden="true" />约 {{ minutes }} 分钟读完</span>
+          <span><Eye :size="15" aria-hidden="true" />阅读 {{ post.views }}</span>
           <RouterLink
             v-if="post.category"
             class="post__tax"
@@ -257,6 +267,7 @@ watch(slug, load)
             #{{ tag.name }}
           </RouterLink>
         </p>
+        <ReaderTools :slug="post.slug" @change="readerStyle = $event" />
       </header>
 
       <CoverImage
@@ -269,7 +280,7 @@ watch(slug, load)
       />
 
       <div class="post__body" :class="{ 'post__body--with-toc': headings.length }">
-        <div class="markdown" v-html="html" @click="onMarkdownClick" />
+        <div class="markdown" :style="readerStyle" v-html="html" @click="onMarkdownClick" />
         <PostToc v-if="headings.length" class="post__toc" :headings="headings" />
       </div>
 
@@ -561,4 +572,15 @@ watch(slug, load)
     display: none;
   }
 }
+
+.post__header { border-bottom:1px solid var(--color-border-soft); padding-bottom:1.25rem; }
+.post__meta { gap:.6rem 1rem; font-variant-numeric:tabular-nums; }
+.post__meta :is(time,span) { display:inline-flex; align-items:center; gap:.35rem; }
+.post__title { text-wrap:balance; overflow-wrap:anywhere; }
+
+.post .markdown {
+  font-size:var(--read-size,1rem); font-family:var(--read-family,var(--font-sans)); line-height:var(--read-leading,1.85);
+}
+.post .markdown :deep(h2) { font-size:1.32em; }
+.post .markdown :deep(h3) { font-size:1.14em; }
 </style>

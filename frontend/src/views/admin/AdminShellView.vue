@@ -2224,8 +2224,8 @@ onBeforeRouteLeave(async () => {
                 <label class="search-opt" title="正则表达式">
                   <input v-model="searchRegex" type="checkbox" /> .*
                 </label>
-                <button class="link" type="button" @click="runSearch('prev')">↑</button>
-                <button class="link" type="button" @click="runSearch('next')">↓</button>
+                <button class="link" type="button" aria-label="上一个匹配项" @click="runSearch('prev')">↑</button>
+                <button class="link" type="button" aria-label="下一个匹配项" @click="runSearch('next')">↓</button>
                 <button class="link" type="button" aria-label="关闭搜索" @click="closeSearch">✕</button>
               </form>
 
@@ -2557,11 +2557,15 @@ onBeforeRouteLeave(async () => {
 }
 .tab-dot.is-connecting { background: var(--color-warn); }
 .tab-dot.is-connected { background: #22c55e; }
+.tab-item__btn, .tab-item__close, .tab-add {
+  min-width: var(--tap-size, 2rem);
+  min-height: var(--tap-size, 2rem);
+}
 .tab-item__close {
   border: 0;
   background: transparent;
   color: var(--color-text-dim);
-  padding: 0.25rem 0.45rem 0.25rem 0.1rem;
+  padding: 0.25rem;
   font-size: 0.85rem;
   line-height: 1;
   cursor: pointer;

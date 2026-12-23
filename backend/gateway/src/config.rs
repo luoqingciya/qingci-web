@@ -139,8 +139,12 @@ impl GatewayConfig {
     }
 
     pub fn blog_base_url(&self) -> String {
+        self.area_url("blog")
+    }
+
+    pub fn area_url(&self, area: &str) -> String {
         if !self.is_production() {
-            return format!("{}/blog", self.site_url);
+            return format!("{}/{area}", self.site_url);
         }
         let (scheme, host) = match self.site_url.split_once("://") {
             Some((s, h)) => (s, h),
@@ -150,7 +154,7 @@ impl GatewayConfig {
             .iter()
             .find_map(|p| host.strip_prefix(p))
             .unwrap_or(host);
-        format!("{scheme}://blog.{stripped}")
+        format!("{scheme}://{area}.{stripped}")
     }
 
     pub fn post_url(&self, slug: &str) -> String {

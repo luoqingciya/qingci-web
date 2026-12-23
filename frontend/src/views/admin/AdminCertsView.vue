@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import { moveTabFocus } from '../../utils/tabKeys'
+import SelectField from '../../components/SelectField.vue'
+import ConfigReview from '../../components/ConfigReview.vue'
+import DomainLinks from '../../components/DomainLinks.vue'
+import { matchesDomain } from '../../utils/domains'
+import { useRoute, useRouter } from 'vue-router'
 /**
  * 后台域名 SSL 证书、DNS 账户（含华为云 / 自定义 Webhook / Cloudflare / 阿里云 / DNSPod）与 ACME 账户管理页。
  */
@@ -61,7 +67,13 @@ const loading = ref(true)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
 const overview = ref<SslOverview | null>(null)
-const activeTab = ref<'certs' | 'dns' | 'acme' | 'proxy' | 'redirects'>('certs')
+const route = useRoute()
+const router = useRouter()
+const domain = computed(() => String(route.query.domain ?? ''))
+const activeTab = computed({
+  get: () => ['dns','acme','proxy','redirects'].includes(String(route.query.tab)) ? String(route.query.tab) : 'certs',
+  set: (tab: string) => { void router.replace({ query: { tab } }) },
+})
 
 const issuingIds = ref(new Set<number>())
 const deployingIds = ref(new Set<number>())
@@ -78,7 +90,8 @@ const certFilter = ref('')
 
 // ---------------- 证书列表过滤 ----------------
 const filteredCerts = computed(() => {
-  const list = overview.value?.certificates ?? []
+  const list = (overview.value?.certificates ?? []).filter(c =>
+    !domain.value || [c.primary_domain, ...c.domains].some(d => matchesDomain(d, domain.value) || matchesDomain(domain.value, d)))
   const kw = certFilter.value.trim().toLowerCase()
   if (!kw) return list
   return list.filter(
@@ -802,6 +815,7 @@ async function saveRuntimeConfig(): Promise<void> {
 
 // ---------------- 自定义反向代理规则 ----------------
 const proxyRules = ref<ProxyRule[]>([])
+const matchingRules = computed(() => proxyRules.value.filter(r => !domain.value || matchesDomain(domain.value, r.domain)))
 const proxyDialogRef = ref<HTMLDialogElement | null>(null)
 const editingProxyId = ref<number | null>(null)
 const proxyForm = reactive({
@@ -848,9 +862,12 @@ async function submitRedirect(): Promise<void> {
 }
 
 async function removeRedirect(id: number): Promise<void> {
-  await deleteRedirect(id)
-  toast.success('已删除重定向规则')
-  await loadRedirects()
+  if (!await dialog.confirm({ title:'删除重定向规则', message:'删除后原地址将不再跳转，无法撤销。', tone:'danger', confirmText:'确认删除' })) return
+  try {
+    await deleteRedirect(id)
+    toast.success('已删除重定向规则')
+    await loadRedirects()
+  } catch (e) { toast.error(e instanceof Error ? e.message : '删除失败') }
 }
 
 async function triggerProbesNow(): Promise<void> {
@@ -886,6 +903,9 @@ function openCreateProxy(): void {
   proxyDialogRef.value?.showModal()
 }
 
+const review = ref<InstanceType<typeof ConfigReview>>()
+let original: Record<string,unknown> = {}
+
 function openEditProxy(rule: ProxyRule): void {
   editingProxyId.value = rule.id
   proxyForm.name = rule.name
@@ -897,6 +917,7 @@ function openEditProxy(rule: ProxyRule): void {
   proxyForm.require_auth = Boolean(rule.require_auth)
   proxyForm.health_check_path = rule.health_check_path || ''
   proxyForm.remark = rule.remark
+  original = { ...proxyForm }
   proxyDialogRef.value?.showModal()
 }
 
@@ -905,6 +926,7 @@ async function submitProxyForm(): Promise<void> {
     toast.error('请填写规则名称、域名和上游地址')
     return
   }
+  if (editingProxyId.value !== null && !await review.value?.review(original, { ...proxyForm })) return
   saving.value = true
   try {
     const payload = {
@@ -935,6 +957,7 @@ async function submitProxyForm(): Promise<void> {
 }
 
 async function toggleProxyRule(rule: ProxyRule): Promise<void> {
+  if (!await review.value?.review({enabled:rule.enabled}, {enabled:!rule.enabled})) return
   try {
     await updateProxyRule(rule.id, { enabled: !rule.enabled })
     toast.success(rule.enabled ? '已停用反代规则' : '已启用反代规则')
@@ -972,6 +995,7 @@ onMounted(() => {
 <template>
   <ContentPage area="admin">
     <AdminNav />
+    <ConfigReview ref="review" />
 
     <PageHeader title="域名证书">
       <div class="header-actions">
@@ -982,6 +1006,7 @@ onMounted(() => {
         <button class="button button--primary button--sm" type="button" @click="openCreateCert">申请新证书</button>
       </div>
     </PageHeader>
+    <p v-if="domain">{{ domain }} · <RouterLink class="link" :to="{ query:{ tab:activeTab } }">清除域名筛选</RouterLink></p>
 
     <PageState v-if="loading && !overview" kind="loading" title="正在加载证书与账户" />
     <PageState
@@ -995,24 +1020,24 @@ onMounted(() => {
 
     <template v-else-if="overview">
       <!-- 顶部统计与部署目录 -->
-      <section class="summary-strip">
-        <div class="card stat-mini">
+      <section class="card summary-strip">
+        <div class="stat-mini">
           <span class="stat-mini__val">{{ overview.summary.total }}</span>
           <span class="stat-mini__label">证书总数</span>
         </div>
-        <div class="card stat-mini">
+        <div class="stat-mini">
           <span class="stat-mini__val is-ok">{{ overview.summary.active }}</span>
           <span class="stat-mini__label">有效中</span>
         </div>
-        <div class="card stat-mini">
+        <div class="stat-mini">
           <span class="stat-mini__val is-warn">{{ overview.summary.expiring_soon }}</span>
           <span class="stat-mini__label">即将到期</span>
         </div>
-        <div class="card stat-mini">
+        <div class="stat-mini">
           <span class="stat-mini__val is-danger">{{ overview.summary.expired + overview.summary.failed }}</span>
           <span class="stat-mini__label">过期 / 失败</span>
         </div>
-        <div class="card stat-mini stat-mini--wide">
+        <div class="stat-mini stat-mini--wide">
           <span class="stat-mini__label">
             落盘目录：<code>{{ overview.cert_dir }}</code>
           </span>
@@ -1088,13 +1113,14 @@ onMounted(() => {
       </section>
 
       <!-- Tabs -->
-      <div class="tabs" role="tablist" aria-label="证书管理分组">
+      <div class="tabs" role="tablist" @keydown="moveTabFocus" aria-label="证书管理分组">
         <button
           class="tab"
           :class="{ 'tab--active': activeTab === 'certs' }"
           type="button"
           role="tab"
           :aria-selected="activeTab === 'certs'"
+          :tabindex="activeTab === 'certs' ? 0 : -1"
           @click="activeTab = 'certs'"
         >
           证书列表（{{ overview.certificates.length }}）
@@ -1105,6 +1131,7 @@ onMounted(() => {
           type="button"
           role="tab"
           :aria-selected="activeTab === 'dns'"
+          :tabindex="activeTab === 'dns' ? 0 : -1"
           @click="activeTab = 'dns'"
         >
           DNS 账户（{{ overview.dns_accounts.length }}）
@@ -1115,6 +1142,7 @@ onMounted(() => {
           type="button"
           role="tab"
           :aria-selected="activeTab === 'acme'"
+          :tabindex="activeTab === 'acme' ? 0 : -1"
           @click="activeTab = 'acme'"
         >
           ACME 账户（{{ overview.acme_accounts.length }}）
@@ -1125,6 +1153,7 @@ onMounted(() => {
           type="button"
           role="tab"
           :aria-selected="activeTab === 'proxy'"
+          :tabindex="activeTab === 'proxy' ? 0 : -1"
           @click="activeTab = 'proxy'"
         >
           反向代理规则（{{ proxyRules.length }}）
@@ -1135,6 +1164,7 @@ onMounted(() => {
           type="button"
           role="tab"
           :aria-selected="activeTab === 'redirects'"
+          :tabindex="activeTab === 'redirects' ? 0 : -1"
           @click="activeTab = 'redirects'"
         >
           重定向规则（{{ redirects.length }}）
@@ -1178,6 +1208,7 @@ onMounted(() => {
                     {{ cert.primary_domain }}
                     <template v-if="cert.domains.length > 1"> +{{ cert.domains.length - 1 }}</template>
                   </div>
+                  <DomainLinks :domain="domain || cert.primary_domain" from="certs" />
                 </th>
                 <td data-label="状态">
                   <span class="pill" :class="statusMeta(cert.status).cls">
@@ -1365,7 +1396,7 @@ onMounted(() => {
             新增反代规则
           </button>
         </div>
-        <p v-if="!proxyRules.length" class="empty-tip">暂无反向代理规则，点击右上角「新增反代规则」添加。</p>
+        <p v-if="!matchingRules.length" class="empty-tip">暂无反向代理规则，点击右上角「新增反代规则」添加。</p>
         <div v-else class="table-wrapper">
           <table class="data-table">
             <thead>
@@ -1380,12 +1411,12 @@ onMounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="rule in proxyRules" :key="rule.id">
+              <tr v-for="rule in matchingRules" :key="rule.id">
                 <th scope="row" data-label="名称">
                   <strong>{{ rule.name }}</strong>
                   <p v-if="rule.remark" class="muted" style="margin: 0.15rem 0 0; font-size: 0.72rem;">{{ rule.remark }}</p>
                 </th>
-                <td data-label="域名"><code>{{ rule.domain }}</code></td>
+                <td data-label="域名"><code>{{ rule.domain }}</code><DomainLinks :domain="rule.domain" from="proxy" /></td>
                 <td data-label="上游地址"><code>{{ rule.upstream_url }}</code></td>
                 <td data-label="配置">
                   {{ rule.websocket ? 'WS' : 'HTTP' }} · ≤ {{ rule.client_max_body_mb }} MB
@@ -1448,7 +1479,8 @@ onMounted(() => {
         <label class="field"><span>名称</span><input v-model="redirectForm.name" class="input" required placeholder="例如：旧博客跳转" /></label>
         <div class="form-row">
           <label class="field"><span>域名</span><input v-model="redirectForm.domain" class="input" required placeholder="old.example.com" /></label>
-          <label class="field"><span>状态码</span><select v-model.number="redirectForm.status_code" class="input"><option :value="301">301 永久重定向</option><option :value="302">302 临时重定向</option></select></label>
+          <div class="field"><span>状态码</span><SelectField v-model="redirectForm.status_code" aria-label="状态码"
+                :options="[{ value:301, label:'301 永久重定向' }, { value:302, label:'302 临时重定向' }]" /></div>
         </div>
         <label class="field"><span>源路径</span><input v-model="redirectForm.source_path" class="input" required placeholder="/" /></label>
         <label class="field"><span>目标地址</span><input v-model="redirectForm.target_url" class="input" required placeholder="https://new.example.com" /></label>
@@ -1542,33 +1574,23 @@ onMounted(() => {
             />
           </label>
           <div class="form-row">
-            <label class="field">
+            <div class="field">
               <span>DNS 账户</span>
-              <select v-model.number="certForm.dns_account_id" class="input" required>
-                <option :value="0" disabled>请选择 DNS 账户</option>
-                <option v-for="d in overview?.dns_accounts ?? []" :key="d.id" :value="d.id">
-                  {{ d.name }}（{{ d.provider_label }}）
-                </option>
-              </select>
-            </label>
-            <label class="field">
+              <SelectField v-model="certForm.dns_account_id" aria-label="DNS 账户" placeholder="请选择DNS 账户"
+                :options="(overview?.dns_accounts ?? []).map(d => ({ value:d.id, label:d.name, hint:d.provider_label }))" />
+            </div>
+            <div class="field">
               <span>ACME 账户</span>
-              <select v-model.number="certForm.acme_account_id" class="input" required>
-                <option :value="0" disabled>请选择 ACME 账户</option>
-                <option v-for="a in overview?.acme_accounts ?? []" :key="a.id" :value="a.id">
-                  {{ a.name }}（{{ a.ca_label }}）
-                </option>
-              </select>
-            </label>
+              <SelectField v-model="certForm.acme_account_id" aria-label="ACME 账户" placeholder="请选择ACME 账户"
+                :options="(overview?.acme_accounts ?? []).map(a => ({ value:a.id, label:a.name, hint:a.ca_label }))" />
+            </div>
           </div>
           <div class="form-row">
-            <label class="field">
+            <div class="field">
               <span>密钥算法</span>
-              <select v-model="certForm.key_type" class="input">
-                <option value="ec256">ECDSA P-256（推荐）</option>
-                <option value="ec384">ECDSA P-384</option>
-              </select>
-            </label>
+              <SelectField v-model="certForm.key_type" aria-label="密钥算法"
+                :options="[{ value:'ec256', label:'ECDSA P-256（推荐）' }, { value:'ec384', label:'ECDSA P-384' }]" />
+            </div>
             <label class="field">
               <span>提前续签天数</span>
               <input v-model.number="certForm.renew_before_days" class="input" type="number" min="1" max="89" />
@@ -1703,14 +1725,11 @@ onMounted(() => {
             <span>账户名称</span>
             <input v-model="dnsForm.name" class="input" type="text" placeholder="例如：华为云主账户" autofocus required />
           </label>
-          <label class="field">
+          <div class="field">
             <span>DNS 服务商</span>
-            <select v-model="dnsForm.provider" class="input" @change="onDnsProviderChange">
-              <option v-for="p in overview?.dns_providers ?? []" :key="p.code" :value="p.code">
-                {{ p.label }}
-              </option>
-            </select>
-          </label>
+            <SelectField v-model="dnsForm.provider" aria-label="DNS 服务商" @change="onDnsProviderChange"
+                :options="(overview?.dns_providers ?? []).map(p => ({ value:p.code, label:p.label }))" />
+          </div>
         </div>
         <p v-if="currentDnsProviderMeta" class="muted" style="margin: 0; font-size: var(--text-xs)">
           {{ currentDnsProviderMeta.description }}
@@ -1779,19 +1798,11 @@ onMounted(() => {
             <span>账户名称</span>
             <input v-model="acmeForm.name" class="input" type="text" placeholder="例如：Let's Encrypt 正式" autofocus required />
           </label>
-          <label class="field">
+          <div class="field">
             <span>CA 提供商</span>
-            <select
-              v-model="acmeForm.ca_provider"
-              class="input"
-              :disabled="editingAcmeId !== null"
-              @change="onAcmeProviderChange"
-            >
-              <option v-for="p in overview?.acme_providers ?? []" :key="p.code" :value="p.code">
-                {{ p.label }}
-              </option>
-            </select>
-          </label>
+            <SelectField v-model="acmeForm.ca_provider" aria-label="CA 提供商" :disabled="editingAcmeId !== null" @change="onAcmeProviderChange"
+                :options="(overview?.acme_providers ?? []).map(p => ({ value:p.code, label:p.label }))" />
+          </div>
         </div>
         <label class="field">
           <span>Directory URL</span>
@@ -1890,7 +1901,7 @@ onMounted(() => {
 .summary-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 2fr);
-  gap: var(--grid-gutter);
+  gap:0; overflow-wrap:anywhere;
   margin-bottom: var(--space-5);
 }
 .stat-mini {
@@ -2399,13 +2410,15 @@ onMounted(() => {
 
 @media (max-width: 72rem) {
   .summary-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .stat-mini--wide {
-    grid-column: span 2;
+    border-top:1px solid var(--color-border-soft);
+    grid-column: 1/-1;
   }
 }
 @media (max-width: 40rem) {
+  .summary-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .form-row { grid-template-columns: 1fr; }
 }
 </style>

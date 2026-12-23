@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { moveTabFocus } from '../../utils/tabKeys'
+import SelectField from '../../components/SelectField.vue'
+import ConfigReview from '../../components/ConfigReview.vue'
 /**
  * 后台运维中心页：
  * 1. 主动告警与定时任务（SMTP + 多平台 Webhook + 证书/备份/资源阈值 + 每日待办提醒）；
@@ -43,6 +46,7 @@ import { formatDateTime } from '../../utils/format'
 
 const toast = useToast()
 const dialog = useDialog()
+const review = ref<InstanceType<typeof ConfigReview>>()
 
 type OpsTab = 'alerts' | 'logs' | 'audit' | 'runtime'
 const activeTab = ref<OpsTab>('alerts')
@@ -54,6 +58,8 @@ const alertSaving = ref(false)
 const testingChannel = ref<'all' | 'smtp' | 'webhook' | null>(null)
 const rawConfig = ref<OpsAlertConfig | null>(null)
 
+let savedAlerts = {}
+let savedRuntime = {}
 const alertForm = reactive({
   enabled: false,
   smtp_enabled: false,
@@ -100,6 +106,7 @@ async function loadTraffic(): Promise<void> {
 }
 
 async function handleResetTraffic(): Promise<void> {
+  if (!await dialog.confirm({ title:'重置网关流量统计', message:'将清空累计数据与近 24 小时趋势，无法撤销。', tone:'danger', confirmText:'确认重置' })) return
   try {
     traffic.value = await resetTrafficSummary()
     toast.success('网关流量统计已重置')
@@ -165,6 +172,7 @@ function hydrateAlertForm(cfg: OpsAlertConfig): void {
   alertForm.alert_login_new_device = cfg.alert_login_new_device
   alertForm.alert_recovery_enabled = cfg.alert_recovery_enabled
   alertForm.audit_retain_days = cfg.audit_retain_days
+  savedAlerts = { ...alertForm }
 }
 
 async function loadAlertConfig(): Promise<void> {
@@ -181,6 +189,7 @@ async function loadAlertConfig(): Promise<void> {
 }
 
 async function saveAlertConfig(): Promise<void> {
+  if (alertSaving.value || !await review.value?.review(savedAlerts, alertForm)) return
   alertSaving.value = true
   try {
     const saved = await updateAlertConfig({
@@ -402,6 +411,7 @@ function hydrateRuntimeForm(view: RuntimeSettingsView): void {
   runtimeForm.image_quality = view.image_quality ?? ''
   runtimeForm.db_maintenance_interval_hours = view.db_maintenance_interval_hours ?? ''
   runtimeForm.snapshot_retain_days = view.snapshot_retain_days ?? ''
+  savedRuntime = { ...runtimeForm }
 }
 
 async function loadRuntimeSettings(): Promise<void> {
@@ -422,6 +432,7 @@ function toOptNum(val: string | number): number | null {
 }
 
 async function saveRuntimeSettings(): Promise<void> {
+  if (runtimeSaving.value || !await review.value?.review(savedRuntime, runtimeForm)) return
   runtimeSaving.value = true
   try {
     const saved = await updateRuntimeSettings({
@@ -469,15 +480,17 @@ onUnmounted(() => {
 <template>
   <ContentPage area="admin">
     <AdminNav />
+    <ConfigReview ref="review" />
 
     <PageHeader title="运维中心">
-      <div class="ops-tabs" role="tablist">
+      <div class="ops-tabs" role="tablist" @keydown="moveTabFocus">
         <button
           type="button"
           role="tab"
           class="button button--sm"
           :class="{ 'button--primary': activeTab === 'alerts' }"
           :aria-selected="activeTab === 'alerts'"
+          :tabindex="activeTab === 'alerts' ? 0 : -1"
           @click="activeTab = 'alerts'"
         >
           告警与定时任务
@@ -488,6 +501,7 @@ onUnmounted(() => {
           class="button button--sm"
           :class="{ 'button--primary': activeTab === 'logs' }"
           :aria-selected="activeTab === 'logs'"
+          :tabindex="activeTab === 'logs' ? 0 : -1"
           @click="activeTab = 'logs'"
         >
           运行日志
@@ -498,6 +512,7 @@ onUnmounted(() => {
           class="button button--sm"
           :class="{ 'button--primary': activeTab === 'audit' }"
           :aria-selected="activeTab === 'audit'"
+          :tabindex="activeTab === 'audit' ? 0 : -1"
           @click="activeTab = 'audit'"
         >
           操作审计
@@ -508,6 +523,7 @@ onUnmounted(() => {
           class="button button--sm"
           :class="{ 'button--primary': activeTab === 'runtime' }"
           :aria-selected="activeTab === 'runtime'"
+          :tabindex="activeTab === 'runtime' ? 0 : -1"
           @click="activeTab = 'runtime'"
         >
           动态参数
@@ -699,15 +715,12 @@ onUnmounted(() => {
             </div>
 
             <div class="field-grid">
-              <label class="field field--full">
+              <div class="field field--full">
                 <span>平台类型</span>
-                <select v-model="alertForm.webhook_provider">
-                  <option v-for="p in webhookProviders" :key="p.code" :value="p.code">
-                    {{ p.label }}
-                  </option>
-                </select>
+                <SelectField v-model="alertForm.webhook_provider" aria-label="平台类型"
+                :options="webhookProviders.map(p => ({ value:p.code, label:p.label }))" />
                 <small class="muted">{{ currentProviderHint }}</small>
-              </label>
+              </div>
               <label class="field field--full">
                 <span>Webhook URL {{ rawConfig?.has_webhook_url ? '（已加密保存，留空不改）' : '' }}</span>
                 <input
@@ -855,18 +868,10 @@ onUnmounted(() => {
           </div>
 
           <div class="log-filters">
-            <select v-model="logLevel" aria-label="日志级别">
-              <option value="">全部级别</option>
-              <option value="ERROR">ERROR</option>
-              <option value="WARNING">WARNING</option>
-              <option value="INFO">INFO</option>
-            </select>
-            <select v-model.number="logLinesLimit" aria-label="显示行数">
-              <option :value="100">末尾 100 行</option>
-              <option :value="200">末尾 200 行</option>
-              <option :value="500">末尾 500 行</option>
-              <option :value="1000">末尾 1000 行</option>
-            </select>
+            <SelectField v-model="logLevel" aria-label="日志级别"
+                :options="[{ value:'', label:'全部级别' }, { value:'ERROR', label:'ERROR' }, { value:'WARNING', label:'WARNING' }, { value:'INFO', label:'INFO' }]" />
+            <SelectField v-model="logLinesLimit" aria-label="显示行数"
+                :options="[{ value:100, label:'末尾 100 行' }, { value:200, label:'末尾 200 行' }, { value:500, label:'末尾 500 行' }, { value:1000, label:'末尾 1000 行' }]" />
             <input
               v-model="logKeyword"
               type="search"
@@ -916,20 +921,10 @@ onUnmounted(() => {
     <section v-show="activeTab === 'audit'" class="ops-stack">
       <div class="card">
         <div class="audit-toolbar">
-          <select v-model="auditModule" aria-label="模块筛选">
-            <option value="">全部模块</option>
-            <option value="auth">认证登录</option>
-            <option value="ssl">证书与 DNS</option>
-            <option value="backup">备份与灾备</option>
-            <option value="shell">WebSSH 终端</option>
-            <option value="ops">运维配置</option>
-          </select>
-          <select v-model="auditLevel" aria-label="级别筛选">
-            <option value="">全部级别</option>
-            <option value="info">info</option>
-            <option value="warning">warning</option>
-            <option value="error">error</option>
-          </select>
+          <SelectField v-model="auditModule" aria-label="模块筛选"
+                :options="[{ value:'', label:'全部模块' }, { value:'auth', label:'认证登录' }, { value:'ssl', label:'证书与 DNS' }, { value:'backup', label:'备份与灾备' }, { value:'shell', label:'WebSSH 终端' }, { value:'ops', label:'运维配置' }]" />
+          <SelectField v-model="auditLevel" aria-label="级别筛选"
+                :options="[{ value:'', label:'全部级别' }, { value:'info', label:'info' }, { value:'warning', label:'warning' }, { value:'error', label:'error' }]" />
           <input
             v-model="auditKeyword"
             type="search"
@@ -1010,14 +1005,11 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="field-grid">
-            <label class="field">
+            <div class="field">
               <span>AI 功能开关</span>
-              <select v-model="runtimeForm.ai_enabled">
-                <option value="env">跟随环境变量（{{ runtimeView?.defaults.ai_enabled ? '启用' : '关闭' }}）</option>
-                <option value="true">强制启用</option>
-                <option value="false">强制关闭</option>
-              </select>
-            </label>
+              <SelectField v-model="runtimeForm.ai_enabled" aria-label="启用 AI"
+                :options="[{ value:'env', label:'跟随环境变量（' + (runtimeView?.defaults.ai_enabled ? '启用' : '关闭') + '）' }, { value:'true', label:'强制启用' }, { value:'false', label:'强制关闭' }]" />
+            </div>
             <label class="field">
               <span>模型名称 (Model)</span>
               <input v-model="runtimeForm.ai_model" type="text" :placeholder="runtimeView?.defaults.ai_model || '如 gpt-4o-mini / deepseek-chat'" />
@@ -1098,6 +1090,7 @@ onUnmounted(() => {
   gap: 1.1rem;
 }
 .card {
+  min-width:0; overflow-wrap:anywhere;
   padding: 1.15rem 1.25rem;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-soft);
@@ -1129,7 +1122,7 @@ onUnmounted(() => {
 }
 .rule-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
   gap: 0.65rem;
   margin-bottom: 1rem;
 }
@@ -1137,12 +1130,11 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 0.55rem;
-  padding: 0.65rem 0.75rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-soft);
-  background: var(--color-bg-soft);
+  padding:.65rem .25rem;
+  border-top:1px solid var(--color-border-soft);
   cursor: pointer;
 }
+.check-card:hover strong { color:var(--color-accent); }
 .check-card strong {
   display: block;
   font-size: var(--text-sm);
@@ -1154,7 +1146,7 @@ onUnmounted(() => {
 }
 .two-col {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(21rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
   gap: 1rem;
 }
 .field-grid {
@@ -1175,11 +1167,8 @@ onUnmounted(() => {
   grid-column: 1 / -1;
 }
 .field input,
-.field select,
 .log-filters input,
-.log-filters select,
-.audit-toolbar input,
-.audit-toolbar select {
+.audit-toolbar input {
   padding: 0.45rem 0.6rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-xs);
@@ -1193,15 +1182,15 @@ onUnmounted(() => {
   justify-content: flex-end;
 }
 .submit-bar {
+  position: sticky; bottom: 0; z-index: 4; padding-bottom:env(safe-area-inset-bottom);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.75rem 1rem;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-soft);
-  background: var(--color-surface);
+  padding:.75rem 0 calc(.75rem + env(safe-area-inset-bottom));
+  border-top:1px solid var(--color-border);
+  background:var(--color-canvas-admin);
   font-size: var(--text-xs);
 }
 .submit-bar__actions {
@@ -1330,7 +1319,7 @@ onUnmounted(() => {
 }
 @media (max-width: 48rem) {
   .field-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

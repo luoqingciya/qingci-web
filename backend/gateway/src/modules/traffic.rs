@@ -21,11 +21,11 @@ const MAX_TRACKED_PATHS: usize = 512;
 #[derive(Default)]
 struct InnerTraffic {
     paths: HashMap<String, u64>,
-    hourly: HashMap<String, u64>,
+    hourly: HashMap<String, (u64, u64, u64)>,
 }
 
 pub struct TrafficTracker {
-    started_at: String,
+    started_at: AtomicU64,
     total_requests: AtomicU64,
     status_2xx: AtomicU64,
     status_3xx: AtomicU64,
@@ -44,7 +44,7 @@ impl Default for TrafficTracker {
 impl TrafficTracker {
     pub fn new() -> Self {
         Self {
-            started_at: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            started_at: AtomicU64::new(Utc::now().timestamp() as u64),
             total_requests: AtomicU64::new(0),
             status_2xx: AtomicU64::new(0),
             status_3xx: AtomicU64::new(0),
@@ -82,7 +82,10 @@ impl TrafficTracker {
             if guard.paths.len() < MAX_TRACKED_PATHS || guard.paths.contains_key(&norm) {
                 *guard.paths.entry(norm).or_insert(0) += 1;
             }
-            *guard.hourly.entry(hour_key).or_insert(0) += 1;
+            let bucket = guard.hourly.entry(hour_key).or_default();
+            bucket.0 += 1;
+            bucket.1 += u64::from(status >= 400);
+            bucket.2 += latency_ms;
             if guard.hourly.len() > 48 {
                 let mut keys: Vec<String> = guard.hourly.keys().cloned().collect();
                 keys.sort();
@@ -114,23 +117,19 @@ impl TrafficTracker {
                     .map(|(path, count)| json!({ "path": path, "count": count }))
                     .collect();
 
-                let mut hours: Vec<(String, u64)> =
-                    guard.hourly.iter().map(|(k, v)| (k.clone(), *v)).collect();
-                hours.sort_by(|a, b| a.0.cmp(&b.0));
-                if hours.len() > 24 {
-                    hours = hours.split_off(hours.len() - 24);
-                }
-                let hourly_json: Vec<Value> = hours
-                    .into_iter()
-                    .map(|(hour, count)| json!({ "hour": hour, "count": count }))
-                    .collect();
+                let now = Utc::now();
+                let hourly_json: Vec<Value> = (0..24).rev().map(|offset| {
+                    let hour = (now - chrono::Duration::hours(offset)).format("%Y-%m-%d %H:00").to_string();
+                    let (count, errors, latency_ms) = guard.hourly.get(&hour).copied().unwrap_or_default();
+                    json!({ "hour": hour, "count": count, "errors": errors, "latency_ms": latency_ms })
+                }).collect();
                 (top_json, hourly_json)
             }
             Err(_) => (Vec::new(), Vec::new()),
         };
 
         json!({
-            "started_at": self.started_at,
+            "started_at": chrono::DateTime::from_timestamp(self.started_at.load(Ordering::Relaxed) as i64,0),
             "total_requests": total,
             "status_2xx": self.status_2xx.load(Ordering::Relaxed),
             "status_3xx": self.status_3xx.load(Ordering::Relaxed),
@@ -143,6 +142,8 @@ impl TrafficTracker {
     }
 
     pub fn reset(&self) {
+        self.started_at
+            .store(Utc::now().timestamp() as u64, Ordering::Relaxed);
         self.total_requests.store(0, Ordering::Relaxed);
         self.status_2xx.store(0, Ordering::Relaxed);
         self.status_3xx.store(0, Ordering::Relaxed);
@@ -196,4 +197,35 @@ async fn get_summary(_user: AuthUser, State(state): State<Arc<AppState>>) -> Jso
 async fn reset_summary(_user: AuthUser, State(state): State<Arc<AppState>>) -> Json<Value> {
     state.traffic.reset();
     ok(state.traffic.summary())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrafficTracker;
+
+    #[test]
+    fn hourly_buckets_count_errors_and_latency_and_reset() {
+        let tracker = TrafficTracker::new();
+        tracker.record("/home", 200, 3);
+        tracker.record("/home", 404, 7);
+        tracker.record("/home", 503, 11);
+        let summary = tracker.summary();
+        let buckets = summary["hourly"].as_array().unwrap();
+        assert_eq!(buckets.len(), 24);
+        for (key, expected) in [("count", 3), ("errors", 2), ("latency_ms", 21)] {
+            let total: u64 = buckets
+                .iter()
+                .map(|bucket| bucket[key].as_u64().unwrap())
+                .sum();
+            assert_eq!(total, expected);
+        }
+        tracker.reset();
+        let summary = tracker.summary();
+        assert!(summary["started_at"].is_string());
+        assert!(summary["hourly"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["count"] == 0 && h["latency_ms"] == 0 && h["errors"] == 0));
+    }
 }

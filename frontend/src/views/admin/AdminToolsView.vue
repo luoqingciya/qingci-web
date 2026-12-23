@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SelectField from '../../components/SelectField.vue'
+import FileUploader from '../../components/FileUploader.vue'
 import { onMounted, reactive, ref } from 'vue'
 
 import {
@@ -24,11 +26,31 @@ import {
 } from '../../api/platform'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
+import { useDialog } from '../../composables/useDialog'
+import { useRoute, useRouter } from 'vue-router'
+import { computed } from 'vue'
 import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 
 const toast = useToast()
-const tab = ref<'links' | 'pastes' | 'drops' | 'cron'>('links')
+const dialog = useDialog()
+const route = useRoute()
+const router = useRouter()
+const tab = computed({
+  get: () => ['drops', 'pastes', 'cron'].includes(String(route.query.tab)) ? String(route.query.tab) : 'links',
+  set: value => { void router.replace({ query: { tab: value } }) },
+})
+
+const submitting = ref(false)
+const uploadKey = ref(0)
+const loading = ref(true)
+const loadFailures = ref<string[]>([])
+
+async function submit(action: () => Promise<void>) {
+  if (submitting.value) return
+  submitting.value = true
+  try { await action() } finally { submitting.value = false }
+}
 
 const links = ref<ShortLink[]>([])
 const pastes = ref<PasteMeta[]>([])
@@ -60,16 +82,15 @@ async function copyUrl(path: string): Promise<void> {
 }
 
 async function loadAll(): Promise<void> {
-  const [l, p, d, c] = await Promise.all([
-    fetchShortLinks().catch(() => []),
-    fetchPastes().catch(() => []),
-    fetchFileDrops().catch(() => []),
-    fetchCronJobs().catch(() => []),
-  ])
-  links.value = l
-  pastes.value = p
-  drops.value = d
-  jobs.value = c
+  loading.value = true
+  const result = await Promise.allSettled([fetchShortLinks(), fetchPastes(), fetchFileDrops(), fetchCronJobs()])
+  const [l, p, d, c] = result
+  if (l.status === 'fulfilled') links.value = l.value
+  if (p.status === 'fulfilled') pastes.value = p.value
+  if (d.status === 'fulfilled') drops.value = d.value
+  if (c.status === 'fulfilled') jobs.value = c.value
+  loadFailures.value = ['links','pastes','drops','cron'].filter((_,i) => result[i].status === 'rejected')
+  loading.value = false
 }
 
 async function addLink(): Promise<void> {
@@ -89,8 +110,13 @@ async function addLink(): Promise<void> {
 }
 
 async function removeLink(id: number): Promise<void> {
-  await deleteShortLink(id)
-  links.value = await fetchShortLinks()
+  if (!await dialog.confirm({ title: '删除短链 #' + id + '？', message: '删除后无法撤销。', confirmText: '删除', tone: 'danger' })) return
+  try {
+    await deleteShortLink(id)
+    links.value = await fetchShortLinks()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  }
 }
 
 async function addPaste(): Promise<void> {
@@ -112,14 +138,15 @@ async function addPaste(): Promise<void> {
 }
 
 async function removePaste(id: number): Promise<void> {
-  await deletePaste(id)
-  pastes.value = await fetchPastes()
+  if (!await dialog.confirm({ title: '删除剪贴板内容 #' + id + '？', message: '删除后无法撤销。', confirmText: '删除', tone: 'danger' })) return
+  try {
+    await deletePaste(id)
+    pastes.value = await fetchPastes()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  }
 }
 
-function onPickDrop(e: Event): void {
-  const input = e.target as HTMLInputElement
-  dropForm.file = input.files?.[0] ?? null
-}
 
 async function addDrop(): Promise<void> {
   if (!dropForm.file) {
@@ -134,6 +161,7 @@ async function addDrop(): Promise<void> {
       max_downloads: dropForm.max_downloads,
       remark: dropForm.remark,
     })
+    uploadKey.value++
     Object.assign(dropForm, { file: null, password: '', remark: '', max_downloads: null })
     toast.success(`上传成功：${res.share_path}`)
     drops.value = await fetchFileDrops()
@@ -143,8 +171,13 @@ async function addDrop(): Promise<void> {
 }
 
 async function removeDrop(id: number): Promise<void> {
-  await deleteFileDrop(id)
-  drops.value = await fetchFileDrops()
+  if (!await dialog.confirm({ title: '删除中转文件 #' + id + '？', message: '删除后无法撤销。', confirmText: '删除', tone: 'danger' })) return
+  try {
+    await deleteFileDrop(id)
+    drops.value = await fetchFileDrops()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  }
 }
 
 async function addCron(): Promise<void> {
@@ -176,8 +209,13 @@ async function openLogs(job: CronJob): Promise<void> {
 }
 
 async function removeCron(id: number): Promise<void> {
-  await deleteCronJob(id)
-  jobs.value = await fetchCronJobs()
+  if (!await dialog.confirm({ title: '删除定时任务 #' + id + '？', message: '删除后无法撤销。', confirmText: '删除', tone: 'danger' })) return
+  try {
+    await deleteCronJob(id)
+    jobs.value = await fetchCronJobs()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  }
 }
 
 onMounted(loadAll)
@@ -188,33 +226,35 @@ onMounted(loadAll)
     <AdminNav />
     <div class="tools-page">
       <header class="page-head">
-        <h1 class="page-title">个人工具箱（Rust 驱动）</h1>
-        <p class="muted">短链接、AES-256-GCM 加密剪贴板、文件中转站与 HTTP 定时任务 / Webhook 自动化中心。</p>
+        <h1 class="page-title">个人工具箱</h1>
+        <p class="muted">创建短链接、分享临时内容或管理定时任务。</p>
       </header>
 
-      <div class="tabs" role="tablist">
-        <button class="tab" :class="{ 'tab--active': tab === 'links' }" type="button" @click="tab = 'links'">短链接 ({{ links.length }})</button>
-        <button class="tab" :class="{ 'tab--active': tab === 'pastes' }" type="button" @click="tab = 'pastes'">加密剪贴板 ({{ pastes.length }})</button>
-        <button class="tab" :class="{ 'tab--active': tab === 'drops' }" type="button" @click="tab = 'drops'">文件中转 ({{ drops.length }})</button>
-        <button class="tab" :class="{ 'tab--active': tab === 'cron' }" type="button" @click="tab = 'cron'">定时任务 ({{ jobs.length }})</button>
+      <div class="tabs" role="group" aria-label="工具类型">
+        <button class="tab" :aria-pressed="tab === 'links'" type="button" @click="tab = 'links'">短链接 ({{ links.length }})</button>
+        <button class="tab" :aria-pressed="tab === 'pastes'" type="button" @click="tab = 'pastes'">加密剪贴板 ({{ pastes.length }})</button>
+        <button class="tab" :aria-pressed="tab === 'drops'" type="button" @click="tab = 'drops'">文件中转 ({{ drops.length }})</button>
+        <button class="tab" :aria-pressed="tab === 'cron'" type="button" @click="tab = 'cron'">定时任务 ({{ jobs.length }})</button>
       </div>
 
+      <p v-if="loading" role="status" class="muted">正在加载记录…</p>
+      <p v-else-if="loadFailures.includes(tab)" role="alert">记录加载失败，<button class="link" type="button" @click="loadAll">重试</button></p>
       <!-- 短链接 -->
-      <section v-show="tab === 'links'" class="card panel">
-        <form class="inline-form" @submit.prevent="addLink">
-          <input v-model="linkForm.code" class="input" placeholder="自定义短码（留空随机）" />
-          <input v-model="linkForm.target_url" class="input wide" type="url" required placeholder="https://目标地址" />
-          <input v-model="linkForm.title" class="input" placeholder="备注标题" />
-          <button class="button button--primary" type="submit">创建短链</button>
+      <section v-show="tab === 'links'" class="tool-section">
+        <form class="tool-form" @submit.prevent="submit(addLink)" :aria-busy="submitting">
+          <label class="wide">目标地址（必填）<input v-model="linkForm.target_url" class="input" type="url" required placeholder="https://example.com" /></label>
+          <label>自定义短码<input v-model="linkForm.code" class="input" placeholder="留空自动生成" /></label>
+          <label>备注标题<input v-model="linkForm.title" class="input" placeholder="选填" /></label>
+          <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '创建中…' : '创建短链' }}</button>
         </form>
-        <table v-if="links.length" class="data-table">
+        <table v-if="links.length" class="data-table manage-list">
           <thead><tr><th>短链</th><th>目标地址</th><th>点击</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="l in links" :key="l.id">
-              <td><a :href="l.short_path" target="_blank">{{ l.short_path }}</a></td>
-              <td class="break-all muted">{{ l.target_url }}</td>
-              <td>{{ l.clicks }}{{ l.max_clicks ? ` / ${l.max_clicks}` : '' }}</td>
-              <td class="actions-cell">
+              <td data-label="短链"><a :href="l.short_path" target="_blank">{{ l.short_path }}</a></td>
+              <td data-label="目标地址" class="break-all muted">{{ l.target_url }}</td>
+              <td data-label="点击">{{ l.clicks }}{{ l.max_clicks ? ` / ${l.max_clicks}` : '' }}</td>
+              <td data-label="操作" class="actions-cell">
                 <button class="link-btn" type="button" @click="copyUrl(l.short_path)">复制</button>
                 <button class="link-btn link-btn--danger" type="button" @click="removeLink(l.id)">删除</button>
               </td>
@@ -224,29 +264,25 @@ onMounted(loadAll)
       </section>
 
       <!-- 加密剪贴板 -->
-      <section v-show="tab === 'pastes'" class="card panel">
-        <form class="stack-form" @submit.prevent="addPaste">
-          <div class="form-row">
-            <input v-model="pasteForm.title" class="input" placeholder="标题（可选）" />
-            <input v-model="pasteForm.language" class="input" placeholder="语言（text / json / sh）" />
-            <input v-model="pasteForm.password" class="input" type="password" placeholder="访问密码（可选）" />
-            <input v-model.number="pasteForm.expire_hours" class="input" type="number" min="0" placeholder="过期小时（0永不）" />
-          </div>
-          <textarea v-model="pasteForm.content" class="input" rows="4" required placeholder="输入需要加密暂存的文本或代码…" />
-          <div class="form-foot">
-            <label class="check"><input v-model="pasteForm.burn_after_read" type="checkbox" /> <span>阅后即焚</span></label>
-            <button class="button button--primary" type="submit">加密生成分享链接</button>
-          </div>
+      <section v-show="tab === 'pastes'" class="tool-section">
+        <form class="tool-form" @submit.prevent="submit(addPaste)" :aria-busy="submitting">
+          <label>标题<input v-model="pasteForm.title" class="input" placeholder="选填" /></label>
+          <label>内容语言<input v-model="pasteForm.language" class="input" placeholder="text / json / sh" /></label>
+          <label>访问密码<input v-model="pasteForm.password" type="password" class="input" autocomplete="new-password" placeholder="选填" /></label>
+          <label>有效期（小时，0 为永久）<input v-model.number="pasteForm.expire_hours" class="input" type="number" min="0" required /></label>
+          <label class="wide">分享内容（必填）<textarea v-model="pasteForm.content" class="input" rows="5" required placeholder="输入文本或代码" /></label>
+          <label class="check"><input v-model="pasteForm.burn_after_read" type="checkbox" /> 阅后即焚</label>
+          <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '加密中…' : '加密生成分享链接' }}</button>
         </form>
-        <table v-if="pastes.length" class="data-table">
+        <table v-if="pastes.length" class="data-table manage-list">
           <thead><tr><th>分享链接</th><th>标题</th><th>保护</th><th>查看</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="p in pastes" :key="p.id">
-              <td><a :href="p.share_path" target="_blank">{{ p.share_path }}</a></td>
-              <td>{{ p.title || '未命名' }}</td>
-              <td>{{ p.has_password ? '密码' : '无' }}{{ p.burn_after_read ? ' · 阅后即焚' : '' }}</td>
-              <td>{{ p.views }}</td>
-              <td class="actions-cell">
+              <td data-label="分享链接"><a :href="p.share_path" target="_blank">{{ p.share_path }}</a></td>
+              <td data-label="标题">{{ p.title || '未命名' }}</td>
+              <td data-label="保护">{{ p.has_password ? '密码' : '无' }}{{ p.burn_after_read ? ' · 阅后即焚' : '' }}</td>
+              <td data-label="查看">{{ p.views }}</td>
+              <td data-label="操作" class="actions-cell">
                 <button class="link-btn" type="button" @click="copyUrl(p.share_path)">复制</button>
                 <button class="link-btn link-btn--danger" type="button" @click="removePaste(p.id)">销毁</button>
               </td>
@@ -256,23 +292,23 @@ onMounted(loadAll)
       </section>
 
       <!-- 文件中转站 -->
-      <section v-show="tab === 'drops'" class="card panel">
-        <form class="inline-form" @submit.prevent="addDrop">
-          <input class="input" type="file" required @change="onPickDrop" />
-          <input v-model="dropForm.password" class="input" type="password" placeholder="提取码（可选）" />
-          <input v-model.number="dropForm.max_downloads" class="input" type="number" min="1" placeholder="下载上限" />
-          <input v-model.number="dropForm.expire_hours" class="input" type="number" min="0" placeholder="有效小时" />
-          <button class="button button--primary" type="submit">上传分享</button>
+      <section v-show="tab === 'drops'" class="tool-section">
+        <form class="tool-form" @submit.prevent="submit(addDrop)" :aria-busy="submitting">
+          <FileUploader :key="uploadKey" class="wide" :disabled="submitting" @select="dropForm.file = $event[0]" />
+          <label>提取码<input v-model="dropForm.password" class="input" type="password" autocomplete="new-password" placeholder="选填" /></label>
+          <label>下载次数上限<input v-model.number="dropForm.max_downloads" class="input" type="number" min="1" placeholder="不限制" /></label>
+          <label>有效期（小时）<input v-model.number="dropForm.expire_hours" class="input" type="number" min="0" required /></label>
+          <button class="button button--primary" type="submit" :disabled="submitting || !dropForm.file">{{ submitting ? '上传中…' : '上传分享' }}</button>
         </form>
-        <table v-if="drops.length" class="data-table">
+        <table v-if="drops.length" class="data-table manage-list">
           <thead><tr><th>提取页</th><th>文件名</th><th>大小</th><th>下载</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="d in drops" :key="d.id">
-              <td><a :href="d.share_path" target="_blank">{{ d.share_path }}</a></td>
-              <td>{{ d.filename }}</td>
-              <td>{{ fmtBytes(d.size_bytes) }}</td>
-              <td>{{ d.downloads }}{{ d.max_downloads ? ` / ${d.max_downloads}` : '' }}</td>
-              <td class="actions-cell">
+              <td data-label="提取页"><a :href="d.share_path" target="_blank">{{ d.share_path }}</a></td>
+              <td data-label="文件名">{{ d.filename }}</td>
+              <td data-label="大小">{{ fmtBytes(d.size_bytes) }}</td>
+              <td data-label="下载">{{ d.downloads }}{{ d.max_downloads ? ` / ${d.max_downloads}` : '' }}</td>
+              <td data-label="操作" class="actions-cell">
                 <button class="link-btn" type="button" @click="copyUrl(d.share_path)">复制</button>
                 <button class="link-btn link-btn--danger" type="button" @click="removeDrop(d.id)">删除</button>
               </td>
@@ -282,22 +318,22 @@ onMounted(loadAll)
       </section>
 
       <!-- 定时任务 -->
-      <section v-show="tab === 'cron'" class="card panel">
-        <form class="inline-form" @submit.prevent="addCron">
-          <input v-model="cronForm.name" class="input" required placeholder="任务名称" />
-          <select v-model="cronForm.method" class="input"><option>GET</option><option>POST</option><option>HEAD</option></select>
-          <input v-model="cronForm.url" class="input wide" type="url" required placeholder="https://保活或Webhook地址" />
-          <input v-model.number="cronForm.interval_minutes" class="input" type="number" min="1" placeholder="间隔分钟" />
-          <button class="button button--primary" type="submit">添加任务</button>
+      <section v-show="tab === 'cron'" class="tool-section">
+        <form class="tool-form" @submit.prevent="submit(addCron)" :aria-busy="submitting">
+          <label class="wide">请求地址（必填）<input v-model="cronForm.url" class="input" type="url" required placeholder="https://example.com/health" /></label>
+          <label>任务名称（必填）<input v-model="cronForm.name" class="input" required placeholder="例如，服务检查" /></label>
+          <div>请求方法<SelectField v-model="cronForm.method" aria-label="请求方法" :options="['GET','POST','HEAD'].map(value => ({value,label:value}))" /></div>
+          <label>执行间隔（分钟）<input v-model.number="cronForm.interval_minutes" class="input" type="number" min="1" required /></label>
+          <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '添加中…' : '添加任务' }}</button>
         </form>
-        <table v-if="jobs.length" class="data-table">
+        <table v-if="jobs.length" class="data-table manage-list">
           <thead><tr><th>名称 / URL</th><th>周期</th><th>最近状态</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="j in jobs" :key="j.id">
-              <td><div>{{ j.name }}</div><div class="muted">{{ j.method }} {{ j.url }}</div></td>
-              <td>{{ j.schedule_type === 'daily' ? `每日 ${j.daily_hour}:${String(j.daily_minute).padStart(2, '0')}` : `每 ${j.interval_minutes} 分钟` }}</td>
-              <td>{{ j.last_status }}{{ j.last_http_code ? ` (${j.last_http_code})` : '' }}{{ j.last_duration_ms ? ` · ${j.last_duration_ms}ms` : '' }}</td>
-              <td class="actions-cell">
+              <td data-label="名称 / URL"><div>{{ j.name }}</div><div class="muted">{{ j.method }} {{ j.url }}</div></td>
+              <td data-label="周期">{{ j.schedule_type === 'daily' ? `每日 ${j.daily_hour}:${String(j.daily_minute).padStart(2, '0')}` : `每 ${j.interval_minutes} 分钟` }}</td>
+              <td data-label="最近状态">{{ j.last_status }}{{ j.last_http_code ? ` (${j.last_http_code})` : '' }}{{ j.last_duration_ms ? ` · ${j.last_duration_ms}ms` : '' }}</td>
+              <td data-label="操作" class="actions-cell">
                 <button class="link-btn" type="button" @click="runJob(j)">立即执行</button>
                 <button class="link-btn" type="button" @click="openLogs(j)">日志</button>
                 <button class="link-btn link-btn--danger" type="button" @click="removeCron(j.id)">删除</button>
@@ -332,17 +368,26 @@ onMounted(loadAll)
 .muted { color: var(--color-text-muted); font-size: var(--text-xs); margin: 0.25rem 0 0; }
 .tabs { display: flex; flex-wrap: wrap; gap: 0.45rem; }
 .tab { padding: 0.45rem 0.9rem; border: 1px solid var(--color-border); border-radius: var(--radius-pill); background: var(--color-surface); color: var(--color-text-muted); font-size: var(--text-sm); cursor: pointer; }
-.tab--active { border-color: var(--color-accent-border); background: var(--color-accent-soft); color: var(--color-accent); }
-.panel { display: flex; flex-direction: column; gap: 1rem; padding: 1.15rem; }
-.inline-form { display: flex; flex-wrap: wrap; gap: 0.6rem; }
-.inline-form .wide { flex: 1; min-width: 14rem; }
-.stack-form { display: flex; flex-direction: column; gap: 0.65rem; }
-.form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.6rem; }
-.form-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; }
-.check { display: inline-flex; align-items: center; gap: 0.4rem; font-size: var(--text-xs); }
+.tab[aria-pressed=true] { border-color: var(--color-accent-border); background: var(--color-accent-soft); color: var(--color-accent); }
+.tool-section { min-width:0; border-top:1px solid var(--color-border-soft); }
+.tool-form {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));
+  gap:1rem; align-items:end; padding:1.3rem 0; color:var(--color-text-secondary); font-size:var(--text-sm);
+}
+.tool-form > :is(label,div):not(.check,.uploader) { display:grid; gap:.45rem; min-width:0; }
+.tool-form .wide { grid-column:1/-1; }
+.tool-form .check { display:flex; align-items:center; gap:.5rem; min-height:2.65rem; }
+.tool-form .button { justify-self:start; min-height:2.65rem; }
+.tool-form .input { min-width:0; }
+@media(max-width:60rem) { .tab { min-height:44px; } }
+@media(max-width:32rem) {
+  .tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .tab { padding:.45rem .25rem; }
+  .tool-form .button { width:100%; }
+}
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
 .data-table th, .data-table td { padding: 0.65rem 0.5rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
-.break-all { word-break: break-all; }
+.break-all { overflow-wrap:anywhere; }
 .actions-cell { display: flex; gap: 0.6rem; white-space: nowrap; }
 .link-btn { background: none; border: none; padding: 0; color: var(--color-accent); font-size: var(--text-xs); cursor: pointer; }
 .link-btn--danger { color: var(--color-danger); }

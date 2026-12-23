@@ -1158,8 +1158,11 @@ async function main() {
     // 从列表页进入搜索页、查询串回填、提交后要么出结果要么给出可读错误。
     await send('Page.navigate', { url: `${APP}/blog` }, sessionId)
     await waitFor(sessionId, `!!document.querySelector('.site-header__search')`, '文章列表页出现搜索入口')
-    // 入口是导航栏的 <a>，clickByText 只找 button，这里用选择器点
+    // 全站搜索弹窗提供文章搜索页入口，打开后焦点应在关键词输入框。
     await evaluate(sessionId, clickSelector('.site-header__search'))
+    await waitFor(sessionId, `document.activeElement?.matches('dialog[open] input[type=search]') &&
+      !!document.querySelector('dialog[open] a.all')`, '全站搜索已打开')
+    await evaluate(sessionId, clickSelector('dialog[open] a.all'))
     await waitFor(sessionId, `!!document.querySelector('.input')`, '进入搜索页')
     await evaluate(sessionId, setInputBySelector('.input', '端到端'))
     await evaluate(sessionId, `document.querySelector('.input').focus()`)

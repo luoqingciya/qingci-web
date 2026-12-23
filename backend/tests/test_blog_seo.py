@@ -5,8 +5,12 @@
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from datetime import UTC, datetime
 
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.ops.models import OpsKvState
 from tests.auth_helpers import setup_account
 
 
@@ -44,7 +48,9 @@ def test_sitemap_lists_home_about_and_published_posts(client: TestClient) -> Non
     assert "<urlset" in body
     assert "published-post" in body
     assert "draft-post" not in body
-    assert body.count("<url>") == 3  # 首页 + 关于 + 1 篇文章
+    assert body.count("<url>") == 7
+    for page in ("/portal", "/share/", "/blog/", "/blog/archive"):
+        assert page + "</loc>" in body
 
 
 def test_sitemap_is_valid_xml_when_empty(client: TestClient) -> None:
@@ -96,3 +102,37 @@ def test_feed_escapes_xml_special_characters(client: TestClient) -> None:
     assert "&amp;" in body
     # 未转义的裸 & 会破坏 XML
     assert "A & B" not in body
+
+
+def test_share_card_only_exposes_published_posts(client: TestClient) -> None:
+    setup_account(client)
+    client.post("/api/blog/admin/posts", json={"title": "草稿", "slug": "secret-draft"})
+    assert client.get("/social-card/secret-draft").status_code == 404
+    _create_published(
+        client, title='标题 "A" & B', slug="post-card", summary="<script>bad()</script>"
+    )
+    page = client.get("/social-card/post-card")
+    assert page.status_code == 200
+    assert 'property="og:title" content="标题 &quot;A&quot; &amp; B"' in page.text
+    assert "<script>" not in page.text
+    assert '/blog/post-card"' in page.text
+    assert 'lake-card.jpg"' in page.text
+
+
+async def test_closed_modules_hide_public_metadata(client: TestClient, db: AsyncSession) -> None:
+    setup_account(client)
+    _create_published(client, title="隐藏测试", slug="closed-blog")
+    db.add(
+        OpsKvState(
+            key="platform_modules",
+            value_json='{"enable_blog":false,"enable_portal":false,"enable_share":false}',
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+    )
+    await db.commit()
+    sitemap = client.get("/sitemap.xml")
+    assert sitemap.status_code == 200
+    assert sitemap.text.count("<url>") == 2
+    assert "closed-blog" not in sitemap.text
+    assert client.get("/social-card/closed-blog").status_code == 404
+    assert client.get("/feed.xml").status_code == 404

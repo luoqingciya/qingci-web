@@ -1,25 +1,7 @@
 <script setup lang="ts">
-/**
- * 全站统一导航（悬浮玻璃胶囊条）。
- *
- * **所有公开页面共用同一条导航**：首页、关于、文章、动态、归档都显示它，
- * 菜单项固定为「首页 / 文章 / 动态 / 归档 / 关于」，当前项高亮。
- * 首页与关于页从 ContentPage 那里拿不到外壳（它们是整屏 hero 布局），
- * 因此这条导航抽成独立组件，两处都引用它，避免出现两套菜单。
- *
- * 导航需要区分**同板块**与**跨板块**：
- * - 同板块用 RouterLink（SPA 内跳转，不刷新页面）；
- * - 跨板块必须用绝对地址——生产环境各板块在不同子域名，相对路径会 404。
- * 因此组件接收 `area` 参数标明自己当前所处的板块。
- *
- * 视觉是**悬浮**的：`position: sticky` + 四周留白 + 大圆角 + 背景模糊，
- * 滚动后略微加深，避免内容从它下面穿过时看着糊在一起。
- *
- * **刻意不放「后台」入口**：后台是单账号私有区域，前台导航里出现「后台」二字
- * 等于对所有访客广播管理入口。进入后台靠直接访问 `/admin`（本地路径前缀）
- * 或 `admin` 子域名（生产）。
- */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+// 同板块使用 RouterLink，跨板块保留独立域名链接。窄屏将次要入口收进「更多」。
+import { defineAsyncComponent, computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ChevronDown } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import { useSiteStore } from '../stores/site'
@@ -38,6 +20,23 @@ const props = withDefaults(
 )
 
 const site = useSiteStore()
+const PublicSearch = defineAsyncComponent(() => import('./PublicSearch.vue'))
+const searchHint = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
+const searching = ref(false)
+function openSearch() {
+  if (!site.modulesReady || searching.value || document.querySelector('dialog[open], [aria-modal=true]')) return
+  expanded.value = false
+  searching.value = true
+}
+function shortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.repeat) return
+  if ((event.target as HTMLElement)?.closest?.('input, textarea, [contenteditable=true], select')) return
+  if ((event.key.toLowerCase() === 'k' && (event.ctrlKey || event.metaKey)) ||
+      (event.key === '/' && !event.ctrlKey && !event.metaKey)) {
+    event.preventDefault()
+    openSearch()
+  }
+}
 
 interface NavItem {
   key: string
@@ -67,17 +66,9 @@ function target(area: Area, path = '/'): { external: boolean; href: string } {
   return { external: true, href: area === 'home' ? homeUrl(path) : areaUrl(area, path) }
 }
 
-/**
- * 前台导航项（固定五项，顺序固定）。
- *
- * - 首页 → www 区 `/`
- * - 文章 → blog 区 `/`
- * - 动态 → share 区 `/`
- * - 归档 → blog 区 `/archive`
- * - 关于 → www 区 `/about`
- */
 const navItems = computed<NavItem[]>(() => {
   const m = site.modules
+  if (!site.modulesReady) return []
   const items: NavItem[] = [
     { key: 'home', label: '首页', routes: ['home'], ...target('home', '/') },
   ]
@@ -109,7 +100,7 @@ const navItems = computed<NavItem[]>(() => {
 
 /** 首页在 www 子域名，始终用绝对地址。 */
 const brandHref = computed(() => homeUrl('/'))
-const search = computed(() => target('blog', '/search'))
+
 
 const route = useRoute()
 
@@ -125,19 +116,30 @@ function onScroll(): void {
   scrolled.value = window.scrollY > 8
 }
 
-/**
- * 这里**刻意不做**高度上报。
- *
- * 曾经把导航实测高度写进 `:root` 的 `--shell-header-h`，供后台的 AdminNav 计算
- * sticky 偏移（两个 sticky 元素不能共用同一个 `top`）。现在后台**不再显示前台导航**
- * （见 `ContentPage.vue`），AdminNav 就是页面顶部的 sticky 元素，直接取 `top: 0.85rem`
- * 即可，那个变量失去了唯一消费者。
- *
- * 顺带记一条 Vue 3 的语义（当时踩过）：**组件上的模板 ref 拿到的是组件实例，不是
- * DOM 元素**——`el.value.offsetHeight` 是 `undefined`，
- * `new ResizeObserver().observe(el.value)` 抛 `parameter 1 is not of type 'Element'`。
- * 需要子组件 DOM 时让子组件自己测量或 `defineExpose` 根元素，不要跨组件取 DOM。
- */
+const compact = window.matchMedia('(max-width: 36rem)')
+const narrow = ref(compact.matches)
+const expanded = ref(false)
+const more = ref<HTMLElement>()
+const toggle = ref<HTMLButtonElement>()
+const primary = computed(() => narrow.value
+  ? navItems.value.filter(item => ['home', 'portal', 'blog'].includes(item.key))
+  : navItems.value)
+const overflow = computed(() => navItems.value.filter(item => !primary.value.includes(item)))
+
+function changeLayout() {
+  narrow.value = compact.matches
+  expanded.value = false
+}
+
+function closeOutside(event: Event) {
+  if (!more.value?.contains(event.target as Node)) expanded.value = false
+}
+
+function dismiss() {
+  expanded.value = false
+  toggle.value?.focus()
+}
+
 const prefetchedUrls = new Set<string>()
 
 /** 悬停/聚焦跨子域导航项时预取目标文档（兜底不支持 Speculation Rules 的浏览器）。 */
@@ -202,14 +204,23 @@ function setupCrossSubdomainHints(): void {
   }
 }
 
+watch(navItems, setupCrossSubdomainHints, { immediate: true })
+
 onMounted(() => {
   onScroll()
+  window.addEventListener('keydown', shortcut)
   window.addEventListener('scroll', onScroll, { passive: true })
-  setupCrossSubdomainHints()
+  compact.addEventListener('change', changeLayout)
+  document.addEventListener('pointerdown', closeOutside)
+  document.addEventListener('focusin', closeOutside)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', shortcut)
   window.removeEventListener('scroll', onScroll)
+  compact.removeEventListener('change', changeLayout)
+  document.removeEventListener('pointerdown', closeOutside)
+  document.removeEventListener('focusin', closeOutside)
 })
 </script>
 
@@ -220,12 +231,16 @@ onUnmounted(() => {
   >
     <div class="site-header__inner">
       <a class="site-header__brand" :href="brandHref">
-        <span class="site-header__mark" aria-hidden="true"></span>
+        <svg class="site-header__mark" aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6">
+          <circle cx="16" cy="16" r="13" />
+          <path d="M4 21L11 13L17 20L21 16L28 22M7 25Q17 20 25 25" stroke-linejoin="round" />
+          <path fill="currentColor" stroke="none" d="M20 5Q20 10 25 10Q20 10 20 15Q20 10 15 10Q20 10 20 5" />
+        </svg>
         <span class="site-header__name">{{ site.config?.site_name ?? '清辞' }}</span>
       </a>
 
       <nav class="site-header__nav" aria-label="主导航">
-        <template v-for="item in navItems" :key="item.key">
+        <template v-for="item in primary" :key="item.key">
           <a
             v-if="item.external"
             class="site-header__link"
@@ -247,16 +262,31 @@ onUnmounted(() => {
             {{ item.label }}
           </RouterLink>
         </template>
-        <component :is="search.external ? 'a' : RouterLink"
-          class="site-header__link site-header__search"
-          v-bind="search.external ? { href: search.href } : { to: search.href }"
-          aria-label="搜索文章" title="搜索文章" :aria-current="route.name === 'blog-search' ? 'page' : undefined"
-          :class="{ 'is-active': route.name === 'blog-search' }">
+        <div v-if="overflow.length" ref="more" class="more" @keydown.esc.stop="dismiss">
+          <button ref="toggle" type="button" class="site-header__link more-toggle"
+            :class="{ 'is-active': overflow.some(isActive) }"
+            aria-controls="site-more" :aria-expanded="expanded" @click="expanded = !expanded">
+            更多 <ChevronDown :size="13" aria-hidden="true" />
+          </button>
+          <Transition name="more-menu">
+          <div v-show="expanded" id="site-more" class="more-panel">
+            <component v-for="item in overflow" :key="item.key" :is="item.external ? 'a' : RouterLink"
+              v-bind="item.external ? { href: item.href } : { to: item.href }"
+              :aria-current="isActive(item) ? 'page' : undefined"
+              @click="expanded = false">{{ item.label }}</component>
+          </div>
+          </Transition>
+        </div>
+        <button v-if="site.modulesReady" type="button" class="site-header__link site-header__search"
+          aria-label="全站搜索" aria-keyshortcuts="Control+k Meta+k /" title="全站搜索 (Ctrl/⌘ + K)"
+          :class="{ 'is-active': route.name === 'blog-search' }" @click="openSearch">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
           </svg>
-        </component>
+          <kbd aria-hidden="true">{{ searchHint }}</kbd>
+        </button>
       </nav>
+      <PublicSearch v-if="searching" :pages="navItems" @close="searching = false" />
     </div>
   </header>
 </template>
@@ -326,13 +356,7 @@ onUnmounted(() => {
   letter-spacing: -0.02em;
 }
 
-.site-header__mark {
-  width: 0.9rem;
-  height: 0.9rem;
-  border-radius: var(--radius-xs);
-  background: var(--gradient-accent);
-  box-shadow: inset 0 0 0 1px var(--color-sheen);
-}
+.site-header__mark { flex:none; color:var(--color-accent); width:1.85rem; height:1.85rem; }
 
 .site-header__name {
   overflow: hidden;
@@ -383,34 +407,93 @@ onUnmounted(() => {
 }
 
 .site-header__search {
+  cursor:pointer; border:0; background:none;
   display: grid;
   place-items: center;
   min-height: 2.75rem;
 }
 
-@media (max-width: 34rem) {
+@media (min-width:36.01rem) and (max-width:45rem) {
+  .site-header__link { padding-inline:.48rem; }
+  .site-header__brand { font-size:1rem; }
+}
+@media (max-width: 36rem) {
   .site-header .site-header__inner {
-    gap: var(--space-2);
+    gap: 0.7rem;
     padding: var(--space-2) var(--space-3);
   }
-  .site-header__mark { display: none; }
-  .site-header__brand { font-size: var(--text-lg); }
-  .site-header__nav {
-    flex: 1;
-    justify-content: space-between;
-    gap: 0;
-    min-width: min(74vw, 21rem);
-  }
+  .site-header__mark { width:1.35rem; height:1.35rem; }
+  .site-header__brand { gap:.3rem; }
+  .site-header__brand { font-size: 1rem; }
+  .site-header__nav { gap: 0; font-size: 0.825rem; }
   .site-header__link {
     display: grid;
     place-items: center;
-    flex: 1;
-    padding: 0;
+    min-width:clamp(2.55rem, 11.6vw, 3rem);
     min-height: 2.75rem;
+    padding: 0;
   }
   .site-header__link.is-active::after { inset-inline: 20%; }
+  .more { position: relative; }
+  .more-toggle {
+    display: flex;
+    justify-content: center;
+    gap: 0.15rem;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  .more-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+  .more-panel {
+    max-height:calc(100dvh - 5rem); overflow-y:auto; overscroll-behavior:contain;
+    position: absolute;
+    top: calc(100% + 0.35rem);
+    right: 0;
+    min-width: 8rem;
+    padding: 0.35rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-elevated);
+    box-shadow: var(--shadow-popover);
+  }
+  .more-panel a {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding-inline: 1rem;
+    border-radius: var(--radius-sm);
+  }
+  .more-panel a:hover, .more-panel a[aria-current] {
+    color: var(--color-accent);
+    background: var(--color-accent-soft);
+  }
 }
-@media (max-width: 21rem) {
-  .site-header__nav { font-size: var(--text-xs); }
+@media (max-width: 23rem) { .site-header__mark { display:none; } }
+@media (max-width: 26rem) {
+  .site-header__brand { font-size: .875rem; }
+  .site-header__nav { font-size:.8rem; gap:.05rem; }
+  .site-header__link { min-width:clamp(2.4rem,11vw,2.75rem); }
+  .site-header .site-header__inner { gap:.35rem; padding-inline:.55rem; }
+}
+
+.site-header__link.is-active { color:var(--color-accent); }
+.site-header__link { display:inline-flex; align-items:center; justify-content:center; min-height:2.75rem; }
+@media(min-width:36.01rem) {
+  .site-header__search { margin-left:.8rem; width:2.75rem; border-radius:50%; background:var(--color-hover); }
+  .site-header__search:hover { color:var(--color-accent); }
+  .site-header__search.is-active::after { display:none; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .site-header__link.is-active::after { animation:underline .32s var(--ease-out); }
+  .more-toggle svg, .site-header__mark { transition:transform .25s var(--ease-out); }
+  .site-header__brand:hover .site-header__mark { transform:translateY(-2px); }
+  .more-menu-enter-active, .more-menu-leave-active { transition:transform .2s var(--ease-out),opacity .16s; }
+  .more-menu-enter-from, .more-menu-leave-to { opacity:0; transform:translateY(-6px); }
+}
+@keyframes underline { from { transform:scaleX(.15); opacity:0; } }
+.site-header__search kbd { display:none; }
+@media(min-width:52rem) {
+  .site-header__search { width:auto; gap:.6rem; border-radius:var(--radius-pill); }
+  .site-header__search kbd { display:block; font:inherit; font-size:.74rem; }
 }
 </style>

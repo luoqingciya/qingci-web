@@ -8,6 +8,7 @@
  * 对外值格式：`YYYY-MM-DDTHH:mm`（**本地时间、无时区**），
  * 与原生 `datetime-local` 的 `value` 完全一致，因此调用方无需改解析逻辑。
  */
+import { positionFloatingPanel } from '../utils/floatingPanel'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = withDefaults(
@@ -96,6 +97,8 @@ function positionPanel(): void {
   const panel = panelRef.value
   if (!anchor || !panel) return
   const anchorRect = anchor.getBoundingClientRect()
+  const preferredWidth = 20 * parseFloat(getComputedStyle(document.documentElement).fontSize)
+  if (positionFloatingPanel(panel, anchorRect, preferredWidth, window.innerHeight * .85)) return
   const panelWidth = panel.offsetWidth || 280
   const panelHeight = panel.scrollHeight || 340
   const rightOverflow = anchorRect.left + panelWidth > window.innerWidth - 12
@@ -210,6 +213,7 @@ function onDocumentClick(event: MouseEvent): void {
   if (rootRef.value && !rootRef.value.contains(event.target as Node)) open.value = false
 }
 
+watch([viewYear, viewMonth], () => { if (open.value) void nextTick(positionPanel) })
 watch(open, (isOpen) => {
   if (isOpen) {
     window.addEventListener('resize', positionPanel)
@@ -241,6 +245,7 @@ onUnmounted(() => {
       type="button"
       :disabled="disabled"
       :aria-expanded="open"
+      aria-haspopup="dialog"
       @click="toggle"
     >
       <span v-if="displayText" class="dt__value">{{ displayText }}</span>
@@ -267,6 +272,7 @@ onUnmounted(() => {
         v-if="open"
         ref="panelRef"
         class="dt__panel"
+        popover="manual"
         :class="{ 'dt__panel--right': alignRight, 'dt__panel--up': openUpward }"
         role="dialog"
         aria-label="选择日期与时间"
@@ -290,6 +296,7 @@ onUnmounted(() => {
               type="button"
               :class="{ 'is-selected': isSelected(cell.date), 'is-today': isToday(cell.date) }"
               :aria-pressed="isSelected(cell.date)"
+              :aria-label="monthLabel + cell.day + '日'"
               @click="pickDay(cell.date)"
             >
               {{ cell.day }}
@@ -407,6 +414,14 @@ onUnmounted(() => {
 }
 
 /* 贴右侧展开：字段靠近视口右边缘时翻过来，否则面板会冲出屏幕 */
+.dt__panel:popover-open {
+  position:fixed;
+  margin:0;
+  right:auto;
+  bottom:auto;
+  color:var(--color-text);
+  overscroll-behavior:contain;
+}
 .dt__panel--right {
   left: auto;
   right: 0;
@@ -455,7 +470,7 @@ onUnmounted(() => {
 
 .dt__weekday {
   padding: 0.2rem 0;
-  font-size: 0.6875rem;
+  font-size: var(--text-xs);
   color: var(--color-text-muted);
   text-align: center;
 }
@@ -500,6 +515,7 @@ onUnmounted(() => {
 }
 
 .dt__time-field {
+  min-width:0;
   display: flex;
   align-items: center;
   gap: 0.35rem;
@@ -509,26 +525,28 @@ onUnmounted(() => {
 }
 
 .dt__time-input {
+  min-width:0;
   width: 100%;
   padding: 0.3rem 0.45rem;
   font-size: 0.8125rem;
 }
 
 .dt__quick {
-  display: flex;
-  flex-wrap: wrap;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
   gap: 0.35rem;
   margin-top: 0.6rem;
 }
 
 .dt__quick-btn {
+  min-height:2rem;
   padding: 0.25rem 0.6rem;
   border: 1px solid var(--color-border-soft);
   border-radius: var(--radius-pill);
   background: var(--color-surface-soft);
   color: var(--color-text-muted);
   font-family: inherit;
-  font-size: 0.6875rem;
+  font-size: var(--text-xs);
   cursor: pointer;
   transition:
     color 0.15s ease,
@@ -546,7 +564,6 @@ onUnmounted(() => {
 }
 
 .dt__quick-btn--confirm {
-  margin-left: auto;
   color: var(--color-accent);
   border-color: var(--color-accent-border);
 }

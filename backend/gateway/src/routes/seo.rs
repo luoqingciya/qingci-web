@@ -56,37 +56,57 @@ fn subdomain_of(headers: &HeaderMap) -> String {
     host.split('.').next().unwrap_or("").to_string()
 }
 
-pub async fn sitemap(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
-    let now = Utc::now().naive_utc();
-    let posts: Vec<SitemapRow> = sqlx::query_as(
-        "SELECT slug, updated_at FROM posts \
-         WHERE status = ? AND published_at IS NOT NULL AND published_at <= ? \
-         ORDER BY published_at DESC, id DESC",
-    )
-    .bind(POST_STATUS_PUBLISHED)
-    .bind(now)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| ApiError::internal(format!("load sitemap entries failed: {e}")))?;
+fn sitemap_base(state: &AppState, sub: &str) -> String {
+    if state.config.is_production() && matches!(sub, "blog" | "share") {
+        state.config.area_url(sub)
+    } else {
+        state.config.site_url.clone()
+    }
+}
 
+pub async fn sitemap(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let sub = subdomain_of(&headers);
+    let blocked = matches!(sub.as_str(), "admin" | "exam");
+    let single = !state.config.is_production();
+    let modules = crate::modules::portal::read_modules(&state).await;
     let mut lines = vec![
         XML_HEADER.to_string(),
         r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#.to_string(),
-        format!(
-            "  <url><loc>{}</loc></url>",
-            xml_escape(&format!("{}/", state.config.site_url))
-        ),
-        format!(
-            "  <url><loc>{}</loc></url>",
-            xml_escape(&format!("{}/about", state.config.site_url))
-        ),
     ];
-    for post in posts {
-        let loc = xml_escape(&state.config.post_url(&post.slug));
-        let lastmod = xml_escape(&to_iso8601(post.updated_at));
-        lines.push(format!(
-            "  <url><loc>{loc}</loc><lastmod>{lastmod}</lastmod></url>"
-        ));
+    let mut add = |url: String| lines.push(format!("  <url><loc>{}</loc></url>", xml_escape(&url)));
+    if !blocked && (single || !matches!(sub.as_str(), "blog" | "share")) {
+        add(format!("{}/", state.config.site_url));
+        add(format!("{}/about", state.config.site_url));
+        if modules.enable_portal {
+            add(format!("{}/portal", state.config.site_url));
+        }
+    }
+    if !blocked && modules.enable_share && (single || sub == "share") {
+        add(format!("{}/", state.config.area_url("share")));
+    }
+    if !blocked && modules.enable_blog && (single || sub == "blog") {
+        add(format!("{}/", state.config.blog_base_url()));
+        add(format!("{}/archive", state.config.blog_base_url()));
+        let posts: Vec<SitemapRow> = sqlx::query_as(
+            "SELECT slug, updated_at FROM posts \
+             WHERE status = ? AND published_at IS NOT NULL AND published_at <= ? \
+             ORDER BY published_at DESC, id DESC",
+        )
+        .bind(POST_STATUS_PUBLISHED)
+        .bind(Utc::now().naive_utc())
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| ApiError::internal(format!("load sitemap entries failed: {e}")))?;
+        for post in posts {
+            let loc = xml_escape(&state.config.post_url(&post.slug));
+            let lastmod = xml_escape(&to_iso8601(post.updated_at));
+            lines.push(format!(
+                "  <url><loc>{loc}</loc><lastmod>{lastmod}</lastmod></url>"
+            ));
+        }
     }
     lines.push("</urlset>".to_string());
 
@@ -105,13 +125,19 @@ pub async fn robots(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
     } else {
         format!(
             "User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\n\nSitemap: {}/sitemap.xml\n",
-            state.config.site_url
+            sitemap_base(&state, &sub)
         )
     };
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")], body).into_response()
 }
 
 pub async fn feed(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
+    if !crate::modules::portal::read_modules(&state)
+        .await
+        .enable_blog
+    {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
     let now = Utc::now().naive_utc();
     let posts: Vec<FeedRow> = sqlx::query_as(
         "SELECT slug, title, summary, published_at, created_at FROM posts \

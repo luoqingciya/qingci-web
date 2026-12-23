@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { BookOpen, ArrowUpRight, CalendarDays } from '@lucide/vue'
 /** 博客列表（规划书 8.3：列表页 + 分类 / 标签筛选 + 分页）。 */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -112,6 +113,7 @@ watch(() => route.query, load)
   <ContentPage :data-list-ready="!loading && filtersReady">
     <div class="head">
       <h1 class="title">文章</h1>
+      <span v-if="!loading && total" class="post-count">{{ total }} 篇</span>
       <div class="filter-actions">
         <button v-if="activeCategory || activeTag" class="link" type="button" @click="router.push({ query: {} })">
           清除筛选
@@ -165,7 +167,7 @@ watch(() => route.query, load)
 
     <PageState v-if="loading" kind="loading" title="正在加载文章" description="列表加载完成后会显示在这里。" />
     <PageState v-else-if="error" kind="error" title="文章加载失败" :description="error" action-label="重试" @action="load" />
-    <PageState v-else-if="!posts.length" kind="empty"
+    <PageState v-else-if="!posts.length" kind="empty" :icon="BookOpen"
       :title="
         activeCategory || activeTag
           ? '没有符合筛选条件的文章'
@@ -186,20 +188,21 @@ watch(() => route.query, load)
 
     <template v-else>
       <ul class="list">
-        <li v-for="post in posts" :key="post.id" class="item">
+        <li v-for="(post,i) in posts" :key="post.id" class="item" :style="{ '--row': i }">
           <RouterLink class="item__link" :to="postPath(post.slug)">
             <CoverImage
-              v-if="post.cover"
+              :eager="i === 0 && !!post.cover"
+              :ratio="post.cover ? '16 / 9' : '3 / 1'"
               class="item__cover"
               :src="post.cover"
               :alt="post.title"
               sizes="(max-width: 48rem) 100vw, 44vw"
             />
             <div class="item__body">
-              <h2 class="item__title">{{ post.title }}</h2>
+              <h2 class="item__title">{{ post.title }}<ArrowUpRight :size="18" aria-hidden="true" /></h2>
               <p v-if="post.summary" class="item__summary">{{ post.summary }}</p>
               <p class="item__meta">
-                <span>{{ formatDate(post.published_at) }}</span>
+                <time :datetime="post.published_at ?? ''"><CalendarDays :size="14" aria-hidden="true" /> {{ formatDate(post.published_at) }}</time>
                 <span v-if="post.category">· {{ post.category.name }}</span>
                 <span v-for="tag in post.tags" :key="tag.id">· #{{ tag.name }}</span>
               </p>
@@ -467,4 +470,16 @@ watch(() => route.query, load)
     padding: var(--space-4);
   }
 }
+
+.post-count { margin-right:auto; color:var(--color-text-muted); font-size:var(--text-sm); }
+.item__title { display:flex; justify-content:space-between; gap:1rem; overflow-wrap:anywhere; }
+.item__title svg { flex:none; margin-top:.2rem; color:var(--color-accent); }
+.item__link { background:var(--color-surface); border:1px solid var(--color-border-soft); box-shadow:var(--shadow-card); }
+.item__link:is(:hover,:focus-visible) { border-color:var(--color-accent-border); }
+.item__meta time { display:inline-flex; align-items:center; gap:.4rem; }
+@media(prefers-reduced-motion:no-preference) {
+  .item__title svg { transition:transform .24s var(--ease-out); }
+  .item__link:is(:hover,:focus-visible) svg { transform:translate(2px,-2px); }
+}
+
 </style>

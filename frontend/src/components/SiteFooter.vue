@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import LakeNight from './LakeNight.vue'
 import { computed } from 'vue'
 
 import type { SiteConfig } from '../api/types'
 
-const props = defineProps<{ config: SiteConfig | null }>()
+const props = defineProps<{ config: SiteConfig | null; landscape?: boolean }>()
 
 const DEFAULT_ICP_LINK = 'https://beian.miit.gov.cn/'
 
@@ -39,6 +40,7 @@ const policeHref = computed(() => safeLink(props.config?.police_link))
 </script>
 
 <template>
+  <LakeNight v-if="landscape && !config?.theme?.background_image" distant />
   <footer class="footer">
     <div class="footer__row">
       <span v-if="footerText" class="footer__text">{{ footerText }}</span>

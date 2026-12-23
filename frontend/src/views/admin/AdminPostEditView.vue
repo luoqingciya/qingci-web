@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PostHistory from '../../components/PostHistory.vue'
+import type { PostDetail } from '../../api/types'
 import SaveStatus from '../../components/SaveStatus.vue'
 import MarkdownTools from '../../components/MarkdownTools.vue'
 const tools = ref<InstanceType<typeof MarkdownTools> | null>(null)
@@ -13,7 +15,7 @@ import PageHeader from '../../components/PageHeader.vue'
  * 3. 有未保存内容时关闭页面由浏览器提示。
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import {
   createCategory,
@@ -50,6 +52,7 @@ const toast = useToast()
 const HANDOFF_KEY = 'qingci:handoff:post'
 
 const route = useRoute()
+const router = useRouter()
 
 const dialog = useDialog()
 
@@ -116,6 +119,27 @@ const contentInput = ref<HTMLTextAreaElement | null>(null)
  */
 const previewMode = ref(false)
 const split = ref(false)
+const focused = ref(false)
+const restored = ref(false)
+const narrow = matchMedia('(max-width: 75rem)')
+const sheet = ref(narrow.matches)
+const properties = ref<HTMLDialogElement>()
+function moveProperties() {
+  if (sheet.value) properties.value?.close()
+  sheet.value = narrow.matches
+}
+function restoreVersion(post: PostDetail) {
+  if (saving.value || dirty.value) return
+  if (sheet.value || focused.value) properties.value?.close()
+  restored.value = true
+  Object.assign(form, {
+    title: post.title, content: post.content, slug: post.slug, summary: post.summary ?? '',
+    cover: post.cover ?? '',
+    categoryId: categories.value.find(c => c.id === post.category?.id)?.id ?? null,
+    tagIds: post.tags.filter(t => tags.value.some(item => item.id === t.id)).map(t => t.id),
+  })
+  toast.success('已载入历史版本，请核对分类、标签后手动保存')
+}
 const renderedPreview = computed(() => renderMarkdown(form.content))
 
 const selectedText = ref('')
@@ -292,6 +316,7 @@ async function performSave(silent: boolean): Promise<boolean> {
     }
 
     if (editRevision === saveRev) {
+      restored.value = false
       dirty.value = false
       clearLocalDraft()
     } else {
@@ -530,10 +555,11 @@ function beforeUnload(event: BeforeUnloadEvent): void {
 }
 
 onMounted(async () => {
+  narrow.addEventListener('change', moveProperties)
   setPageMeta({ title: heading.value })
   await load()
   autosaveTimer = window.setInterval(() => {
-    if (dirty.value && form.title.trim() && !saving.value && !activeSavePromise) {
+    if (!restored.value && dirty.value && form.title.trim() && !saving.value && !activeSavePromise) {
       void save(true)
     }
   }, AUTOSAVE_INTERVAL_MS)
@@ -542,6 +568,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  narrow.removeEventListener('change', moveProperties)
   if (autosaveTimer !== undefined) window.clearInterval(autosaveTimer)
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('keydown', onKeydown)
@@ -578,34 +605,31 @@ watch(
     selectionRange.value = null
   },
 )
+function returnToList() {
+  const list = areaPath('admin','/posts')
+  if (window.history.state?.back?.split('?')[0] === list) router.back()
+  else void router.push(list)
+}
 </script>
 
 <template>
-  <ContentPage area="admin">
-    <AdminNav />
+  <ContentPage area="admin" :class="{ writing: focused }">
+    <AdminNav v-if="!focused" />
 
-    <PageHeader :title="heading">
+    <PageHeader class="admin-sticky" :title="heading">
       <div class="head__actions">
         <SaveStatus :saving="saving" :dirty="dirty" :failed="saveFailed"
           :saved-at="lastSavedAt ? formatDateTime(lastSavedAt) : null" @retry="save(false)" />
-        <label v-if="!isPublished" class="head__auto">
-          <input v-model="autoShare" type="checkbox" />
-          <span>同步发动态</span>
-        </label>
-        <!-- 留空即立即发布；填未来时间就是预约，到点自动对外可见 -->
-        <DateTimeField
-          v-if="!isPublished"
-          v-model="scheduleAt"
-          class="head__schedule"
-          placeholder="立即发布"
-        />
+        <button class="link" type="button" :aria-pressed="focused" @click="focused = !focused">{{ focused ? '退出专注' : '专注' }}</button>
+        <button v-if="sheet || focused" class="link" type="button" @click="properties?.showModal()">属性</button>
+        <button class="link" type="button" @click="split = false; previewMode = !previewMode">{{ previewMode ? '继续编辑' : '预览' }}</button>
         <button class="button button--sm" type="button" :disabled="saving" @click="save(false)">
           {{ saving ? '保存中…' : '保存' }}
         </button>
         <button class="button button--sm button--primary" type="button" :disabled="saving" @click="togglePublish">
           {{ isPublished ? '转草稿' : '发布' }}
         </button>
-        <RouterLink class="button button--sm" :to="areaPath('admin', '/posts')">返回列表</RouterLink>
+        <button type="button" class="link back-to-list" @click="returnToList">返回列表</button>
       </div>
     </PageHeader>
 
@@ -623,12 +647,82 @@ watch(
         <button class="link link--danger" type="button" @click="clearLocalDraft">丢弃</button>
       </div>
 
+      <p v-if="restored" class="restore">已载入历史版本，自动保存已暂停。手动保存后生效。</p>
       <form class="form" @submit.prevent="save(false)">
+      <div class="manuscript">
       <label class="field">
         <span class="field__label">标题</span>
         <input v-model="form.title" class="field__input" type="text" maxlength="255" />
       </label>
 
+      <div class="field">
+        <div class="field__labelrow">
+          <span class="field__label">正文（Markdown）</span>
+          <div class="field__tools">
+            <button type="button" class="link" :aria-pressed="split" @click="previewMode = false; split = !split">
+              {{ split ? '关闭分栏' : '分栏' }}
+            </button>
+            <FileUploader
+              v-if="!previewMode"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              :disabled="uploadingImage"
+              :label="uploadingImage ? '上传中…' : '插入图片'"
+              compact
+              class="field__uploader"
+              @select="insertImage"
+            />
+          </div>
+        </div>
+        <MarkdownTools ref="tools" :key="route.path" v-model="form.content" :input="contentInput"
+          :preview="split ? previewEl : null" />
+        <div :class="{ 'editor-split': split }">
+        <textarea
+          v-if="!previewMode"
+          ref="contentInput"
+          v-model="form.content"
+          class="field__textarea" aria-label="正文（Markdown）"
+          rows="22"
+          spellcheck="false"
+          placeholder="支持直接粘贴截图上传"
+          @paste="onPaste"
+          @select="syncSelection"
+          @keyup="syncSelection"
+          @mouseup="syncSelection"
+        />
+        <!-- 渲染结果已通过 markdown-it(html:false) 与 DOMPurify 双层消毒，v-html 安全 -->
+        <div v-if="previewMode || split" ref="previewEl" class="markdown editor-preview" v-html="renderedPreview" />
+        </div>
+
+        <AiTextAssist
+          :text="aiSource"
+          :document-text="form.content"
+          :summary="form.summary"
+          :target="[route.path, previewMode, selectionRange?.start, selectionRange?.end].join(':')"
+          empty-hint="先写点正文"
+          :apply-labels="aiApplyLabels"
+          @apply="applyAI"
+        />
+      </div>
+      </div>
+      <component :is="sheet || focused ? 'dialog' : 'aside'" ref="properties"
+        class="properties" :class="{ 'admin-modal': sheet || focused }" aria-label="文章属性">
+        <div class="property-fields">
+          <div class="field__labelrow">
+            <strong>文章属性</strong>
+            <PostHistory v-if="!isNew" :id="Number(postId)" :dirty="dirty || saving" @restore="restoreVersion" />
+            <button v-if="sheet || focused" type="button" class="link" @click="properties?.close()">完成</button>
+          </div>
+        <label v-if="!isPublished" class="head__auto">
+          <input v-model="autoShare" type="checkbox" />
+          <span>同步发动态</span>
+        </label>
+        <!-- 留空即立即发布；填未来时间就是预约，到点自动对外可见 -->
+        <DateTimeField
+          v-if="!isPublished"
+          v-model="scheduleAt"
+          class="head__schedule"
+          placeholder="立即发布"
+        />
       <div class="row">
         <label class="field">
           <span class="field__label">slug（留空自动生成）</span>
@@ -686,62 +780,8 @@ watch(
         />
       </div>
 
-      <div class="field">
-        <div class="field__labelrow">
-          <span class="field__label">正文（Markdown）</span>
-          <div class="field__tools">
-            <button
-              class="link"
-              :class="{ 'link--active': previewMode }"
-              type="button"
-              @click="split = false; previewMode = !previewMode"
-            >
-              {{ previewMode ? '继续编辑' : '预览' }}
-            </button>
-            <button type="button" class="link" :aria-pressed="split" @click="previewMode = false; split = !split">
-              {{ split ? '关闭分栏' : '分栏' }}
-            </button>
-            <FileUploader
-              v-if="!previewMode"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              :disabled="uploadingImage"
-              :label="uploadingImage ? '上传中…' : '插入图片'"
-              compact
-              class="field__uploader"
-              @select="insertImage"
-            />
-          </div>
         </div>
-        <MarkdownTools ref="tools" :key="route.path" v-model="form.content" :input="contentInput"
-          :preview="split ? previewEl : null" />
-        <div :class="{ 'editor-split': split }">
-        <textarea
-          v-if="!previewMode"
-          ref="contentInput"
-          v-model="form.content"
-          class="field__textarea"
-          rows="22"
-          spellcheck="false"
-          placeholder="支持直接粘贴截图上传"
-          @paste="onPaste"
-          @select="syncSelection"
-          @keyup="syncSelection"
-          @mouseup="syncSelection"
-        />
-        <!-- 渲染结果已通过 markdown-it(html:false) 与 DOMPurify 双层消毒，v-html 安全 -->
-        <div v-if="previewMode || split" ref="previewEl" class="markdown editor-preview" v-html="renderedPreview" />
-        </div>
-
-        <AiTextAssist
-          :text="aiSource"
-          :document-text="form.content"
-          :summary="form.summary"
-          :target="[route.path, previewMode, selectionRange?.start, selectionRange?.end].join(':')"
-          empty-hint="先写点正文"
-          :apply-labels="aiApplyLabels"
-          @apply="applyAI"
-        />
-      </div>
+      </component>
       </form>
     </template>
   </ContentPage>
@@ -894,4 +934,30 @@ watch(
   text-underline-offset: 3px;
 }
 
+.form { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; align-items: start; }
+.manuscript, .property-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.manuscript > .field:first-child input { font-size: 1.25rem; font-weight: 600; padding: .8rem; }
+aside.properties { background: var(--color-surface); border: 1px solid var(--color-border-soft); padding: 1rem; border-radius: var(--radius-lg); }
+.properties .row { flex-direction: column; }
+.properties .field { min-width: 0; }
+.properties .head__schedule { width: 100%; }
+.writing { padding-inline: 0; }
+.writing .form { grid-template-columns: minmax(0, 1fr); }
+.writing :deep(.shell__main) { max-width: 68rem; }
+.writing .admin-sticky { top: 0; }
+@media (max-width: 75rem) {
+  .form { grid-template-columns: minmax(0, 1fr); }
+  dialog.properties { margin: auto auto 0; width: min(100%, 40rem); border-radius: 1.25rem 1.25rem 0 0; }
+}
+@media (max-width: 40rem) {
+  .admin-sticky :deep(.title), .back-to-list { display: none; }
+  .head__actions { gap: .5rem; justify-content: space-between; width: 100%; }
+  .head__actions .button { padding:.45rem .65rem; }
+  .head__actions :deep(.save-badge) { width:100%; }
+  .manuscript :deep(.md-tools) { padding-inline:.2rem; column-gap:.5rem; }
+  .manuscript :deep(.md-tools button) { padding-inline:.1rem; }
+  .manuscript > .field:first-child input { font-size:1.1rem; padding:.65rem; }
+  .manuscript { gap:.6rem; }
+  .head__actions :deep(.save-badge:empty) { display:none; }
+}
 </style>

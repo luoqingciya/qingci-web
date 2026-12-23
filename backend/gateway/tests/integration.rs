@@ -325,7 +325,10 @@ async fn test_public_read_only_gateway_endpoints() {
     assert!(body.contains("post-new"));
     assert!(!body.contains("post-draft"));
     assert!(!body.contains("post-future"));
-    assert_eq!(body.matches("<url>").count(), 5);
+    assert_eq!(body.matches("<url>").count(), 9);
+    for page in ["/portal", "/blog/", "/blog/archive", "/share/"] {
+        assert!(body.contains(&format!("{page}</loc>")));
+    }
 
     let (status, headers, body) = send(&app, "/feed.xml", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -349,6 +352,23 @@ async fn test_public_read_only_gateway_endpoints() {
 
     let (_, _, exam_robots) = send(&app, "/robots.txt", Some("exam.example.com:443")).await;
     assert!(exam_robots.contains("Disallow: /"));
+
+    sqlx::query(
+        "INSERT INTO ops_kv_state (`key`, value_json, updated_at) VALUES ('platform_modules', ?, NOW()) \
+         ON DUPLICATE KEY UPDATE value_json = VALUES(value_json)",
+    )
+    .bind(r#"{"enable_blog":false,"enable_portal":false,"enable_share":false}"#)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, _, hidden) = send(&app, "/sitemap.xml", None).await;
+    let (feed_status, _, _) = send(&app, "/feed.xml", None).await;
+    sqlx::query("DELETE FROM ops_kv_state WHERE `key` = 'platform_modules'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(hidden.matches("<url>").count(), 2);
+    assert_eq!(feed_status, StatusCode::NOT_FOUND);
 
     // 5. Share endpoints
     sqlx::query(

@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import { lowDisk } from '../../utils/serverAlerts'
 /**
  * 后台服务器状态监控页（底层系统指标由 Rust `qingci_accel` / `sysinfo` 实时采集）。
  */
-import * as echarts from 'echarts'
+import { LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import * as echarts from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import {
@@ -19,6 +23,8 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+
 const MAX_SAMPLES = 30
 const POLL_INTERVAL_MS = 5000
 
@@ -33,6 +39,7 @@ let chart: echarts.ECharts | null = null
 let pollTimer: number | null = null
 
 const historyLabels = ref<string[]>([])
+const historyLoad = ref<number[]>([])
 const historyCpu = ref<number[]>([])
 const historyMem = ref<number[]>([])
 const historyRxKb = ref<number[]>([])
@@ -108,6 +115,7 @@ function pushSample(s: ServerStatus): void {
     : dt.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
   historyLabels.value.push(label)
+  historyLoad.value.push(s.load_avg.one)
   historyCpu.value.push(Number(s.cpu.usage_percent.toFixed(2)))
   historyMem.value.push(Number(s.memory.usage_percent.toFixed(2)))
   historyRxKb.value.push(Number((s.network_total.rx_bytes_per_sec / 1024).toFixed(2)))
@@ -115,6 +123,7 @@ function pushSample(s: ServerStatus): void {
 
   if (historyLabels.value.length > MAX_SAMPLES) {
     historyLabels.value.shift()
+    historyLoad.value.shift()
     historyCpu.value.shift()
     historyMem.value.shift()
     historyRxKb.value.shift()
@@ -186,8 +195,12 @@ function renderChart(): void {
         axisLabel: { color: '#a5a5b0', fontSize: 11 },
         splitLine: { show: false },
       },
+      { type:'value', min:0, show:false },
     ],
     series: [
+      { name:'1 分钟负载', type:'line', yAxisIndex:2, showSymbol:false,
+        lineStyle:{ width:1.6, type:'dashed' }, itemStyle:{ color:'#c89ff0' },
+        data:is24h ? history24h.value.map(p => p.load_one) : historyLoad.value },
       {
         name: 'CPU %',
         type: 'line',
@@ -467,7 +480,7 @@ onUnmounted(() => {
             根分区 {{ rootDisk.mount_point }}：{{ rootDisk.usage_percent.toFixed(1) }}%（{{ formatBytes(rootDisk.available_bytes) }} 可用）
           </span>
         </div>
-        <div ref="chartEl" class="trend-chart" aria-label="CPU 内存与网络趋势图" />
+        <div ref="chartEl" class="trend-chart" aria-label="CPU 内存、负载与网络趋势图" />
       </section>
 
       <!-- 主机信息 + 服务状态 -->
@@ -599,7 +612,7 @@ onUnmounted(() => {
                 <td class="muted">{{ d.name || '—' }}</td>
                 <td class="muted">{{ d.fs_type || '—' }}</td>
                 <td>{{ formatBytes(d.used_bytes) }} / {{ formatBytes(d.total_bytes) }}</td>
-                <td>{{ formatBytes(d.available_bytes) }}</td>
+                <td>{{ formatBytes(d.available_bytes) }} <strong v-if="lowDisk(d)" style="color:var(--color-warn)">空间不足</strong></td>
                 <td class="usage-cell">
                   <div class="meter meter--sm">
                     <div
@@ -751,6 +764,7 @@ onUnmounted(() => {
 .is-danger { color: var(--color-danger); }
 
 .panel-block {
+  min-width: 0; overflow-wrap: anywhere;
   padding: var(--space-5);
   margin-bottom: var(--space-5);
 }
@@ -817,10 +831,15 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.75rem 0.9rem;
-  border-radius: var(--radius-sm);
-  background: var(--color-input);
-  border: 1px solid var(--color-border-soft);
+  padding: .75rem 0;
+}
+.service-item + .service-item {
+  border-top:1px solid var(--color-border-soft);
+}
+.service-item > div { min-width:0; overflow-wrap:anywhere; }
+.service-item code { white-space:normal; }
+@media(max-width:38rem) {
+  .service-item { flex-direction:column; align-items:flex-start; }
 }
 .service-item p {
   margin: 0.2rem 0 0;
@@ -903,9 +922,9 @@ onUnmounted(() => {
 
 @media (max-width: 72rem) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .two-col { grid-template-columns: 1fr; }
+  .two-col { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 40rem) {
-  .kpi-grid { grid-template-columns: 1fr; }
+  .kpi-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

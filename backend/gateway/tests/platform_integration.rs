@@ -314,6 +314,77 @@ async fn test_platform_modules_end_to_end() {
     assert_eq!(st, StatusCode::OK);
     assert!(String::from_utf8_lossy(&html).contains("Hello Static"));
 
+    // Merge retains untouched assets. Repeated replacements only keep five snapshots.
+    let releases = format!("/api/platform/sites/{site_id}/releases");
+    for i in 1..=7 {
+        let text = format!("release {i}");
+        let archive = make_zip(&[("index.html", text.as_str())]);
+        let mode = if i == 1 { "merge" } else { "replace" };
+        let body = multipart_body(
+            b2,
+            &[
+                ("file", Some("bundle.zip"), &archive),
+                ("mode", None, mode.as_bytes()),
+            ],
+        );
+        let (status, _, result) = req_raw(
+            &app,
+            Method::POST,
+            &format!("/api/platform/sites/{site_id}/deploy"),
+            Some(&cookie),
+            Some(&format!("multipart/form-data; boundary={b2}")),
+            Body::from(body),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&result)
+        );
+        let val: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!(
+            val["data"]["site"]["file_count"],
+            if i == 1 { 2 } else { 1 }
+        );
+    }
+    let (status, versions) = req_json(&app, Method::GET, &releases, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let versions = versions["data"]["items"].as_array().unwrap();
+    assert_eq!(versions.len(), 5);
+    let restore = format!("{releases}/{}/restore", versions[0]["version"]);
+    let (status, _) = req_json(&app, Method::POST, &restore, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = req_json(&app, Method::POST, &restore, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, html) = req_raw(
+        &app,
+        Method::GET,
+        "/s/demo-docs/",
+        None,
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(html, b"release 6");
+    let (_, versions) = req_json(&app, Method::GET, &releases, Some(&cookie), None).await;
+    let undo = format!(
+        "{releases}/{}/restore",
+        versions["data"]["items"][0]["version"]
+    );
+    let (status, _) = req_json(&app, Method::POST, &undo, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, html) = req_raw(
+        &app,
+        Method::GET,
+        "/s/demo-docs/",
+        None,
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(html, b"release 7");
+
     // 3. Portal public vs admin visibility & module switches
     let _ = req_json(
         &app,

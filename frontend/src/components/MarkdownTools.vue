@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SelectField from './SelectField.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useDialog } from '../composables/useDialog'
 
@@ -35,10 +36,9 @@ watch(text, (_, previous) => {
   lastChange = now
 })
 
-async function restore(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const version = versions.value[Number(select.value)]
-  select.value = ''
+async function restore(index: string | number | null) {
+  if (typeof index !== 'number') return
+  const version = versions.value[index]
   const input = props.input
   if (!version || !input || version.body === text.value) return
   const confirmed = await dialog.confirm({
@@ -89,12 +89,9 @@ watch(() => [props.input, props.preview] as const, ([input, preview], _, cleanup
   <div v-show="input" class="md-tools" role="group" aria-label="Markdown 排版">
     <button v-for="tool in tools" :key="tool[0]" type="button" class="link"
       @mousedown.prevent @click="format(tool)">{{ tool[0] }}</button>
-    <select v-if="versions.length" aria-label="恢复本次编辑的正文" @change="restore">
-      <option disabled value="" selected>本次历史</option>
-      <option v-for="(version, i) in versions" :key="i" :value="i">
-        {{ version.label }} · {{ version.body.slice(0, 20) }}
-      </option>
-    </select>
+    <SelectField v-if="versions.length" class="history-select" aria-label="恢复本次编辑的正文"
+      :model-value="null" placeholder="本次历史" @update:model-value="restore"
+      :options="versions.map((v,i) => ({ value:i, label:v.label + ' · ' + v.body.slice(0, 20) }))" />
     <span v-if="!hideCount">{{ count }} 字</span>
   </div>
 </template>
@@ -102,5 +99,5 @@ watch(() => [props.input, props.preview] as const, ([input, preview], _, cleanup
 <style scoped>
 .md-tools { display: flex; align-items: center; gap: .45rem .8rem; flex-wrap: wrap; font-size: .8125rem; padding: .5rem .75rem; border-block: 1px solid var(--color-border-soft); }
 .md-tools span { margin-left: auto; color: var(--color-text-muted); }
-.md-tools select { width: 6.6rem; color: inherit; background: var(--color-input); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: .2rem; }
+.history-select { width:8rem; }
 </style>

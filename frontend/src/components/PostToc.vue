@@ -84,6 +84,7 @@ onBeforeUnmount(teardown)
           class="toc__link"
           :class="{ 'toc__link--sub': heading.level === 3, 'is-active': activeId === heading.id }"
           type="button"
+          :aria-current="activeId === heading.id ? 'location' : undefined"
           @click="scrollTo(heading.id)"
         >
           {{ heading.text }}
@@ -177,4 +178,8 @@ onBeforeUnmount(teardown)
   }
   .toc__link { min-height: 2.75rem; overflow-wrap: anywhere; }
 }
+@media(max-width:65.999rem) and (prefers-reduced-motion:no-preference) {
+  .toc.is-open .toc__list { animation:toc-reveal .22s var(--ease-out); }
+}
+@keyframes toc-reveal { from { opacity:0; transform:translateY(6px); } }
 </style>
