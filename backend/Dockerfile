@@ -56,6 +56,8 @@ RUN chmod +x /app/docker-entrypoint.sh \
 
 USER appuser
 
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
+
 EXPOSE 8000 8001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

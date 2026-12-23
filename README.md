@@ -1,6 +1,22 @@
 # qingci-web
 
-单账号**综合个人 Web 服务平台**（以 Rust `qingci-gateway` 统一网关为主导，内置 Nginx + MySQL 8.4 All-in-One 单镜像）：集个人服务导航门户、静态网站托管、反代统一 SSO 鉴权、短链 / 加密剪贴板 / 文件中转 / 定时任务工具箱、博客与动态、个人工作台（待办 / 笔记 / AI 辅助）、在线考试与服务器运维（WebSSH / SFTP / SSL 证书 / 告警备份）于一体。
+qingci-web 是单账号个人网站，包含博客、动态、服务导航、静态托管、短链、待办与笔记、考试和服务器管理。支持文章版本恢复、阅读偏好、全站搜索、后台自定义快捷操作和夜景主题。
+
+[下载正式版本](https://github.com/luoqingciya/qingci-web/releases/latest) · [部署与升级](docs/deploy-guide.md) · [备份恢复](docs/backup-restore.md) · [AGPLv3](LICENSE)
+
+## 快速安装
+
+Linux amd64 服务器先安装 Docker 和 Compose 插件。从正式版部署包解压目录或对应标签的源码根目录运行。新安装推荐一体化镜像，默认启用内置搜索。已有实例请先看[升级和回退](docs/deploy-guide.md)。
+
+```bash
+bash allinone-manage.sh init
+```
+
+分容器安装使用 `bash docker-setup.sh --up`。仅生成配置可省略 `--up`。生产环境在 `https://admin.example.com/setup` 初始化。请将示例域名换成实际域名，先配置解析与 HTTPS。
+
+**离线安装**需要同一版本的 `SHA256SUMS`、`-deploy.tar.gz` 工具包及 `-allinone.tar.gz` 或 `-compose.tar.gz` 镜像包。按[部署指南第三节](docs/deploy-guide.md)校验，解开工具包后运行 `bash install-offline.sh allinone init`，分容器将 `allinone` 换成 `compose`。安装脚本不联网拉取镜像。
+
+**搜索**可在“站点设置 → 备案与维护 → 全文搜索”查看引擎状态与重建索引。默认只索引公开文章和按考试隔离的题目。生活动态由 `SEARCH_INDEX_SHARES` 单独控制。关闭引擎后文章仍可用数据库检索。
 
 ## 技术栈
 
@@ -10,8 +26,8 @@
 | Rust 原生计算加速 | PyO3 + maturin (`qingci_accel`) | 加速图片压缩、SVG 消毒、文本摘要/高亮、考试统计、证书签发（ACME DNS-01）、系统监控与备份打包 |
 | Python 后端控制面 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8.4 + Alembic | 负责 Passkey/TOTP 认证、内容/考试/工作台写入、证书/运维/备份管理与数据库迁移 |
 | 前端 | Vue 3 + Vite + TypeScript（`~5.9.x`） | 同一份 `dist` 按域名分发全部板块；支持经典首页 / 平台导航门户切换与模块开关 |
-| 可选外部服务 | Meilisearch / OpenAI 兼容 AI / SMTP | 均默认可降级或关闭，不阻塞核心功能 |
-| 生产部署 | All-in-One 单镜像（`Dockerfile.allinone`）或 Docker Compose | All-in-One 内置 Nginx + MySQL 8.4 + Rust 网关 + FastAPI，单容器单卷（`/data`）开箱即用 |
+| 可选外部服务 | OpenAI 兼容 AI / SMTP | 均默认可降级或关闭，不阻塞核心功能 |
+| 生产部署 | All-in-One 单镜像（`Dockerfile.allinone`）或 Docker Compose | All-in-One 内置 Nginx + MySQL 8.4 + Meilisearch 1.12.8 + Rust 网关 + FastAPI，单容器单卷（`/data`）开箱即用 |
 
 > `asyncmy` 连接 MySQL 8 `caching_sha2_password` 依赖 `requirements.txt` 中的 `cryptography`，勿移除。
 
@@ -42,7 +58,7 @@ qingci-web/
 │   ├── tests/                           # pytest 集成与单测
 │   ├── .env.example / .env.dev          # 环境变量全量模板 / 本地开发模板
 │   ├── Dockerfile                       # 多阶段构建 Rust 扩展与 Python 3.14 运行时镜像
-│   ├── docker-entrypoint.sh             # 自动迁移并启动 uvicorn
+│   ├── docker-entrypoint.sh             # 自动迁移、初始化搜索并启动网关和 uvicorn
 │   ├── requirements.txt                 # 依赖声明
 │   ├── requirements-dev.txt             # 开发与测试依赖（含 maturin）
 │   ├── requirements.lock                # Python 3.14 精确锁定（生产镜像专用）
@@ -57,6 +73,8 @@ qingci-web/
 │   └── openresty/                       # 历史 1Panel OpenResty 宿主机模板参考
 ├── .github/workflows/                   # GitHub Actions CI 门禁与 GHCR 镜像发布工作流
 ├── docker-compose.yml                   # 生产 Docker 编排（api + web，可选 db / search profile）
+├── allinone-manage.sh                   # 一体化安装、快照、升级与索引重建
+├── install-offline.sh                   # 与 Release 部署包中的 VERSION 和 IMAGES.sha256 配合
 ├── docker-setup.sh                      # 交互式部署配置向导（生成 .env 与外部 Docker 网络配置）
 ├── .env.example                         # Docker 生产环境唯一配置模板（复制为根目录 .env）
 ├── release.sh / deploy.sh               # 传统宿主机 tar 包发布/备份脚本（兼容保留）
@@ -79,18 +97,21 @@ mysql -h 127.0.0.1 -u root -p -e "
 cd backend
 cp .env.dev .env                         # 按需修改 DATABASE_URL 中的账号密码
 uv venv .venv --python 3.14              # 或 python3 -m venv .venv
-uv pip install --python .venv/bin/python -r requirements-dev.txt
+uv pip install --python .venv/bin/python -c requirements.lock -r requirements-dev.txt
+VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml
 .venv/bin/python -m alembic upgrade head
 .venv/bin/python -m uvicorn app.main:app --reload --port 8000
 ```
 
 常用调试端点：`http://localhost:8000/docs`（Swagger UI）、`http://localhost:8000/api/health`、`http://localhost:8000/api/health/db`。
 
+另开终端，在 `backend` 下执行 `cargo run --manifest-path gateway/Cargo.toml` 启动网关（8001），导航服务、工具与站点管理依赖该进程。开发环境没有搜索实例时，在 `backend/.env` 中设置 `MEILI_ENABLED=false`。若启用，确保相关变量指向独立开发实例，再运行 `.venv/bin/python -m app.cli rebuild-search`。
+
 ### 3. 启动前端
 
 ```bash
 cd frontend
-npm ci                                   # 要求 Node 20+
+npm ci                                   # 推荐 Node 22.12+
 npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 与 /uploads
 ```
 
@@ -129,3 +150,7 @@ npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 
 
 - [`docs/plan.md`](docs/plan.md)：项目初始技术规划基线（历史背景参考）。
 - [`docs/review-2026-11.md`](docs/review-2026-11.md)：2026-11 全项目审阅与整改台账快照。
+
+## 开源许可
+
+本项目代码使用 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）。前台页脚“源代码”指向相应版本。发布自己的修改版时，请将 `frontend/src/components/SiteFooter.vue` 中的链接更新到实际部署的对应源码。依赖及打包组件见[第三方说明](docs/third-party.md)。

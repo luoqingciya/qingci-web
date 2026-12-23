@@ -490,6 +490,19 @@ async def rebuild(db: AsyncSession) -> dict[str, Any]:
 
     counts: dict[str, int] = {}
 
+    async def replace_index(uid: str, docs: list[dict[str, Any]]) -> None:
+        # 维护命令需要确认清空和批量写入均完成，不能把已入队误报为重建成功。
+        async def check(task: int | None) -> None:
+            if task is not None:
+                result = await provider.wait(task, timeout_ms=120_000)
+                if result.get("status") != "succeeded":
+                    raise BizError(ErrorCode.SEARCH_UNAVAILABLE, f"索引 {uid} 重建失败")
+
+        await check(await provider.clear(uid))
+        for start in range(0, len(docs), 500):
+            await check(await provider.upsert(uid, docs[start : start + 500]))
+        counts[uid] = len(docs)
+
     posts = await blog_repo.list_published_entries(db)
     categories, tags = await blog_repo.load_taxonomy(db, posts)
     documents = [
@@ -504,9 +517,7 @@ async def rebuild(db: AsyncSession) -> dict[str, Any]:
         )
         for post in posts
     ]
-    await provider.clear(indexes.POSTS_INDEX)
-    await upsert_documents(indexes.POSTS_INDEX, documents)
-    counts[indexes.POSTS_INDEX] = len(documents)
+    await replace_index(indexes.POSTS_INDEX, documents)
 
     questions = await exam_repo.list_all_questions(db)
     titles = {exam.id: exam.title for exam in await exam_repo.list_exams(db)}
@@ -514,16 +525,12 @@ async def rebuild(db: AsyncSession) -> dict[str, Any]:
         indexes.question_document(item, exam_title=titles.get(item.exam_id, ""))
         for item in questions
     ]
-    await provider.clear(indexes.QUESTIONS_INDEX)
-    await upsert_documents(indexes.QUESTIONS_INDEX, question_docs)
-    counts[indexes.QUESTIONS_INDEX] = len(question_docs)
+    await replace_index(indexes.QUESTIONS_INDEX, question_docs)
 
     if settings.SEARCH_INDEX_SHARES:
         shares = await share_repo.list_all_shares(db)
         share_docs = [indexes.share_document(item) for item in shares]
-        await provider.clear(indexes.SHARES_INDEX)
-        await upsert_documents(indexes.SHARES_INDEX, share_docs)
-        counts[indexes.SHARES_INDEX] = len(share_docs)
+        await replace_index(indexes.SHARES_INDEX, share_docs)
 
     return {"indexes": handled, "documents": counts}
 

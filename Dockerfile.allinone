@@ -51,6 +51,8 @@ RUN cargo build --release --manifest-path gateway/Cargo.toml \
     && rm -rf gateway/target
 
 
+FROM getmeili/meilisearch:v1.12.8 AS search-engine
+
 FROM python:3.14-slim-bookworm AS runtime
 
 ENV PATH="/opt/venv/bin:${PATH}" \
@@ -110,6 +112,17 @@ RUN chmod 0755 /usr/local/bin/qingci-reload-nginx /usr/local/bin/qingci-allinone
     && chmod 0440 /etc/sudoers.d/qingci-nginx \
     && visudo -cf /etc/sudoers.d/qingci-nginx \
     && chown -R appuser:appuser /app
+
+# 使用上游镜像自带的 musl 加载器，避免覆盖 Debian 的系统库。
+COPY --from=search-engine /bin/meilisearch /opt/meili/meilisearch
+COPY --from=search-engine /lib/ld-musl-*.so.1 /opt/meili/
+COPY --from=search-engine /usr/lib/libgcc_s.so.1 /opt/meili/
+RUN /opt/meili/ld-musl-*.so.1 --library-path /opt/meili /opt/meili/meilisearch --version
+COPY --chmod=0755 deploy/allinone/reindex.sh /usr/local/bin/qingci-reindex
+COPY deploy/licenses/ /usr/share/doc/qingci-web/
+COPY LICENSE /usr/share/doc/qingci-web/LICENSE
+COPY LICENSE /usr/share/nginx/html/LICENSE.txt
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
 VOLUME ["/data"]
 

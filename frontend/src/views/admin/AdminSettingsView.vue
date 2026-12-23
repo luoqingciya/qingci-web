@@ -646,6 +646,7 @@ onUnmounted(() => {
         />
 
         <SettingsComplianceTab
+          :active="activeTab === 'compliance'"
           v-show="activeTab === 'compliance'"
           :icp="icp"
           :police="police"

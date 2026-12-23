@@ -1,0 +1,12 @@
+# 软件许可与第三方组件
+
+本仓库项目代码采用 [GNU Affero General Public License v3.0](../LICENSE)（SPDX 标识 `AGPL-3.0-only`）。本文件列出主要第三方软件的来源，第三方软件保留各自的版权和许可。
+
+| 组件 | 来源与许可信息 |
+| --- | --- |
+| Meilisearch 1.12.8 | [对应版本源代码](https://github.com/meilisearch/meilisearch/tree/v1.12.8)、[MIT 授权文本](../deploy/licenses/meilisearch.txt) |
+| Alpine 运行库 | 一体化镜像从上游 Meilisearch 镜像复制 musl 加载器和 libgcc。参见 [musl 版权声明](../deploy/licenses/musl.txt)、[Alpine 3.20 软件包构建配方](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.20-stable/main) 和 [GCC 运行库例外](https://www.gnu.org/licenses/gcc-exception-3.1.html) |
+| MySQL Community Server 8.4 | [Oracle 社区版下载及源代码](https://dev.mysql.com/downloads/mysql/8.4.html)、[官方容器构建文件](https://github.com/docker-library/mysql) |
+| Nginx | [Nginx 许可文本](https://nginx.org/LICENSE)、[发行源代码](https://nginx.org/en/download.html) |
+
+完整依赖版本见源码的 `frontend/package-lock.json`、`backend/requirements.lock` 和两个 Rust 工程的 `Cargo.lock`。镜像内的操作系统组件还提供各自的软件包记录和版权说明。分发修改版时请同步更新页脚的源码地址和部署包中的许可文件。

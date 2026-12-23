@@ -59,7 +59,20 @@ export APP_ENV="${APP_ENV:-production}"
 export APP_NAME="${APP_NAME:-qingci-web}"
 export SITE_DOMAIN="${SITE_DOMAIN:-localhost}"
 export RP_ID="${RP_ID:-${SITE_DOMAIN%%:*}}"
-export MEILI_ENABLED="${MEILI_ENABLED:-false}"
+export MEILI_ENABLED="${MEILI_ENABLED:-true}"
+export MEILI_URL="${MEILI_URL:-http://127.0.0.1:7700}"
+if [ "$MEILI_ENABLED" = true ]; then
+  if [ "$MEILI_URL" = http://127.0.0.1:7700 ]; then
+    if [ -z "${EMBEDDED_SEARCH_KEY:-}" ]; then
+      EMBEDDED_SEARCH_KEY="$(openssl rand -hex 32)"
+      persist_secret EMBEDDED_SEARCH_KEY "$EMBEDDED_SEARCH_KEY"
+    fi
+    export MEILI_MASTER_KEY="$EMBEDDED_SEARCH_KEY"
+  elif [ -z "${MEILI_MASTER_KEY:-}" ]; then
+    echo "External Meilisearch requires MEILI_MASTER_KEY" >&2
+    exit 1
+  fi
+fi
 export FORCE_HTTPS="${FORCE_HTTPS:-false}"
 export EMBEDDED_MYSQL="${EMBEDDED_MYSQL:-true}"
 export MYSQL_DATABASE="${MYSQL_DATABASE:-qingci_web}"
@@ -86,6 +99,7 @@ EOF
 chmod 644 "$RUNTIME_ENV"
 
 # Track background PIDs for graceful shutdown
+MEILI_PID=""
 MYSQL_PID=""
 GATEWAY_PID=""
 UVICORN_PID=""
@@ -104,6 +118,10 @@ shutdown() {
   if [ -n "$GATEWAY_PID" ] && kill -0 "$GATEWAY_PID" 2>/dev/null; then
     kill -TERM "$GATEWAY_PID" 2>/dev/null || true
     wait "$GATEWAY_PID" 2>/dev/null || true
+  fi
+  if [ -n "$MEILI_PID" ] && kill -0 "$MEILI_PID" 2>/dev/null; then
+    kill -TERM "$MEILI_PID" 2>/dev/null || true
+    wait "$MEILI_PID" 2>/dev/null || true
   fi
   if [ -n "$MYSQL_PID" ] && kill -0 "$MYSQL_PID" 2>/dev/null; then
     kill -TERM "$MYSQL_PID" 2>/dev/null || true
@@ -188,6 +206,33 @@ if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
   gosu appuser alembic upgrade head
 fi
 
+# Start the embedded index only on loopback. Never expose a master key in argv.
+if [ "$MEILI_ENABLED" = true ] && [ "$MEILI_URL" = http://127.0.0.1:7700 ]; then
+  SEARCH_DIR="$DATA_DIR/meili"
+  install -d -o appuser -g appuser -m 700 "$SEARCH_DIR"
+  touch "$LOG_DIR/meili.log"
+  chmod 600 "$LOG_DIR/meili.log"
+  (
+    cd "$SEARCH_DIR"
+    export MEILI_ENV=production MEILI_NO_ANALYTICS=true MEILI_HTTP_ADDR=127.0.0.1:7700
+    export MEILI_MAX_INDEXING_MEMORY="${MEILI_MAX_INDEXING_MEMORY:-128MiB}"
+    export MEILI_MAX_INDEXING_THREADS="${MEILI_MAX_INDEXING_THREADS:-1}"
+    exec gosu appuser /opt/meili/ld-musl-*.so.1 --library-path /opt/meili /opt/meili/meilisearch
+  ) >> "$LOG_DIR/meili.log" 2>&1 &
+  MEILI_PID=$!
+  for i in $(seq 1 30); do
+    curl -fs --max-time 1 "$MEILI_URL/health" >/dev/null && break
+    kill -0 "$MEILI_PID" 2>/dev/null || break
+    sleep 1
+  done
+  if curl -fs --max-time 2 "$MEILI_URL/health" >/dev/null; then
+    gosu appuser python -m app.cli rebuild-search --if-missing ||
+      echo "[qingci-allinone] search bootstrap failed; run reindex after checking logs" >&2
+  else
+    echo "[qingci-allinone] search unavailable; article search will use SQL" >&2
+  fi
+fi
+
 # ---------------- 3. Nginx Listeners & Auto-TLS ----------------
 : > /etc/nginx/snippets/ip-blacklist.conf
 : > /etc/nginx/snippets/block-ip-direct.conf
@@ -226,7 +271,7 @@ NGINX_PID=$!
 # Safe copytruncate log rotation (keeps open O_APPEND descriptors valid without multi-worker races)
 rotate_logs_if_needed() {
   max_bytes="${LOG_MAX_BYTES:-10485760}"
-  for lf in "$LOG_DIR/app.log" "$LOG_DIR/gateway.log" "$LOG_DIR/nginx-error.log" "$LOG_DIR/nginx-access.log"; do
+  for lf in "$LOG_DIR/meili.log" "$LOG_DIR/app.log" "$LOG_DIR/gateway.log" "$LOG_DIR/nginx-error.log" "$LOG_DIR/nginx-access.log"; do
     [ -f "$lf" ] || continue
     sz="$(wc -c < "$lf" 2>/dev/null || echo 0)"
     if [ "$sz" -gt "$max_bytes" ]; then
@@ -258,6 +303,10 @@ while true; do
     echo "[qingci-allinone] nginx exited unexpectedly" >&2
     shutdown
     exit 1
+  fi
+  if [ -n "$MEILI_PID" ] && ! kill -0 "$MEILI_PID" 2>/dev/null; then
+    echo "[qingci-allinone] search exited; using SQL until restart" >&2
+    MEILI_PID=""
   fi
   LOOP_TICK=$((LOOP_TICK + 1))
   if [ $((LOOP_TICK % 150)) -eq 0 ]; then

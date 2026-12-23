@@ -133,7 +133,7 @@ prompt_input() {
     else
       printf '%s: ' "$__label"
     fi
-    IFS= read -r __reply || true
+    IFS= read -r __reply || { err "输入中断，已取消配置。"; exit 1; }
     __reply="$(trim "$__reply")"
     if [[ -z "$__reply" ]]; then
       if [[ -n "$__default" ]]; then
@@ -159,7 +159,7 @@ prompt_yn() {
   [[ "$__default" == "y" ]] && __hint="[Y/n]"
   while true; do
     printf '%s %s: ' "$__label" "$__hint"
-    IFS= read -r __reply || true
+    IFS= read -r __reply || { err "输入中断，已取消配置。"; exit 1; }
     __reply="$(trim "$__reply")"
     if [[ -z "$__reply" ]]; then
       __reply="$__default"
@@ -235,8 +235,14 @@ if [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   info "检测到本机已导入的镜像标签：${LOCAL_TAGS[*]}"
 fi
 
-DEFAULT_TAG="$(old_val IMAGE_TAG "v1.0.0")"
-prompt_input IMAGE_TAG "镜像标签 IMAGE_TAG（须与 GHCR 拉取或 docker load 标签一致）" "$DEFAULT_TAG"
+release_tag=v1.3.1
+if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
+DEFAULT_TAG="${QINGCI_RELEASE_TAG:-$(old_val IMAGE_TAG "$release_tag")}"
+if [[ "${QINGCI_OFFLINE:-0}" = 1 ]]; then
+  IMAGE_TAG="$DEFAULT_TAG"
+else
+  prompt_input IMAGE_TAG "镜像标签 IMAGE_TAG（须与 GHCR 拉取或 docker load 标签一致）" "$DEFAULT_TAG"
+fi
 prompt_input HTTP_BIND "Nginx 监听地址 HTTP_BIND（外层有宿主机 HTTPS 反代时保持 127.0.0.1:8080）" "$(old_val HTTP_BIND "127.0.0.1:8080")"
 
 # ---------------- 第 2 步：Docker 网络 ----------------
@@ -441,11 +447,11 @@ fi
 
 # ---------------- 第 5 步：可选功能 ----------------
 
-printf '\n\033[1m[5/5] 可选扩展服务（默认全部跳过，直接回车即可）\033[0m\n'
+printf '\n\033[1m[5/5] 可选扩展服务（新安装默认开启内嵌全文搜索）\033[0m\n'
 
 # Meilisearch
-MEILI_DEF="n"
-[[ "$(old_val MEILI_ENABLED "false")" == "true" ]] && MEILI_DEF="y"
+MEILI_DEF="y"
+[[ "$(old_val MEILI_ENABLED "true")" == "false" ]] && MEILI_DEF="n"
 prompt_yn ENABLE_MEILI "是否启用 Meilisearch 全文搜索？" "$MEILI_DEF"
 
 MEILI_URL="$(old_val MEILI_URL "http://meilisearch:7700")"
@@ -464,7 +470,7 @@ if [[ "$ENABLE_MEILI" == "y" ]]; then
   else
     prompt_input MEILI_URL "外部 Meilisearch URL" "$MEILI_URL"
   fi
-  if [[ -z "$MEILI_MASTER_KEY" ]]; then
+  if [[ "$MEILI_LOC" = 1 && -z "$MEILI_MASTER_KEY" ]]; then
     MEILI_MASTER_KEY="$(gen_urlsafe_secret 32)"
   fi
   prompt_input MEILI_MASTER_KEY "MEILI_MASTER_KEY" "$MEILI_MASTER_KEY" 0 1
@@ -539,6 +545,8 @@ UVICORN_WORKERS="$(old_val UVICORN_WORKERS "2")"
 RUN_MIGRATIONS="$(old_val RUN_MIGRATIONS "true")"
 FORWARDED_ALLOW_IPS="$(old_val FORWARDED_ALLOW_IPS "*")"
 MEILI_TIMEOUT="$(old_val MEILI_TIMEOUT "5")"
+MEILI_MAX_INDEXING_MEMORY="$(old_val MEILI_MAX_INDEXING_MEMORY "128MiB")"
+MEILI_MAX_INDEXING_THREADS="$(old_val MEILI_MAX_INDEXING_THREADS "1")"
 AI_TIMEOUT="$(old_val AI_TIMEOUT "30")"
 
 # ---------------- 写入配置与目录 ----------------
@@ -551,7 +559,9 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 umask 077
-cat > "$ENV_FILE" <<EOF
+next_env=$(mktemp "$SCRIPT_DIR/.env.tmp.XXXXXXXX")
+trap 'rm -f -- "$next_env"' EXIT
+cat > "$next_env" <<EOF
 # 由 docker-setup.sh 生成（$(date '+%Y-%m-%d %H:%M:%S')），可随时重新运行 ./docker-setup.sh 调整
 
 # 一、核心配置
@@ -581,6 +591,8 @@ MEILI_ENABLED=${MEILI_ENABLED}
 MEILI_URL=${MEILI_URL}
 MEILI_MASTER_KEY=${MEILI_MASTER_KEY}
 MEILI_TIMEOUT=${MEILI_TIMEOUT}
+MEILI_MAX_INDEXING_MEMORY=${MEILI_MAX_INDEXING_MEMORY}
+MEILI_MAX_INDEXING_THREADS=${MEILI_MAX_INDEXING_THREADS}
 SEARCH_INDEX_SHARES=${SEARCH_INDEX_SHARES}
 
 AI_ENABLED=${AI_ENABLED}
@@ -618,7 +630,9 @@ IMAGE_QUALITY=${IMAGE_QUALITY}
 SNAPSHOT_RETAIN_DAYS=${SNAPSHOT_RETAIN_DAYS}
 IP2REGION_XDB=${IP2REGION_XDB}
 EOF
-chmod 600 "$ENV_FILE"
+chmod 600 "$next_env"
+mv "$next_env" "$ENV_FILE"
+trap - EXIT
 
 if [[ -n "$EXTERNAL_NETWORK" ]]; then
   cat > "$OVERRIDE_FILE" <<EOF
@@ -671,18 +685,23 @@ echo "  镜像标签:   $IMAGE_TAG"
 echo "  启用 Profile: ${COMPOSE_PROFILES:-无（仅 api + web）}"
 echo "  主域名:     $SITE_DOMAIN | Passkey Origin: $RP_ORIGIN"
 if [[ -n "$SETUP_TOKEN" ]]; then
-  echo "  SETUP_TOKEN: $SETUP_TOKEN  （首次访问 /admin/setup 注册后请清空并重启 api）"
+  echo "  SETUP_TOKEN: $SETUP_TOKEN  （首次在后台域名的 /setup 注册后请清空并重新创建 api）"
 fi
 echo ""
 warn "请务必离线备份 .env 中的 FERNET_KEY（变更会失效已绑定的 TOTP 两步验证）。"
 echo ""
-if [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
+if [[ "${1:-}" == --up ]]; then
+  docker compose config -q
+  if [[ "${QINGCI_OFFLINE:-0}" != 1 ]]; then docker compose pull; fi
+  docker compose up -d --no-build --pull never --wait --wait-timeout 240
+  ok "部署完成。请在后台域名的 /setup 初始化管理员。"
+elif [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   echo "下一步启动服务（使用本机已导入镜像）："
-  echo "  docker compose up -d --no-build"
+  echo "  docker compose up -d --no-build --pull never"
 else
   echo "下一步启动服务："
   echo "  # 若已通过 docker load 导入离线包："
-  echo "  docker compose up -d --no-build"
+  echo "  docker compose up -d --no-build --pull never"
   echo "  # 若从 GHCR 在线拉取镜像："
   echo "  docker compose pull && docker compose up -d"
 fi

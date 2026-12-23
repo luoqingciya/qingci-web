@@ -6,6 +6,11 @@ if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
   alembic upgrade head
 fi
 
+# 只为项目自带的独立搜索服务自动初始化，外部实例由管理员显式重建。
+if [ "${MEILI_ENABLED:-false}" = true ] && [ "${MEILI_URL:-}" = http://meilisearch:7700 ]; then
+  python -m app.cli rebuild-search --if-missing || echo "[qingci-api] search initialization failed; check the engine and run rebuild-search" >&2
+fi
+
 # 自动探测容器内核是否启用 IPv6：启用时监听 ::（Linux 双栈同时承接 IPv4 + IPv6），
 # 纯 IPv4 宿主机自动降级回 0.0.0.0。
 if [ -r /proc/net/if_inet6 ]; then

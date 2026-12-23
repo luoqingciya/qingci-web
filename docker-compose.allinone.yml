@@ -21,12 +21,20 @@ services:
       APP_ENV: ${APP_ENV:-production}
       APP_NAME: ${APP_NAME:-qingci-web}
       SITE_DOMAIN: ${SITE_DOMAIN:-localhost}
+      RP_ID: ${RP_ID:-}
+      RP_ORIGIN: ${RP_ORIGIN:-}
       # 是否在检测到有效 SSL 证书时自动将 HTTP 301 重定向到 HTTPS
       FORCE_HTTPS: ${FORCE_HTTPS:-false}
       # 首次部署强烈建议设置随机引导口令，建完管理员账号后删除
       SETUP_TOKEN: ${SETUP_TOKEN:-}
       # 内置 MySQL 缓冲池大小（1G 内存机器可调为 128M）
       MYSQL_BUFFER_POOL_SIZE: ${MYSQL_BUFFER_POOL_SIZE:-256M}
+      MEILI_ENABLED: ${MEILI_ENABLED:-true}
+      MEILI_URL: ${MEILI_URL:-http://127.0.0.1:7700}
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-}
+      MEILI_MAX_INDEXING_MEMORY: ${MEILI_MAX_INDEXING_MEMORY:-128MiB}
+      MEILI_MAX_INDEXING_THREADS: ${MEILI_MAX_INDEXING_THREADS:-1}
+      SEARCH_INDEX_SHARES: ${SEARCH_INDEX_SHARES:-false}
       UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
       LOG_TIMEZONE: ${LOG_TIMEZONE:-Asia/Shanghai}
     volumes:
@@ -45,7 +53,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 60s
+      start_period: 120s
 
 volumes:
   qingci_data:

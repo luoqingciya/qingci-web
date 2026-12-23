@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import SearchMaintenance from './SearchMaintenance.vue'
 import type { MaintenanceStatus } from '../../api/workspace'
 import FileUploader from '../FileUploader.vue'
 
 defineProps<{
+  active: boolean
   icp: { enabled: boolean; number: string; link: string }
   police: { enabled: boolean; number: string; link: string; icon: string }
   iconUploading: boolean
@@ -154,6 +156,7 @@ function formatBytes(bytes: number): string {
       </section>
     </div>
 
+    <SearchMaintenance :active="active" />
     <!-- 数据库自我规整 -->
     <section v-if="maintenance" class="st-card">
       <div class="st-card__head">

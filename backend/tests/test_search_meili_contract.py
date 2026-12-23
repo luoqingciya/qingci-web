@@ -1,7 +1,6 @@
 """Meilisearch provider 的请求契约测试（**不需要真实引擎**）。
 
-本机无法下载 Meilisearch 二进制（GitHub release 的 CDN 连接被重置），
-因此用一台**本地录制服务器**替代：它按 Meilisearch 的 HTTP 协议回应，
+使用**本地录制服务器**：它按 Meilisearch 的 HTTP 协议回应，
 并记录我们发出的每一个请求。
 
 这能验证两件事：

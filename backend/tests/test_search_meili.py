@@ -7,9 +7,9 @@
 
 ```bash
 # 先起一个 Meilisearch（数据目录用临时目录即可）
-./meilisearch --master-key devkey --db-path /tmp/meili-test --no-analytics
+./meilisearch --master-key test-only-index-key --db-path /tmp/meili-test --no-analytics
 
-MEILI_TEST_URL=http://127.0.0.1:7700 MEILI_TEST_KEY=devkey \\
+MEILI_TEST_URL=http://127.0.0.1:7700 MEILI_TEST_KEY=test-only-index-key \\
   .venv/Scripts/python.exe -m pytest tests/test_search_meili.py -v
 ```
 
@@ -49,6 +49,12 @@ async def _clean(provider: MeilisearchProvider) -> None:
         await provider.clear(uid)
 
 
+async def _completed(provider: MeilisearchProvider, task: int | None) -> None:
+    assert task is not None
+    result = await provider.wait(task, timeout_ms=10000)
+    assert result["status"] == "succeeded", result
+
+
 async def test_health(provider: MeilisearchProvider) -> None:
     assert await provider.health()
 
@@ -61,7 +67,7 @@ async def test_ensure_indexes_creates_all(provider: MeilisearchProvider) -> None
 
 async def test_upsert_and_search_round_trip(provider: MeilisearchProvider) -> None:
     await provider.ensure_indexes()
-    await provider.upsert(
+    task = await provider.upsert(
         indexes.POSTS_INDEX,
         [
             {
@@ -76,6 +82,7 @@ async def test_upsert_and_search_round_trip(provider: MeilisearchProvider) -> No
         ],
     )
 
+    await _completed(provider, task)
     hits = await provider.search(indexes.POSTS_INDEX, "Meilisearch", limit=10)
 
     assert len(hits) == 1
@@ -89,7 +96,7 @@ async def test_chinese_substring_search(provider: MeilisearchProvider) -> None:
     搜索功能对中文站点基本没用。
     """
     await provider.ensure_indexes()
-    await provider.upsert(
+    task = await provider.upsert(
         indexes.POSTS_INDEX,
         [
             {
@@ -104,6 +111,7 @@ async def test_chinese_substring_search(provider: MeilisearchProvider) -> None:
         ],
     )
 
+    await _completed(provider, task)
     hits = await provider.search(indexes.POSTS_INDEX, "青瓷", limit=10)
 
     assert len(hits) == 1, "中文分词后应能命中部分关键词"
@@ -112,7 +120,7 @@ async def test_chinese_substring_search(provider: MeilisearchProvider) -> None:
 async def test_filter_by_exam_id(provider: MeilisearchProvider) -> None:
     """题目按 exam_id 隔离依赖这条：过滤字段必须真的生效。"""
     await provider.ensure_indexes()
-    await provider.upsert(
+    task = await provider.upsert(
         indexes.QUESTIONS_INDEX,
         [
             {
@@ -142,6 +150,7 @@ async def test_filter_by_exam_id(provider: MeilisearchProvider) -> None:
         ],
     )
 
+    await _completed(provider, task)
     hits = await provider.search(indexes.QUESTIONS_INDEX, "Python", limit=10, filter="exam_id = 7")
 
     assert [hit["id"] for hit in hits] == ["1"]
@@ -150,7 +159,7 @@ async def test_filter_by_exam_id(provider: MeilisearchProvider) -> None:
 async def test_delete_by_filter_only_removes_matching(provider: MeilisearchProvider) -> None:
     """整场重推题目时靠它清旧文档，删多了会误伤别的考试。"""
     await provider.ensure_indexes()
-    await provider.upsert(
+    task = await provider.upsert(
         indexes.QUESTIONS_INDEX,
         [
             {"id": "1", "exam_id": 7, "stem": "A", "type": 1, "order_no": 1},
@@ -158,18 +167,22 @@ async def test_delete_by_filter_only_removes_matching(provider: MeilisearchProvi
         ],
     )
 
-    await provider.delete_by_filter(indexes.QUESTIONS_INDEX, "exam_id = 7")
+    await _completed(provider, task)
+    task = await provider.delete_by_filter(indexes.QUESTIONS_INDEX, "exam_id = 7")
 
+    await _completed(provider, task)
     remaining = await provider.search(indexes.QUESTIONS_INDEX, "", limit=10)
     assert [hit["id"] for hit in remaining] == ["2"]
 
 
 async def test_clear_empties_index(provider: MeilisearchProvider) -> None:
     await provider.ensure_indexes()
-    await provider.upsert(indexes.POSTS_INDEX, [{"id": "1", "title": "x", "status": 1}])
+    task = await provider.upsert(indexes.POSTS_INDEX, [{"id": "1", "title": "x", "status": 1}])
 
-    await provider.clear(indexes.POSTS_INDEX)
+    await _completed(provider, task)
+    task = await provider.clear(indexes.POSTS_INDEX)
 
+    await _completed(provider, task)
     assert await provider.search(indexes.POSTS_INDEX, "x", limit=10) == []
 
 

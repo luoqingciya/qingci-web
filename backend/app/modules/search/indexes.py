@@ -46,9 +46,7 @@ class IndexSpec:
             filterable_attributes=list(self.filterable),
             sortable_attributes=list(self.sortable),
             displayed_attributes=list(self.displayed) or None,
-            # 中文没有空格分词，Meilisearch 默认按空格切会把整句当成一个词。
-            # 这里不引入额外分词器（需要 Meilisearch 企业版或外部分词服务），
-            # 但保留 typo_tolerance 默认值，至少能命中短词与标签。
+            # 使用引擎内置分词和默认容错，中文命中由真实引擎集成测试覆盖。
             typo_tolerance=None,
         )
 

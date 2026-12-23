@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { version } from '../../package.json'
 import LakeNight from './LakeNight.vue'
 import { computed } from 'vue'
 
@@ -43,6 +44,8 @@ const policeHref = computed(() => safeLink(props.config?.police_link))
   <LakeNight v-if="landscape && !config?.theme?.background_image" distant />
   <footer class="footer">
     <div class="footer__row">
+      <a class="footer__link" :href="'https://github.com/luoqingciya/qingci-web/tree/v' + version"
+        target="_blank" rel="noopener noreferrer" title="AGPLv3 · 查看此版本源代码">源代码</a>
       <span v-if="footerText" class="footer__text">{{ footerText }}</span>
 
       <a

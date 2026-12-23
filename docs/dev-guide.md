@@ -98,7 +98,7 @@ router  →  service  →  repository  →  model
 | `status` / `unlock` / `reset-password` | 查看单账号状态 / 解除锁定 / 重置密码并全量踢下线 |
 | `purge-snapshots [--days 30]` | 按保留期清理过期考试抓拍文件及记录 |
 | `purge-sessions` | 清理过期 `sessions`、过期 `passkey_challenges` 与过期 `pending_2fa_tokens` |
-| `rebuild-search` | 全量重建 Meilisearch 索引 |
+| `rebuild-search` | 全量重建 Meilisearch 索引。加 `--if-missing` 在三个索引都存在时跳过 |
 | `purge-orphans [--force]` | 巡检 `uploads/` 下未被引用的孤儿文件（不加 `--force` 只列出不删除；刻意不碰 `proctor/`） |
 | `notify-todo-due [--tz-offset -480]` | 发送今日到期 / 已逾期待办邮件摘要（未配完整 SMTP 时静默跳过） |
 
@@ -196,6 +196,11 @@ router  →  service  →  repository  →  model
 
 ### 6. 搜索（`search`）
 
+- 一体化镜像和分容器向导默认启用 Meilisearch 1.12.8。独立开发配置按环境变量启用。首次启动自带引擎时，入口脚本在迁移后调用 `rebuild-search --if-missing`。外部引擎需要手动初始化。使用独立实例，重建会清空并重写同名索引。
+- 管理员可在“站点设置 → 备案与维护 → 全文搜索”查询 `GET /api/search/status` 并确认执行 `POST /api/search/rebuild`。批量写入每批最多 500 条，等待清空和写入任务成功。单条增量同步沿用后台任务。
+- 真机测试变量 `MEILI_TEST_URL` 和 `MEILI_TEST_KEY` 只能指向可丢弃的测试实例。测试会清空索引。CI 使用单独的 MySQL 和 Meilisearch 服务，覆盖中文分词、题目过滤和异步写入可见性。
+
+
 - Meilisearch 为可选依赖：`MEILI_ENABLED=false` 或引擎不可用时，写入侧在 `BackgroundTasks` 内记录日志并静默跳过，读取侧先校验参数与 `exam_token` 再在仅 `all`/`post` 口径下自动降级 SQL 匹配已发布文章（转义 LIKE `%` / `_` 通配符并标 `degraded: true`；题目与动态在降级时不返回）。
 - 只索引已发布文章（`filter=status = 1`）；题目索引不含答案，检索强制传 `exam_token` 并校验开放状态；改考试标题、整场重推题目与重建索引保持同步（`delete_by_filter` 清旧文档后再 upsert）；`ensure_indexes` 修改设置后逐一 `wait_for_task`。
 - 支持 `offset` 分页与真实总命中数（Meilisearch 读取 `estimated_total_hits`，SQL 降级先执行 `COUNT(*)`）；前端搜索页接入 `Pagination` 并将命中高亮经 `DOMPurify.sanitize(val, { ALLOWED_TAGS: ['em'], ALLOWED_ATTR: [] })` 消毒。
@@ -234,12 +239,17 @@ router  →  service  →  repository  →  model
 
 ## 六、构建、CI/CD 与运维脚本分工
 
+一体化镜像入口为 `deploy/allinone/entrypoint.sh`。控制脚本是 `allinone-manage.sh`，分容器向导是 `docker-setup.sh`。维护者通过 `deploy/package-offline.sh` 生成部署包、两种镜像包和校验清单，用户通过 `install-offline.sh` 在本地加载。构建和部署详见[部署指南](deploy-guide.md)。
+
+前台通过快捷键 Ctrl/⌘ + K 或 / 打开搜索。文章分享链接走 `/social-card/{slug}`，由 FastAPI 输出公开文章元数据。关停博客会同步关闭 RSS 和分享预览。页脚链接指向当前版本的源代码，发布修改版时应让链接指向实际运行版本。
+
+
 | 产物 / 脚本 | 运行位置 | 职责 | 详情 |
 | --- | --- | --- | --- |
 | `.github/workflows/ci.yml` | GitHub Actions | 对 `main` 与 PR 运行 Rust / 前端 / 后端（含 MySQL 8.4 Alembic `upgrade`/`downgrade`/`check` 与 `pytest`）全量门禁 | [`deploy-guide.md`](deploy-guide.md) |
-| `.github/workflows/docker-publish.yml` | GitHub Actions | 校验 `docker-compose.yml`，多阶段构建 `api` / `web` 镜像并推送至 GHCR | [`deploy-guide.md`](deploy-guide.md) |
+| `.github/workflows/docker-publish.yml` | GitHub Actions | 校验两份 Compose，推送 api、web、allinone 到 GHCR，正式版本标签另打包离线镜像并发布到 GitHub Release | [`deploy-guide.md`](deploy-guide.md) |
 | `docker-compose.yml` | 生产宿主 | 编排 `api`（FastAPI + `qingci_accel`）与 `web`（Nginx + `dist`），可选 `db` / `search` profile | [`deploy-guide.md`](deploy-guide.md) |
-| `backend/docker-entrypoint.sh` | `api` 容器内 | 按 `RUN_MIGRATIONS` 自动执行 `alembic upgrade head`，并启动 `uvicorn` | [`deploy-guide.md`](deploy-guide.md) |
+| `backend/docker-entrypoint.sh` | `api` 容器内 | 按 `RUN_MIGRATIONS` 自动执行 `alembic upgrade head`，按配置初始化搜索并启动 Rust 网关和 `uvicorn` | [`deploy-guide.md`](deploy-guide.md) |
 | `backend/manager.sh` | 仅本地开发 | 本地多 worker 启停、健康轮询、`logs/manager.log` 与 `logs/app.log` 分流 | — |
 ---
 

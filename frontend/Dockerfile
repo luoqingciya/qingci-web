@@ -18,6 +18,9 @@ COPY deploy/docker/security-headers.conf /etc/nginx/snippets/security-headers.co
 COPY deploy/docker/csp.conf /etc/nginx/snippets/csp.conf
 COPY --from=builder /app/frontend/dist /usr/share/nginx/html
 
+COPY LICENSE /usr/share/nginx/html/LICENSE.txt
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
+
 EXPOSE 80
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

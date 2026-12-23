@@ -152,6 +152,14 @@ async def cmd_rebuild_search(db: AsyncSession, args: argparse.Namespace) -> int:
     """
     from app.modules.search import service as search_service
 
+    if args.if_missing:
+        status = await search_service.status()
+        if not status.get("available"):
+            print("搜索服务尚未就绪", file=sys.stderr)
+            return 1
+        if {"posts", "questions", "shares"} <= set(status["indexes"]):
+            print("已有搜索索引，跳过初始化")
+            return 0
     result = await search_service.rebuild(db)
     documents: dict[str, int] = result.get("documents") or {}
     detail = "、".join(f"{name} {count} 条" for name, count in documents.items())
@@ -256,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
         "rebuild-search",
         help="全量重建搜索索引（替代 cron 调 /api/search/rebuild 的旧做法）",
     )
+    rebuild.add_argument("--if-missing", action="store_true", help="已有全部索引时跳过重建")
     rebuild.set_defaults(handler=cmd_rebuild_search)
 
     orphans = sub.add_parser(

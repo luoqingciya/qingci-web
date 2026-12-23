@@ -21,7 +21,7 @@ pk_<表名>
 
 ---
 
-## 二、Alembic 迁移链索引（共 28 步）
+## 二、Alembic 迁移链索引（共 29 步）
 
 | 序号 | Revision | 说明 |
 | --- | --- | --- |
@@ -53,6 +53,7 @@ pk_<表名>
 | 26 | `c48123340002` | 运维中心与终端片段表（`ops_alert_configs`、`ops_audit_logs`、`ops_kv_state`、`shell_snippets`） |
 | 27 | `d59234450003` | 精细化运维（告警免打扰/历史、`ops_proxy_rules`、备份错峰时段、SSH 主机分组） |
 | 28 | `e60345560004` | 个人 Web 服务平台 8 张新表（`platform_*`）及 `ops_proxy_rules` SSO/健康探针列 |
+| 29 | `f71456671105` | 文章历史快照表 `post_revisions`，随文章删除级联清理 |
 
 ---
 
@@ -91,6 +92,7 @@ pk_<表名>
 | `posts` | `slug` UNIQUE、`content` LONGTEXT、`status`（0 草稿 / 1 发布）、`published_at`、`views`、`category_id`（`ON DELETE SET NULL`）；复合索引 `ix_posts_status_published_at(status, published_at)` |
 | `categories` / `tags` | `name`、`slug` UNIQUE |
 | `post_tags` | 纯关联表：`post_id` / `tag_id` 复合主键（`ON DELETE CASCADE`） |
+| `post_revisions` | `post_id` 引用 `posts.id`，保存标题、LONGTEXT 快照与创建时间。按 `(post_id, id)` 读取，写入后每篇最多保留 30 条 |
 | `shares` | `content` TEXT、`images` JSON、`mood` VARCHAR(32)、`created_at`（无 `updated_at`，保持按发布时间排序） |
 
 - `ix_posts_status_published_at` 覆盖公开列表、归档、相邻文章、sitemap 与 RSS 查询形态。
@@ -144,6 +146,9 @@ pk_<表名>
 ---
 
 ## 四、迁移操作流程
+
+v1.3.1 沿用 v1.3.0 的 `f71456671105`。数据库仍是内容的权威来源。Meilisearch 的三个索引由搜索模块维护，不进入 Alembic 迁移链。还原旧备份后先迁移到目标版本，再按[恢复手册](backup-restore.md)重建索引。
+
 
 ```bash
 cd backend

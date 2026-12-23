@@ -41,8 +41,8 @@ export function areaPath(area: Area, path = '/'): string {
 export function areaUrl(area: Exclude<Area, 'home'>, path = ''): string {
   if (import.meta.env.DEV) return `/${area}${path}`
 
-  const { protocol, hostname } = window.location
-  const root = hostname.replace(AREA_HOST_PATTERN, '')
+  const { protocol, host } = window.location
+  const root = host.replace(AREA_HOST_PATTERN, '')
   return `${protocol}//${area}.${root}${path}`
 }
 
@@ -50,7 +50,7 @@ export function areaUrl(area: Exclude<Area, 'home'>, path = ''): string {
 export function homeUrl(path = '/'): string {
   if (import.meta.env.DEV) return path
 
-  const { protocol, hostname } = window.location
-  const root = hostname.replace(AREA_HOST_PATTERN, '')
+  const { protocol, host } = window.location
+  const root = host.replace(AREA_HOST_PATTERN, '')
   return `${protocol}//${HOME_HOST}.${root}${path}`
 }

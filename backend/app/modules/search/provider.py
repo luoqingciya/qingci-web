@@ -129,7 +129,9 @@ class MeilisearchProvider:
             # 设置更新也是异步任务，必须等它落地，否则紧随其后的写入
             # 会因为 filterable_attributes 还没生效而失败
             task = await index.update_settings(spec.settings())
-            await self._client.wait_for_task(task.task_uid, timeout_in_ms=10_000)
+            result = await self._client.wait_for_task(task.task_uid, timeout_in_ms=10_000)
+            if result.status != "succeeded":
+                raise RuntimeError(f"索引 {uid} 设置未生效")
             handled.append(uid)
         return handled
 

@@ -69,6 +69,17 @@ jobs:
     name: Backend (ruff / black / mypy / alembic / pytest)
     runs-on: ubuntu-latest
     services:
+      meilisearch:
+        image: getmeili/meilisearch:v1.12.8
+        env:
+          MEILI_ENV: production
+          MEILI_MASTER_KEY: ci-only-meilisearch-key
+          MEILI_NO_ANALYTICS: "true"
+        ports:
+          - 7700:7700
+        options: >-
+          --health-cmd="wget -q -O /dev/null http://127.0.0.1:7700/health"
+          --health-interval=5s --health-timeout=3s --health-retries=12
       mysql:
         image: mysql:8.4
         env:
@@ -132,5 +143,7 @@ jobs:
         run: cargo test --manifest-path gateway/Cargo.toml
       - name: Pytest suite
         env:
+          MEILI_TEST_URL: http://127.0.0.1:7700
+          MEILI_TEST_KEY: ci-only-meilisearch-key
           TEST_DATABASE_URL: mysql+asyncmy://test:test@127.0.0.1:3306/qingci_web_test
         run: .venv/bin/pytest

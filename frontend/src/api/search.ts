@@ -28,3 +28,14 @@ export function search({
     },
   })
 }
+
+export interface SearchStatus {
+  enabled: boolean
+  available: boolean
+  index_shares?: boolean
+  indexes?: Record<string, { numberOfDocuments: number }>
+}
+
+export const fetchSearchStatus = () => http.get<SearchStatus>('/search/status')
+export const rebuildSearch = () =>
+  http.post<{ documents: Record<string, number> }>('/search/rebuild', undefined, { timeout: 120_000 })

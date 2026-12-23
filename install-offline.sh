@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# 在解开的部署包目录内运行，全程不从网络获取镜像。
+set -euo pipefail
+cd "$(dirname "$0")"
+mode=${1:-allinone}
+action=${2:-init}
+case "$mode:$action" in
+  allinone:init|allinone:upgrade|compose:init|compose:upgrade|allinone:load|compose:load) ;;
+  *) echo "用法: $0 {allinone|compose} {init|upgrade|load}" >&2; exit 2 ;;
+esac
+[[ -s VERSION && -s IMAGES.sha256 ]] || { echo '请使用 Release 附带的 deploy 包。' >&2; exit 1; }
+read -r tag < VERSION
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+archive="qingci-web-$tag-linux-amd64-$mode.tar.gz"
+[[ -f "$archive" ]] || { echo "缺少同目录镜像文件 $archive" >&2; exit 1; }
+awk -v n="$archive" '$2==n {print}' IMAGES.sha256 | sha256sum -c -
+docker compose version >/dev/null
+case "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" in
+  linux/amd64) ;;
+  *) echo "此包仅适用于 linux/amd64 守护进程。" >&2; exit 1 ;;
+esac
+docker load --input "$archive"
+[[ "$action" != load ]] || exit 0
+export QINGCI_OFFLINE=1 QINGCI_RELEASE_TAG="$tag"
+if [[ "$mode" = allinone ]]; then
+  exec bash ./allinone-manage.sh "$action"
+fi
+if [[ "$action" = init ]]; then
+  [[ ! -e .env ]] || { echo '已存在 .env，请使用 upgrade。' >&2; exit 1; }
+  exec bash ./docker-setup.sh --up
+fi
+[[ -f .env ]] || { echo '请在原部署目录下升级，缺少 .env。' >&2; exit 1; }
+export IMAGE_TAG="$tag"
+docker compose config -q
+docker compose up -d --no-build --pull never --wait --wait-timeout 240
+cp -p .env ".env.before-$tag-$(date +%s)"
+if grep -q '^IMAGE_TAG=' .env; then
+  sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$tag/" .env
+else
+  printf '\nIMAGE_TAG=%s\n' "$tag" >> .env
+fi

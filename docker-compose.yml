@@ -6,7 +6,7 @@
 # 手动启动：
 #   1. cp .env.example .env && chmod 600 .env   # 填写「第一部分：必填项」即可
 #   2. docker compose pull && docker compose up -d
-#      若从本地导入镜像合包：docker load -i qingci-web-images-v1.0.0.tar.gz && docker compose up -d --no-build
+#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.1-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
 #   3. 若启用内嵌 MySQL / Meilisearch（或在 .env 设置 COMPOSE_PROFILES=db,search）：
 #      docker compose --profile db --profile search up -d
 
@@ -24,6 +24,13 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+        required: false
+      meilisearch:
+        condition: service_healthy
+        required: false
     env_file:
       - ./.env
     environment:
@@ -94,12 +101,20 @@ services:
   # 可选：内嵌 Meilisearch（启用 `MEILI_ENABLED=true` 且使用 `--profile search` 时开启）
   meilisearch:
     logging: *default-logging
-    image: getmeili/meilisearch:v1.12
+    image: getmeili/meilisearch:v1.12.8
     profiles: ["search"]
     restart: unless-stopped
     environment:
       MEILI_ENV: production
-      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-change-me-meili-key}
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-}
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_MAX_INDEXING_THREADS: ${MEILI_MAX_INDEXING_THREADS:-1}
+      MEILI_MAX_INDEXING_MEMORY: ${MEILI_MAX_INDEXING_MEMORY:-128MiB}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7700/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
     volumes:
       - meili_data:/meili_data
     networks:
