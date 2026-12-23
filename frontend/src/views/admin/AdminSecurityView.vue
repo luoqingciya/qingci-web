@@ -18,6 +18,7 @@ import {
   finishPasskeyRegistration,
   regenerateRecoveryCodes,
   renamePasskey,
+  revokeOtherSessions,
   revokeSession,
 } from '../../api/auth'
 import { createPasskey, describePasskeyError } from '../../composables/usePasskey'
@@ -298,6 +299,26 @@ async function regenerate(): Promise<void> {
   }
 }
 
+async function revokeAllOthers(): Promise<void> {
+  const confirmed = await dialog.confirm({
+    title: '下线其他全部设备？',
+    message: '除当前设备外，所有已登录设备将立即失效，需要重新验证身份登录。',
+    tone: 'danger',
+    confirmText: '确认下线',
+  })
+  if (!confirmed) return
+  busy.value = true
+  try {
+    const res = await revokeOtherSessions()
+    await load(true)
+    toast.success(res.revoked > 0 ? `已下线 ${res.revoked} 台其他设备` : '没有其他活跃设备')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function copyCodes(): Promise<void> {
   try {
     await navigator.clipboard.writeText(freshRecoveryCodes.value.join('\n'))
@@ -560,7 +581,18 @@ onBeforeRouteLeave(async () => {
 
     <!-- 会话：已登录的设备 -->
     <section class="block">
-      <h2 class="block__title">已登录设备</h2>
+      <div class="block__head-row">
+        <h2 class="block__title">已登录设备</h2>
+        <button
+          v-if="sessions.length > 1"
+          class="button button--sm"
+          type="button"
+          :disabled="busy"
+          @click="revokeAllOthers"
+        >
+          下线其他全部设备
+        </button>
+      </div>
       <p class="block__hint">
         这些设备当前无需再验证身份即可进入后台。看到不认识的设备时，撤销它的登录。
         <template v-if="hasUnidentified">
@@ -633,6 +665,19 @@ onBeforeRouteLeave(async () => {
   margin: 0 0 0.6rem;
   font-size: var(--text-base);
   font-weight: 600;
+}
+
+.block__head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin-bottom: 0.35rem;
+}
+
+.block__head-row .block__title {
+  margin: 0;
 }
 
 .block__hint {

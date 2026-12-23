@@ -25,12 +25,34 @@ _scheduler_task: asyncio.Task[None] | None = None
 
 
 async def _check_and_run_once() -> None:
+    from datetime import UTC, datetime, timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    from app.core.config import settings
+
     async with SessionLocal() as db:
         cfg = await service.get_or_create_config(db)
         if not cfg.enabled or not cfg.url or cfg.auto_interval_hours <= 0:
             return
         now = utc_now_naive()
-        if cfg.last_backup_at is not None:
+        preferred = cfg.preferred_hour
+        if preferred is not None and cfg.auto_interval_hours >= 24:
+            tz: ZoneInfo | timezone
+            try:
+                tz = ZoneInfo(settings.LOG_TIMEZONE)
+            except ZoneInfoNotFoundError:
+                tz = UTC
+            local_now = datetime.now(tz)
+            if local_now.hour < preferred:
+                return
+            if cfg.last_backup_at is not None:
+                last_local = cfg.last_backup_at.replace(tzinfo=UTC).astimezone(tz)
+                if last_local.date() == local_now.date():
+                    return
+                min_gap = timedelta(hours=max(12, cfg.auto_interval_hours - 12))
+                if now - cfg.last_backup_at < min_gap:
+                    return
+        elif cfg.last_backup_at is not None:
             next_due = cfg.last_backup_at + timedelta(hours=cfg.auto_interval_hours)
             if now < next_due:
                 return

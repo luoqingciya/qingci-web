@@ -8,12 +8,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
+from app.modules.ops.service import record_audit
 from app.modules.shell import service
 from app.modules.shell.schemas import (
+    ShellSnippetCreate,
+    ShellSnippetUpdate,
     SshFingerprintPin,
     SshHostCreate,
     SshHostUpdate,
@@ -84,7 +87,64 @@ async def clear_fingerprint(
 @router.post("/ticket", summary="签发 Rust WebSSH 一次性连接票据")
 async def issue_ticket(
     body: SshTicketRequest,
+    request: Request,
     user: CurrentUser,
     db: DbSession,
 ) -> dict[str, Any]:
-    return ok(await service.issue_ticket(db, body))
+    res = await service.issue_ticket(db, body)
+    ip = (
+        request.headers.get("x-real-ip")
+        or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "")
+    )
+    target = (
+        f"host_id={body.host_id}"
+        if body.host_id is not None
+        else f"{body.username or 'root'}@{body.host or ''}:{body.port or 22}"
+    )
+    await record_audit(
+        "shell",
+        "ssh_ticket_issue",
+        actor=user.username,
+        ip_address=ip,
+        target=target,
+        detail="签发 WebSSH 一次性连接票据",
+    )
+    return ok(res)
+
+
+@router.get("/snippets", summary="列出已保存的快捷命令片段")
+async def list_snippets(user: CurrentUser, db: DbSession) -> dict[str, Any]:
+    items = await service.list_snippets(db)
+    return ok([item.model_dump(mode="json") for item in items])
+
+
+@router.post("/snippets", status_code=201, summary="新增快捷命令片段")
+async def create_snippet(
+    body: ShellSnippetCreate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    item = await service.create_snippet(db, body)
+    return ok(item.model_dump(mode="json"))
+
+
+@router.put("/snippets/{snippet_id}", summary="更新快捷命令片段")
+async def update_snippet(
+    snippet_id: int,
+    body: ShellSnippetUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    item = await service.update_snippet(db, snippet_id, body)
+    return ok(item.model_dump(mode="json"))
+
+
+@router.delete("/snippets/{snippet_id}", summary="删除快捷命令片段")
+async def delete_snippet(
+    snippet_id: int,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict[str, Any]:
+    await service.delete_snippet(db, snippet_id)
+    return ok(None)

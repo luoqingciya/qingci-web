@@ -28,10 +28,10 @@ RUN maturin build --release -m rust/Cargo.toml --interpreter /opt/venv/bin/pytho
     && uv pip uninstall --python /opt/venv/bin/python maturin \
     && rm -rf /tmp/wheels
 
-COPY webssh ./webssh
-RUN cargo build --release --manifest-path webssh/Cargo.toml \
-    && install -m 0755 webssh/target/release/qingci-webssh /usr/local/bin/qingci-webssh \
-    && rm -rf webssh/target
+COPY gateway ./gateway
+RUN cargo build --release --manifest-path gateway/Cargo.toml \
+    && install -m 0755 gateway/target/release/qingci-gateway /usr/local/bin/qingci-gateway \
+    && rm -rf gateway/target
 
 FROM python:3.14-slim-bookworm AS runtime
 
@@ -45,13 +45,13 @@ RUN groupadd --system appuser \
 WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --from=builder /usr/local/bin/qingci-webssh /usr/local/bin/qingci-webssh
+COPY --from=builder /usr/local/bin/qingci-gateway /usr/local/bin/qingci-gateway
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini docker-entrypoint.sh ./
 
 RUN chmod +x /app/docker-entrypoint.sh \
-    && mkdir -p /app/uploads /app/data /app/logs \
+    && mkdir -p /app/uploads /app/certs /app/data /app/logs \
     && chown -R appuser:appuser /app
 
 USER appuser

@@ -18,8 +18,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import BizError, ErrorCode
 from app.core.utils import utc_now_naive
-from app.modules.shell.models import SshHost
-from app.modules.shell.schemas import SshHostCreate, SshHostOut, SshHostUpdate, SshTicketRequest
+from app.modules.shell.models import ShellSnippet, SshHost
+from app.modules.shell.schemas import (
+    ShellSnippetCreate,
+    ShellSnippetOut,
+    ShellSnippetUpdate,
+    SshHostCreate,
+    SshHostOut,
+    SshHostUpdate,
+    SshTicketRequest,
+)
 
 TICKET_KEY_PURPOSE = ":webssh-ticket-v1"
 TICKET_TTL_SECONDS = 30
@@ -63,6 +71,7 @@ def _to_out(item: SshHost) -> SshHostOut:
     return SshHostOut(
         id=item.id,
         name=item.name,
+        group_name=item.group_name or "默认",
         host=item.host,
         port=item.port,
         username=item.username,
@@ -112,6 +121,7 @@ async def create_host(db: AsyncSession, data: SshHostCreate) -> SshHostOut:
     now = utc_now_naive()
     item = SshHost(
         name=data.name,
+        group_name=(data.group_name or "默认").strip() or "默认",
         host=data.host,
         port=data.port,
         username=data.username,
@@ -133,6 +143,8 @@ async def update_host(db: AsyncSession, host_id: int, data: SshHostUpdate) -> Ss
     endpoint_changed = False
     if data.name is not None:
         item.name = data.name
+    if data.group_name is not None:
+        item.group_name = data.group_name.strip() or "默认"
     if data.host is not None and data.host != item.host:
         item.host = data.host
         endpoint_changed = True
@@ -298,3 +310,76 @@ async def issue_ticket(db: AsyncSession, req: SshTicketRequest) -> dict[str, Any
         "ws_path": "/api/shell/ws",
         "expires_in": TICKET_TTL_SECONDS,
     }
+
+
+# ---------------- 快捷命令片段（数据库持久化） ----------------
+
+
+def _snippet_to_out(item: ShellSnippet) -> ShellSnippetOut:
+    return ShellSnippetOut(
+        id=item.id,
+        name=item.name,
+        command=item.command,
+        category=item.category,
+        sort_order=item.sort_order,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+async def list_snippets(db: AsyncSession) -> list[ShellSnippetOut]:
+    stmt = select(ShellSnippet).order_by(ShellSnippet.sort_order.asc(), ShellSnippet.id.asc())
+    rows = (await db.execute(stmt)).scalars().all()
+    return [_snippet_to_out(row) for row in rows]
+
+
+async def create_snippet(db: AsyncSession, body: ShellSnippetCreate) -> ShellSnippetOut:
+    now = utc_now_naive()
+    row = ShellSnippet(
+        name=body.name,
+        command=body.command,
+        category=body.category,
+        sort_order=body.sort_order,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return _snippet_to_out(row)
+
+
+async def update_snippet(
+    db: AsyncSession, snippet_id: int, body: ShellSnippetUpdate
+) -> ShellSnippetOut:
+    row = await db.get(ShellSnippet, snippet_id)
+    if row is None:
+        raise BizError(ErrorCode.RESOURCE_NOT_FOUND, "快捷命令不存在")
+    if body.name is not None:
+        cleaned = body.name.strip()
+        if not cleaned:
+            raise BizError(ErrorCode.PARAM_INVALID, "名称不能为空")
+        row.name = cleaned
+    if body.command is not None:
+        cleaned = body.command.strip()
+        if not cleaned:
+            raise BizError(ErrorCode.PARAM_INVALID, "命令不能为空")
+        row.command = cleaned
+    if body.category is not None:
+        cleaned = body.category.strip()
+        if cleaned:
+            row.category = cleaned
+    if body.sort_order is not None:
+        row.sort_order = body.sort_order
+    row.updated_at = utc_now_naive()
+    await db.commit()
+    await db.refresh(row)
+    return _snippet_to_out(row)
+
+
+async def delete_snippet(db: AsyncSession, snippet_id: int) -> None:
+    row = await db.get(ShellSnippet, snippet_id)
+    if row is None:
+        raise BizError(ErrorCode.RESOURCE_NOT_FOUND, "快捷命令不存在")
+    await db.delete(row)
+    await db.commit()

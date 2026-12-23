@@ -46,15 +46,25 @@ async def get_maintenance_status(db: AsyncSession) -> dict[str, Any]:
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'
         """)
     row = (await db.execute(stmt)).mappings().one()
+    last_run = _last_run
+    with contextlib.suppress(Exception):
+        from app.modules.ops.service import get_kv_state
+
+        persisted = await get_kv_state(db, "maintenance_last_run")
+        if persisted is not None:
+            last_run = persisted
+    from app.core.runtime_settings import effective_maintenance_config
+
+    eff_interval, _ = effective_maintenance_config()
     return {
-        "enabled": settings.DB_MAINTENANCE_INTERVAL_HOURS > 0,
-        "interval_hours": settings.DB_MAINTENANCE_INTERVAL_HOURS,
+        "enabled": eff_interval > 0,
+        "interval_hours": eff_interval,
         "table_count": int(row["table_count"] or 0),
         "total_rows": int(row["total_rows"] or 0),
         "data_bytes": int(row["data_bytes"] or 0),
         "index_bytes": int(row["index_bytes"] or 0),
         "free_bytes": int(row["free_bytes"] or 0),
-        "last_run": _last_run,
+        "last_run": last_run,
     }
 
 
@@ -105,34 +115,52 @@ async def run_maintenance(*, trigger: str = "auto") -> dict[str, Any]:
                 expired_challenges = await auth_repo.purge_expired_passkey_challenges(db, now)
                 await db.commit()
 
-                snap_res = await proctor_service.purge_expired_snapshots(
-                    db, days=settings.SNAPSHOT_RETAIN_DAYS
-                )
+                from app.core.runtime_settings import effective_maintenance_config
+
+                _, eff_snap_days = effective_maintenance_config()
+                snap_res = await proctor_service.purge_expired_snapshots(db, days=eff_snap_days)
                 orphan_res = await upload_cleanup.purge_orphans(db, dry_run=False)
+                purged_audits = 0
+                with contextlib.suppress(Exception):
+                    from app.modules.ops.service import (
+                        get_or_create_alert_config,
+                        purge_old_audit_logs,
+                    )
+
+                    acfg = await get_or_create_alert_config(db)
+                    purged_audits = await purge_old_audit_logs(
+                        db, retain_days=max(7, int(acfg.audit_retain_days or 90))
+                    )
                 analyzed_tables = await _analyze_all_tables(db)
                 await db.commit()
 
-            summary: dict[str, Any] = {
-                "skipped": False,
-                "trigger": trigger,
-                "ran_at": to_iso8601(utc_now()),
-                "expired_sessions": expired_sessions,
-                "expired_pending_tokens": expired_pending,
-                "expired_passkey_challenges": expired_challenges,
-                "purged_snapshots": int(snap_res.get("snapshots", 0)),
-                "purged_snapshot_files": int(snap_res.get("files", 0)),
-                "purged_orphan_files": int(orphan_res.get("removed", 0)),
-                "analyzed_tables": analyzed_tables,
-            }
-            _last_run = summary
+                summary: dict[str, Any] = {
+                    "skipped": False,
+                    "trigger": trigger,
+                    "ran_at": to_iso8601(utc_now()),
+                    "expired_sessions": expired_sessions,
+                    "expired_pending_tokens": expired_pending,
+                    "expired_passkey_challenges": expired_challenges,
+                    "purged_snapshots": int(snap_res.get("snapshots", 0)),
+                    "purged_snapshot_files": int(snap_res.get("files", 0)),
+                    "purged_orphan_files": int(orphan_res.get("removed", 0)),
+                    "purged_audit_logs": purged_audits,
+                    "analyzed_tables": analyzed_tables,
+                }
+                _last_run = summary
+                with contextlib.suppress(Exception):
+                    from app.modules.ops.service import set_kv_state
+
+                    await set_kv_state(db, "maintenance_last_run", summary)
             logger.info(
-                "数据库自我规整完成 ({}) | 会话={} 2FA={} 挑战={} 抓拍={} 孤儿文件={} 表统计={}",
+                "数据库自我规整完成 ({}) | 会话={} 2FA={} 挑战={} 抓拍={} 孤儿文件={} 审计={} 表统计={}",
                 trigger,
                 expired_sessions,
                 expired_pending,
                 expired_challenges,
                 summary["purged_snapshots"],
                 summary["purged_orphan_files"],
+                purged_audits,
                 analyzed_tables,
             )
             return summary

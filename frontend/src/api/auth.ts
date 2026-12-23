@@ -189,3 +189,8 @@ export function fetchSessions(): Promise<{ items: LoginSession[] }> {
 export function revokeSession(sessionId: number): Promise<null> {
   return http.delete<null>(`/auth/sessions/${sessionId}`)
 }
+
+/** 一键下线除当前设备外的其他所有登录会话。 */
+export function revokeOtherSessions(): Promise<{ revoked: number }> {
+  return http.delete<{ revoked: number }>('/auth/sessions')
+}

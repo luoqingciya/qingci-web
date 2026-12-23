@@ -393,6 +393,23 @@ docker compose up -d
 | 本地导入后 `compose up` 仍试图拉网报错 | `.env` 未设 `IMAGE_TAG`（默认去找 `latest`，但导入的是 `v1.0.0`），或误执行了 `docker compose pull` | 用 `docker images \| grep qingci-web` 核对实际标签，写入 `/opt/qingci-web/.env` 的 `IMAGE_TAG=`，改用 `docker compose up -d --no-build` |
 | 容器启动报 `exec format error` | 导出/构建镜像时架构与服务器不一致（如 Mac ARM64 直接 `save` 后传到 x86_64 服务器） | 重新按 `linux/amd64` 拉取或用 `docker buildx build --platform linux/amd64 ... --load` 构建并导出 |
 
-## 附录 B：传统宿主机脚本兼容说明
+## 附录 B：All-in-One 单镜像部署（推荐脱离 1Panel）
 
-仓库仍保留 `release.sh`、`deploy.sh` 与 `deploy/openresty/` 供无 Docker Compose 场景或参考宿主机 OpenResty 头配置使用；标准生产环境请优先采用本文档的 Docker Compose + GHCR 流程。
+仓库根目录提供 `Dockerfile.allinone`，单镜像内置 **Nginx + MySQL 8.4 + Rust 统一网关（`qingci-gateway`）+ FastAPI**，只需挂载单个持久化卷 `/data` 即可开箱即用：
+
+```bash
+docker build -f Dockerfile.allinone -t qingci-web-allinone:local .
+docker run -d --name qingci-web --restart unless-stopped \
+  -p 80:80 -p 443:443 \
+  -v qingci_data:/data \
+  -e SITE_DOMAIN=example.com \
+  qingci-web-allinone:local
+```
+
+- **持久化目录结构（`/data`）**：`mysql/`（内嵌 MySQL 数据）、`uploads/`（站点上传）、`certs/`（证书与动态 Nginx 片段 `.runtime.env` / `.ip-blacklist.txt` / `.proxy-rules.tsv` / `.static-sites.tsv` / `.redirects.tsv`）、`sites/`（托管静态网站）、`drops/`（文件中转临时文件）、`logs/`（统一轮转日志）。
+- **自动热重载与安全**：后台保存证书、Nginx 安全规则、反代规则（支持 `auth_request` 统一 SSO）、静态站点独立域名或重定向规则时，均通过 `sudo -n /usr/local/bin/qingci-reload-nginx` 生成配置、执行 `nginx -t` 校验（失败自动回滚）并平滑重载。
+- **关键环境变量**：`CERT_DIR`（默认 `/data/certs`）、`SITES_DIR`（默认 `/data/sites`）、`DROPS_DIR`（默认 `/data/drops`）、`EMBEDDED_MYSQL`（默认 `true`）、`MYSQL_BUFFER_POOL_SIZE`（默认 `256M`）。
+
+## 附录 C：传统宿主机脚本兼容说明
+
+仓库仍保留 `release.sh`、`deploy.sh` 与 `deploy/openresty/` 供无 Docker Compose 场景或参考宿主机 OpenResty 头配置使用；标准生产环境请优先采用 All-in-One 单镜像或 Docker Compose + GHCR 流程。

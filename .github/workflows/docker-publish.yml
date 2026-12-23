@@ -26,6 +26,7 @@ jobs:
       - run: |
           cp .env.example .env
           docker compose config -q
+          docker compose -f docker-compose.allinone.yml config -q
 
   build-and-push:
     name: Build & Push (${{ matrix.component }})
@@ -44,6 +45,9 @@ jobs:
           - component: web
             context: .
             dockerfile: ./frontend/Dockerfile
+          - component: allinone
+            context: .
+            dockerfile: ./Dockerfile.allinone
     steps:
       - uses: actions/checkout@v4
 

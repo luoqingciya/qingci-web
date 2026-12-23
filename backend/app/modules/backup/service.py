@@ -182,6 +182,7 @@ async def update_config(db: AsyncSession, body: WebDavConfigUpdate) -> WebDavCon
         row.password_encrypted = encrypt_password(body.password)
     row.remote_dir = body.remote_dir
     row.auto_interval_hours = body.auto_interval_hours
+    row.preferred_hour = body.preferred_hour
     row.auto_mode = body.auto_mode
     row.full_every_n = body.full_every_n
     row.retention_count = body.retention_count
@@ -227,6 +228,67 @@ async def test_connection(db: AsyncSession, body: WebDavTestRequest) -> dict[str
     row = await get_or_create_config(db)
     client = _build_client_from_config(row, override=body)
     return await client.test_connection()
+
+
+async def export_local_snapshot(
+    db: AsyncSession, *, include_uploads: bool = True
+) -> tuple[str, Path, Path]:
+    """无需配置 WebDAV，直接在临时目录生成一份完整的全量快照 .tar.gz。
+
+    返回 ``(filename, archive_path, tmp_dir_path)``，调用方负责在响应结束后清理 ``tmp_dir_path``。
+    """
+    now_utc = utc_now()
+    backup_id = f"{now_utc.strftime('%Y%m%dT%H%M%SZ')}_{secrets.token_hex(4)}_local"
+    filename = f"qingci_{backup_id}_full.tar.gz"
+    alembic_rev = await _get_alembic_revision(db)
+
+    tables = await _list_business_tables(db)
+    db_tables_meta: dict[str, dict[str, Any]] = {}
+    changed_tables_payload: list[tuple[str, bytes]] = []
+    for tbl in tables:
+        raw_jsonl, row_count, sha256_hex = await _dump_table_jsonl(db, tbl)
+        db_tables_meta[tbl] = {"rows": row_count, "sha256": sha256_hex, "changed": True}
+        changed_tables_payload.append((tbl, raw_jsonl))
+
+    upload_root = settings.upload_path
+    files_snapshot = _scan_uploads_dir(upload_root, {}) if include_uploads else {}
+    files_changed = sorted(files_snapshot.keys())
+
+    manifest: dict[str, Any] = {
+        "format_version": 1,
+        "backup_id": backup_id,
+        "mode": "full",
+        "base_backup_id": None,
+        "parent_backup_id": None,
+        "created_at": to_iso8601(now_utc),
+        "app_version": __version__,
+        "alembic_revision": alembic_rev,
+        "include_uploads": include_uploads,
+        "db_tables": db_tables_meta,
+        "files": files_snapshot,
+        "files_changed": files_changed,
+        "files_deleted": [],
+    }
+    manifest_bytes = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="qingci_local_export_"))
+    archive_path = tmp_dir / filename
+    try:
+        await asyncio.to_thread(
+            accel.backup_create_archive,
+            str(archive_path),
+            manifest_bytes,
+            changed_tables_payload,
+            str(upload_root),
+            files_changed if include_uploads else [],
+        )
+    except Exception:
+        import shutil
+
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+    return filename, archive_path, tmp_dir
 
 
 # ---------------- 备份列表与依赖链 ----------------
@@ -653,6 +715,17 @@ async def _run_backup_locked(
             cfg.updated_at = now_naive
             await db.commit()
             logger.warning("WebDAV 备份失败 ({}): {}", trigger, err_msg)
+            with contextlib.suppress(Exception):
+                from app.modules.ops import service as ops_service
+
+                alert_cfg = await ops_service.get_or_create_alert_config(db)
+                if alert_cfg.enabled and alert_cfg.alert_backup_failure:
+                    await ops_service.send_alert(
+                        alert_key="backup:failed",
+                        subject=f"WebDAV 备份失败（{trigger}）",
+                        body=f"触发方式：{trigger}\n模式：{effective_mode}\n错误信息：{err_msg}\n\n请登录后台「备份」页检查 WebDAV 连通性与存储空间。",
+                        level="error",
+                    )
             raise
 
 
@@ -927,14 +1000,24 @@ async def _restore_backup_locked(
             if staged is not None:
                 restored_files, removed_files = _apply_uploads(*staged)
 
+            # 3. 恢复数据库后自动将有效 SSL 证书重新落盘并触发重载钩子（一键迁机）
+            restored_certs = 0
+            if body.restore_db:
+                with contextlib.suppress(Exception):
+                    from app.modules.ssl import service as ssl_service
+
+                    cert_sync = await ssl_service.sync_active_certs_to_disk(db)
+                    restored_certs = int(cert_sync.get("synced", 0))
+
         logger.info(
-            "WebDAV 恢复完成 | target={} 链长={} 恢复表={} 恢复行={} 恢复文件={} 清理多余文件={}",
+            "WebDAV 恢复完成 | target={} 链长={} 恢复表={} 恢复行={} 恢复文件={} 清理多余文件={} 恢复证书={}",
             backup_id,
             len(chain),
             restored_tables,
             restored_rows,
             restored_files,
             removed_files,
+            restored_certs,
         )
         return {
             "backup_id": backup_id,
@@ -945,6 +1028,7 @@ async def _restore_backup_locked(
             "restored_rows": restored_rows,
             "restored_files": restored_files,
             "removed_files": removed_files,
+            "restored_certs": restored_certs,
         }
 
 

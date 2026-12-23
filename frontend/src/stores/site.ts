@@ -4,11 +4,23 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 import { fetchSiteConfig } from '../api/home'
+import { fetchPlatformModules, type PlatformModules } from '../api/platform'
 import type { SiteConfig } from '../api/types'
 import { applyThemeVars, buildThemeVars } from '../utils/theme'
 
+const DEFAULT_MODULES: PlatformModules = {
+  home_mode: 'classic',
+  enable_blog: true,
+  enable_share: true,
+  enable_exam: true,
+  enable_portal: true,
+  enable_tools: true,
+  enable_sites: true,
+}
+
 export const useSiteStore = defineStore('site', () => {
   const config = ref<SiteConfig | null>(null)
+  const modules = ref<PlatformModules>({ ...DEFAULT_MODULES })
   const loading = ref(false)
   const error = ref<string | null>(null)
 
@@ -120,6 +132,7 @@ export const useSiteStore = defineStore('site', () => {
       applySiteName(data.site_name)
       applyTheme(data)
       applyFavicon(data.favicon)
+      void loadModules()
       return data
     } catch (err) {
       error.value = err instanceof Error ? err.message : '站点配置加载失败'
@@ -140,5 +153,19 @@ export const useSiteStore = defineStore('site', () => {
     applyFavicon(next.favicon)
   }
 
-  return { config, loading, error, load, hydrateFromCache, setConfig }
+  async function loadModules(): Promise<PlatformModules> {
+    try {
+      const next = await fetchPlatformModules()
+      modules.value = { ...DEFAULT_MODULES, ...next }
+    } catch {
+      // 非阻断项，默认全开
+    }
+    return modules.value
+  }
+
+  function setModules(next: PlatformModules): void {
+    modules.value = { ...DEFAULT_MODULES, ...next }
+  }
+
+  return { config, modules, loading, error, load, loadModules, setModules, hydrateFromCache, setConfig }
 })

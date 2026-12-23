@@ -17,6 +17,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { fetchPosts } from '../../api/blog'
+import { fetchPublicPortal, type PortalItem } from '../../api/platform'
 import type { PostBrief } from '../../api/types'
 import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
@@ -36,6 +37,7 @@ const siteName = computed(() => site.config?.site_name ?? '清辞')
 const tagline = computed(() => site.config?.tagline ?? '')
 
 const latest = ref<PostBrief[]>([])
+const portalCards = ref<PortalItem[]>([])
 const blogHome = areaUrl('blog', '/')
 
 const manuallyPaused = ref(false)
@@ -99,7 +101,17 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', startRotation)
 
   // 两条请求互不阻塞：站点配置决定外观，文章列表只是内容。
-  void site.load().then(startRotation)
+  void site.load().then(async () => {
+    startRotation()
+    if (site.modules.enable_portal) {
+      try {
+        const res = await fetchPublicPortal()
+        portalCards.value = res.items.slice(0, 8)
+      } catch {
+        portalCards.value = []
+      }
+    }
+  })
   try {
     const data = await fetchPosts({ page: 1, page_size: LATEST_COUNT })
     latest.value = data.items
@@ -179,8 +191,38 @@ onUnmounted(() => {
       <a v-if="latest.length" class="hero__more" href="#latest">向下阅读 <span aria-hidden="true">↓</span></a>
     </section>
 
+    <!-- 个人服务导航门户（首页模式为 portal 时置顶展示） -->
+    <section
+      v-if="site.modules.home_mode === 'portal' && site.modules.enable_portal && portalCards.length"
+      class="latest"
+      id="portal-launchpad"
+    >
+      <div class="latest__inner">
+        <div class="latest__head">
+          <h2 class="latest__title">服务导航</h2>
+          <RouterLink class="latest__more" to="/portal">全部服务 →</RouterLink>
+        </div>
+        <div class="launchpad-grid">
+          <a
+            v-for="item in portalCards"
+            :key="item.id"
+            class="launchpad-card"
+            :href="item.url"
+            :target="item.open_in_new_tab ? '_blank' : undefined"
+            :rel="item.open_in_new_tab ? 'noopener noreferrer' : undefined"
+          >
+            <div class="launchpad-card__head">
+              <strong>{{ item.name }}</strong>
+              <span class="launchpad-card__cat">{{ item.category }}</span>
+            </div>
+            <p class="launchpad-card__desc">{{ item.description || item.url }}</p>
+          </a>
+        </div>
+      </div>
+    </section>
+
     <!-- 最近文章：让访客不必先点进「文章」就能开始读 -->
-    <section v-if="latest.length" class="latest" id="latest">
+    <section v-if="latest.length && site.modules.enable_blog" class="latest" id="latest">
       <div class="latest__inner">
         <div class="latest__head">
           <h2 class="latest__title">最近写下</h2>
@@ -553,6 +595,43 @@ onUnmounted(() => {
 
 .post-row__link:hover .post-row__title {
   color: var(--color-accent);
+}
+
+.launchpad-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--grid-gutter);
+}
+.launchpad-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--color-sheen);
+  transition: transform 0.18s ease, background-color 0.18s ease;
+}
+.launchpad-card:hover {
+  transform: translateY(-2px);
+  background: var(--color-surface-soft);
+}
+.launchpad-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.launchpad-card__cat {
+  font-size: 0.7rem;
+  color: var(--color-text-dim);
+}
+.launchpad-card__desc {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 48rem) {

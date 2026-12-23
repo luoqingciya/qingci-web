@@ -12,6 +12,7 @@ import PageHeader from '../../components/PageHeader.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import { fetchDashboard, setTodoStatus } from '../../api/workspace'
+import { fetchServerStatus, type ServerStatus } from '../../api/system'
 import type { Dashboard, PostBrief } from '../../api/types'
 import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
@@ -23,6 +24,7 @@ import { areaPath } from '../../utils/nav'
 
 const toast = useToast()
 const data = ref<Dashboard | null>(null)
+const serverStatus = ref<ServerStatus | null>(null)
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
@@ -57,6 +59,34 @@ function isScheduledPost(post: PostBrief): boolean {
   return post.status === 1 && Boolean(post.published_at) && new Date(post.published_at!).getTime() > Date.now()
 }
 
+function formatBytesShort(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+}
+
+function formatUptimeShort(secs: number): string {
+  const days = Math.floor(secs / 86400)
+  const hours = Math.floor((secs % 86400) / 3600)
+  const mins = Math.floor((secs % 3600) / 60)
+  if (days > 0) return `${days}天 ${hours}小时`
+  if (hours > 0) return `${hours}小时 ${mins}分`
+  return `${mins}分钟`
+}
+
+const rootDisk = computed(() => {
+  const list = serverStatus.value?.disks ?? []
+  return list.find((d) => d.mount_point === '/') ?? list[0] ?? null
+})
+
+async function loadServerOverview(): Promise<void> {
+  try {
+    serverStatus.value = await fetchServerStatus()
+  } catch {
+    // 服务器概览为辅助信息，不阻塞仪表盘主体加载
+  }
+}
+
 async function load(options: { silent?: boolean } = {}): Promise<void> {
   const request = ++revision
   const silent = options.silent ?? false
@@ -71,6 +101,7 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
     if (request !== revision) return
     data.value = result
     stale.value = false
+    void loadServerOverview()
   } catch (err) {
     if (request !== revision) return
     stale.value = true
@@ -151,6 +182,73 @@ onUnmounted(() => {
           <span class="stat__value">{{ data.notes_count }}</span>
           <span class="stat__label">笔记</span>
         </RouterLink>
+      </section>
+
+      <!-- 服务器与证书实时概览 -->
+      <section v-if="serverStatus" class="card server-strip" aria-label="服务器与证书概览">
+        <div class="server-strip__head">
+          <div class="server-strip__title">
+            <span class="server-dot" :class="{ 'server-dot--warn': serverStatus.database.status !== 'up' }" aria-hidden="true" />
+            <strong>{{ serverStatus.host.hostname || '本机服务器' }}</strong>
+            <span class="muted">运行 {{ formatUptimeShort(serverStatus.host.uptime_seconds) }}</span>
+          </div>
+          <div class="server-strip__links">
+            <RouterLink class="block__more" :to="areaPath('admin', '/certs')">证书管理 →</RouterLink>
+            <RouterLink class="block__more" :to="areaPath('admin', '/server')">服务器详情 →</RouterLink>
+          </div>
+        </div>
+        <div class="server-strip__grid">
+          <div class="mini-metric">
+            <span class="mini-metric__label">CPU</span>
+            <strong class="mini-metric__val" :class="{ 'is-warn': serverStatus.cpu.usage_percent >= 75, 'is-danger': serverStatus.cpu.usage_percent >= 90 }">
+              {{ serverStatus.cpu.usage_percent.toFixed(1) }}%
+            </strong>
+            <span class="mini-metric__sub">{{ serverStatus.cpu.logical_cores }} 核 · 负载 {{ serverStatus.load_avg.one.toFixed(2) }}</span>
+          </div>
+          <div class="mini-metric">
+            <span class="mini-metric__label">内存</span>
+            <strong class="mini-metric__val" :class="{ 'is-warn': serverStatus.memory.usage_percent >= 75, 'is-danger': serverStatus.memory.usage_percent >= 90 }">
+              {{ serverStatus.memory.usage_percent.toFixed(1) }}%
+            </strong>
+            <span class="mini-metric__sub">{{ formatBytesShort(serverStatus.memory.used_bytes) }} / {{ formatBytesShort(serverStatus.memory.total_bytes) }}</span>
+          </div>
+          <div v-if="rootDisk" class="mini-metric">
+            <span class="mini-metric__label">磁盘 ({{ rootDisk.mount_point }})</span>
+            <strong class="mini-metric__val" :class="{ 'is-warn': rootDisk.usage_percent >= 80, 'is-danger': rootDisk.usage_percent >= 92 }">
+              {{ rootDisk.usage_percent.toFixed(1) }}%
+            </strong>
+            <span class="mini-metric__sub">{{ formatBytesShort(rootDisk.used_bytes) }} / {{ formatBytesShort(rootDisk.total_bytes) }}</span>
+          </div>
+          <div class="mini-metric">
+            <span class="mini-metric__label">数据库</span>
+            <strong class="mini-metric__val" :class="serverStatus.database.status === 'up' ? 'is-ok' : 'is-danger'">
+              {{ serverStatus.database.status === 'up' ? '正常' : '异常' }}
+            </strong>
+            <span class="mini-metric__sub">
+              {{ serverStatus.database.latency_ms != null ? `${serverStatus.database.latency_ms.toFixed(1)} ms` : '—' }}
+              · 网关 {{ serverStatus.gateway.status === 'up' ? '在线' : '离线' }}
+            </span>
+          </div>
+          <div class="mini-metric">
+            <span class="mini-metric__label">SSL 证书</span>
+            <strong
+              class="mini-metric__val"
+              :class="{
+                'is-ok': serverStatus.ssl.expired === 0 && serverStatus.ssl.failed === 0 && serverStatus.ssl.expiring_soon === 0,
+                'is-warn': serverStatus.ssl.expiring_soon > 0,
+                'is-danger': serverStatus.ssl.expired > 0 || serverStatus.ssl.failed > 0,
+              }"
+            >
+              {{ serverStatus.ssl.active }}/{{ serverStatus.ssl.total }} 有效
+            </strong>
+            <span class="mini-metric__sub">
+              <template v-if="serverStatus.ssl.expired > 0">{{ serverStatus.ssl.expired }} 已过期</template>
+              <template v-else-if="serverStatus.ssl.expiring_soon > 0">{{ serverStatus.ssl.expiring_soon }} 即将到期</template>
+              <template v-else-if="serverStatus.ssl.failed > 0">{{ serverStatus.ssl.failed }} 签发失败</template>
+              <template v-else>状态正常</template>
+            </span>
+          </div>
+        </div>
       </section>
 
       <!-- 两栏：左侧是「读」，右侧是「做」。
@@ -286,6 +384,78 @@ onUnmounted(() => {
 
 <style scoped>
 .late { color: var(--color-danger); }
+
+.server-strip {
+  padding: var(--space-4) var(--space-5);
+  margin-bottom: var(--space-6);
+}
+.server-strip__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+.server-strip__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: var(--text-sm);
+}
+.server-strip__links {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.server-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--color-ok);
+  box-shadow: 0 0 8px var(--color-ok-soft);
+}
+.server-dot--warn {
+  background: var(--color-danger);
+  box-shadow: 0 0 8px var(--color-danger-soft);
+}
+.server-strip__grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+.mini-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+  border: 1px solid var(--color-border-soft);
+}
+.mini-metric__label {
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+}
+.mini-metric__val {
+  font-size: 1.05rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mini-metric__sub {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.is-ok { color: var(--color-ok); }
+.is-warn { color: var(--color-warn); }
+.is-danger { color: var(--color-danger); }
+@media (max-width: 64rem) {
+  .server-strip__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .head {
   display: flex;
   flex-wrap: wrap;

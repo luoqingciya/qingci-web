@@ -284,6 +284,68 @@ async def revoke_session_by_id(
     await db.commit()
 
 
+async def revoke_other_sessions(
+    db: AsyncSession,
+    user: User,
+    *,
+    current_token: str | None = None,
+) -> int:
+    """一键撤销除当前设备外的所有活跃登录会话。"""
+    if not current_token:
+        raise BizError(ErrorCode.UNAUTHENTICATED, "无法识别当前设备会话")
+    revoked = await repo.delete_other_sessions(db, user.id, sha256_hex(current_token))
+    await db.commit()
+    return revoked
+
+
+async def notify_if_new_device_login(
+    db: AsyncSession,
+    user: User,
+    *,
+    request: Request | None,
+    method: str,
+) -> None:
+    """检测新设备/新 IP 登录并按运维告警开关推送提醒（永不阻断登录主流程）。"""
+    try:
+        from app.modules.ops import service as ops_service
+
+        ip = extract_client_ip(request) or "unknown"
+        ua = (extract_user_agent(request) or "")[:120]
+        fp = sha256_hex(f"{ip}|{ua}")[:16]
+
+        state = await ops_service.get_kv_state(db, "known_login_devices")
+        known: list[str] = list((state or {}).get("fps") or [])
+        if fp in known:
+            return
+
+        is_first_seed = len(known) == 0
+        updated = [*known, fp][-30:]
+        await ops_service.set_kv_state(db, "known_login_devices", {"fps": updated})
+
+        # 首次记录设备时静默建档，避免升级后首次登录误报
+        if is_first_seed:
+            return
+
+        cfg = await ops_service.get_or_create_alert_config(db)
+        if not cfg.enabled or not cfg.alert_login_new_device:
+            return
+
+        await ops_service.send_alert(
+            alert_key=f"auth:new_device:{fp}",
+            subject=f"新设备登录提醒（{method}）",
+            body=(
+                f"- 账号：{user.username}\n"
+                f"- 登录方式：{method}\n"
+                f"- 来源 IP：{ip}\n"
+                f"- 浏览器/设备：{ua or '未知'}\n"
+                "如非本人操作，请立即前往后台「安全」页下线异常设备并修改密码。"
+            ),
+            level="warning",
+        )
+    except Exception:
+        return
+
+
 async def resolve_session_with_renewal(
     db: AsyncSession, token: str
 ) -> tuple[User | None, int | None]:

@@ -1,0 +1,66 @@
+pub mod auth;
+pub mod config;
+pub mod crypto;
+pub mod modules;
+pub mod response;
+pub mod routes;
+pub mod sftp;
+pub mod webssh;
+
+use std::sync::Arc;
+
+use axum::http::{header, HeaderValue, Method};
+use axum::middleware;
+use axum::routing::get;
+use axum::Router;
+use sqlx::MySqlPool;
+use tower_http::cors::CorsLayer;
+
+use crate::config::GatewayConfig;
+use crate::modules::traffic::{traffic_middleware, TrafficTracker};
+use crate::webssh::WebSshState;
+
+pub struct AppState {
+    pub config: GatewayConfig,
+    pub db: MySqlPool,
+    pub webssh: Arc<WebSshState>,
+    pub http_client: reqwest::Client,
+    pub traffic: Arc<TrafficTracker>,
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let mut app = Router::new()
+        .merge(routes::router())
+        .merge(modules::router())
+        .route("/api/shell/ws", get(webssh::ws_handler))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            traffic_middleware,
+        ));
+
+    if !state.config.cors_origins.is_empty() {
+        let origins: Vec<HeaderValue> = state
+            .config
+            .cors_origins
+            .iter()
+            .filter_map(|o| HeaderValue::from_str(o).ok())
+            .collect();
+        if !origins.is_empty() {
+            let cors = CorsLayer::new()
+                .allow_origin(origins)
+                .allow_credentials(true)
+                .allow_methods([
+                    Method::GET,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE,
+                    Method::OPTIONS,
+                ])
+                .allow_headers([header::CONTENT_TYPE, header::ACCEPT]);
+            app = app.layer(cors);
+        }
+    }
+
+    app.with_state(state)
+}

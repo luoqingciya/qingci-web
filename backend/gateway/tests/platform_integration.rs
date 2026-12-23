@@ -1,0 +1,508 @@
+use std::io::{Cursor, Write};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::{Duration, Utc};
+use http_body_util::BodyExt;
+use qingci_gateway::auth::sha256_hex;
+use qingci_gateway::config::{normalize_database_url, GatewayConfig};
+use qingci_gateway::modules::traffic::TrafficTracker;
+use qingci_gateway::webssh::WebSshState;
+use qingci_gateway::{build_router, AppState};
+use serde_json::{json, Value};
+use sqlx::mysql::MySqlPoolOptions;
+use sqlx::MySqlPool;
+use tower::ServiceExt;
+use zip::write::SimpleFileOptions;
+
+fn resolve_test_db_url() -> String {
+    if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
+        if !url.trim().is_empty() {
+            return normalize_database_url(&url);
+        }
+    }
+    let _ = dotenvy::from_filename("../.env");
+    if let Ok(url) = std::env::var("DATABASE_URL") {
+        let normalized = normalize_database_url(&url);
+        if let Some((base, _)) = normalized.rsplit_once('/') {
+            return format!("{base}/qingci_web_test");
+        }
+    }
+    "mysql://test:test@127.0.0.1:3306/qingci_web_test".to_string()
+}
+
+fn make_zip(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buf);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, content) in entries {
+            writer.start_file(*name, opts).expect("start zip file");
+            writer.write_all(content.as_bytes()).expect("write zip");
+        }
+        writer.finish().expect("finish zip");
+    }
+    buf.into_inner()
+}
+
+fn multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, filename, data) in parts {
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        if let Some(fname) = filename {
+            out.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\n\
+                     Content-Type: application/octet-stream\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+        } else {
+            out.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+            );
+        }
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    out
+}
+
+async fn req_raw(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    cookie: Option<&str>,
+    content_type: Option<&str>,
+    body: Body,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    if let Some(ct) = content_type {
+        b = b.header(header::CONTENT_TYPE, ct);
+    }
+    let resp = app
+        .clone()
+        .oneshot(b.body(body).expect("build req"))
+        .await
+        .expect("send req");
+    let status = resp.status();
+    let hdrs = resp.headers().clone();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes()
+        .to_vec();
+    (status, hdrs, bytes)
+}
+
+async fn req_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    cookie: Option<&str>,
+    payload: Option<Value>,
+) -> (StatusCode, Value) {
+    let (ct, body) = match payload {
+        Some(v) => (Some("application/json"), Body::from(v.to_string())),
+        None => (None, Body::empty()),
+    };
+    let (status, _, bytes) = req_raw(app, method, uri, cookie, ct, body).await;
+    let val: Value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("bad json {e}: {}", String::from_utf8_lossy(&bytes)));
+    (status, val)
+}
+
+async fn seed_session(pool: &MySqlPool) -> String {
+    let now = Utc::now().naive_utc();
+    let exp = now + Duration::days(1);
+    let _ = sqlx::query("DELETE FROM sessions").execute(pool).await;
+    let _ = sqlx::query("DELETE FROM users").execute(pool).await;
+    sqlx::query(
+        "INSERT INTO users (singleton, username, display_name, failed_login_count, created_at) \
+         VALUES (1, 'qingci', '青瓷', 0, ?)",
+    )
+    .bind(now)
+    .execute(pool)
+    .await
+    .expect("insert user");
+    let (user_id,): (i64,) = sqlx::query_as("SELECT id FROM users LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .expect("fetch user id");
+    let token = "test-platform-session-token-123456";
+    let hash = sha256_hex(token);
+    sqlx::query(
+        "INSERT INTO sessions (user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .bind(exp)
+    .bind(now)
+    .execute(pool)
+    .await
+    .expect("insert session");
+    format!("qingci_session={token}")
+}
+
+#[tokio::test]
+async fn test_platform_modules_end_to_end() {
+    let db_url = resolve_test_db_url();
+    let pool = MySqlPoolOptions::new()
+        .max_connections(4)
+        .connect(&db_url)
+        .await
+        .expect("connect test MySQL");
+
+    for tbl in [
+        "platform_cron_logs",
+        "platform_cron_jobs",
+        "platform_file_drops",
+        "platform_pastes",
+        "platform_short_links",
+        "platform_portal_items",
+        "platform_redirects",
+        "platform_static_sites",
+        "ops_proxy_rules",
+    ] {
+        sqlx::query(&format!("DELETE FROM {tbl}"))
+            .execute(&pool)
+            .await
+            .expect("clean table");
+    }
+
+    let cookie = seed_session(&pool).await;
+    let base_tmp =
+        std::env::temp_dir().join(format!("qingci-gw-plat-{}", Utc::now().timestamp_millis()));
+    let cert_dir = base_tmp.join("certs");
+    let sites_dir = base_tmp.join("sites");
+    let drops_dir = base_tmp.join("drops");
+    let cfg = GatewayConfig {
+        app_name: "qingci-web".to_string(),
+        app_env: "development".to_string(),
+        site_domain: "localhost:5173".to_string(),
+        site_url: "http://localhost:5173".to_string(),
+        expose_error_detail: true,
+        database_url: db_url,
+        secret_key: "test-secret-key-0123456789abcdef".to_string(),
+        bind_addr: "127.0.0.1:0".parse().expect("addr"),
+        webssh_max_sessions: 2,
+        webssh_idle_timeout_secs: 600,
+        cors_origins: vec!["http://localhost:5173".to_string()],
+        cert_dir,
+        sites_dir,
+        drops_dir,
+        cert_reload_cmd: String::new(),
+    };
+    let webssh = Arc::new(WebSshState::new(
+        &cfg.secret_key,
+        cfg.cors_origins.clone(),
+        cfg.webssh_max_sessions,
+        cfg.webssh_idle_timeout_secs,
+    ));
+    let app = build_router(Arc::new(AppState {
+        config: cfg,
+        db: pool.clone(),
+        webssh,
+        http_client: reqwest::Client::new(),
+        traffic: Arc::new(TrafficTracker::new()),
+    }));
+
+    // 1. Nginx auth_request verify endpoint
+    let (st, _, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/gateway/auth/verify",
+        None,
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, hdrs, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/gateway/auth/verify",
+        Some(&cookie),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hdrs.get("X-Qingci-User").unwrap(), "qingci");
+
+    // 2. Static sites CRUD + ZIP deploy + Zip-Slip rejection + subpath serving
+    let (st, val) = req_json(
+        &app,
+        Method::POST,
+        "/api/platform/sites",
+        Some(&cookie),
+        Some(json!({ "name": "Demo Docs", "slug": "demo-docs", "spa_fallback": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{val}");
+    let site_id = val["data"]["id"].as_i64().unwrap();
+
+    // Zip-Slip must be rejected
+    let evil_zip = make_zip(&[("../evil.txt", "pwn")]);
+    let b = "----qc-evil";
+    let body = multipart_body(b, &[("file", Some("evil.zip"), &evil_zip)]);
+    let (st, _, _) = req_raw(
+        &app,
+        Method::POST,
+        &format!("/api/platform/sites/{site_id}/deploy"),
+        Some(&cookie),
+        Some(&format!("multipart/form-data; boundary={b}")),
+        Body::from(body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Valid dist/ ZIP deploys with strip_root=true
+    let good_zip = make_zip(&[
+        ("dist/index.html", "<h1>Hello Static</h1>"),
+        ("dist/assets/app.js", "console.log('ok')"),
+    ]);
+    let b2 = "----qc-good";
+    let body2 = multipart_body(
+        b2,
+        &[
+            ("file", Some("site.zip"), &good_zip),
+            ("strip_root", None, b"true"),
+        ],
+    );
+    let (st, _, bytes) = req_raw(
+        &app,
+        Method::POST,
+        &format!("/api/platform/sites/{site_id}/deploy"),
+        Some(&cookie),
+        Some(&format!("multipart/form-data; boundary={b2}")),
+        Body::from(body2),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+
+    let (st, _, html) = req_raw(
+        &app,
+        Method::GET,
+        "/s/demo-docs/",
+        None,
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&html).contains("Hello Static"));
+
+    // SPA fallback on unknown nested route
+    let (st, _, html) = req_raw(
+        &app,
+        Method::GET,
+        "/s/demo-docs/guide/intro",
+        None,
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&html).contains("Hello Static"));
+
+    // 3. Portal public vs admin visibility & module switches
+    let _ = req_json(
+        &app,
+        Method::POST,
+        "/api/platform/portal/items",
+        Some(&cookie),
+        Some(json!({ "name": "Public App", "url": "https://example.com", "visibility": "public" })),
+    )
+    .await;
+    let _ = req_json(
+        &app,
+        Method::POST,
+        "/api/platform/portal/items",
+        Some(&cookie),
+        Some(json!({ "name": "Secret Panel", "url": "https://secret.example.com", "visibility": "admin" })),
+    )
+    .await;
+    let (_, pub_portal) = req_json(&app, Method::GET, "/api/platform/portal", None, None).await;
+    assert_eq!(pub_portal["data"]["items"].as_array().unwrap().len(), 1);
+    let (_, adm_portal) = req_json(
+        &app,
+        Method::GET,
+        "/api/platform/portal",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(adm_portal["data"]["items"].as_array().unwrap().len(), 2);
+
+    let (st, mods) = req_json(
+        &app,
+        Method::PUT,
+        "/api/platform/modules",
+        Some(&cookie),
+        Some(json!({
+            "home_mode": "portal",
+            "enable_blog": true,
+            "enable_share": true,
+            "enable_exam": false,
+            "enable_portal": true,
+            "enable_tools": true,
+            "enable_sites": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mods["data"]["home_mode"], "portal");
+    assert_eq!(mods["data"]["enable_exam"], false);
+
+    // 4. Shortlink /go/{code} 302 redirect & click counter
+    let (st, sl) = req_json(
+        &app,
+        Method::POST,
+        "/api/platform/shortlinks",
+        Some(&cookie),
+        Some(json!({ "code": "gh", "target_url": "https://github.com", "max_clicks": 2 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sl}");
+    let (st, hdrs, _) = req_raw(&app, Method::GET, "/go/gh", None, None, Body::empty()).await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert_eq!(hdrs.get(header::LOCATION).unwrap(), "https://github.com");
+
+    // 5. Encrypted paste with password & burn-after-read
+    let (st, p) = req_json(
+        &app,
+        Method::POST,
+        "/api/platform/pastes",
+        Some(&cookie),
+        Some(json!({
+            "title": "Secret",
+            "content": "hello encrypted world",
+            "password": "s3cr3t",
+            "burn_after_read": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{p}");
+    let slug = p["data"]["slug"].as_str().unwrap().to_string();
+
+    // GET must not reveal or burn
+    let (_, locked) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/platform/pastes/s/{slug}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(locked["data"]["locked"], true);
+    // Wrong password rejected
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/platform/pastes/s/{slug}/unlock"),
+        None,
+        Some(json!({ "password": "wrong" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Correct password returns plaintext and burns
+    let (st, unlocked) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/platform/pastes/s/{slug}/unlock"),
+        None,
+        Some(json!({ "password": "s3cr3t" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(unlocked["data"]["content"], "hello encrypted world");
+    assert_eq!(unlocked["data"]["burned"], true);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/platform/pastes/s/{slug}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 6. File drop upload + protected download + max_downloads=1
+    let bd = "----qc-drop";
+    let drop_body = multipart_body(
+        bd,
+        &[
+            ("file", Some("hello.txt"), b"drop-payload"),
+            ("password", None, b"1234"),
+            ("max_downloads", None, b"1"),
+        ],
+    );
+    let (st, _, raw) = req_raw(
+        &app,
+        Method::POST,
+        "/api/platform/drops",
+        Some(&cookie),
+        Some(&format!("multipart/form-data; boundary={bd}")),
+        Body::from(drop_body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{}", String::from_utf8_lossy(&raw));
+    let drop_val: Value = serde_json::from_slice(&raw).unwrap();
+    let token = drop_val["data"]["token"].as_str().unwrap();
+
+    let (st, _, dl_bytes) = req_raw(
+        &app,
+        Method::POST,
+        &format!("/api/platform/drops/s/{token}/download"),
+        None,
+        Some("application/json"),
+        Body::from(json!({ "password": "1234" }).to_string()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dl_bytes, b"drop-payload");
+
+    let (st, _, _) = req_raw(
+        &app,
+        Method::POST,
+        &format!("/api/platform/drops/s/{token}/download"),
+        None,
+        Some("application/json"),
+        Body::from(json!({ "password": "1234" }).to_string()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 7. Redirects CRUD & Traffic summary
+    let (st, rd) = req_json(
+        &app,
+        Method::POST,
+        "/api/platform/redirects",
+        Some(&cookie),
+        Some(json!({ "name": "Old Docs", "source_path": "/old", "target_url": "/s/demo-docs/", "status_code": 301 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{rd}");
+
+    let (st, tr) = req_json(
+        &app,
+        Method::GET,
+        "/api/platform/traffic/summary",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(tr["data"]["total_requests"].as_u64().unwrap() > 0);
+
+    let _ = std::fs::remove_dir_all(&base_tmp);
+}

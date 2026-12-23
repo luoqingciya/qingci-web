@@ -10,6 +10,7 @@ export interface WebDavConfig {
   has_password: boolean
   remote_dir: string
   auto_interval_hours: number
+  preferred_hour: number | null
   auto_mode: BackupMode
   full_every_n: number
   retention_count: number
@@ -28,6 +29,7 @@ export interface WebDavConfigPayload {
   clear_password?: boolean
   remote_dir: string
   auto_interval_hours: number
+  preferred_hour?: number | null
   auto_mode: BackupMode
   full_every_n: number
   retention_count: number
@@ -102,6 +104,20 @@ export interface BackupRestoreResult {
   restored_rows: number
   restored_files: number
   removed_files: number
+  restored_certs?: number
+}
+
+export interface RecoveryBundleResult {
+  exported_at: string
+  app_name: string
+  site_domain: string
+  rp_origin: string
+  secrets: {
+    FERNET_KEY: string
+    SECRET_KEY: string
+  }
+  secrets_env_snippet: string
+  restore_guide: string[]
 }
 
 export function fetchBackupStatus(): Promise<BackupStatusSummary> {
@@ -160,4 +176,41 @@ export function deleteWebDavBackup(
   return http.delete<{ deleted_ids: string[]; deleted_count: number }>(
     `/backup/records/${encodeURIComponent(backupId)}${qs ? `?${qs}` : ''}`,
   )
+}
+
+export function exportRecoveryBundle(password: string): Promise<RecoveryBundleResult> {
+  return http.post<RecoveryBundleResult>('/backup/recovery-bundle', { password })
+}
+
+export async function downloadLocalSnapshot(includeUploads = true): Promise<string> {
+  const resp = await fetch('/api/backup/local-export', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ include_uploads: includeUploads }),
+  })
+  if (!resp.ok) {
+    let msg = `导出失败（HTTP ${resp.status}）`
+    try {
+      const data = await resp.json()
+      if (data?.message) msg = String(data.message)
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg)
+  }
+  const cd = resp.headers.get('Content-Disposition') || ''
+  const match = cd.match(/filename="?([^";]+)"?/i)
+  const filename =
+    match?.[1] || `qingci-local-snapshot-${new Date().toISOString().slice(0, 10)}.tar.gz`
+  const blob = await resp.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+  return filename
 }

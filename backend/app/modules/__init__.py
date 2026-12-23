@@ -15,9 +15,12 @@ from app.modules.blog.router import router as blog_router
 from app.modules.blog.seo import router as seo_router
 from app.modules.exam.router import router as exam_router
 from app.modules.home.router import router as home_router
+from app.modules.ops.router import router as ops_router
 from app.modules.search.router import router as search_router
 from app.modules.share.router import router as share_router
 from app.modules.shell.router import router as shell_router
+from app.modules.ssl.router import router as ssl_router
+from app.modules.system.router import router as system_router
 from app.modules.upload.router import router as upload_router
 from app.modules.workspace.router import router as workspace_router
 
@@ -28,6 +31,9 @@ ROUTERS: tuple[APIRouter, ...] = (
     blog_router,
     share_router,
     shell_router,
+    ssl_router,
+    system_router,
+    ops_router,
     workspace_router,
     exam_router,
     search_router,

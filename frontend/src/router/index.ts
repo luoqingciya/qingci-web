@@ -18,6 +18,9 @@ import { useAuthStore } from '../stores/auth'
 import { resolveArea } from '../utils/nav'
 
 const AboutView = () => import('../views/home/AboutView.vue')
+const PortalView = () => import('../views/home/PortalView.vue')
+const PastePublicView = () => import('../views/tools/PastePublicView.vue')
+const DropPublicView = () => import('../views/tools/DropPublicView.vue')
 const BlogListView = () => import('../views/blog/BlogListView.vue')
 const BlogDetailView = () => import('../views/blog/BlogDetailView.vue')
 const ArchiveView = () => import('../views/blog/ArchiveView.vue')
@@ -35,6 +38,12 @@ const AdminTodosView = () => import('../views/admin/AdminTodosView.vue')
 const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
 const AdminShellView = () => import('../views/admin/AdminShellView.vue')
 const AdminBackupView = () => import('../views/admin/AdminBackupView.vue')
+const AdminServerView = () => import('../views/admin/AdminServerView.vue')
+const AdminCertsView = () => import('../views/admin/AdminCertsView.vue')
+const AdminPortalView = () => import('../views/admin/AdminPortalView.vue')
+const AdminSitesView = () => import('../views/admin/AdminSitesView.vue')
+const AdminToolsView = () => import('../views/admin/AdminToolsView.vue')
+const AdminOpsView = () => import('../views/admin/AdminOpsView.vue')
 const AdminSecurityView = () => import('../views/admin/AdminSecurityView.vue')
 const AdminSettingsView = () => import('../views/admin/AdminSettingsView.vue')
 const AdminExamListView = () => import('../views/admin/AdminExamListView.vue')
@@ -53,6 +62,9 @@ const NotFoundView = () => import('../views/error/NotFoundView.vue')
 
 const HOME_ROUTES: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: HomeView },
+  { path: '/portal', name: 'portal', component: PortalView },
+  { path: '/p/:slug', name: 'paste-public', component: PastePublicView },
+  { path: '/d/:token', name: 'drop-public', component: DropPublicView },
   { path: '/about', name: 'about', component: AboutView },
   { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView },
 ]
@@ -161,6 +173,42 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/notes',
     name: 'admin-notes',
     component: AdminNotesView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/server',
+    name: 'admin-server',
+    component: AdminServerView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/certs',
+    name: 'admin-certs',
+    component: AdminCertsView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/portal',
+    name: 'admin-portal',
+    component: AdminPortalView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/sites',
+    name: 'admin-sites',
+    component: AdminSitesView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/tools',
+    name: 'admin-tools',
+    component: AdminToolsView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/ops',
+    name: 'admin-ops',
+    component: AdminOpsView,
     meta: { requiresAuth: true },
   },
   {

@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections import deque
 from datetime import UTC, timezone
+from threading import Lock
 from types import FrameType
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -55,6 +57,22 @@ def _apply_log_timezone(record: Record) -> None:
 logger.configure(patcher=_apply_log_timezone)
 
 _INTERCEPTED_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access", "sqlalchemy.engine")
+_RING_LOCK = Lock()
+_LOG_RING: deque[str] = deque(maxlen=600)
+
+
+def _ring_sink(message: str) -> None:
+    line = message.rstrip("\r\n")
+    with _RING_LOCK:
+        _LOG_RING.append(line)
+
+
+def get_recent_log_lines(limit: int = 200) -> list[str]:
+    """返回进程内最近的格式化日志行（无文件日志时供后台运维日志页兜底读取）。"""
+    capped = max(1, min(600, limit))
+    with _RING_LOCK:
+        items = list(_LOG_RING)
+    return items[-capped:]
 
 
 class InterceptHandler(logging.Handler):
@@ -85,6 +103,14 @@ def setup_logging() -> None:
         diagnose=False,
     )
 
+    logger.add(
+        _ring_sink,
+        level=settings.LOG_LEVEL,
+        format=FILE_FORMAT,
+        backtrace=False,
+        diagnose=False,
+    )
+
     if settings.log_to_file:
         settings.log_dir.mkdir(parents=True, exist_ok=True)
         logger.add(
@@ -99,6 +125,23 @@ def setup_logging() -> None:
             backtrace=False,
             diagnose=False,
         )
+    elif settings.LOG_DIR.strip():
+        # All-in-One 等多 worker 生产场景：以纯追加模式写入 LOG_DIR/app.log（不做进程内轮转），
+        # 由外层容器 entrypoint 的 copytruncate 统一按大小轮转，避免多进程 rename 竞态。
+        try:
+            settings.log_dir.mkdir(parents=True, exist_ok=True)
+            logger.add(
+                settings.log_dir / "app.log",
+                level=settings.LOG_LEVEL,
+                format=FILE_FORMAT,
+                rotation=None,
+                encoding="utf-8",
+                enqueue=True,
+                backtrace=False,
+                diagnose=False,
+            )
+        except OSError:
+            pass
 
     logging.basicConfig(handlers=[InterceptHandler()], level=0, force=True)
     for name in _INTERCEPTED_LOGGERS:

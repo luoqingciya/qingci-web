@@ -17,11 +17,11 @@ else
 fi
 
 API_HOST="${API_HOST:-$DEFAULT_API_HOST}"
-WEBSSH_BIND="${WEBSSH_BIND:-$DEFAULT_WEBSSH_BIND}"
+GATEWAY_BIND="${GATEWAY_BIND:-${WEBSSH_BIND:-$DEFAULT_WEBSSH_BIND}}"
 
-if [ -x /usr/local/bin/qingci-webssh ]; then
-  echo "[qingci-api] starting rust webssh gateway on ${WEBSSH_BIND}..."
-  WEBSSH_BIND="${WEBSSH_BIND}" /usr/local/bin/qingci-webssh &
+if [ -x /usr/local/bin/qingci-gateway ]; then
+  echo "[qingci-api] starting rust gateway (public read + webssh) on ${GATEWAY_BIND}..."
+  GATEWAY_BIND="${GATEWAY_BIND}" /usr/local/bin/qingci-gateway &
 fi
 
 exec uvicorn app.main:app \

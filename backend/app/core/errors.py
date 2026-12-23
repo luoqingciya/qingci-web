@@ -80,6 +80,18 @@ class ErrorCode(IntEnum):
     # ---------- 搜索 34000–34999 ----------
     SEARCH_UNAVAILABLE = 34001
 
+    # ---------- 域名证书与 DNS 35000–35999 ----------
+    DNS_ACCOUNT_NOT_FOUND = 35001
+    DNS_ACCOUNT_IN_USE = 35002
+    DNS_ACCOUNT_VERIFY_FAILED = 35003
+    ACME_ACCOUNT_NOT_FOUND = 35004
+    ACME_ACCOUNT_IN_USE = 35005
+    CERT_NOT_FOUND = 35006
+    CERT_ISSUE_FAILED = 35007
+    CERT_INVALID_PEM = 35008
+    CERT_DEPLOY_FAILED = 35009
+    CERT_BUSY = 35010
+
 
 DEFAULT_MESSAGES: dict[int, str] = {
     ErrorCode.PARAM_INVALID: "参数校验失败",
@@ -127,6 +139,16 @@ DEFAULT_MESSAGES: dict[int, str] = {
     ErrorCode.PROCTOR_SNAPSHOT_LIMIT: "抓拍数量已达上限",
     ErrorCode.PROCTOR_SNAPSHOT_NOT_FOUND: "抓拍记录不存在",
     ErrorCode.SEARCH_UNAVAILABLE: "搜索服务暂不可用",
+    ErrorCode.DNS_ACCOUNT_NOT_FOUND: "DNS 账户不存在",
+    ErrorCode.DNS_ACCOUNT_IN_USE: "该 DNS 账户正被证书引用，请先解除关联或删除对应证书",
+    ErrorCode.DNS_ACCOUNT_VERIFY_FAILED: "DNS 账户验证失败",
+    ErrorCode.ACME_ACCOUNT_NOT_FOUND: "ACME 账户不存在",
+    ErrorCode.ACME_ACCOUNT_IN_USE: "该 ACME 账户正被证书引用，请先解除关联或删除对应证书",
+    ErrorCode.CERT_NOT_FOUND: "证书不存在",
+    ErrorCode.CERT_ISSUE_FAILED: "证书签发失败",
+    ErrorCode.CERT_INVALID_PEM: "证书或私钥 PEM 格式无效",
+    ErrorCode.CERT_DEPLOY_FAILED: "证书落盘部署失败",
+    ErrorCode.CERT_BUSY: "该证书正在签发或续签中，请稍后再试",
 }
 
 # 段位默认 HTTP 状态码之外的显式覆盖
@@ -178,6 +200,16 @@ _HTTP_STATUS_OVERRIDES: dict[int, int] = {
     ErrorCode.AI_DISABLED: 403,
     ErrorCode.AI_UPSTREAM_ERROR: 502,
     ErrorCode.SEARCH_UNAVAILABLE: 503,
+    ErrorCode.DNS_ACCOUNT_NOT_FOUND: 404,
+    ErrorCode.DNS_ACCOUNT_IN_USE: 409,
+    ErrorCode.DNS_ACCOUNT_VERIFY_FAILED: 400,
+    ErrorCode.ACME_ACCOUNT_NOT_FOUND: 404,
+    ErrorCode.ACME_ACCOUNT_IN_USE: 409,
+    ErrorCode.CERT_NOT_FOUND: 404,
+    ErrorCode.CERT_ISSUE_FAILED: 502,
+    ErrorCode.CERT_INVALID_PEM: 400,
+    ErrorCode.CERT_DEPLOY_FAILED: 500,
+    ErrorCode.CERT_BUSY: 409,
 }
 
 
@@ -191,7 +223,7 @@ def http_status_for(code: int) -> int:
         return 400
     if 20000 <= code <= 20999:
         return 401
-    if 30000 <= code <= 34999:
+    if 30000 <= code <= 35999:
         return 400
     return 500
 

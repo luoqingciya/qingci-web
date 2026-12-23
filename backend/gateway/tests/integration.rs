@@ -1,0 +1,388 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use chrono::{Duration, Utc};
+use http_body_util::BodyExt;
+use qingci_gateway::config::{normalize_database_url, GatewayConfig};
+use qingci_gateway::modules::traffic::TrafficTracker;
+use qingci_gateway::webssh::WebSshState;
+use qingci_gateway::{build_router, AppState};
+use serde_json::{json, Value};
+use sqlx::mysql::MySqlPoolOptions;
+use sqlx::MySqlPool;
+use tower::ServiceExt;
+
+fn resolve_test_db_url() -> String {
+    if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
+        if !url.trim().is_empty() {
+            return normalize_database_url(&url);
+        }
+    }
+    let _ = dotenvy::from_filename("../.env");
+    if let Ok(url) = std::env::var("DATABASE_URL") {
+        let normalized = normalize_database_url(&url);
+        if let Some((base, _)) = normalized.rsplit_once('/') {
+            return format!("{base}/qingci_web_test");
+        }
+    }
+    "mysql://test:test@127.0.0.1:3306/qingci_web_test".to_string()
+}
+
+fn test_config(db_url: String) -> GatewayConfig {
+    GatewayConfig {
+        app_name: "qingci-web".to_string(),
+        app_env: "development".to_string(),
+        site_domain: "localhost:5173".to_string(),
+        site_url: "http://localhost:5173".to_string(),
+        expose_error_detail: true,
+        database_url: db_url,
+        secret_key: "test-secret-key-0123456789abcdef".to_string(),
+        bind_addr: "127.0.0.1:0".parse().expect("addr"),
+        webssh_max_sessions: 2,
+        webssh_idle_timeout_secs: 600,
+        cors_origins: vec!["http://localhost:5173".to_string()],
+        cert_dir: PathBuf::from("/tmp/qingci-gw-test-certs"),
+        sites_dir: PathBuf::from("/tmp/qingci-gw-test-sites"),
+        drops_dir: PathBuf::from("/tmp/qingci-gw-test-drops"),
+        cert_reload_cmd: String::new(),
+    }
+}
+
+async fn reset_tables(pool: &MySqlPool) {
+    let mut conn = pool.acquire().await.expect("acquire conn");
+    sqlx::query("SET FOREIGN_KEY_CHECKS = 0")
+        .execute(&mut *conn)
+        .await
+        .expect("fk off");
+    for tbl in [
+        "post_tags",
+        "posts",
+        "categories",
+        "tags",
+        "shares",
+        "site_config",
+    ] {
+        sqlx::query(&format!("TRUNCATE TABLE `{tbl}`"))
+            .execute(&mut *conn)
+            .await
+            .expect("truncate");
+    }
+    sqlx::query("SET FOREIGN_KEY_CHECKS = 1")
+        .execute(&mut *conn)
+        .await
+        .expect("fk on");
+}
+
+async fn send(
+    app: &axum::Router,
+    uri: &str,
+    host: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut builder = Request::builder().method("GET").uri(uri);
+    if let Some(h) = host {
+        builder = builder.header(header::HOST, h);
+    }
+    let resp = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).expect("body"))
+        .await
+        .expect("oneshot");
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes();
+    (
+        status,
+        headers,
+        String::from_utf8(bytes.to_vec()).expect("utf8"),
+    )
+}
+
+async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
+    let (status, _, text) = send(app, uri, None).await;
+    let val: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad json {e}: {text}"));
+    (status, val)
+}
+
+#[tokio::test]
+async fn test_public_read_only_gateway_endpoints() {
+    let db_url = resolve_test_db_url();
+    let pool = MySqlPoolOptions::new()
+        .max_connections(4)
+        .connect(&db_url)
+        .await
+        .expect("connect test MySQL");
+
+    reset_tables(&pool).await;
+
+    let cfg = test_config(db_url);
+    let webssh = Arc::new(WebSshState::new(
+        &cfg.secret_key,
+        cfg.cors_origins.clone(),
+        cfg.webssh_max_sessions,
+        cfg.webssh_idle_timeout_secs,
+    ));
+    let app = build_router(Arc::new(AppState {
+        config: cfg,
+        db: pool.clone(),
+        webssh,
+        http_client: reqwest::Client::new(),
+        traffic: Arc::new(TrafficTracker::new()),
+    }));
+
+    // 1. Health endpoints
+    let (status, val) = get_json(&app, "/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["service"], "qingci-gateway");
+
+    let (status, val) = get_json(&app, "/api/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["code"], 0);
+    assert_eq!(val["data"]["server"], "rust");
+    assert_eq!(val["data"]["accel"]["backend"], "rust");
+    assert_eq!(val["data"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let (status, val) = get_json(&app, "/api/health/db").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["database"], "up");
+
+    // 2. Home config & about (empty table defaults -> populated row with partial theme merge)
+    let (status, val) = get_json(&app, "/api/home/config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["site_name"], "清辞");
+    assert_eq!(val["data"]["hero_images"], json!([]));
+    assert_eq!(val["data"]["theme"]["background_blur"], 6);
+    assert!(val["data"]["updated_at"].is_null());
+
+    let (status, val) = get_json(&app, "/api/home/about").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(val["data"]["about_content"]
+        .as_str()
+        .expect("str")
+        .contains("## 关于"));
+
+    let now = Utc::now().naive_utc();
+    sqlx::query(
+        "INSERT INTO site_config (id, site_name, tagline, about_content, hero_images, social_links, theme, \
+         icp_enabled, icp_link, police_enabled, police_link, updated_at) \
+         VALUES (1, '测试站点', 'Rust Gateway', '你好世界', ?, ?, ?, 1, 'https://beian.miit.gov.cn/', 0, 'https://beian.mps.gov.cn/', ?)",
+    )
+    .bind(sqlx::types::Json(json!(["/uploads/a.webp"])))
+    .bind(sqlx::types::Json(json!([])))
+    .bind(sqlx::types::Json(json!({ "accent": "#ff88aa" })))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("insert site_config");
+
+    let (status, val) = get_json(&app, "/api/home/config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["site_name"], "测试站点");
+    assert_eq!(val["data"]["theme"]["accent"], "#ff88aa");
+    assert_eq!(val["data"]["theme"]["background_blur"], 6);
+    assert_eq!(val["data"]["icp_enabled"], true);
+
+    let (status, val) = get_json(&app, "/api/home/about").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["about_content"], "你好世界");
+
+    // 3. Seed blog taxonomy & posts (2025 old, 2026 mid, 2026 latest, draft, future scheduled)
+    sqlx::query("INSERT INTO categories (id, name, slug) VALUES (1, '技术', 'tech')")
+        .execute(&pool)
+        .await
+        .expect("insert cat");
+    sqlx::query(
+        "INSERT INTO tags (id, name, slug) VALUES (1, 'Rust', 'rust'), (2, 'Axum', 'axum')",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert tags");
+
+    let t_2025 = now - Duration::days(400);
+    let t_mid = now - Duration::days(2);
+    let t_new = now - Duration::hours(1);
+    let t_future = now + Duration::days(2);
+
+    sqlx::query(
+        "INSERT INTO posts (id, title, slug, summary, content, category_id, status, published_at, views, created_at, updated_at) VALUES \
+         (1, 'Rust & <Axum> 入门', 'post-old', '旧文摘要', 'old body', 1, 1, ?, 0, ?, ?), \
+         (2, 'Axum 实战', 'post-mid', '中篇摘要', 'mid body', 1, 1, ?, 0, ?, ?), \
+         (3, 'Rust 最新篇', 'post-new', '新篇摘要', 'new body', 1, 1, ?, 0, ?, ?), \
+         (4, '草稿文章', 'post-draft', '不应可见', 'draft', 1, 0, NULL, 0, ?, ?), \
+         (5, '定时文章', 'post-future', '未来发布', 'future', 1, 1, ?, 0, ?, ?)",
+    )
+    .bind(t_2025)
+    .bind(t_2025)
+    .bind(t_2025)
+    .bind(t_mid)
+    .bind(t_mid)
+    .bind(t_mid)
+    .bind(t_new)
+    .bind(t_new)
+    .bind(t_new)
+    .bind(now)
+    .bind(now)
+    .bind(t_future)
+    .bind(t_future)
+    .bind(t_future)
+    .execute(&pool)
+    .await
+    .expect("insert posts");
+
+    sqlx::query("INSERT INTO post_tags (post_id, tag_id) VALUES (1,1),(1,2),(2,1),(2,2),(3,1)")
+        .execute(&pool)
+        .await
+        .expect("insert post_tags");
+
+    // Blog categories & tags
+    let (status, val) = get_json(&app, "/api/blog/categories").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"][0]["slug"], "tech");
+
+    let (status, val) = get_json(&app, "/api/blog/tags").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"].as_array().expect("arr").len(), 2);
+    assert_eq!(val["data"][0]["slug"], "axum");
+
+    // Blog list filtering, pagination, validation
+    let (status, val) = get_json(&app, "/api/blog/posts?page=1&page_size=200").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["total"], 3);
+    assert_eq!(val["data"]["page_size"], 100);
+    assert_eq!(val["data"]["items"][0]["slug"], "post-new");
+    assert!(val["data"]["items"][0].get("content").is_none());
+
+    let (status, val) = get_json(&app, "/api/blog/posts?tag=axum&category=tech").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["total"], 2);
+
+    let (status, val) = get_json(&app, "/api/blog/posts?keyword=最新").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["total"], 1);
+    assert_eq!(val["data"]["items"][0]["slug"], "post-new");
+
+    let (status, val) = get_json(&app, "/api/blog/posts?category=missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(val["code"], 30003);
+
+    let (status, val) = get_json(&app, "/api/blog/posts?tag=missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(val["code"], 30004);
+
+    let (status, val) = get_json(&app, "/api/blog/posts?order=sideways").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(val["code"], 10001);
+
+    // Blog detail + atomic views increment + prev/next + related
+    let (status, val) = get_json(&app, "/api/blog/posts/post-mid").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["views"], 1);
+    assert_eq!(val["data"]["content"], "mid body");
+    assert_eq!(val["data"]["prev"]["slug"], "post-new");
+    assert_eq!(val["data"]["next"]["slug"], "post-old");
+    assert_eq!(val["data"]["related"][0]["slug"], "post-old");
+
+    let (_, val2) = get_json(&app, "/api/blog/posts/post-mid").await;
+    assert_eq!(val2["data"]["views"], 2);
+
+    let (status, val) = get_json(&app, "/api/blog/posts/post-draft").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(val["code"], 30001);
+
+    let (status, val) = get_json(&app, "/api/blog/posts/post-future").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(val["code"], 30001);
+
+    // Blog archive endpoints
+    let (status, val) = get_json(&app, "/api/blog/archive").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"].as_array().expect("arr").len(), 2);
+
+    let (status, val) = get_json(&app, "/api/blog/archive/all").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"][0]["total"], 2);
+
+    let year_now = chrono::Datelike::year(&t_new);
+    let (status, val) = get_json(&app, &format!("/api/blog/archive/{year_now}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"].as_array().expect("arr").len(), 2);
+
+    // 4. SEO & RSS endpoints
+    let (status, headers, body) = send(&app, "/sitemap.xml", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers
+        .get(header::CONTENT_TYPE)
+        .expect("ct")
+        .to_str()
+        .expect("str")
+        .starts_with("application/xml"));
+    assert!(body.contains("post-new"));
+    assert!(!body.contains("post-draft"));
+    assert!(!body.contains("post-future"));
+    assert_eq!(body.matches("<url>").count(), 5);
+
+    let (status, headers, body) = send(&app, "/feed.xml", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers
+        .get(header::CONTENT_TYPE)
+        .expect("ct")
+        .to_str()
+        .expect("str")
+        .starts_with("application/rss+xml"));
+    assert!(body.contains("Rust &amp; &lt;Axum&gt; 入门"));
+    assert!(!body.contains("草稿文章"));
+
+    let (status, _, body) = send(&app, "/robots.txt", Some("www.example.com")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Allow: /"));
+    assert!(body.contains("Sitemap: http://localhost:5173/sitemap.xml"));
+
+    let (_, _, admin_robots) = send(&app, "/robots.txt", Some("admin.example.com")).await;
+    assert!(admin_robots.contains("Disallow: /"));
+    assert!(!admin_robots.contains("Allow: /"));
+
+    let (_, _, exam_robots) = send(&app, "/robots.txt", Some("exam.example.com:443")).await;
+    assert!(exam_robots.contains("Disallow: /"));
+
+    // 5. Share endpoints
+    sqlx::query(
+        "INSERT INTO shares (id, content, images, mood, created_at) VALUES \
+         (1, '第一条动态', ?, '开心', ?), \
+         (2, '第二条分享', NULL, '平静', ?)",
+    )
+    .bind(sqlx::types::Json(json!(["/uploads/s1.webp"])))
+    .bind(t_mid)
+    .bind(t_new)
+    .execute(&pool)
+    .await
+    .expect("insert shares");
+
+    let (status, val) = get_json(&app, "/api/share/shares?mood=开心").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["total"], 1);
+    assert_eq!(
+        val["data"]["items"][0]["images"],
+        json!(["/uploads/s1.webp"])
+    );
+
+    let (status, val) = get_json(&app, "/api/share/shares?keyword=第二").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["total"], 1);
+    assert_eq!(val["data"]["items"][0]["images"], json!([]));
+
+    let (status, val) = get_json(&app, "/api/share/shares/1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["mood"], "开心");
+
+    let (status, val) = get_json(&app, "/api/share/shares/99999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(val["code"], 31001);
+
+    reset_tables(&pool).await;
+}

@@ -1,15 +1,11 @@
-//! 独立高性能 Rust WebSSH 网关（`qingci-webssh`）。
+//! WebSSH 网关模块（`GET /api/shell/ws`）。
 //!
-//! 职责：
-//! 1. 接收浏览器到 `/api/shell/ws` 的 WebSocket 连接，校验 Origin 与并发上限；
-//! 2. 校验并单次消费由 FastAPI 签发的 AES-256-GCM 加密票据（密钥由 `SECRET_KEY` 派生）；
-//! 3. 使用纯 Rust `russh` 建立异步 SSH2 连接，执行 TOFU 主机指纹校验；
-//! 4. 终端 I/O 走原生 WebSocket 二进制帧直通（零 JSON/Base64 拷贝），控制消息走 JSON 文本帧；
-//! 5. 支持空闲自动断开（默认 30 分钟）与 SSH keepalive 保活。
+//! 1. 校验 Origin 与并发会话上限；
+//! 2. 校验并单次消费由 FastAPI 签发的 AES-256-GCM 加密票据；
+//! 3. 使用纯 Rust `russh` 建立异步 SSH2 连接（支持 ProxyJump 与 TOFU 主机指纹校验）；
+//! 4. 二进制帧直通终端 I/O，JSON 文本帧传输控制消息。
 
 use std::collections::HashMap;
-use std::env;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,8 +15,6 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::get;
-use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -31,17 +25,36 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tracing::{info, warn};
 
+use crate::sftp::{spawn_sftp_worker, SftpCommand, SftpEntry};
+use crate::AppState;
+
 const TICKET_KEY_PURPOSE: &str = ":webssh-ticket-v1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const AUTH_MSG_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone)]
-struct AppState {
+pub struct WebSshState {
     ticket_key: [u8; 32],
     allowed_origins: Vec<String>,
     session_semaphore: Arc<Semaphore>,
     used_jtis: Arc<Mutex<HashMap<String, i64>>>,
     idle_timeout: Duration,
+}
+
+impl WebSshState {
+    pub fn new(
+        secret_key: &str,
+        allowed_origins: Vec<String>,
+        max_sessions: usize,
+        idle_timeout_secs: u64,
+    ) -> Self {
+        Self {
+            ticket_key: derive_ticket_key(secret_key),
+            allowed_origins,
+            session_semaphore: Arc::new(Semaphore::new(max_sessions)),
+            used_jtis: Arc::new(Mutex::new(HashMap::new())),
+            idle_timeout: Duration::from_secs(idle_timeout_secs),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,14 +91,74 @@ struct TicketPayload {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientControlMsg {
-    Auth { ticket: String },
-    Resize { cols: u32, rows: u32 },
-    Ping,
+    Auth {
+        ticket: String,
+    },
+    Resize {
+        cols: u32,
+        rows: u32,
+    },
+    Ping {
+        #[serde(default)]
+        ts: Option<i64>,
+    },
+    SftpList {
+        req_id: String,
+        path: String,
+    },
+    SftpMkdir {
+        req_id: String,
+        path: String,
+    },
+    SftpRename {
+        req_id: String,
+        old_path: String,
+        new_path: String,
+    },
+    SftpRemove {
+        req_id: String,
+        path: String,
+        #[serde(default)]
+        is_dir: bool,
+    },
+    SftpDownload {
+        req_id: String,
+        path: String,
+    },
+    SftpUploadStart {
+        req_id: String,
+        path: String,
+        total_size: u64,
+    },
+    SftpUploadChunk {
+        req_id: String,
+        offset: u64,
+        data_b64: String,
+        done: bool,
+    },
+    SftpReadText {
+        req_id: String,
+        path: String,
+    },
+    SftpWriteText {
+        req_id: String,
+        path: String,
+        content: String,
+    },
+    SftpChmod {
+        req_id: String,
+        path: String,
+        mode: u32,
+    },
+    SftpDownloadArchive {
+        req_id: String,
+        path: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum ServerControlMsg {
+pub enum ServerControlMsg {
     Ready {
         target: String,
         fingerprint: String,
@@ -98,10 +171,43 @@ enum ServerControlMsg {
     Closed {
         reason: String,
     },
-    Pong,
+    Pong {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ts: Option<i64>,
+    },
+    SftpListResult {
+        req_id: String,
+        path: String,
+        entries: Vec<SftpEntry>,
+    },
+    SftpOpResult {
+        req_id: String,
+        ok: bool,
+        message: String,
+    },
+    SftpDownloadChunk {
+        req_id: String,
+        path: String,
+        name: String,
+        total_size: u64,
+        offset: u64,
+        data_b64: String,
+        done: bool,
+    },
+    SftpFileContent {
+        req_id: String,
+        path: String,
+        content: String,
+        size: u64,
+        mode_octal: u32,
+    },
+    SftpError {
+        req_id: String,
+        message: String,
+    },
 }
 
-struct SshClientHandler {
+pub struct SshClientHandler {
     expected_fingerprint: Option<String>,
     observed_tx: Option<oneshot::Sender<Result<(String, bool), String>>>,
 }
@@ -170,7 +276,7 @@ fn decrypt_ticket(key: &[u8; 32], token: &str) -> Result<TicketPayload, String> 
     Ok(payload)
 }
 
-fn consume_jti(state: &AppState, jti: &str, exp: i64) -> bool {
+fn consume_jti(state: &WebSshState, jti: &str, exp: i64) -> bool {
     let now = now_unix();
     let mut map = state.used_jtis.lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, &mut v| v >= now);
@@ -220,7 +326,12 @@ async fn authenticate_ssh(
         let pem = private_key.ok_or_else(|| format!("{label}缺少 SSH 私钥"))?;
         let key_pair = decode_secret_key(pem, passphrase)
             .map_err(|_| format!("{label} SSH 私钥格式无效或口令错误"))?;
-        let best_hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+        let best_hash = handle
+            .best_supported_rsa_hash()
+            .await
+            .ok()
+            .flatten()
+            .flatten();
         handle
             .authenticate_publickey(
                 username,
@@ -230,11 +341,46 @@ async fn authenticate_ssh(
             .map(|r| r.success())
             .unwrap_or(false)
     } else {
-        handle
-            .authenticate_password(username, password.unwrap_or(""))
+        let pw = password.unwrap_or("");
+        let pw_ok = handle
+            .authenticate_password(username, pw)
             .await
             .map(|r| r.success())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if pw_ok {
+            true
+        } else {
+            // PAM keyboard-interactive fallback (common on OpenSSH hardened hosts)
+            let mut kbd_ok = false;
+            if let Ok(mut resp) = handle
+                .authenticate_keyboard_interactive_start(username, None)
+                .await
+            {
+                for _ in 0..5 {
+                    match resp {
+                        client::KeyboardInteractiveAuthResponse::Success => {
+                            kbd_ok = true;
+                            break;
+                        }
+                        client::KeyboardInteractiveAuthResponse::Failure { .. } => break,
+                        client::KeyboardInteractiveAuthResponse::InfoRequest {
+                            prompts, ..
+                        } => {
+                            let answers: Vec<String> =
+                                prompts.iter().map(|_| pw.to_string()).collect();
+                            match handle
+                                .authenticate_keyboard_interactive_respond(answers)
+                                .await
+                            {
+                                Ok(next) => resp = next,
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            }
+            kbd_ok
+        }
     };
     if ok {
         Ok(())
@@ -243,26 +389,22 @@ async fn authenticate_ssh(
     }
 }
 
-async fn health() -> &'static str {
-    "ok"
-}
-
-async fn ws_handler(
+pub async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    if !is_origin_allowed(&headers, &state.allowed_origins) {
+    if !is_origin_allowed(&headers, &state.webssh.allowed_origins) {
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    let ssh_state = Arc::clone(&state.webssh);
+    ws.on_upgrade(move |socket| handle_socket(socket, ssh_state))
 }
 
-async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
+async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(128);
 
-    // 独立写任务：统一串行发送二进制终端输出与 JSON 控制帧
     let writer_task = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
             if ws_sink.send(msg).await.is_err() {
@@ -272,7 +414,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         let _ = ws_sink.close().await;
     });
 
-    // 1. 并发会话额度检查
     let Ok(_permit) = state.session_semaphore.clone().try_acquire_owned() else {
         send_control(
             &out_tx,
@@ -292,24 +433,25 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     };
 
-    // 2. 等待首帧一次性加密票据
     let auth_frame = tokio::time::timeout(AUTH_MSG_TIMEOUT, ws_stream.next()).await;
     let ticket_str = match auth_frame {
-        Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<ClientControlMsg>(&text) {
-            Ok(ClientControlMsg::Auth { ticket }) => ticket,
-            _ => {
-                send_control(
-                    &out_tx,
-                    ServerControlMsg::Error {
-                        message: "首帧必须为 auth 票据消息".to_string(),
-                    },
-                )
-                .await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
+        Ok(Some(Ok(Message::Text(text)))) => {
+            match serde_json::from_str::<ClientControlMsg>(&text) {
+                Ok(ClientControlMsg::Auth { ticket }) => ticket,
+                _ => {
+                    send_control(
+                        &out_tx,
+                        ServerControlMsg::Error {
+                            message: "首帧必须为 auth 票据消息".to_string(),
+                        },
+                    )
+                    .await;
+                    drop(out_tx);
+                    let _ = writer_task.await;
+                    return;
+                }
             }
-        },
+        }
         _ => {
             send_control(
                 &out_tx,
@@ -347,7 +489,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
-    // 3. 建立纯 Rust 异步 SSH 连接（直连或经由跳板机 direct-tcpip 隧道）+ TOFU 主机指纹校验
     let ssh_config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
@@ -428,7 +569,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
         let tunnel_ch = match tokio::time::timeout(
             CONNECT_TIMEOUT,
-            jump_handle.channel_open_direct_tcpip(&params.host, u32::from(params.port), "127.0.0.1", 0),
+            jump_handle.channel_open_direct_tcpip(
+                &params.host,
+                u32::from(params.port),
+                "127.0.0.1",
+                0,
+            ),
         )
         .await
         {
@@ -440,7 +586,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 send_control(
                     &out_tx,
                     ServerControlMsg::Error {
-                        message: format!("跳板机转发到 {addr} 失败（请确认跳板机允许 AllowTcpForwarding 且目标可达）：{err}"),
+                        message: format!(
+                            "跳板机转发到 {addr} 失败（请确认跳板机允许 AllowTcpForwarding 且目标可达）：{err}"
+                        ),
                     },
                 )
                 .await;
@@ -477,7 +625,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             Ok(Ok(h)) => h,
             Ok(Err(err)) => {
                 if let Some(jh) = jump_handle_opt.take() {
-                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                    let _ = jh
+                        .disconnect(russh::Disconnect::ByApplication, "", "en")
+                        .await;
                 }
                 let err_msg = match fp_rx.await {
                     Ok(Err(fp_err)) => fp_err,
@@ -491,7 +641,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             }
             Err(_) => {
                 if let Some(jh) = jump_handle_opt.take() {
-                    let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                    let _ = jh
+                        .disconnect(russh::Disconnect::ByApplication, "", "en")
+                        .await;
                 }
                 send_control(
                     &out_tx,
@@ -543,7 +695,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         Ok(Ok(pair)) => pair,
         Ok(Err(fp_err)) => {
             if let Some(jh) = jump_handle_opt.take() {
-                let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                let _ = jh
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
             }
             send_control(&out_tx, ServerControlMsg::Error { message: fp_err }).await;
             drop(out_tx);
@@ -553,7 +707,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         Err(_) => (String::new(), false),
     };
 
-    // 4. 目标主机 SSH 认证（密码或私钥）
     if let Err(err_msg) = authenticate_ssh(
         &mut handle,
         "目标主机",
@@ -565,9 +718,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     )
     .await
     {
-        let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        let _ = handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
         if let Some(jh) = jump_handle_opt.take() {
-            let _ = jh.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            let _ = jh
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await;
         }
         send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
         drop(out_tx);
@@ -575,7 +732,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
-    // 5. 申请 PTY 与交互式 Shell
     let mut channel = match handle.channel_open_session().await {
         Ok(ch) => ch,
         Err(err) => {
@@ -610,7 +766,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
-    // 主动声明真彩色能力（部分 sshd 未开放 AcceptEnv 时静默忽略）
     let _ = channel.set_env(false, "COLORTERM", "truecolor").await;
 
     if let Err(err) = channel.request_shell(false).await {
@@ -627,7 +782,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     }
 
     let target = match jump_display {
-        Some(ref jh) => format!("{} → {}@{}:{}", jh, params.username, params.host, params.port),
+        Some(ref jh) => format!(
+            "{} → {}@{}:{}",
+            jh, params.username, params.host, params.port
+        ),
         None => format!("{}@{}:{}", params.username, params.host, params.port),
     };
     info!("WebSSH connected: {}", target);
@@ -642,7 +800,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     )
     .await;
 
-    // 6. 双向高速流转发（二进制终端流 + JSON 控制帧 + 空闲超时）
+    let handle = Arc::new(handle);
+    let (sftp_tx, sftp_rx) = mpsc::channel::<SftpCommand>(64);
+    let sftp_task = spawn_sftp_worker(Arc::clone(&handle), sftp_rx, out_tx.clone());
+
     let mut last_activity = Instant::now();
     let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
     idle_tick.tick().await;
@@ -694,10 +855,101 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                         .window_change(cols.clamp(20, 400), rows.clamp(5, 200), 0, 0)
                                         .await;
                                 }
-                                ClientControlMsg::Ping => {
-                                    send_control(&out_tx, ServerControlMsg::Pong).await;
+                                ClientControlMsg::Ping { ts } => {
+                                    send_control(&out_tx, ServerControlMsg::Pong { ts }).await;
                                 }
                                 ClientControlMsg::Auth { .. } => {}
+                                ClientControlMsg::SftpList { req_id, path } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::List { req_id, path });
+                                }
+                                ClientControlMsg::SftpMkdir { req_id, path } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::Mkdir { req_id, path });
+                                }
+                                ClientControlMsg::SftpRename {
+                                    req_id,
+                                    old_path,
+                                    new_path,
+                                } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::Rename {
+                                        req_id,
+                                        old_path,
+                                        new_path,
+                                    });
+                                }
+                                ClientControlMsg::SftpRemove {
+                                    req_id,
+                                    path,
+                                    is_dir,
+                                } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::Remove {
+                                        req_id,
+                                        path,
+                                        is_dir,
+                                    });
+                                }
+                                ClientControlMsg::SftpDownload { req_id, path } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::Download { req_id, path });
+                                }
+                                ClientControlMsg::SftpUploadStart {
+                                    req_id,
+                                    path,
+                                    total_size,
+                                } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::UploadStart {
+                                        req_id,
+                                        path,
+                                        total_size,
+                                    });
+                                }
+                                ClientControlMsg::SftpUploadChunk {
+                                    req_id,
+                                    offset,
+                                    data_b64,
+                                    done,
+                                } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::UploadChunk {
+                                        req_id,
+                                        offset,
+                                        data_b64,
+                                        done,
+                                    });
+                                }
+                                ClientControlMsg::SftpReadText { req_id, path } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::ReadText { req_id, path });
+                                }
+                                ClientControlMsg::SftpWriteText {
+                                    req_id,
+                                    path,
+                                    content,
+                                } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::WriteText {
+                                        req_id,
+                                        path,
+                                        content,
+                                    });
+                                }
+                                ClientControlMsg::SftpChmod { req_id, path, mode } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx.try_send(SftpCommand::Chmod {
+                                        req_id,
+                                        path,
+                                        mode,
+                                    });
+                                }
+                                ClientControlMsg::SftpDownloadArchive { req_id, path } => {
+                                    last_activity = Instant::now();
+                                    let _ = sftp_tx
+                                        .try_send(SftpCommand::DownloadArchive { req_id, path });
+                                }
                             }
                         }
                     }
@@ -726,6 +978,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         }
     }
 
+    drop(sftp_tx);
+    sftp_task.abort();
+    let _ = sftp_task.await;
     let _ = channel.close().await;
     let _ = handle
         .disconnect(russh::Disconnect::ByApplication, "", "en")
@@ -738,60 +993,4 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     drop(out_tx);
     let _ = writer_task.await;
     info!("WebSSH disconnected: {}", target);
-}
-
-#[tokio::main]
-async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "qingci_webssh=info".into()),
-        )
-        .init();
-
-    let secret_key = env::var("SECRET_KEY").unwrap_or_else(|_| {
-        panic!("SECRET_KEY environment variable is required for qingci-webssh")
-    });
-    let bind_addr: SocketAddr = env::var("WEBSSH_BIND")
-        .unwrap_or_else(|_| "0.0.0.0:8001".to_string())
-        .parse()
-        .expect("Invalid WEBSSH_BIND address");
-    let max_sessions: usize = env::var("WEBSSH_MAX_SESSIONS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or(5);
-    let idle_timeout_secs: u64 = env::var("WEBSSH_IDLE_TIMEOUT_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&v| v >= 60)
-        .unwrap_or(1800);
-    let allowed_origins: Vec<String> = env::var("CORS_ORIGINS")
-        .unwrap_or_else(|_| "http://localhost:5173,http://127.0.0.1:5173".to_string())
-        .split(',')
-        .map(|s| s.trim().trim_end_matches('/').to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let state = Arc::new(AppState {
-        ticket_key: derive_ticket_key(&secret_key),
-        allowed_origins,
-        session_semaphore: Arc::new(Semaphore::new(max_sessions)),
-        used_jtis: Arc::new(Mutex::new(HashMap::new())),
-        idle_timeout: Duration::from_secs(idle_timeout_secs),
-    });
-
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/api/shell/ws", get(ws_handler))
-        .with_state(state);
-
-    let listener = tokio::net::TcpListener::bind(bind_addr)
-        .await
-        .expect("Failed to bind qingci-webssh listener");
-    info!(
-        "qingci-webssh listening on {} (max_sessions={}, idle_timeout={}s)",
-        bind_addr, max_sessions, idle_timeout_secs
-    );
-    axum::serve(listener, app).await.expect("Server error");
 }

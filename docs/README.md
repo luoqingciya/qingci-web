@@ -4,9 +4,9 @@
 
 | 文档 | 用途 | 阅读时机 |
 | --- | --- | --- |
-| [`dev-guide.md`](dev-guide.md) | 后端架构、认证安全、各业务模块关键实现约定、前端与测试规范 | 动手改代码前 |
-| [`database.md`](database.md) | 20 个 Alembic 迁移链索引、表结构说明、外键与索引约定 | 改模型或写迁移时 |
-| [`deploy-guide.md`](deploy-guide.md) | 打包、1Panel Python 容器、OpenResty、计划任务、常规发版、回滚与排障 | 部署、升级或排障时 |
+| [`dev-guide.md`](dev-guide.md) | 后端架构、Rust `qingci-gateway` 平台模块、认证安全、SSO `auth_request` 与前端规范 | 动手改代码前 |
+| [`database.md`](database.md) | 全部 Alembic 迁移链索引（至 `e60345560004`）、表结构说明、外键与索引约定 | 改模型或写迁移时 |
+| [`deploy-guide.md`](deploy-guide.md) | All-in-One 单镜像（Nginx + MySQL 8.4 + Rust 网关 + FastAPI）、Docker Compose、发版回滚与排障 | 部署、升级或排障时 |
 | [`backup-restore.md`](backup-restore.md) | MySQL 与上传目录备份策略、恢复步骤、恢复验证口径 | 配备份或灾备恢复时 |
 | [`launch-checklist.md`](launch-checklist.md) | 发布包、环境变量、迁移、OpenResty 与功能上线/升级核对清单 | 每次正式上线前 |
 

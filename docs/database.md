@@ -21,7 +21,7 @@ pk_<表名>
 
 ---
 
-## 二、Alembic 迁移链索引（共 20 步）
+## 二、Alembic 迁移链索引（共 28 步）
 
 | 序号 | Revision | 说明 |
 | --- | --- | --- |
@@ -45,6 +45,14 @@ pk_<表名>
 | 18 | `4c8d2a1e7b90` | `passkey_challenges`（WebAuthn 跨进程一次性消费） |
 | 19 | `7f2b9c3d81ae` | `users.singleton`（恒为 1 的唯一约束，库级单账号保证） |
 | 20 | `c9e4a1b27d03` | `pending_2fa_tokens`（二步验证一次性消费 + 尝试上限）；`exam_submissions.session_nonce` |
+| 21 | `a26012190001` | `exam_answers.revision` 并发修订号 |
+| 22 | `d8f3a2c41e90` | WebSSH 主机书签表 `ssh_hosts` |
+| 23 | `e9a4c3d12f01` | `ssh_hosts.jump_host_id` 跳板机支持 |
+| 24 | `f1b2c3d4e506` | WebDAV 灾备表 `webdav_configs`、`backup_records` |
+| 25 | `b37012230001` | 域名 SSL 与 DNS/ACME 账户表（`dns_accounts`、`acme_accounts`、`ssl_certificates`） |
+| 26 | `c48123340002` | 运维中心与终端片段表（`ops_alert_configs`、`ops_audit_logs`、`ops_kv_state`、`shell_snippets`） |
+| 27 | `d59234450003` | 精细化运维（告警免打扰/历史、`ops_proxy_rules`、备份错峰时段、SSH 主机分组） |
+| 28 | `e60345560004` | 个人 Web 服务平台 8 张新表（`platform_*`）及 `ops_proxy_rules` SSO/健康探针列 |
 
 ---
 
@@ -114,6 +122,24 @@ pk_<表名>
 - **抓拍访问**：落盘路径 `uploads/proctor/{exam_id}/{submission_id}/{uuid}.webp`，该前缀不可静态直服，见 [`docs/dev-guide.md`](dev-guide.md) 的「抓拍访问」一节。
 - **统计与错题说明**：`exam_stats` 与 `question_stats` 由 `stats_service` 实时计算后幂等 upsert（知识点掌握度不落库）；`wrong_questions` 仅记录刷题模式错题，按 1/2/4/7/15 天艾宾浩斯间隔调度复习。
 - **彻底删除级联顺序**：先删除磁盘目录 `uploads/proctor/{exam_id}/`，再删除 `exams` 行，其余表由 `ON DELETE CASCADE` 自动清理；新增任何考试关联表都必须显式声明 `ON DELETE CASCADE`。
+
+### 6. 个人 Web 服务平台（`platform` + `ops_proxy_rules`）
+
+表结构由 Alembic 统一管理，日常读写与后台巡检主要由 Rust `qingci-gateway` 直接通过 SQLx 访问：
+
+| 表 | 核心列与约束 |
+| --- | --- |
+| `ops_proxy_rules`（扩展） | 新增 `require_auth`（SSO `auth_request` 保护）、`health_check_path`、`health_status`、`health_latency_ms`、`last_checked_at` |
+| `platform_static_sites` | `slug` UNIQUE、`domain` NULL UNIQUE、`mount_mode`（`domain`/`subpath`/`both`）、`spa_fallback`、`autoindex`、`require_auth`、`index_file`、`cache_assets`、`file_count`、`total_bytes` |
+| `platform_redirects` | `domain`、`source_path`、`target_url`、`status_code`（301/302）、`enabled`、`hits` |
+| `platform_portal_items` | `name`、`url`、`category`、`visibility`（`public`/`admin`）、`health_check_url`、`health_status`、`health_latency_ms`、`sort_order`、`enabled` |
+| `platform_short_links` | `code` UNIQUE、`target_url`、`clicks`、`max_clicks`、`expires_at`（索引）、`enabled` |
+| `platform_pastes` | `slug` UNIQUE、`language`、`content_encrypted`（AES-256-GCM 密文）、`password_hash`、`burn_after_read`、`max_views`、`views`、`expires_at`（索引） |
+| `platform_file_drops` | `token` UNIQUE、`filename`、`storage_relpath`、`content_type`、`size_bytes`、`sha256`、`password_hash`、`max_downloads`、`downloads`、`expires_at`（索引） |
+| `platform_cron_jobs` | `schedule_type`（`interval`/`daily`）、`interval_minutes`、`daily_hour`/`daily_minute`、`method`、`url`、`headers_json`、`body`（TEXT 无 `server_default`）、`timeout_secs`、`expected_status`、`last_status` |
+| `platform_cron_logs` | `job_id` FK `platform_cron_jobs.id`（`ON DELETE CASCADE`，索引）、`trigger`、`success`、`http_code`、`duration_ms`、`response_snippet`、`error_message`、`created_at`（索引） |
+
+- 平台模块开关（`home_mode`、`enable_blog`、`enable_share`、`enable_exam`、`enable_portal`、`enable_tools`、`enable_sites`）复用 `ops_kv_state`（键名 `platform_modules`）。
 
 ---
 

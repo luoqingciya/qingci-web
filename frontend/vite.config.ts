@@ -13,6 +13,10 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api/shell/ws': { target: 'http://127.0.0.1:8001', changeOrigin: true, ws: true },
+      '/api/platform': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+      '/api/gateway': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+      '/s/': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+      '/go/': { target: 'http://127.0.0.1:8001', changeOrigin: true },
       '/api': { target: 'http://localhost:8000', changeOrigin: true },
       '/uploads': { target: 'http://localhost:8000', changeOrigin: true },
     },

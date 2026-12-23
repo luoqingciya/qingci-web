@@ -10,8 +10,15 @@
 #   3. 若启用内嵌 MySQL / Meilisearch（或在 .env 设置 COMPOSE_PROFILES=db,search）：
 #      docker compose --profile db --profile search up -d
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   api:
+    logging: *default-logging
     image: ghcr.io/luoqingciya/qingci-web-api:${IMAGE_TAG:-latest}
     build:
       context: ./backend
@@ -21,8 +28,10 @@ services:
       - ./.env
     environment:
       UPLOAD_DIR: /app/uploads
+      CERT_DIR: /app/certs
     volumes:
       - uploads_data:/app/uploads
+      - certs_data:/app/certs
       - ./backend/data:/app/data:ro
     networks:
       qingci_net: {}
@@ -34,6 +43,7 @@ services:
       start_period: 20s
 
   web:
+    logging: *default-logging
     image: ghcr.io/luoqingciya/qingci-web-web:${IMAGE_TAG:-latest}
     build:
       context: .
@@ -46,6 +56,7 @@ services:
       - "${HTTP_BIND:-127.0.0.1:8080}:80"
     volumes:
       - uploads_data:/data/uploads:ro
+      - certs_data:/etc/nginx/certs:ro
     networks:
       qingci_net: {}
     healthcheck:
@@ -57,6 +68,7 @@ services:
 
   # 可选：内嵌 MySQL 8.4（仅在未复用宿主机/外部 MySQL 时启用：`docker compose --profile db up -d`）
   mysql:
+    logging: *default-logging
     image: mysql:8.4
     profiles: ["db"]
     restart: unless-stopped
@@ -81,6 +93,7 @@ services:
 
   # 可选：内嵌 Meilisearch（启用 `MEILI_ENABLED=true` 且使用 `--profile search` 时开启）
   meilisearch:
+    logging: *default-logging
     image: getmeili/meilisearch:v1.12
     profiles: ["search"]
     restart: unless-stopped
@@ -99,5 +112,6 @@ networks:
 
 volumes:
   uploads_data:
+  certs_data:
   mysql_data:
   meili_data:

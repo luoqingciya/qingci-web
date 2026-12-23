@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
-from app.core.config import settings
 from app.core.errors import BizError, ErrorCode
 
 if TYPE_CHECKING:
@@ -221,22 +220,25 @@ def set_provider_override(provider: AIProvider | None) -> None:
 
 
 def _provider_from_settings() -> AIProvider | None:
-    """按配置构造 provider；开关关闭或缺配置时返回 ``None``。"""
+    """按配置（优先动态运行时热配置，回落环境变量）构造 provider。"""
     global _cached_provider
-    if not settings.AI_ENABLED:
+    from app.core.runtime_settings import effective_ai_config
+
+    ai_enabled, base_url, api_key, model, timeout = effective_ai_config()
+    if not ai_enabled:
         return None
-    if not (settings.AI_API_KEY and settings.AI_BASE_URL and settings.AI_MODEL):
+    if not (api_key and base_url and model):
         logger.warning("AI_ENABLED 为 true 但缺少 API_KEY / BASE_URL / MODEL，AI 功能不可用")
         return None
-    key = (settings.AI_BASE_URL, settings.AI_API_KEY, settings.AI_MODEL, float(settings.AI_TIMEOUT))
+    key = (base_url, api_key, model, float(timeout))
     if _cached_provider is None or _cached_provider[0] != key:
         _cached_provider = (
             key,
             OpenAICompatibleProvider(
-                base_url=settings.AI_BASE_URL,
-                api_key=settings.AI_API_KEY,
-                model=settings.AI_MODEL,
-                timeout=settings.AI_TIMEOUT,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                timeout=timeout,
             ),
         )
     return _cached_provider[1]

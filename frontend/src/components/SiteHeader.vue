@@ -76,24 +76,36 @@ function target(area: Area, path = '/'): { external: boolean; href: string } {
  * - 归档 → blog 区 `/archive`
  * - 关于 → www 区 `/about`
  */
-const navItems = computed<NavItem[]>(() => [
-  // 详情页归在「文章」下，搜索和归档单列
-  { key: 'home', label: '首页', routes: ['home'], ...target('home', '/') },
-  {
-    key: 'blog',
-    label: '文章',
-    routes: ['blog', 'blog-post'],
-    ...target('blog'),
-  },
-  { key: 'share', label: '动态', routes: ['share'], ...target('share') },
-  {
-    key: 'archive',
-    label: '归档',
-    routes: ['blog-archive', 'blog-archive-year'],
-    ...target('blog', '/archive'),
-  },
-  { key: 'about', label: '关于', routes: ['about'], ...target('home', '/about') },
-])
+const navItems = computed<NavItem[]>(() => {
+  const m = site.modules
+  const items: NavItem[] = [
+    { key: 'home', label: '首页', routes: ['home'], ...target('home', '/') },
+  ]
+  if (m.enable_portal) {
+    items.push({ key: 'portal', label: '导航', routes: ['portal'], ...target('home', '/portal') })
+  }
+  if (m.enable_blog) {
+    items.push({
+      key: 'blog',
+      label: '文章',
+      routes: ['blog', 'blog-post'],
+      ...target('blog'),
+    })
+  }
+  if (m.enable_share) {
+    items.push({ key: 'share', label: '动态', routes: ['share'], ...target('share') })
+  }
+  if (m.enable_blog) {
+    items.push({
+      key: 'archive',
+      label: '归档',
+      routes: ['blog-archive', 'blog-archive-year'],
+      ...target('blog', '/archive'),
+    })
+  }
+  items.push({ key: 'about', label: '关于', routes: ['about'], ...target('home', '/about') })
+  return items
+})
 
 /** 首页在 www 子域名，始终用绝对地址。 */
 const brandHref = computed(() => homeUrl('/'))

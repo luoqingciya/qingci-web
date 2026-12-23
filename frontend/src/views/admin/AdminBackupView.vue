@@ -16,6 +16,8 @@ import {
   previewRestore,
   type RestorePreview,
   deleteWebDavBackup,
+  downloadLocalSnapshot,
+  exportRecoveryBundle,
   fetchBackupStatus,
   restoreWebDavBackup,
   runWebDavBackup,
@@ -62,12 +64,36 @@ const form = reactive({
   has_password: false,
   remote_dir: '/qingci-backup',
   auto_interval_hours: 24,
+  preferred_hour: null as number | null,
   auto_mode: 'incremental' as BackupMode,
   full_every_n: 7,
   retention_count: 14,
   include_uploads: true,
   verify_tls: true,
 })
+
+const preferredHourOptions: SelectOption[] = [
+  { value: -1, label: '不指定（按间隔）', hint: '随上次备份顺延' },
+  ...Array.from({ length: 24 }, (_, h) => ({
+    value: h,
+    label: `${String(h).padStart(2, '0')}:00`,
+    ...(h === 3 ? { hint: '错峰推荐' } : {}),
+  })),
+]
+
+const exportingLocal = ref(false)
+async function handleLocalExport(): Promise<void> {
+  if (exportingLocal.value) return
+  exportingLocal.value = true
+  try {
+    const filename = await downloadLocalSnapshot(form.include_uploads)
+    toast.success(`快照已导出：${filename}`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '本地快照导出失败')
+  } finally {
+    exportingLocal.value = false
+  }
+}
 
 const intervalOptions: SelectOption[] = [
   { value: 0, label: '仅手动备份', hint: '不自动执行' },
@@ -89,6 +115,43 @@ const restoreTarget = ref<BackupRecord | null>(null)
 const restoreDb = ref(true)
 const restoreUploads = ref(true)
 const restoring = ref(false)
+
+// ---------------- 灾备密钥导出模态框 ----------------
+const recoveryDialogRef = ref<HTMLDialogElement | null>(null)
+const recoveryPassword = ref('')
+const recoveryExporting = ref(false)
+
+function openRecoveryDialog(): void {
+  recoveryPassword.value = ''
+  recoveryDialogRef.value?.showModal()
+}
+
+async function submitRecoveryExport(): Promise<void> {
+  if (!recoveryPassword.value) {
+    toast.error('请输入当前管理员密码进行身份确认')
+    return
+  }
+  recoveryExporting.value = true
+  try {
+    const bundle = await exportRecoveryBundle(recoveryPassword.value)
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `qingci-recovery-keys-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    recoveryPassword.value = ''
+    recoveryDialogRef.value?.close()
+    toast.success('灾备密钥包已下载，请立即转存至离线密码管理器')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '导出密钥失败')
+  } finally {
+    recoveryExporting.value = false
+  }
+}
 
 const records = computed(() => summary.value?.records ?? [])
 /** 「测试连接」使用当前表单的 URL；「同步/执行备份」必须基于服务端已保存的配置。 */
@@ -167,6 +230,7 @@ function applyConfigToForm(data: BackupStatusSummary): void {
     form.has_password = c.has_password
     form.remote_dir = c.remote_dir || '/qingci-backup'
     form.auto_interval_hours = c.auto_interval_hours
+    form.preferred_hour = c.preferred_hour ?? null
     form.auto_mode = c.auto_mode
     form.full_every_n = c.full_every_n
     form.retention_count = c.retention_count
@@ -214,6 +278,7 @@ async function saveConfig(): Promise<void> {
       password: form.password ? form.password : undefined,
       remote_dir: form.remote_dir.trim() || '/qingci-backup',
       auto_interval_hours: form.auto_interval_hours,
+      preferred_hour: form.preferred_hour,
       auto_mode: form.auto_mode,
       full_every_n: form.full_every_n,
       retention_count: form.retention_count,
@@ -459,6 +524,14 @@ onBeforeRouteLeave(async () => {
         <button
           class="button button--sm"
           type="button"
+          :disabled="exportingLocal"
+          @click="handleLocalExport"
+        >
+          {{ exportingLocal ? '打包导出中…' : '本地导出快照' }}
+        </button>
+        <button
+          class="button button--sm"
+          type="button"
           :disabled="isBusy || !savedHasUrl"
           @click="handleRunBackup('full')"
         >
@@ -517,6 +590,47 @@ onBeforeRouteLeave(async () => {
       <p v-if="summary.config.last_error" class="alert alert--error">
         最近一次备份失败：{{ summary.config.last_error }}
       </p>
+
+      <!-- All-in-One 密钥灾备提示 -->
+      <section class="panel recovery-banner" aria-label="密钥灾备提醒">
+        <div class="recovery-banner__body">
+          <strong>异机恢复必备：请离线备份 <code>FERNET_KEY</code></strong>
+          <p class="panel__desc">
+            WebDAV 归档包含数据库与上传文件，但出于安全隔离不包含容器内的 <code>/data/secrets.env</code>。
+            若换机恢复时缺少原 <code>FERNET_KEY</code>，库内已加密的 DNS 凭据、SSH 密钥、ACME 私钥与 TOTP 将无法解密。
+            恢复数据库后系统会自动重新落盘有效 SSL 证书。
+          </p>
+        </div>
+        <button class="button button--sm" type="button" @click="openRecoveryDialog">
+          导出密钥灾备包
+        </button>
+      </section>
+
+      <dialog ref="recoveryDialogRef" class="recovery-dialog">
+        <form @submit.prevent="submitRecoveryExport">
+          <h3>导出密钥灾备包（含 FERNET_KEY）</h3>
+          <p class="panel__desc">
+            该文件包含用于解密数据库敏感凭据的核心密钥，请仅在可信设备导出并存放于离线密码管理器，切勿上传至网盘或代码仓库。
+          </p>
+          <label class="field" style="margin: 0.9rem 0;">
+            <span class="field__label">验证当前管理员密码</span>
+            <input
+              v-model="recoveryPassword"
+              class="field__input"
+              type="password"
+              autocomplete="current-password"
+              placeholder="请输入管理员登录密码"
+              required
+            />
+          </label>
+          <div class="recovery-dialog__actions">
+            <button class="button button--sm" type="button" @click="recoveryDialogRef?.close()">取消</button>
+            <button class="button button--sm button--primary" type="submit" :disabled="recoveryExporting">
+              {{ recoveryExporting ? '验证并导出…' : '验证并下载 JSON' }}
+            </button>
+          </div>
+        </form>
+      </dialog>
 
       <!-- WebDAV 连接与策略配置 -->
       <form class="panel" :inert="saving" @submit.prevent="saveConfig">
@@ -605,6 +719,15 @@ onBeforeRouteLeave(async () => {
               :model-value="form.auto_interval_hours"
               :options="intervalOptions"
               @update:model-value="form.auto_interval_hours = Number($event ?? 0)"
+            />
+          </div>
+
+          <div class="field">
+            <span class="field__label">优先执行时段（错峰）</span>
+            <SelectField
+              :model-value="form.preferred_hour ?? -1"
+              :options="preferredHourOptions"
+              @update:model-value="form.preferred_hour = Number($event) < 0 ? null : Number($event)"
             />
           </div>
 
@@ -903,6 +1026,40 @@ summary { cursor: pointer; }
   border: 1px solid color-mix(in srgb, var(--color-danger, #ef4444) 45%, transparent);
   background: color-mix(in srgb, var(--color-danger, #ef4444) 12%, transparent);
   color: var(--color-text);
+}
+.recovery-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  border-color: rgba(232, 205, 149, 0.35);
+  background: rgba(232, 205, 149, 0.08);
+}
+.recovery-banner__body {
+  flex: 1;
+  min-width: 16rem;
+}
+.recovery-dialog {
+  width: min(30rem, 92vw);
+  padding: 1.15rem 1.25rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.recovery-dialog::backdrop {
+  background: rgba(8, 10, 16, 0.65);
+  backdrop-filter: blur(4px);
+}
+.recovery-dialog h3 {
+  margin: 0 0 0.45rem;
+  font-size: var(--text-base);
+}
+.recovery-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
 }
 
 .panel {

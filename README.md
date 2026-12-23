@@ -1,26 +1,29 @@
 # qingci-web
 
-单账号个人网站：集成主页展示、博客、生活分享、个人工作台（待办 / 笔记 / AI 辅助）、在线考试（刷题、错题本、正式监考、统计与导出）与全站聚合搜索。
+单账号**综合个人 Web 服务平台**（以 Rust `qingci-gateway` 统一网关为主导，内置 Nginx + MySQL 8.4 All-in-One 单镜像）：集个人服务导航门户、静态网站托管、反代统一 SSO 鉴权、短链 / 加密剪贴板 / 文件中转 / 定时任务工具箱、博客与动态、个人工作台（待办 / 笔记 / AI 辅助）、在线考试与服务器运维（WebSSH / SFTP / SSL 证书 / 告警备份）于一体。
 
 ## 技术栈
 
 | 层面 | 选型 | 说明 |
 | --- | --- | --- |
-| 后端 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8 + Alembic + Rust (`qingci_accel`) | Python ≥ 3.11（生产镜像基于 Python 3.14），热点计算由 PyO3 原生扩展加速并带纯 Python 回退 |
-| 前端 | Vue 3 + Vite + TypeScript（`~5.9.x`） | 同一份 `dist` 按域名分发全部板块；自研深色设计系统 + 按需 ECharts / Highlight.js |
+| Rust 统一网关与平台引擎 | Axum + SQLx + Tokio (`qingci-gateway`) | 承接公开只读 API、WebSSH/SFTP、Nginx `auth_request` SSO、静态站托管、导航门户、短链、加密剪贴板、文件中转、HTTP 定时任务、健康探针与实时流量统计 |
+| Rust 原生计算加速 | PyO3 + maturin (`qingci_accel`) | 加速图片压缩、SVG 消毒、文本摘要/高亮、考试统计、证书签发（ACME DNS-01）、系统监控与备份打包 |
+| Python 后端控制面 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8.4 + Alembic | 负责 Passkey/TOTP 认证、内容/考试/工作台写入、证书/运维/备份管理与数据库迁移 |
+| 前端 | Vue 3 + Vite + TypeScript（`~5.9.x`） | 同一份 `dist` 按域名分发全部板块；支持经典首页 / 平台导航门户切换与模块开关 |
 | 可选外部服务 | Meilisearch / OpenAI 兼容 AI / SMTP | 均默认可降级或关闭，不阻塞核心功能 |
-| 生产部署 | Docker Compose（`api` + `web` 容器）+ GitHub Actions (GHCR) | 摆脱 1Panel 运行环境依赖；推送 `v*` 版本标签或手动触发自动构建发布镜像 |
+| 生产部署 | All-in-One 单镜像（`Dockerfile.allinone`）或 Docker Compose | All-in-One 内置 Nginx + MySQL 8.4 + Rust 网关 + FastAPI，单容器单卷（`/data`）开箱即用 |
 
 > `asyncmy` 连接 MySQL 8 `caching_sha2_password` 依赖 `requirements.txt` 中的 `cryptography`，勿移除。
 
 ## 核心模块与访问入口
 
-| 板块 | 生产域名 | 本地路径 | 说明 |
+| 板块 | 生产域名 / 路由 | 本地路径 | 说明 |
 | --- | --- | --- | --- |
-| 首页 | `www.<域名>`（根域 301 跳转） | `/` | 全屏大图轮播、站点配置、关于页、SEO/RSS/Sitemap |
-| 博客 | `blog.<域名>` | `/blog` | 文章/分类/标签、归档、阅读量、吸顶目录与搜索分页、Markdown 双层 XSS 防护 |
-| 分享 | `share.<域名>` | `/share` | 短文本 + 多图动态、心情标签筛选、纯文本渲染、与博客单向桥接 |
-| 后台 & 工作台 | `admin.<域名>` | `/admin` | Passkey + 密码 + 可选 TOTP 登录、待办/笔记、AI 辅助、全站管理 |
+| 首页与服务门户 | `www.<域名>`（`/portal`） | `/`、`/portal` | 支持经典/门户首页模式；公开/私有服务卡片分级与实时健康状态 |
+| 博客与动态 | `blog.<域名>`、`share.<域名>` | `/blog`、`/share` | 文章/归档/搜索/XSS 防护、多图动态、受模块开关控制 |
+| 托管静态站点 | 独立域名或 `/s/<slug>/` | `/s/:slug/` | Rust 解压与防越界校验，支持 SPA 回退、自动匹配 SSL、目录浏览与 SSO 保护 |
+| 个人工具公开入口 | `/go/{code}`、`/p/{slug}`、`/d/{token}` | 同左 | 短链毫秒级 302、AES-256-GCM 加密剪贴板（阅后即焚）、带提取码文件中转 |
+| 后台 & 运维平台 | `admin.<域名>` | `/admin` | 分为「概览 / 门户与内容 / 个人工具 / 服务托管 / 基础设施」5 大域 |
 | 考试 & 刷题 | `exam.<域名>/{token}` | `/exam/:token` | 刷题、错题本、正式考试、切屏与截屏监考、统计与多格式导出 |
 
 ## 目录结构
@@ -32,9 +35,10 @@ qingci-web/
 │   │   ├── main.py                      # 应用工厂、中间件、静态拦截与异常注册
 │   │   ├── cli.py                       # 运维 CLI（账号解锁、清理抓拍/会话/孤儿、重建搜索、提醒）
 │   │   ├── core/                        # 配置、异步库会话、响应、分页、CRUD、缓存、安全、日志
-│   │   └── modules/                     # auth / blog / exam / home / notify / search / share / upload / workspace
+│   │   └── modules/                     # auth / backup / blog / exam / home / notify / ops / platform / search / share / shell / ssl / system / upload / workspace
 │   ├── alembic/                         # 异步数据库迁移
-│   ├── rust/                            # qingci_accel Rust/PyO3 加速扩展（图片压缩/SVG 消毒/文本/统计）
+│   ├── gateway/                         # qingci-gateway Rust 统一网关与个人 Web 平台引擎（Axum + SQLx）
+│   ├── rust/                            # qingci_accel Rust/PyO3 加速扩展（图片/SVG/文本/统计/ACME/系统监控/备份）
 │   ├── tests/                           # pytest 集成与单测
 │   ├── .env.example / .env.dev          # 环境变量全量模板 / 本地开发模板
 │   ├── Dockerfile                       # 多阶段构建 Rust 扩展与 Python 3.14 运行时镜像

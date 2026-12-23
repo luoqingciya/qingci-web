@@ -22,7 +22,7 @@ from loguru import logger
 from starlette.datastructures import MutableHeaders
 
 from app import __version__
-from app.core.accel import accel_info
+from app.core.accel import accel_info, start_server_history_sampler
 from app.core.config import settings
 from app.core.csrf import SameOriginWriteMiddleware
 from app.core.database import check_database, dispose_engine
@@ -34,7 +34,9 @@ from app.core.response import fail, ok
 from app.core.utils import to_iso8601, utc_now
 from app.modules import ROOT_ROUTERS, ROUTERS
 from app.modules.backup.scheduler import start_backup_scheduler, stop_backup_scheduler
+from app.modules.ops.scheduler import start_ops_scheduler, stop_ops_scheduler
 from app.modules.search.provider import close_provider as close_search_provider
+from app.modules.ssl.scheduler import start_ssl_scheduler, stop_ssl_scheduler
 from app.modules.workspace.ai import close_provider as close_ai_provider
 
 API_PREFIX = "/api"
@@ -97,10 +99,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.APP_ENV,
         __version__,
     )
+    start_server_history_sampler()
+    try:
+        from app.core.database import SessionLocal
+        from app.core.runtime_settings import refresh_runtime_settings
+
+        async with SessionLocal() as _db:
+            await refresh_runtime_settings(_db)
+    except Exception:
+        pass
     start_maintenance_scheduler()
     start_backup_scheduler()
+    start_ssl_scheduler()
+    start_ops_scheduler()
     yield
     # 搜索与 AI 均是可选依赖：未启用时 close_* 为空操作
+    await stop_ops_scheduler()
+    await stop_ssl_scheduler()
     await stop_backup_scheduler()
     await stop_maintenance_scheduler()
     await close_ai_provider()

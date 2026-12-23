@@ -35,24 +35,35 @@ function openQuickNote(): void {
 const groups = [
   { title: '概览', links: [{ path: '/dashboard', label: '仪表盘' }] },
   {
-    title: '内容',
+    title: '门户与内容',
     links: [
+      { path: '/portal', label: '导航门户' },
       { path: '/posts', label: '文章' },
       { path: '/taxonomy', label: '标签分类' },
       { path: '/shares', label: '动态' },
+      { path: '/exams', label: '考试' },
     ],
   },
-  { title: '教学', links: [{ path: '/exams', label: '考试' }] },
   {
-    title: '个人',
+    title: '个人工具',
     links: [
       { path: '/todos', label: '待办' },
       { path: '/notes', label: '笔记' },
+      { path: '/tools', label: '工具箱' },
     ],
   },
   {
-    title: '系统',
+    title: '服务托管',
     links: [
+      { path: '/sites', label: '静态站点' },
+      { path: '/certs', label: '证书与反代' },
+    ],
+  },
+  {
+    title: '基础设施',
+    links: [
+      { path: '/server', label: '服务器' },
+      { path: '/ops', label: '运维' },
       { path: '/shell', label: '终端' },
       { path: '/backup', label: '备份' },
       { path: '/settings', label: '站点' },

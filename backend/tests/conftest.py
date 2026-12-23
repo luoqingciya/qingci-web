@@ -59,6 +59,8 @@ os.environ["DATABASE_URL"] = _resolve_test_url()
 # 与 DATABASE_URL 同理：os.environ 优先级高于 .env，因此这里必须显式覆盖。
 TEST_UPLOAD_DIR = BACKEND_DIR / ".pytest_uploads"
 os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
+TEST_CERT_DIR = BACKEND_DIR / ".pytest_certs"
+os.environ["CERT_DIR"] = str(TEST_CERT_DIR)
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
@@ -111,6 +113,9 @@ def _schema() -> None:
     if TEST_UPLOAD_DIR.exists():
         shutil.rmtree(TEST_UPLOAD_DIR)
     TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    if TEST_CERT_DIR.exists():
+        shutil.rmtree(TEST_CERT_DIR)
+    TEST_CERT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 @pytest.fixture(autouse=True)

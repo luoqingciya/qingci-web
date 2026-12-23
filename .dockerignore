@@ -17,14 +17,17 @@ docs/*.md
 
 # Rust build cache
 backend/rust/target
+backend/gateway/target
 
 # Runtime state & secrets (never bake into images)
 **/.env
 **/.env.*
 !backend/.env.example
 backend/uploads
+backend/certs
 backend/logs
 backend/.pytest_uploads
+backend/.pytest_certs
 .backups
 release
 _smoke

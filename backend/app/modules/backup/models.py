@@ -35,6 +35,7 @@ class WebDavConfig(Base):
     auto_interval_hours: Mapped[int] = mapped_column(
         Integer, nullable=False, default=24, server_default=text("24")
     )
+    preferred_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)
     auto_mode: Mapped[str] = mapped_column(
         String(16), nullable=False, default="incremental", server_default="incremental"
     )

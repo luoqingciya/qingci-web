@@ -282,3 +282,35 @@ def backup_apply_uploads(
 ) -> tuple[int, int]:
     restored, removed = _rust.backup_apply_uploads(staging_dir, upload_root, needed)
     return int(restored), int(removed)
+
+
+def collect_server_status_json() -> str:
+    return str(_rust.collect_server_status_json())
+
+
+def collect_server_history_json(limit: int = 1440) -> str:
+    return str(_rust.collect_server_history_json(int(limit)))
+
+
+def start_server_history_sampler() -> bool:
+    return bool(_rust.start_server_history_sampler())
+
+
+def dns_verify_account_json(provider: str, credentials_json: str) -> str:
+    return str(_rust.dns_verify_account_json(provider, credentials_json))
+
+
+def acme_generate_account_key_pem() -> str:
+    return str(_rust.acme_generate_account_key_pem())
+
+
+def cert_parse_pem_json(cert_pem: str) -> str:
+    return str(_rust.cert_parse_pem_json(cert_pem))
+
+
+def cert_validate_pair_json(cert_pem: str, key_pem: str) -> str:
+    return str(_rust.cert_validate_pair_json(cert_pem, key_pem))
+
+
+def acme_issue_certificate_json(request_json: str) -> str:
+    return str(_rust.acme_issue_certificate_json(request_json))

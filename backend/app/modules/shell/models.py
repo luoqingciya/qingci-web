@@ -21,6 +21,9 @@ class SshHost(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
+    group_name: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="默认", server_default=text("'默认'")
+    )
     host: Mapped[str] = mapped_column(String(255), nullable=False)
     port: Mapped[int] = mapped_column(
         Integer, nullable=False, default=22, server_default=text("22")
@@ -41,3 +44,21 @@ class SshHost(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+class ShellSnippet(Base):
+    """远程终端常用快捷命令片段（持久化入库，支持跨设备同步与备份）。"""
+
+    __tablename__ = "shell_snippets"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    command: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="自定义", server_default=text("'自定义'")
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

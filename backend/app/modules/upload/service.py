@@ -274,8 +274,11 @@ def _store_image(
     stem: str,
     extension: str,
 ) -> dict[str, Any]:
-    max_edge = spec.max_edge or settings.IMAGE_MAX_EDGE
-    quality = spec.quality or settings.IMAGE_QUALITY
+    from app.core.runtime_settings import effective_upload_config
+
+    _, eff_edge, eff_quality = effective_upload_config()
+    max_edge = spec.max_edge or eff_edge
+    quality = spec.quality or eff_quality
     qualities = spec.quality_ladder or (quality,)
     max_pixels = (
         int(Image.MAX_IMAGE_PIXELS) if Image.MAX_IMAGE_PIXELS is not None else MAX_IMAGE_PIXELS
@@ -379,8 +382,11 @@ async def save_upload(
         allowed = " / ".join(sorted(spec.extensions))
         raise BizError(ErrorCode.PARAM_INVALID, f"{scene} 只允许 {allowed} 格式")
 
-    # 场景上限与全局上限取较小值
-    max_bytes = min(spec.max_bytes, settings.UPLOAD_MAX_SIZE_MB * 1024 * 1024)
+    # 场景上限与全局上限（支持后台热配置覆盖）取较小值
+    from app.core.runtime_settings import effective_upload_config
+
+    eff_max_mb, _, _ = effective_upload_config()
+    max_bytes = min(spec.max_bytes, eff_max_mb * 1024 * 1024)
     data = await _read_limited(upload, max_bytes)
 
     now = utc_now()

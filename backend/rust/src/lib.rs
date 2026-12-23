@@ -1,4 +1,6 @@
+mod acme;
 mod backup;
+mod dns_providers;
 mod exporter;
 mod grading;
 mod image_ops;
@@ -6,9 +8,52 @@ mod importers;
 mod ip2region;
 mod stats;
 mod svg;
+mod sysinfo_ops;
 mod text;
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+#[pyfunction]
+fn collect_server_status_json() -> PyResult<String> {
+    sysinfo_ops::collect_server_status_json().map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn collect_server_history_json(limit: usize) -> PyResult<String> {
+    sysinfo_ops::collect_server_history_json(limit).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn start_server_history_sampler() -> PyResult<bool> {
+    Ok(sysinfo_ops::start_history_sampler())
+}
+
+#[pyfunction]
+fn dns_verify_account_json(provider: &str, credentials_json: &str) -> PyResult<String> {
+    dns_providers::dns_verify_account_json(provider, credentials_json)
+        .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn acme_generate_account_key_pem() -> PyResult<String> {
+    acme::acme_generate_account_key_pem().map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn cert_parse_pem_json(cert_pem: &str) -> PyResult<String> {
+    acme::cert_parse_pem_json(cert_pem).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn cert_validate_pair_json(cert_pem: &str, key_pem: &str) -> PyResult<String> {
+    acme::cert_validate_pair_json(cert_pem, key_pem).map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn acme_issue_certificate_json(request_json: &str) -> PyResult<String> {
+    acme::acme_issue_certificate_json(request_json).map_err(PyValueError::new_err)
+}
 
 #[pymodule]
 fn qingci_accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -62,6 +107,16 @@ fn qingci_accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(backup::backup_stage_tables, m)?)?;
     m.add_function(wrap_pyfunction!(backup::backup_stage_uploads, m)?)?;
     m.add_function(wrap_pyfunction!(backup::backup_apply_uploads, m)?)?;
+    // Server telemetry (sysinfo)
+    m.add_function(wrap_pyfunction!(collect_server_status_json, m)?)?;
+    m.add_function(wrap_pyfunction!(collect_server_history_json, m)?)?;
+    m.add_function(wrap_pyfunction!(start_server_history_sampler, m)?)?;
+    // DNS-01 providers & ACME v2 / X.509 certificate engine
+    m.add_function(wrap_pyfunction!(dns_verify_account_json, m)?)?;
+    m.add_function(wrap_pyfunction!(acme_generate_account_key_pem, m)?)?;
+    m.add_function(wrap_pyfunction!(cert_parse_pem_json, m)?)?;
+    m.add_function(wrap_pyfunction!(cert_validate_pair_json, m)?)?;
+    m.add_function(wrap_pyfunction!(acme_issue_certificate_json, m)?)?;
     Ok(())
 }
 

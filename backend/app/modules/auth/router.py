@@ -147,6 +147,7 @@ async def passkey_login_finish(
     user = await service.finish_passkey_login(db, credential=body.credential, state=body.state)
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
+    await service.notify_if_new_device_login(db, user, request=request, method="Passkey")
     return ok(
         {
             "status": "authenticated",
@@ -166,7 +167,26 @@ async def password_login(
     request: Request,
     db: DbSession,
 ) -> dict[str, Any]:
-    user, totp_required = await service.login_with_password(db, password=body.password)
+    from app.core.errors import BizError
+    from app.modules.ops.service import record_audit
+
+    client_ip = (
+        request.headers.get("x-real-ip")
+        or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "")
+    )
+    try:
+        user, totp_required = await service.login_with_password(db, password=body.password)
+    except BizError as exc:
+        await record_audit(
+            "auth",
+            "password_login_failed",
+            level="warning",
+            ip_address=client_ip,
+            target="admin",
+            detail=exc.message,
+        )
+        raise
     if totp_required:
         # 不签发会话，改为下发短期第二因子令牌（与规划书 6.2 一致）
         return ok(
@@ -178,6 +198,16 @@ async def password_login(
         )
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
+    await record_audit(
+        "auth",
+        "password_login_success",
+        level="info",
+        actor=user.username,
+        ip_address=client_ip,
+        target="admin",
+        detail="密码登录成功",
+    )
+    await service.notify_if_new_device_login(db, user, request=request, method="密码")
     return ok(
         {
             "status": "authenticated",
@@ -231,6 +261,7 @@ async def totp_verify(
     user = await service.verify_pending_totp(db, body.pending_token, body.code)
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
+    await service.notify_if_new_device_login(db, user, request=request, method="密码 + TOTP")
     return ok(
         {
             "status": "authenticated",
@@ -266,6 +297,7 @@ async def recovery_verify(
     user = await service.verify_pending_recovery(db, body.pending_token, body.code)
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
+    await service.notify_if_new_device_login(db, user, request=request, method="恢复码")
     state = await service.get_account_state(db, user)
     return ok(
         {
@@ -305,6 +337,26 @@ async def revoke_device(
 ) -> dict[str, Any]:
     await service.revoke_session_by_id(db, user, session_id, current_token=token)
     return ok(None)
+
+
+@router.delete("/sessions", summary="一键下线除当前设备外的其他所有登录会话")
+async def revoke_other_devices(
+    request: Request, user: CurrentUser, db: DbSession, token: SessionToken = None
+) -> dict[str, Any]:
+    from app.modules.ops.service import record_audit
+
+    revoked = await service.revoke_other_sessions(db, user, current_token=token)
+    ip = service.extract_client_ip(request) or ""
+    await record_audit(
+        "auth",
+        "sessions_revoke_others",
+        level="warning",
+        actor=user.username,
+        ip_address=ip,
+        target="sessions",
+        detail=f"下线其他设备会话 {revoked} 个",
+    )
+    return ok({"revoked": revoked})
 
 
 @router.get("/me", summary="当前账号状态")

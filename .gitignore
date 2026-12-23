@@ -24,6 +24,10 @@ docker-compose.override.yml
 backend/logs/
 backend/uploads/
 backend/.pytest_uploads/
+backend/.pytest_certs/
+backend/certs/
+backend/sites/
+backend/drops/
 *.log
 *.pid
 
@@ -57,9 +61,9 @@ desktop.ini
 .workbuddy-ai/
 .workbuddy
 
-# ---------------- Rust 扩展编译产物 ----------------
+# ---------------- Rust 编译产物 ----------------
 backend/rust/target/
-backend/webssh/target/
+backend/gateway/target/
 
 # ---------------- uv 的临时解析产物（本项目用 requirements.lock，不用 uv 项目管理） ----------------
 uv.lock

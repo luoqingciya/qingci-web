@@ -21,6 +21,7 @@ class WebDavConfigOut(BaseModel):
     has_password: bool
     remote_dir: str
     auto_interval_hours: int
+    preferred_hour: int | None = None
     auto_mode: BackupMode
     full_every_n: int
     retention_count: int
@@ -36,6 +37,7 @@ class WebDavConfigOut(BaseModel):
         upd_at: datetime | None = getattr(row, "updated_at", None)
         mode_raw = str(getattr(row, "auto_mode", "incremental"))
         auto_mode: BackupMode = "full" if mode_raw == "full" else "incremental"
+        preferred_raw = getattr(row, "preferred_hour", None)
         return cls(
             enabled=bool(getattr(row, "enabled", False)),
             url=str(getattr(row, "url", "")),
@@ -43,6 +45,7 @@ class WebDavConfigOut(BaseModel):
             has_password=bool(getattr(row, "password_encrypted", None)),
             remote_dir=str(getattr(row, "remote_dir", "/qingci-backup")),
             auto_interval_hours=int(getattr(row, "auto_interval_hours", 24)),
+            preferred_hour=int(preferred_raw) if preferred_raw is not None else None,
             auto_mode=auto_mode,
             full_every_n=int(getattr(row, "full_every_n", 7)),
             retention_count=int(getattr(row, "retention_count", 14)),
@@ -65,6 +68,7 @@ class WebDavConfigUpdate(BaseModel):
     clear_password: bool = False
     remote_dir: str = Field("/qingci-backup", max_length=255)
     auto_interval_hours: int = Field(24, ge=0, le=720)
+    preferred_hour: int | None = Field(default=None, ge=0, le=23)
     auto_mode: BackupMode = "incremental"
     full_every_n: int = Field(7, ge=1, le=100)
     retention_count: int = Field(14, ge=1, le=200)
@@ -112,6 +116,18 @@ class BackupRestoreRequest(BaseModel):
 
     restore_db: bool = True
     restore_uploads: bool = True
+
+
+class RecoveryBundleRequest(BaseModel):
+    """导出 All-in-One 密钥灾备包（需验证当前管理员密码）。"""
+
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class LocalBackupExportRequest(BaseModel):
+    """无需 WebDAV，直接导出本地全量快照 .tar.gz。"""
+
+    include_uploads: bool = True
 
 
 class BackupRecordOut(BaseModel):

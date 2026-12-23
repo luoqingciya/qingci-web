@@ -241,4 +241,24 @@ router  →  service  →  repository  →  model
 | `docker-compose.yml` | 生产宿主 | 编排 `api`（FastAPI + `qingci_accel`）与 `web`（Nginx + `dist`），可选 `db` / `search` profile | [`deploy-guide.md`](deploy-guide.md) |
 | `backend/docker-entrypoint.sh` | `api` 容器内 | 按 `RUN_MIGRATIONS` 自动执行 `alembic upgrade head`，并启动 `uvicorn` | [`deploy-guide.md`](deploy-guide.md) |
 | `backend/manager.sh` | 仅本地开发 | 本地多 worker 启停、健康轮询、`logs/manager.log` 与 `logs/app.log` 分流 | — |
-| `release.sh` / `deploy.sh` | 兼容保留脚本 | 传统开发机 tar 包构建与宿主机升级前备份脚本 | [`deploy-guide.md`](deploy-guide.md) |
+---
+
+## 七、Rust 统一网关与个人 Web 服务平台（`backend/gateway`）
+
+`qingci-gateway`（Axum + SQLx + Tokio）除公开只读接口与 WebSSH/SFTP 外，承担个人 Web 服务平台全部数据面与主要控制面：
+
+- **共享基础设施**：
+  - `src/auth.rs`：`AuthUser` / `OptionalAuthUser` 提取器直接校验 `qingci_session` Cookie 的 SHA-256 摘要（与 FastAPI 共用 `sessions` / `users` 表）；`GET /api/gateway/auth/verify` 供 Nginx `auth_request` 子请求完成全站统一 SSO 鉴权并返回 `X-Qingci-User`。
+  - `src/crypto.rs`：基于 `SECRET_KEY` 的用途隔离密钥派生（HMAC-SHA256）、AES-256-GCM 文本加解密（加密剪贴板）及加盐 SHA-256 提取码哈希。
+- **模块化子系统（`src/modules/`）**：
+  - `sites.rs`：静态网站 CRUD、`.zip` / `.tar.gz` 原子发布（严格校验 Zip-Slip / 符号链接、限 5000 文件与 200 MB 解压上限、支持 `strip_root` 与 `replace`/`merge`）、单文件管理及 `/s/{slug}/` 子路径直服；变更同步 `.static-sites.tsv` 并触发 `CERT_RELOAD_CMD`。
+  - `gateway_rules.rs`：自定义 301/302 重定向规则（同步 `.redirects.tsv`）与服务健康探针（60s 巡检反代与门户卡片，状态跃迁写入 `ops_audit_logs`）。
+  - `portal.rs`：个人服务导航门户（公开访客仅见 `public`，管理员登录态可见 `admin` 与实时状态）、一键同步静态站/反代，以及模块开关与首页模式（`ops_kv_state.platform_modules`）。
+  - `shortlinks.rs`：短链 CRUD 与 `/go/{code}` 毫秒级 302 跳转（支持过期时间与原子最大点击计数）。
+  - `pastes.rs`：AES-256-GCM 加密剪贴板（`GET /api/platform/pastes/s/{slug}` 对密码/阅后即焚仅返回元数据防预抓取误销毁，`POST .../unlock` 校验并消费）。
+  - `fileshare.rs`：文件中转站（流式下载、SHA-256、提取码、过期清理与原子最大下载次数）。
+  - `cron.rs`：HTTP 定时任务 / Webhook 自动化（15s 调度器，拦截 `169.254.169.254` 等云元数据地址，每任务保留最近 50 条日志）。
+  - `traffic.rs`：全网关中间件实时统计总请求、状态码分布、平均延迟、热门路径与 24 小时滚动分桶。
+- **开发与线上路由切分**：`/api/platform/*`、`/api/gateway/*`、`/s/*`、`/go/*`、`/api/shell/ws` 以及公开只读接口统一由 `127.0.0.1:8001`（`qingci-gateway`）处理（开发由 `frontend/vite.config.ts` 代理，All-in-One 由 `deploy/allinone/qingci-locations.conf` 转发）。
+- **门禁**：修改 `backend/gateway` 后需通过 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 与 `cargo test`（注意勿与 `pytest` 并发操作 `qingci_web_test`）。
+

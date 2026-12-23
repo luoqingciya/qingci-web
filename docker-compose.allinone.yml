@@ -1,0 +1,51 @@
+# qingci-web All-in-One 单容器部署模板（内置 Nginx + MySQL 8.4 + Rust 网关 + FastAPI）
+#
+# 一键启动：
+#   docker compose -f docker-compose.allinone.yml up -d
+#
+# 首次启动会自动在 /data/secrets.env 生成并持久化 SECRET_KEY / FERNET_KEY / 数据库密码，
+# 并在 /data/mysql 初始化 MySQL 8.4 与自动执行 Alembic 迁移。
+# 在后台「证书」页签发或上传证书后，会自动激活 HTTPS (:443) 并重载内置 Nginx。
+
+services:
+  qingci:
+    image: ghcr.io/luoqingciya/qingci-web-allinone:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.allinone
+    restart: unless-stopped
+    ports:
+      - "${HTTP_BIND:-80}:80"
+      - "${HTTPS_BIND:-443}:443"
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_NAME: ${APP_NAME:-qingci-web}
+      SITE_DOMAIN: ${SITE_DOMAIN:-localhost}
+      # 是否在检测到有效 SSL 证书时自动将 HTTP 301 重定向到 HTTPS
+      FORCE_HTTPS: ${FORCE_HTTPS:-false}
+      # 首次部署强烈建议设置随机引导口令，建完管理员账号后删除
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      # 内置 MySQL 缓冲池大小（1G 内存机器可调为 128M）
+      MYSQL_BUFFER_POOL_SIZE: ${MYSQL_BUFFER_POOL_SIZE:-256M}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
+      LOG_TIMEZONE: ${LOG_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - qingci_data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://127.0.0.1/nginx-health >/dev/null && curl -fsS http://127.0.0.1:8000/api/health >/dev/null",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  qingci_data:

@@ -6,6 +6,7 @@ export type SshAuthType = 'password' | 'key'
 export interface SshHost {
   id: number
   name: string
+  group_name: string
   host: string
   port: number
   username: string
@@ -20,6 +21,7 @@ export interface SshHost {
 
 export interface SshHostWritePayload {
   name: string
+  group_name?: string
   host: string
   port: number
   username: string
@@ -84,4 +86,38 @@ export function issueSshTicket(payload: SshTicketPayload): Promise<SshTicketResu
 export function shellWsUrl(wsPath = '/api/shell/ws'): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${proto}//${window.location.host}${wsPath}`
+}
+
+export interface ShellSnippetRecord {
+  id: number
+  name: string
+  command: string
+  category: string
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export function fetchShellSnippets(): Promise<ShellSnippetRecord[]> {
+  return http.get<ShellSnippetRecord[]>('/shell/snippets')
+}
+
+export function createShellSnippet(payload: {
+  name: string
+  command: string
+  category?: string
+  sort_order?: number
+}): Promise<ShellSnippetRecord> {
+  return http.post<ShellSnippetRecord>('/shell/snippets', payload)
+}
+
+export function updateShellSnippet(
+  id: number,
+  payload: { name?: string; command?: string; category?: string; sort_order?: number },
+): Promise<ShellSnippetRecord> {
+  return http.put<ShellSnippetRecord>(`/shell/snippets/${id}`, payload)
+}
+
+export function deleteShellSnippet(id: number): Promise<null> {
+  return http.delete<null>(`/shell/snippets/${id}`)
 }

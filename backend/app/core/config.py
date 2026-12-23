@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # ⚠️ **只影响日志显示**：容器默认是 UTC，日志时间会比北京时间少 8 小时，排查时
     # 很容易看错。业务时间**一律存 UTC**（见 `core.utils.utc_now_naive`），与这项无关。
     LOG_TIMEZONE: str = "Asia/Shanghai"
+    #: 可选显式日志目录（如 All-in-One 的 `/data/logs`）；留空使用 `backend/logs`
+    LOG_DIR: str = ""
     #: 是否额外把日志写入 ``logs/app.log``。
     #: 留空 → 生产关、开发开。生产``--workers 2`` 下两个进程共写一个文件，
     #: 午夜轮转没有跨进程锁会丢日志，交给容器日志驱动更稳。
@@ -130,6 +132,12 @@ class Settings(BaseSettings):
     #: 恒为空、上报不受影响；数据不入发布包与版本库，见 docs/dev-guide.md
     IP2REGION_XDB: str = "./data/ip2region_v4.xdb"
 
+    # ---------- 域名证书部署 ----------
+    #: 证书落盘根目录（相对 backend 运行目录）；生产通过共享卷挂载给 Nginx
+    CERT_DIR: str = "./certs"
+    #: 证书落盘后可选执行的重载命令（如 ``nginx -s reload``），留空则仅写盘不执行
+    CERT_RELOAD_CMD: str = ""
+
     # ---------- 上传 ----------
     UPLOAD_DIR: str = "./uploads"
     UPLOAD_MAX_SIZE_MB: int = 12
@@ -140,6 +148,7 @@ class Settings(BaseSettings):
     # ---------- 站点 ----------
     SITE_DOMAIN: str = Field(..., description="生产 example.com，本地 localhost:5173")
     SITE_URL: str | None = None
+    FORCE_HTTPS: bool = False
 
     # ---------- CORS ----------
     # 留空即「不需要 CORS」：开发环境下由 ``cors_origin_list`` 自动补上本地默认值，
@@ -248,7 +257,16 @@ class Settings(BaseSettings):
         return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
 
     @property
+    def cert_path(self) -> Path:
+        """证书部署根目录的绝对路径。"""
+        path = Path(self.CERT_DIR)
+        return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+    @property
     def log_dir(self) -> Path:
+        if self.LOG_DIR.strip():
+            path = Path(self.LOG_DIR.strip())
+            return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
         return BACKEND_DIR / "logs"
 
     @property
