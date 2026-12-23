@@ -233,15 +233,17 @@ def test_delete_share(client: TestClient) -> None:
 
 
 def test_shares_are_not_in_sitemap_or_feed(client: TestClient) -> None:
-    """分享不输出 RSS，也不进 sitemap。"""
+    """公开时间线可以被索引，单条动态不生成独立网址或 RSS 条目。"""
     setup_account(client)
+    before = client.get("/sitemap.xml")
+    assert before.status_code == 200
+    assert "/share/</loc>" in before.text
     _create(client, content="这条动态不应出现在 sitemap 或 feed 中")
 
-    sitemap = client.get("/sitemap.xml").text
-    feed = client.get("/feed.xml").text
-
-    assert "这条动态" not in sitemap
-    assert "这条动态" not in feed
-    # 分享没有 slug，因此不会产生额外的 <url>
-    assert sitemap.count("<url>") == 2
-    assert "<item>" not in feed
+    sitemap = client.get("/sitemap.xml")
+    assert sitemap.status_code == 200
+    assert sitemap.text == before.text
+    feed = client.get("/feed.xml")
+    assert feed.status_code == 200
+    assert "这条动态" not in feed.text
+    assert "<item>" not in feed.text
