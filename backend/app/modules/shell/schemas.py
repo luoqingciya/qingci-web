@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 AuthType = Literal["password", "key"]
 
@@ -17,6 +17,8 @@ def _clean_text(value: str) -> str:
 class SshHostCreate(BaseModel):
     """新建 SSH 主机书签。"""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(..., min_length=1, max_length=100)
     group_name: str = Field("默认", min_length=1, max_length=40)
     host: str = Field(..., min_length=1, max_length=255)
@@ -25,7 +27,6 @@ class SshHostCreate(BaseModel):
     auth_type: AuthType = "password"
     secret: str | None = Field(None, max_length=16384)
     passphrase: str | None = Field(None, max_length=512)
-    jump_host_id: int | None = None
 
     @field_validator("name", "host", "username")
     @classmethod
@@ -39,6 +40,8 @@ class SshHostCreate(BaseModel):
 class SshHostUpdate(BaseModel):
     """更新 SSH 主机书签。secret/passphrase 传 None 表示保持原值，传空串表示清除。"""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(None, min_length=1, max_length=100)
     group_name: str | None = Field(None, min_length=1, max_length=40)
     host: str | None = Field(None, min_length=1, max_length=255)
@@ -47,7 +50,6 @@ class SshHostUpdate(BaseModel):
     auth_type: AuthType | None = None
     secret: str | None = Field(None, max_length=16384)
     passphrase: str | None = Field(None, max_length=512)
-    jump_host_id: int | None = None
 
     @field_validator("name", "host", "username")
     @classmethod
@@ -73,7 +75,6 @@ class SshHostOut(BaseModel):
     has_secret: bool
     has_passphrase: bool
     host_key_fingerprint: str | None
-    jump_host_id: int | None
     created_at: datetime
     updated_at: datetime
 
@@ -81,8 +82,9 @@ class SshHostOut(BaseModel):
 class SshTicketRequest(BaseModel):
     """签发 Rust WebSSH 一次性连接票据的请求。"""
 
+    model_config = ConfigDict(extra="forbid")
+
     host_id: int | None = None
-    jump_host_id: int | None = None
     host: str | None = Field(None, max_length=255)
     port: int | None = Field(None, ge=1, le=65535)
     username: str | None = Field(None, max_length=100)

@@ -328,10 +328,13 @@ function batchAction(id: number, action: string) {
                 <td v-if="!hidden.includes('最近部署')" data-label="最近部署" class="muted">{{ s.last_deployed_at ? formatDateTime(s.last_deployed_at) : '未部署' }}</td>
                 <td class="actions-cell">
                   <button class="link-btn" type="button" @click="openDeploy(s)">上传发布包</button>
-                  <button class="link-btn" type="button" @click="historySite = s">部署历史</button>
                   <button class="link-btn" type="button" @click="openFiles(s)">文件</button>
-                  <button class="link-btn" type="button" @click="openEdit(s)">设置</button>
-                  <button class="link-btn link-btn--danger" type="button" @click="handleDelete(s)">删除</button>
+                  <details class="site-extra" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
+                    <summary>更多操作</summary>
+                    <button class="link-btn" type="button" @click="historySite = s">部署历史</button>
+                    <button class="link-btn" type="button" @click="openEdit(s)">设置</button>
+                    <button class="link-btn link-btn--danger" type="button" @click="handleDelete(s)">删除</button>
+                  </details>
                 </td>
               </tr>
             </tbody>
@@ -487,4 +490,10 @@ function batchAction(id: number, action: string) {
 .file-row { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0.2rem; border-bottom: 1px solid var(--color-border-soft); font-size: var(--text-xs); }
 .file-meta { display: flex; gap: 0.8rem; align-items: center; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+.site-extra {font-size:var(--text-xs)}
+.site-extra summary {cursor:pointer;color:var(--color-text-secondary);padding-block:.55rem}
+.site-extra[open] {flex-basis:100%}
+.site-extra .link-btn {margin-right:.6rem}
+.cell-title,.cell-links a {overflow-wrap:anywhere}
+.actions-cell .link-btn {min-height:2.25rem}
 </style>

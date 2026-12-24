@@ -240,7 +240,7 @@ if [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   info "检测到本机已导入的镜像标签：${LOCAL_TAGS[*]}"
 fi
 
-release_tag=v1.3.2
+release_tag=v1.3.3
 if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
 DEFAULT_TAG="${QINGCI_RELEASE_TAG:-$(old_val IMAGE_TAG "$release_tag")}"
 if [[ "${QINGCI_OFFLINE:-0}" = 1 ]]; then
@@ -546,6 +546,8 @@ IMAGE_MAX_EDGE="$(old_val IMAGE_MAX_EDGE "1920")"
 IMAGE_QUALITY="$(old_val IMAGE_QUALITY "80")"
 SNAPSHOT_RETAIN_DAYS="$(old_val SNAPSHOT_RETAIN_DAYS "30")"
 IP2REGION_XDB="$(old_val IP2REGION_XDB "./data/ip2region_v4.xdb")"
+QINGCI_IPV6="$(old_val QINGCI_IPV6 "${QINGCI_IPV6:-false}")"
+TRUSTED_PROXY_CIDRS="$(old_val TRUSTED_PROXY_CIDRS "${TRUSTED_PROXY_CIDRS:-}")"
 UVICORN_WORKERS="$(old_val UVICORN_WORKERS "2")"
 RUN_MIGRATIONS="$(old_val RUN_MIGRATIONS "true")"
 FORWARDED_ALLOW_IPS="$(old_val FORWARDED_ALLOW_IPS "*")"
@@ -581,6 +583,8 @@ SETUP_TOKEN=${SETUP_TOKEN}
 
 # 二、Docker 网络、监听与内嵌数据库
 HTTP_BIND=${HTTP_BIND}
+QINGCI_IPV6=${QINGCI_IPV6}
+TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS}
 DOCKER_NETWORK=${DOCKER_NETWORK}
 COMPOSE_PROFILES=${COMPOSE_PROFILES}
 UVICORN_WORKERS=${UVICORN_WORKERS}

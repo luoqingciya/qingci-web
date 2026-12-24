@@ -111,3 +111,16 @@ async def test_issue_ticket_encrypts_payload_for_rust_gateway(db: AsyncSession) 
     assert data["cols"] == 120
     assert data["rows"] == 36
     assert data["jti"]
+
+
+def test_reject_legacy_routing_and_omit_ticket_field(client: TestClient) -> None:
+    setup_account(client)
+    payload = {"host": "host.example.org", "username": "deploy", "password": "test"}
+    res = client.post(TICKET, json={**payload, "jump_host_id": 1})
+    assert res.status_code in (400, 422)
+    ticket = client.post(TICKET, json=payload).json()["data"]["ticket"]
+    data = base64.urlsafe_b64decode(ticket + "===")
+    decoded = json.loads(
+        AESGCM(shell_service._ticket_aes_key()).decrypt(data[:12], data[12:], None)
+    )
+    assert "jump" not in decoded

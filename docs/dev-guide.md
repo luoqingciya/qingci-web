@@ -177,10 +177,8 @@ router  →  service  →  repository  →  model
 
 ### 4. IP
 
-`core/utils.py` 的 `resolve_client_ip` 按可信度从高到低解析：**`X-Real-IP` → `X-Forwarded-For` 最后一段 → 直连地址**（认证与监考复用同一实现）。
+监考使用 `core/utils.py` 的 `resolve_client_ip`，仅作展示与异常分组。登录会话、密码审计和按 IP 临时限制使用 `auth/ip_guard.py` 的 ASGI 对端地址。容器入口统一重写来源头，API 服务只应接受受控反向代理请求，参见[部署手册](deploy-guide.md)。
 
-- 因 `X-Forwarded-For` 可被客户端伪造前缀，后端取 OpenResty 追加的末段；该设计前提是 OpenResty 为唯一公网入口（不应在前端再叠不受控代理）。
-- `ip` 仅用于展示与异常分组标记，**不参与任何鉴权判断**。
 - `ip_region` 由 `exam/ip_region.py`（vendored `vendor/ip2region`）读取本地 `ip2region_v4.xdb`（默认 `backend/data/ip2region_v4.xdb`，可通过 `IP2REGION_XDB` 覆盖）经 `asyncio.to_thread` 查询；数据文件不入库不入发布包，文件缺失或为内网/保留地址时静默返回 `None`。
 - 设备指纹仅使用 canvas + 字体探测，不写 Cookie / localStorage。
 

@@ -18,7 +18,7 @@ cd "$SCRIPT_DIR"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.allinone.yml}"
 ENV_FILE="${ENV_FILE:-.env.allinone}"
 SERVICE_NAME="qingci"
-if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.2; fi
+if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.3; fi
 release_tag="${QINGCI_RELEASE_TAG:-$release_tag}"
 [[ "$release_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "镜像标签格式不正确" >&2; exit 2; }
 umask 077
@@ -197,6 +197,8 @@ cmd_init() {
 
   cat > "$ENV_FILE" <<EOF
 IMAGE_TAG=$release_tag
+QINGCI_IPV6=${QINGCI_IPV6:-false}
+TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
 MEILI_ENABLED=$search
 MEILI_URL=http://127.0.0.1:7700
 MEILI_MAX_INDEXING_MEMORY=128MiB

@@ -92,6 +92,14 @@ const alertForm = reactive({
   audit_retain_days: 90,
 })
 
+const activeRules = computed(() => [
+  alertForm.alert_ssl_failure, alertForm.alert_backup_failure, alertForm.alert_resource_enabled,
+  alertForm.todo_digest_enabled, alertForm.alert_login_new_device, alertForm.alert_recovery_enabled,
+].filter(Boolean).length)
+const activeChannels = computed(() =>
+  Number(alertForm.smtp_enabled) + Number(alertForm.webhook_enabled),
+)
+
 const alertHistory = ref<OpsAlertHistoryItem[]>([])
 const alertHistoryTotal = ref(0)
 const alertHistoryLoading = ref(false)
@@ -483,7 +491,7 @@ onUnmounted(() => {
     <ConfigReview ref="review" />
 
     <PageHeader title="运维中心">
-      <div class="ops-tabs" role="tablist" @keydown="moveTabFocus">
+      <div class="ops-tabs" aria-label="运维功能" role="tablist" @keydown="moveTabFocus">
         <button
           type="button"
           role="tab"
@@ -493,7 +501,7 @@ onUnmounted(() => {
           :tabindex="activeTab === 'alerts' ? 0 : -1"
           @click="activeTab = 'alerts'"
         >
-          告警与定时任务
+          告警设置
         </button>
         <button
           type="button"
@@ -547,9 +555,9 @@ onUnmounted(() => {
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">主动告警总控与巡检规则</h2>
+              <h2 class="card-title">自动巡检</h2>
               <p class="muted card-sub">
-                内置多 worker 互斥调度器（无需外部 1Panel 计划任务），支持证书续签、WebDAV 备份、磁盘/内存阈值告警及每日待办摘要。
+                {{ activeRules }} 项规则已选 · {{ activeChannels }} 个通知通道已启用
               </p>
             </div>
             <label class="switch-label">
@@ -562,7 +570,7 @@ onUnmounted(() => {
             <label class="check-card">
               <input v-model="alertForm.alert_ssl_failure" type="checkbox" />
               <span>
-                <strong>SSL 续签失败 & 临期预警</strong>
+                <strong>证书续签与到期提醒</strong>
                 <small class="muted">证书续签失败或临近到期时立即推送</small>
               </span>
             </label>
@@ -577,14 +585,14 @@ onUnmounted(() => {
               <input v-model="alertForm.alert_resource_enabled" type="checkbox" />
               <span>
                 <strong>服务器资源阈值告警</strong>
-                <small class="muted">每 5 分钟巡检磁盘与内存（自动感知容器配额）</small>
+                <small class="muted">每 5 分钟检查磁盘和内存</small>
               </span>
             </label>
             <label class="check-card">
               <input v-model="alertForm.todo_digest_enabled" type="checkbox" />
               <span>
                 <strong>每日待办到期摘要</strong>
-                <small class="muted">替代原 1Panel 计划任务，每日定时推送今日与逾期待办</small>
+                <small class="muted">按时推送今日和逾期待办</small>
               </span>
             </label>
             <label class="check-card">
@@ -601,15 +609,17 @@ onUnmounted(() => {
                 <small class="muted">磁盘或内存回落至阈值 5% 以下时补发恢复消息</small>
               </span>
             </label>
+          </div>
+
+          <details class="ops-fold">
+            <summary>阈值与通知时间<span>{{ alertForm.quiet_hours_enabled ? '免打扰已开启' : '全天接收' }}</span></summary>
             <label class="check-card">
               <input v-model="alertForm.quiet_hours_enabled" type="checkbox" />
               <span>
                 <strong>开启免打扰静默时段</strong>
-                <small class="muted">窗口内抑制非紧急 warning 告警（error 仍穿透）</small>
+                <small class="muted">仅暂停一般告警，紧急错误仍会发送</small>
               </span>
             </label>
-          </div>
-
           <div class="field-grid field-grid--5">
             <label class="field">
               <span>证书临期预警（天）</span>
@@ -644,14 +654,15 @@ onUnmounted(() => {
               <input v-model.number="alertForm.audit_retain_days" type="number" min="7" max="3650" />
             </label>
           </div>
+          </details>
         </div>
 
-        <div class="two-col">
+        <div class="channels">
           <!-- SMTP 通道 -->
-          <div class="card">
+          <details class="card ops-fold">
+            <summary>邮件通知<span :class="{ enabled: alertForm.smtp_enabled }">{{ alertForm.smtp_enabled ? '已启用' : '未启用' }}</span></summary>
             <div class="card-head">
               <div>
-                <h2 class="card-title">邮件通知（SMTP）</h2>
                 <p class="muted card-sub">
                   留空时自动回退环境变量配置（当前环境变量：{{ rawConfig?.env_smtp_ready ? '已就绪' : '未配置' }}）。
                 </p>
@@ -699,13 +710,13 @@ onUnmounted(() => {
                 {{ testingChannel === 'smtp' ? '发送中…' : '测试邮件通道' }}
               </button>
             </div>
-          </div>
+          </details>
 
           <!-- Webhook 通道 -->
-          <div class="card">
+          <details class="card ops-fold">
+            <summary>Webhook 推送<span :class="{ enabled: alertForm.webhook_enabled }">{{ alertForm.webhook_enabled ? '已启用' : '未启用' }}</span></summary>
             <div class="card-head">
               <div>
-                <h2 class="card-title">Webhook 实时推送</h2>
                 <p class="muted card-sub">支持企业微信、钉钉、Bark、Telegram 及通用 JSON。</p>
               </div>
               <label class="switch-label">
@@ -754,7 +765,7 @@ onUnmounted(() => {
                 {{ testingChannel === 'webhook' ? '推送中…' : '测试 Webhook' }}
               </button>
             </div>
-          </div>
+          </details>
         </div>
 
         <div class="submit-bar">
@@ -776,10 +787,10 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="card">
+        <details class="card ops-fold">
+          <summary>投递记录<span>共 {{ alertHistoryTotal }} 条</span></summary>
           <div class="card-head">
             <div>
-              <h2 class="card-title">最近告警发送记录</h2>
               <p class="muted card-sub">展示最近 {{ alertHistory.length }} 条告警投递、静默抑制与恢复通知（总计 {{ alertHistoryTotal }} 条）。</p>
             </div>
             <button class="button button--sm" type="button" :disabled="alertHistoryLoading" @click="loadAlertHistory">
@@ -816,7 +827,7 @@ onUnmounted(() => {
               </tbody>
             </table>
           </div>
-        </div>
+        </details>
       </form>
     </section>
 
@@ -998,7 +1009,7 @@ onUnmounted(() => {
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">AI 助手配置（热生效，无需重启容器）</h2>
+              <h2 class="card-title">AI 助手</h2>
               <p class="muted card-sub">
                 留空自动回退环境变量（默认模型：{{ runtimeView?.defaults.ai_model || '未设置' }} · 状态：{{ runtimeView?.defaults.ai_enabled ? '启用' : '关闭' }}）。
               </p>
@@ -1068,7 +1079,7 @@ onUnmounted(() => {
         </div>
 
         <div class="submit-bar">
-          <span class="muted">保存后立即写入数据库并刷新内存缓存，无需重启服务或容器。</span>
+          <span class="muted">保存后立即生效。</span>
           <button class="button button--primary" type="submit" :disabled="runtimeSaving">
             {{ runtimeSaving ? '保存中…' : '保存并热生效' }}
           </button>
@@ -1087,7 +1098,7 @@ onUnmounted(() => {
 .ops-stack {
   display: flex;
   flex-direction: column;
-  gap: 1.1rem;
+  gap: 1.4rem;
 }
 .card {
   min-width:0; overflow-wrap:anywhere;
@@ -1122,15 +1133,15 @@ onUnmounted(() => {
 }
 .rule-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 0.65rem;
-  margin-bottom: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 0 1.5rem;
+  margin-bottom: .25rem;
 }
 .check-card {
   display: flex;
   align-items: flex-start;
   gap: 0.55rem;
-  padding:.65rem .25rem;
+  padding:1rem 0;
   border-top:1px solid var(--color-border-soft);
   cursor: pointer;
 }
@@ -1142,7 +1153,7 @@ onUnmounted(() => {
 .check-card small {
   display: block;
   font-size: var(--text-xs);
-  margin-top: 0.15rem;
+  margin-top: 0.3rem;
 }
 .two-col {
   display: grid;
@@ -1152,10 +1163,10 @@ onUnmounted(() => {
 .field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
+  gap: 1rem;
 }
 .field-grid--5 {
-  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
 }
 .field {
   display: flex;
@@ -1169,7 +1180,8 @@ onUnmounted(() => {
 .field input,
 .log-filters input,
 .audit-toolbar input {
-  padding: 0.45rem 0.6rem;
+  min-width:0; min-height:2.55rem;
+  padding: 0.6rem 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-xs);
   background: var(--color-input);
@@ -1213,7 +1225,7 @@ onUnmounted(() => {
 }
 .log-filters input[type='search'],
 .audit-toolbar input[type='search'] {
-  min-width: 13rem;
+  min-width: min(100%, 13rem);
   flex: 1;
 }
 .size-tag {
@@ -1317,7 +1329,33 @@ onUnmounted(() => {
   background: rgba(221, 127, 134, 0.2);
   color: #dd7f86;
 }
+.channels { display:grid; gap:.85rem; }
+.ops-fold summary {
+  display:flex; align-items:center; gap:.75rem; list-style:none;
+  font-weight:600; cursor:pointer; min-height:2.5rem; font-size:var(--text-sm);
+}
+.ops-fold summary::-webkit-details-marker {display:none}
+.ops-fold summary span {margin-left:auto; font-size:var(--text-xs); font-weight:400; color:var(--color-text-muted)}
+.ops-fold summary::after {content:''; width:.48rem; height:.48rem; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:rotate(45deg); margin:0 .2rem .3rem}
+.ops-fold[open]>summary::after {transform:rotate(225deg); margin-block:.3rem 0}
+.ops-fold summary:hover, .ops-fold summary .enabled {color:var(--color-accent)}
+.ops-fold:not(.card) {border-top:1px solid var(--color-border-soft); padding-top:.65rem}
+.ops-fold[open]>summary {margin-bottom:1rem}
+.ops-fold.card {padding-block:.65rem}
+.ops-fold.card[open] {padding-bottom:1.25rem}
+.ops-fold .check-card {margin-bottom:.5rem}
+.submit-bar__actions {flex-wrap:wrap}
+.field {min-width:0; gap:.45rem; font-size:var(--text-sm)}
+.log-line {padding-block:.16rem}
+.log-viewer {line-height:1.7}
 @media (max-width: 48rem) {
+  .ops-tabs {display:grid; grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .ops-tabs button {min-height:2.75rem}
+  .submit-bar {position:static}
+  .card {padding:1rem}
+  .submit-bar__actions {width:100%}
+  .submit-bar__actions button {flex:auto}
+
   .field-grid {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -576,8 +576,8 @@ onUnmounted(() => {
       </div>
 
       <!-- 每核 CPU -->
-      <section v-if="status.cpu.per_core_percent.length" class="card panel-block">
-        <h2 class="panel-block__title">CPU 核心负载（{{ status.cpu.per_core_percent.length }} 逻辑核）</h2>
+      <details v-if="status.cpu.per_core_percent.length" class="card panel-block">
+        <summary class="panel-block__title">CPU 核心负载（{{ status.cpu.per_core_percent.length }} 逻辑核）</summary>
         <div class="cores-grid">
           <div v-for="(val, idx) in status.cpu.per_core_percent" :key="idx" class="core-item">
             <div class="core-item__head">
@@ -589,7 +589,7 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
-      </section>
+      </details>
 
       <!-- 磁盘分区表 -->
       <section class="card panel-block">
@@ -683,6 +683,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+summary.panel-block__title {display:list-item;cursor:pointer}
+details:not([open]) summary.panel-block__title {margin:0}
+summary.panel-block__title:hover {color:var(--color-accent)}
+.kv-grid dd {overflow-wrap:anywhere}
 .header-actions {
   display: flex;
   flex-wrap: wrap;

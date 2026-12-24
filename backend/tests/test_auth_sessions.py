@@ -98,3 +98,63 @@ async def test_revoking_another_device(client: TestClient, db: AsyncSession) -> 
     assert len(remaining) == 2
     assert all(x["id"] != other_id for x in remaining)
     assert sum(1 for x in remaining if x["current"]) == 1
+
+
+def test_raw_ip_headers_are_not_trusted(client: TestClient) -> None:
+    setup_account(client)
+    headers = {"X-Real-IP": "198.51.100.13", "X-Forwarded-For": "198.51.100.13"}
+    item = client.get(SESSIONS, headers=headers).json()["data"]["items"][0]
+    assert item["current_ip_address"] == item["ip_address"] != "198.51.100.13"
+
+
+async def test_ip_guard_shared_window_and_expiry(db: AsyncSession) -> None:
+    import pytest
+    from starlette.requests import Request
+
+    from app.core.errors import BizError, ErrorCode
+    from app.core.utils import utc_now_naive
+    from app.modules.auth import ip_guard
+    from app.modules.auth.models import LoginIpWindow
+
+    def source(host: str) -> Request:
+        return Request({"type": "http", "client": (host, 12345)})
+
+    ip = "192.0.2.18"
+    for code in [ErrorCode.PASSWORD_INVALID] * 3 + [
+        ErrorCode.TOTP_VERIFY_FAILED,
+        ErrorCode.RECOVERY_CODE_INVALID,
+    ]:
+        with pytest.raises(BizError) as rejected:
+            async with ip_guard.guard(db, source(ip)):
+                raise BizError(code)
+        assert rejected.value.code == code
+    with pytest.raises(BizError) as locked:
+        async with ip_guard.guard(db, source("::ffff:" + ip)):
+            pytest.fail("blocked request reached verifier")
+    assert locked.value.http_status == 429
+    async with ip_guard.guard(db, source("2001:db8::1")):
+        pass
+    row = await db.get(LoginIpWindow, ip)
+    row.expires_at = utc_now_naive()
+    await db.commit()
+    async with ip_guard.guard(db, source(ip)):
+        pass
+    await ip_guard.reset(db, ip)
+    assert await db.get(LoginIpWindow, ip) is None
+
+
+def test_banned_password_source_can_recover_with_passkey(client: TestClient, monkeypatch) -> None:
+    from app.modules.auth import ip_guard
+    from tests.auth_helpers import login_with_passkey, register_passkey
+
+    monkeypatch.setattr(ip_guard, "client_address", lambda _: "2001:db8::7")
+    setup_account(client)
+    device = register_passkey(client)
+    client.post("/api/auth/logout")
+    for _ in range(ip_guard.LIMIT):
+        assert login_with_password(client, "not-the-password")["code"] != 0
+    locked = login_with_password(client)
+    assert locked["code"] == 20009 and "IP" in locked["message"]
+    assert login_with_passkey(client, device)["code"] == 0
+    client.post("/api/auth/logout")
+    assert login_with_password(client)["code"] == 0

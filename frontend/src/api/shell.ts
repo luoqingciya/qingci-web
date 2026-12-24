@@ -14,7 +14,6 @@ export interface SshHost {
   has_secret: boolean
   has_passphrase: boolean
   host_key_fingerprint: string | null
-  jump_host_id: number | null
   created_at: string
   updated_at: string
 }
@@ -28,12 +27,10 @@ export interface SshHostWritePayload {
   auth_type: SshAuthType
   secret?: string | null
   passphrase?: string | null
-  jump_host_id?: number | null
 }
 
 export interface SshTicketPayload {
   host_id?: number | null
-  jump_host_id?: number | null
   host?: string
   port?: number
   username?: string

@@ -46,7 +46,6 @@ type ConnState = 'idle' | 'connecting' | 'connected'
 
 interface ConnectSnapshot {
   host_id: number | null
-  jump_host_id: number | null
   host: string
   port: number
   username: string
@@ -157,37 +156,16 @@ const form = reactive({
   auth_type: 'password' as SshAuthType,
   secret: '',
   passphrase: '',
-  jump_host_id: null as number | null,
 })
 
 const selectedHost = computed(
   () => hosts.value.find((h) => h.id === selectedHostId.value) ?? null,
 )
 
-const jumpCandidates = computed(() =>
-  hosts.value.filter(
-    (h) => h.id !== selectedHostId.value && h.jump_host_id === null && h.has_secret,
-  ),
-)
-
 const authOptions: SelectOption[] = [
   { value: 'password', label: '密码认证', hint: '口令 / PAM' },
   { value: 'key', label: 'SSH 私钥', hint: 'PEM / OpenSSH' },
 ]
-
-const jumpOptions = computed<SelectOption[]>(() => [
-  { value: null, label: '直连（无跳板机）' },
-  ...jumpCandidates.value.map((jh) => ({
-    value: jh.id,
-    label: `经由 ${jh.name}`,
-    hint: `${jh.host}:${jh.port}`,
-  })),
-])
-
-function hostNameById(id: number | null): string {
-  if (id === null) return ''
-  return hosts.value.find((h) => h.id === id)?.name ?? `#${id}`
-}
 
 // ---------------- 主题与偏好 ----------------
 interface TerminalPreset {
@@ -427,6 +405,7 @@ const fontSize = ref(
 const autoColorShell = ref(readPref(AUTO_COLOR_KEY) !== '0')
 const sidebarOpen = ref(readPref(SIDEBAR_KEY) !== '0')
 const configOpen = ref(true)
+const preferencesOpen = ref(false)
 const webglEnabled = ref(readPref(WEBGL_KEY) !== '0')
 const copyOnSelect = ref(readPref(COPY_ON_SELECT_KEY) === '1')
 const autoReconnect = ref(readPref(AUTO_RECONNECT_KEY) !== '0')
@@ -621,7 +600,7 @@ function initTabTerminal(tab: ShellTab): void {
   term.writeln('\x1b[1;38;2;23;147;209m       /\\\x1b[0m')
   term.writeln('\x1b[1;38;2;23;147;209m      /  \\\x1b[0m      \x1b[1;36mqingci-webssh\x1b[0m \x1b[90m(Rust + russh + SFTP + Multi-Tab)\x1b[0m')
   term.writeln('\x1b[1;38;2;23;147;209m     /\\   \\\x1b[0m     \x1b[90m快捷键：\x1b[0mCtrl+Shift+F 搜索 · Ctrl+Shift+C/V 复制粘贴')
-  term.writeln('\x1b[1;38;2;23;147;209m    /  __  \\\x1b[0m    \x1b[90m左侧书签支持一键「直连」，顶部支持多标签并发会话。\x1b[0m')
+  term.writeln('\x1b[1;38;2;23;147;209m    /  __  \\\x1b[0m    \x1b[90m常用主机可直接连接，支持多个会话。\x1b[0m')
   term.writeln('')
 
   term.onData((data) => {
@@ -996,7 +975,6 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
   try {
     const ticketRes = await issueSshTicket({
       host_id: snap.host_id,
-      jump_host_id: snap.jump_host_id,
       host: snap.host,
       port: snap.port,
       username: snap.username,
@@ -1218,7 +1196,6 @@ async function connectFromForm(): Promise<void> {
   }
   await connectTab(tab, {
     host_id: selectedHostId.value,
-    jump_host_id: form.jump_host_id,
     host,
     port,
     username,
@@ -1248,7 +1225,6 @@ async function quickConnectHost(item: SshHost): Promise<void> {
   applyHostToForm(item)
   await connectTab(targetTab, {
     host_id: item.id,
-    jump_host_id: item.jump_host_id,
     host: item.host,
     port: item.port,
     username: item.username,
@@ -1585,7 +1561,6 @@ function applyHostToForm(item: SshHost): void {
     form.auth_type = item.auth_type
     form.secret = ''
     form.passphrase = ''
-    form.jump_host_id = item.jump_host_id
     formDirty.value = false
   } finally {
     hydratingForm = false
@@ -1614,7 +1589,6 @@ function clearFormFields(): void {
     form.auth_type = 'password'
     form.secret = ''
     form.passphrase = ''
-    form.jump_host_id = null
     formDirty.value = false
   } finally {
     hydratingForm = false
@@ -1653,7 +1627,6 @@ async function saveBookmark(): Promise<void> {
         auth_type: form.auth_type,
         secret: form.secret ? form.secret : undefined,
         passphrase: form.auth_type === 'key' && form.passphrase ? form.passphrase : undefined,
-        jump_host_id: form.jump_host_id,
       })
       await loadHosts(true)
       applyHostToForm(updated)
@@ -1668,7 +1641,6 @@ async function saveBookmark(): Promise<void> {
         auth_type: form.auth_type,
         secret: form.secret || null,
         passphrase: form.auth_type === 'key' ? form.passphrase || null : null,
-        jump_host_id: form.jump_host_id,
       })
       await loadHosts(true)
       applyHostToForm(created)
@@ -1723,16 +1695,6 @@ async function resetFingerprint(): Promise<void> {
     toast.error(err instanceof Error ? err.message : '重置失败')
   } finally {
     resettingFingerprint.value = false
-  }
-}
-
-async function copyTunnelCmd(): Promise<void> {
-  const cmd = 'ssh -N -f -R 0.0.0.0:2222:127.0.0.1:22 root@你的云服务器IP'
-  try {
-    await navigator.clipboard.writeText(cmd)
-    toast.success('已复制反向隧道命令')
-  } catch {
-    toast.error('复制失败，请手动选中复制')
   }
 }
 
@@ -1836,10 +1798,10 @@ onBeforeRouteLeave(async () => {
     <div class="head">
       <div class="head__left">
         <h1 class="title">远程终端</h1>
-        <button class="button button--sm" type="button" @click="toggleSidebar">
+        <button class="button button--sm" type="button" :aria-expanded="sidebarOpen" @click="toggleSidebar">
           {{ sidebarOpen ? '隐藏书签' : '显示书签' }}
         </button>
-        <button class="button button--sm" type="button" @click="toggleConfig">
+        <button class="button button--sm" type="button" :aria-expanded="configOpen" @click="toggleConfig">
           {{ configOpen ? '收起配置' : '连接配置' }}
         </button>
       </div>
@@ -1885,7 +1847,7 @@ onBeforeRouteLeave(async () => {
         </p>
         <p v-if="loadingHosts" class="hosts__empty">加载中…</p>
         <p v-else-if="!hosts.length && !hostError" class="hosts__empty">
-          还没有保存的主机，可在右侧填写后保存为常用主机。
+          填写连接信息后，可将主机保存到这里。
         </p>
         <p v-else-if="hostSearch && !visibleHosts.length" class="hosts__empty">
           没有匹配的主机 <button class="link" type="button" @click="hostSearch = ''">清除搜索</button>
@@ -1913,14 +1875,14 @@ onBeforeRouteLeave(async () => {
                 {{ item.auth_type === 'key' ? '私钥' : '密码' }}
                 {{ item.has_secret ? '· 已存' : '· 手填' }}
                 {{ item.host_key_fingerprint ? '· 指纹' : '' }}
-                {{ item.jump_host_id ? `· 经 ${hostNameById(item.jump_host_id)}` : '' }}
               </span>
             </button>
             <div class="host-card__ops">
               <button
                 class="link host-card__go"
                 type="button"
-                title="在新标签/当前空闲标签一键连接"
+                :aria-label="'直连 ' + item.name"
+                title="在新标签或当前空闲标签连接"
                 @click="quickConnectHost(item)"
               >
                 直连
@@ -1928,10 +1890,11 @@ onBeforeRouteLeave(async () => {
               <button
                 class="host-card__del link link--danger"
                 type="button"
+                :aria-label="'删除书签 ' + item.name"
                 :disabled="deletingHostId === item.id"
                 @click="removeBookmark(item)"
               >
-                {{ deletingHostId === item.id ? '…' : '删' }}
+                {{ deletingHostId === item.id ? '…' : '删除' }}
               </button>
             </div>
           </li>
@@ -1943,16 +1906,8 @@ onBeforeRouteLeave(async () => {
         <form v-show="configOpen" :inert="savingHost" class="connect-card" @submit.prevent="connectFromForm">
           <div class="connect-grid">
             <label class="field">
-              <span class="field__label">备注名（保存书签用）</span>
-              <input v-model="form.name" class="field__input" type="text" placeholder="例如：腾讯云主站" />
-            </label>
-            <label class="field">
-              <span class="field__label">分组</span>
-              <input v-model="form.group_name" class="field__input" type="text" maxlength="40" placeholder="默认 / 生产 / 测试" />
-            </label>
-            <label class="field">
               <span class="field__label">主机地址 *</span>
-              <input v-model="form.host" class="field__input mono" type="text" required placeholder="IP 或域名，如 1.2.3.4" />
+              <input v-model="form.host" class="field__input mono" type="text" required placeholder="IP 或域名" />
             </label>
             <label class="field">
               <span class="field__label">端口</span>
@@ -1970,22 +1925,14 @@ onBeforeRouteLeave(async () => {
                 @update:model-value="form.auth_type = $event === 'key' ? 'key' : 'password'"
               />
             </div>
-            <div class="field">
-              <span class="field__label">SSH 跳板机（ProxyJump）</span>
-              <SelectField
-                :model-value="form.jump_host_id"
-                :options="jumpOptions"
-                @update:model-value="form.jump_host_id = typeof $event === 'number' ? $event : null"
-              />
-            </div>
           </div>
 
           <div v-if="form.auth_type === 'password'" class="connect-secret">
             <label class="field">
               <span class="field__label">
-                登录密码（支持 keyboard-interactive PAM 回退）
+                登录密码
                 <em v-if="selectedHost?.has_secret && selectedHost.auth_type === 'password'">
-                  （已加密保存，留空直接使用）
+                  已保存，留空沿用
                 </em>
               </span>
               <input
@@ -2006,7 +1953,7 @@ onBeforeRouteLeave(async () => {
               <span class="field__label">
                 SSH 私钥（PEM / OpenSSH）
                 <em v-if="selectedHost?.has_secret && selectedHost.auth_type === 'key'">
-                  （已加密保存，留空直接使用）
+                  已保存，留空沿用
                 </em>
               </span>
               <textarea
@@ -2021,6 +1968,20 @@ onBeforeRouteLeave(async () => {
               <input v-model="form.passphrase" class="field__input" type="password" autocomplete="off" placeholder="可选" />
             </label>
           </div>
+
+          <details class="bookmark-options">
+            <summary>书签名称与分组<span>{{ form.name || '默认使用用户名和主机地址' }}</span></summary>
+            <div class="bookmark-fields">
+            <label class="field">
+              <span class="field__label">书签名称</span>
+              <input v-model="form.name" class="field__input" type="text" placeholder="例如：腾讯云主站" />
+            </label>
+            <label class="field">
+              <span class="field__label">分组</span>
+              <input v-model="form.group_name" class="field__input" type="text" maxlength="40" placeholder="默认 / 生产 / 测试" />
+            </label>
+            </div>
+          </details>
 
           <p v-if="activeTab?.error" class="hint hint--error">{{ activeTab.error }}</p>
 
@@ -2055,16 +2016,6 @@ onBeforeRouteLeave(async () => {
               {{ resettingFingerprint ? '重置中…' : '重置指纹' }}
             </button>
           </div>
-          <details class="lan-guide lan-guide--inline">
-            <summary class="lan-guide__summary">连接本地局域网虚拟机（192.168.x.x）？</summary>
-            <div class="lan-guide__body">
-              <p>云服务器无法直连私网 IP，推荐使用 Tailscale / WireGuard 组网，或在本地执行 SSH 反向隧道：</p>
-              <div class="lan-guide__cmd">
-                <code class="mono">ssh -N -f -R 0.0.0.0:2222:127.0.0.1:22 root@你的云服务器IP</code>
-                <button class="link" type="button" @click="copyTunnelCmd">复制</button>
-              </div>
-            </div>
-          </details>
         </form>
 
         <!-- 沉浸式多标签终端舞台 -->
@@ -2124,6 +2075,7 @@ onBeforeRouteLeave(async () => {
               <template v-if="activeTab?.fingerprint"> · {{ activeTab.fingerprint }}</template>
             </span>
             <div class="terminal-bar__actions">
+              <button class="link" type="button" :aria-expanded="preferencesOpen" @click="preferencesOpen = !preferencesOpen">偏好设置</button>
               <div ref="themeMenuRef" class="theme-dropdown">
                 <button
                   class="theme-trigger"
@@ -2152,21 +2104,6 @@ onBeforeRouteLeave(async () => {
                 </ul>
               </div>
 
-              <button class="theme-chip" :class="{ 'is-active': autoColorShell }" type="button" title="连接后自动开启 Arch 彩色提示符" @click="toggleAutoColorShell">
-                {{ autoColorShell ? '✓ 彩显' : '彩显' }}
-              </button>
-              <button class="theme-chip" :class="{ 'is-active': webglEnabled }" type="button" title="切换 WebGL GPU 加速渲染（不支持时自动降级）" @click="toggleWebgl">
-                WebGL
-              </button>
-              <button class="theme-chip" :class="{ 'is-active': copyOnSelect }" type="button" title="鼠标选中文本时自动复制到剪贴板" @click="toggleCopyOnSelect">
-                选即复制
-              </button>
-              <button class="theme-chip" :class="{ 'is-active': autoReconnect }" type="button" title="意外断线时自动指数退避重连（最多 3 次）" @click="toggleAutoReconnect">
-                自动重连
-              </button>
-              <button class="theme-chip" :class="{ 'is-active': dangerGuard }" type="button" title="粘贴或执行高危命令（如 rm -rf /、mkfs、reboot）时二次确认" @click="toggleDangerGuard">
-                {{ dangerGuard ? '✓ 高危保护' : '高危保护' }}
-              </button>
               <button
                 v-if="connectedTabCount >= 2"
                 class="theme-chip"
@@ -2188,13 +2125,7 @@ onBeforeRouteLeave(async () => {
               <button class="link" type="button" title="终端内搜索 (Ctrl+Shift+F)" @click="openSearch">
                 搜索
               </button>
-              <button v-if="activeTab?.state === 'connected'" class="link" type="button" @click="applyShellColors">
-                重新彩显
-              </button>
-
               <span class="terminal-bar__sep" aria-hidden="true" />
-              <button class="link" type="button" title="缩小字号" :disabled="fontSize <= 12" @click="adjustFontSize(-1)">A-</button>
-              <button class="link" type="button" title="放大字号" :disabled="fontSize >= 20" @click="adjustFontSize(1)">A+</button>
               <button class="link" type="button" title="导出当前终端缓存日志" @click="exportSessionLog">日志</button>
               <button v-if="activeTab?.state === 'connected'" class="link" type="button" title="Ctrl+Shift+V" @click="pasteToActiveTerminal">粘贴</button>
               <button v-if="activeTab?.state === 'connected'" class="link" type="button" @click="disconnectTab(activeTab)">断开</button>
@@ -2202,6 +2133,30 @@ onBeforeRouteLeave(async () => {
               <button class="link" type="button" @click="clearScreen">清屏</button>
               <button class="link" type="button" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏' : '全屏' }}</button>
             </div>
+          </div>
+
+          <div v-show="preferencesOpen" class="terminal-preferences" :style="{ background: activePreset.barBg, color: activePreset.barFg }">
+              <button class="theme-chip" :class="{ 'is-active': autoColorShell }" :aria-pressed="autoColorShell" type="button" title="连接后自动开启 Arch 彩色提示符" @click="toggleAutoColorShell">
+                {{ autoColorShell ? '✓ 彩显' : '彩显' }}
+              </button>
+              <button class="theme-chip" :class="{ 'is-active': webglEnabled }" :aria-pressed="webglEnabled" type="button" title="切换 WebGL GPU 加速渲染（不支持时自动降级）" @click="toggleWebgl">
+                WebGL
+              </button>
+              <button class="theme-chip" :class="{ 'is-active': copyOnSelect }" :aria-pressed="copyOnSelect" type="button" title="鼠标选中文本时自动复制到剪贴板" @click="toggleCopyOnSelect">
+                选即复制
+              </button>
+              <button class="theme-chip" :class="{ 'is-active': autoReconnect }" :aria-pressed="autoReconnect" type="button" title="意外断线时自动指数退避重连（最多 3 次）" @click="toggleAutoReconnect">
+                自动重连
+              </button>
+              <button class="theme-chip" :class="{ 'is-active': dangerGuard }" :aria-pressed="dangerGuard" type="button" title="粘贴或执行高危命令（如 rm -rf /、mkfs、reboot）时二次确认" @click="toggleDangerGuard">
+                {{ dangerGuard ? '✓ 高危保护' : '高危保护' }}
+              </button>
+              <button v-if="activeTab?.state === 'connected'" class="link" type="button" @click="applyShellColors">
+                重新彩显
+              </button>
+
+              <button class="link" type="button" title="缩小字号" :disabled="fontSize <= 12" @click="adjustFontSize(-1)">A-</button>
+              <button class="link" type="button" title="放大字号" :disabled="fontSize >= 20" @click="adjustFontSize(1)">A+</button>
           </div>
 
           <!-- 终端主体 + 可选右侧 SFTP / 快捷命令抽屉 -->
@@ -2414,8 +2369,8 @@ onBeforeRouteLeave(async () => {
 }
 .connect-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: 0.65rem;
+  grid-template-columns: minmax(0, 2fr) 5.5rem minmax(0, 1fr) minmax(9rem, 1.15fr);
+  gap: 1rem;
 }
 .host-groups {
   display: flex;
@@ -2448,7 +2403,7 @@ onBeforeRouteLeave(async () => {
 .field__label em { font-style: normal; color: var(--color-accent); }
 .field__input {
   width: 100%;
-  padding: 0.42rem 0.65rem;
+  padding: 0.6rem 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-input);
@@ -2456,7 +2411,7 @@ onBeforeRouteLeave(async () => {
   font-size: var(--text-sm);
 }
 .field__input:focus { outline: none; border-color: var(--color-accent-border); }
-.connect-secret { margin-top: 0.65rem; }
+.connect-secret { margin-top: 1rem; }
 .connect-secret--key { display: grid; grid-template-columns: 1fr; gap: 0.55rem; }
 .connect-actions {
   display: flex;
@@ -2465,27 +2420,6 @@ onBeforeRouteLeave(async () => {
   gap: 0.55rem;
   margin-top: 0.75rem;
 }
-.lan-guide--inline {
-  margin-top: 0.7rem;
-  padding-top: 0.6rem;
-  border-top: 1px solid var(--color-border-soft);
-  font-size: var(--text-xs);
-  color: var(--color-text-muted);
-}
-.lan-guide__summary { cursor: pointer; user-select: none; color: var(--color-text-secondary); }
-.lan-guide__body p { margin: 0.45rem 0; }
-.lan-guide__cmd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.35rem 0.6rem;
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-xs);
-  background: var(--color-input);
-}
-
 /* 终端舞台 */
 .terminal-stage {
   display: flex;
@@ -2754,8 +2688,33 @@ onBeforeRouteLeave(async () => {
   border-radius: 50%;
 }
 
+.bookmark-options { margin-top: 1rem; border-block: 1px solid var(--color-border-soft); }
+.bookmark-options summary { padding: .8rem 0; font-size: var(--text-sm); cursor: pointer; overflow-wrap:anywhere; }
+.bookmark-options summary span { margin-left: .75rem; font-size: var(--text-xs); color: var(--color-text-muted); }
+.bookmark-fields { display:grid; gap:1rem; grid-template-columns:repeat(2,minmax(0,1fr)); padding-bottom:1rem; }
+.terminal-preferences { display:flex; gap:.65rem; flex-wrap:wrap; padding:.65rem 1rem; align-items:center; }
+.terminal-preferences .link {color:inherit}
+.terminal-bar__actions button, .terminal-preferences button { min-height:2rem; }
+.host-card__ops button { min-height:1.8rem; font-size:var(--text-xs); }
+.field, .terminal-bar__actions { min-width:0; }
+.main {container-type:inline-size}
+@container (max-width: 40rem) {
+  .connect-grid {grid-template-columns:minmax(0,1fr) 6rem}
+  .connect-grid > :nth-child(n+3) {grid-column:1/-1}
+  .bookmark-fields {grid-template-columns:1fr}
+  .terminal-bar {flex-wrap:wrap}
+  .terminal-bar__actions {flex-wrap:wrap; justify-content:flex-start; gap:.6rem}
+}
 @media (max-width: 64rem) {
-  .workspace { grid-template-columns: 1fr; }
+  .workspace { grid-template-columns: minmax(0,1fr); }
+  .hosts {min-width:0; max-height: min(38dvh,22rem); overflow:auto}
+  .host-card__ops button, .terminal-bar__actions button, .terminal-preferences button { min-height:2.75rem; }
+  .host-card__ops {gap:.25rem}
+  .head__left {display:contents}
+  .head .title {order:-2; margin:0}
+  .head__status {order:-1; margin-left:auto}
+  .head {justify-content:flex-start;display:grid;grid-template-columns:auto 1fr}
+  .head__left button {justify-self:start}
   .terminal-stage .terminal-body,
   .terminal-stage.is-expanded .terminal-body {
     flex-direction: column;

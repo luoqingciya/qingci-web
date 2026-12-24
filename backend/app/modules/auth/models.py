@@ -196,3 +196,13 @@ class Session(Base):
     user_agent: Mapped[str | None] = mapped_column(String(400))
     ip_address: Mapped[str | None] = mapped_column(String(64))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class LoginIpWindow(Base):
+    """只记录失败的登录来源，不随业务备份一起迁移。"""
+
+    __tablename__ = "login_ip_windows"
+
+    ip_address: Mapped[str] = mapped_column(String(45), primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

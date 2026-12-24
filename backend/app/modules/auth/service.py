@@ -46,7 +46,8 @@ from app.core.security import (
     sign_payload,
     verify_payload,
 )
-from app.core.utils import resolve_client_ip, to_iso8601, utc_now_naive
+from app.core.utils import to_iso8601, utc_now_naive
+from app.modules.auth import ip_guard
 from app.modules.auth import repository as repo
 from app.modules.auth.models import PasskeyCredential, PendingSecondFactor, Session, User
 from app.modules.auth.passkey_store import (
@@ -202,21 +203,8 @@ def extract_user_agent(request: Request | None) -> str | None:
 
 
 def extract_client_ip(request: Request | None) -> str | None:
-    """取客户端 IP。
-
-    统一走 :func:`app.core.utils.resolve_client_ip`（X-Real-IP 优先，
-    XFF 取最后一段，理由见该函数 docstring）。此前本模块与 core 各有
-    一套实现且口径不一致（core 取 XFF 第一段，可被考生伪造），已合并。
-
-    取不到时退回 TCP 来源（本地直连场景）。这个值**只用于展示**，
-    不参与任何鉴权判断。
-    """
-    if request is None:
-        return None
-    return resolve_client_ip(
-        request.headers,
-        request.client.host if request.client else None,
-    )
+    """会话、审计及 IP 限制使用同一来源。"""
+    return ip_guard.client_address(request)
 
 
 async def create_session(db: AsyncSession, user: User, *, request: Request | None = None) -> str:
@@ -237,6 +225,7 @@ async def create_session(db: AsyncSession, user: User, *, request: Request | Non
         ip_address=extract_client_ip(request),
         last_seen_at=now,
     )
+    await ip_guard.reset(db, session.ip_address)
     await repo.add_session(db, session)
     await db.commit()
     return token

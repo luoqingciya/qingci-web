@@ -2,7 +2,7 @@
 //!
 //! 1. 校验 Origin 与并发会话上限；
 //! 2. 校验并单次消费由 FastAPI 签发的 AES-256-GCM 加密票据；
-//! 3. 使用纯 Rust `russh` 建立异步 SSH2 连接（支持 ProxyJump 与 TOFU 主机指纹校验）；
+//! 3. 使用纯 Rust `russh` 建立异步 SSH2 连接（支持 TOFU 主机指纹校验）；
 //! 4. 二进制帧直通终端 I/O，JSON 文本帧传输控制消息。
 
 use std::collections::HashMap;
@@ -58,18 +58,7 @@ impl WebSshState {
 }
 
 #[derive(Debug, Deserialize)]
-struct JumpConfig {
-    host: String,
-    port: u16,
-    username: String,
-    auth_type: String,
-    password: Option<String>,
-    private_key: Option<String>,
-    passphrase: Option<String>,
-    expected_fingerprint: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TicketPayload {
     jti: String,
     exp: i64,
@@ -82,8 +71,6 @@ struct TicketPayload {
     passphrase: Option<String>,
     expected_fingerprint: Option<String>,
     host_id: Option<i64>,
-    #[serde(default)]
-    jump: Option<JumpConfig>,
     cols: u32,
     rows: u32,
 }
@@ -501,204 +488,41 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
     };
 
     let addr = format!("{}:{}", params.host, params.port);
-    let mut jump_handle_opt: Option<client::Handle<SshClientHandler>> = None;
-    let mut jump_display: Option<String> = None;
-
-    let mut handle = if let Some(ref jump) = params.jump {
-        let jump_addr = format!("{}:{}", jump.host, jump.port);
-        let (jfp_tx, jfp_rx) = oneshot::channel();
-        let jump_handler = SshClientHandler {
-            expected_fingerprint: jump.expected_fingerprint.clone(),
-            observed_tx: Some(jfp_tx),
-        };
-        let mut jump_handle = match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            client::connect(
-                Arc::clone(&ssh_config),
-                (jump.host.as_str(), jump.port),
-                jump_handler,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(h)) => h,
-            Ok(Err(err)) => {
-                let err_msg = match jfp_rx.await {
-                    Ok(Err(fp_err)) => format!("跳板机{fp_err}"),
-                    _ => format!("无法连接跳板机 {jump_addr}：{err}"),
-                };
-                warn!("WebSSH jump connect failed ({}): {}", jump_addr, err);
-                send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
-            Err(_) => {
-                send_control(
-                    &out_tx,
-                    ServerControlMsg::Error {
-                        message: format!("连接跳板机 {jump_addr} 超时（15s）"),
-                    },
-                )
-                .await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
-        };
-
-        if let Err(err_msg) = authenticate_ssh(
-            &mut jump_handle,
-            "跳板机",
-            &jump.username,
-            &jump.auth_type,
-            jump.password.as_deref(),
-            jump.private_key.as_deref(),
-            jump.passphrase.as_deref(),
-        )
-        .await
-        {
-            let _ = jump_handle
-                .disconnect(russh::Disconnect::ByApplication, "", "en")
-                .await;
+    let mut handle = match tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        client::connect(ssh_config, (params.host.as_str(), params.port), handler),
+    )
+    .await
+    {
+        Ok(Ok(h)) => h,
+        Ok(Err(err)) => {
+            let err_msg = match fp_rx.await {
+                Ok(Err(fp_err)) => fp_err,
+                _ => format!("无法连接到 {addr}：{err}"),
+            };
+            warn!("WebSSH connect failed ({}): {}", addr, err);
             send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
             drop(out_tx);
             let _ = writer_task.await;
             return;
         }
-
-        let tunnel_ch = match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            jump_handle.channel_open_direct_tcpip(
-                &params.host,
-                u32::from(params.port),
-                "127.0.0.1",
-                0,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(ch)) => ch,
-            Ok(Err(err)) => {
-                let _ = jump_handle
-                    .disconnect(russh::Disconnect::ByApplication, "", "en")
-                    .await;
-                send_control(
-                    &out_tx,
-                    ServerControlMsg::Error {
-                        message: format!(
-                            "跳板机转发到 {addr} 失败（请确认跳板机允许 AllowTcpForwarding 且目标可达）：{err}"
-                        ),
-                    },
-                )
-                .await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
-            Err(_) => {
-                let _ = jump_handle
-                    .disconnect(russh::Disconnect::ByApplication, "", "en")
-                    .await;
-                send_control(
-                    &out_tx,
-                    ServerControlMsg::Error {
-                        message: format!("跳板机连接目标 {addr} 超时（15s）"),
-                    },
-                )
-                .await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
-        };
-
-        jump_display = Some(jump.host.clone());
-        jump_handle_opt = Some(jump_handle);
-
-        match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            client::connect_stream(ssh_config, tunnel_ch.into_stream(), handler),
-        )
-        .await
-        {
-            Ok(Ok(h)) => h,
-            Ok(Err(err)) => {
-                if let Some(jh) = jump_handle_opt.take() {
-                    let _ = jh
-                        .disconnect(russh::Disconnect::ByApplication, "", "en")
-                        .await;
-                }
-                let err_msg = match fp_rx.await {
-                    Ok(Err(fp_err)) => fp_err,
-                    _ => format!("经跳板机连接 {addr} 失败：{err}"),
-                };
-                warn!("WebSSH target via jump failed ({}): {}", addr, err);
-                send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
-            Err(_) => {
-                if let Some(jh) = jump_handle_opt.take() {
-                    let _ = jh
-                        .disconnect(russh::Disconnect::ByApplication, "", "en")
-                        .await;
-                }
-                send_control(
-                    &out_tx,
-                    ServerControlMsg::Error {
-                        message: format!("经跳板机握手 {addr} 超时（15s）"),
-                    },
-                )
-                .await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
-        }
-    } else {
-        match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            client::connect(ssh_config, (params.host.as_str(), params.port), handler),
-        )
-        .await
-        {
-            Ok(Ok(h)) => h,
-            Ok(Err(err)) => {
-                let err_msg = match fp_rx.await {
-                    Ok(Err(fp_err)) => fp_err,
-                    _ => format!("无法连接到 {addr}：{err}"),
-                };
-                warn!("WebSSH connect failed ({}): {}", addr, err);
-                send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
-            Err(_) => {
-                send_control(
-                    &out_tx,
-                    ServerControlMsg::Error {
-                        message: format!("连接 {addr} 超时（15s）"),
-                    },
-                )
-                .await;
-                drop(out_tx);
-                let _ = writer_task.await;
-                return;
-            }
+        Err(_) => {
+            send_control(
+                &out_tx,
+                ServerControlMsg::Error {
+                    message: format!("连接 {addr} 超时（15s）"),
+                },
+            )
+            .await;
+            drop(out_tx);
+            let _ = writer_task.await;
+            return;
         }
     };
 
     let (fingerprint, is_new_fp) = match fp_rx.await {
         Ok(Ok(pair)) => pair,
         Ok(Err(fp_err)) => {
-            if let Some(jh) = jump_handle_opt.take() {
-                let _ = jh
-                    .disconnect(russh::Disconnect::ByApplication, "", "en")
-                    .await;
-            }
             send_control(&out_tx, ServerControlMsg::Error { message: fp_err }).await;
             drop(out_tx);
             let _ = writer_task.await;
@@ -721,11 +545,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
         let _ = handle
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
-        if let Some(jh) = jump_handle_opt.take() {
-            let _ = jh
-                .disconnect(russh::Disconnect::ByApplication, "", "en")
-                .await;
-        }
         send_control(&out_tx, ServerControlMsg::Error { message: err_msg }).await;
         drop(out_tx);
         let _ = writer_task.await;
@@ -781,13 +600,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
         return;
     }
 
-    let target = match jump_display {
-        Some(ref jh) => format!(
-            "{} → {}@{}:{}",
-            jh, params.username, params.host, params.port
-        ),
-        None => format!("{}@{}:{}", params.username, params.host, params.port),
-    };
+    let target = format!("{}@{}:{}", params.username, params.host, params.port);
     info!("WebSSH connected: {}", target);
     send_control(
         &out_tx,
@@ -985,11 +798,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
     let _ = handle
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;
-    if let Some(jh) = jump_handle_opt.take() {
-        let _ = jh
-            .disconnect(russh::Disconnect::ByApplication, "", "en")
-            .await;
-    }
     drop(out_tx);
     let _ = writer_task.await;
     info!("WebSSH disconnected: {}", target);

@@ -116,7 +116,8 @@ extract_domains() {
   printf '%s' "$cn"
 }
 
-domain_matches_site() {
+domain_matches_site() (
+  set -f
   domains="$1"
   target="$2"
   for d in $domains; do
@@ -127,16 +128,19 @@ domain_matches_site() {
       \*.*)
         base="${d#\*.}"
         case "$target" in
-          "$base"|*."$base") return 0 ;;
+          *."$base")
+            # A wildcard covers exactly one DNS label, never the apex.
+            case "${target%."$base"}" in *.*) ;; *) return 0 ;; esac
+            ;;
         esac
         ;;
     esac
   done
   return 1
-}
+)
 
 find_matching_cert_dir() {
-  target="$1"
+  target="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   if [ -z "$VALID_ENTRIES" ]; then
     return 1
   fi
@@ -170,7 +174,7 @@ if [ -d "$CERT_DIR" ]; then
       continue
     fi
 
-    domains="$(extract_domains "$cert_file")"
+    domains="$(extract_domains "$cert_file" | tr '[:upper:]' '[:lower:]')"
     [ -n "$domains" ] || domains="_"
 
     if [ -z "$FIRST_DIR" ]; then
@@ -215,33 +219,6 @@ fi
 # 2. SSL auto server blocks
 ALLOWED_HOSTS="$SITE_HOST"
 if [ -n "$VALID_ENTRIES" ]; then
-  printf '%s' "$VALID_ENTRIES" | while IFS='|' read -r dir domains; do
-    [ -n "$dir" ] || continue
-    if [ "$dir" = "$DEFAULT_DIR" ]; then
-      if [ -r /proc/net/if_inet6 ]; then
-        listen_block="    listen 443 ssl http2 default_server;\n    listen [::]:443 ssl http2 default_server;"
-      else
-        listen_block="    listen 443 ssl http2 default_server;"
-      fi
-    else
-      listen_block="    include /etc/nginx/snippets/listen-https.conf;"
-    fi
-
-    {
-      printf 'server {\n'
-      printf '%b\n' "$listen_block"
-      printf '    server_name %s;\n\n' "$domains"
-      printf '    ssl_certificate     %s/fullchain.pem;\n' "$dir"
-      printf '    ssl_certificate_key %s/privkey.pem;\n' "$dir"
-      printf '    ssl_protocols       TLSv1.2 TLSv1.3;\n'
-      printf '    ssl_ciphers         HIGH:!aNULL:!MD5;\n'
-      printf '    ssl_session_cache   shared:SSL:10m;\n'
-      printf '    ssl_session_timeout 10m;\n\n'
-      printf '    include /etc/nginx/snippets/block-ip-direct.conf;\n'
-      printf '    include /etc/nginx/snippets/qingci-locations.conf;\n'
-      printf '}\n\n'
-    } >> "$TMP_SSL"
-  done
   CERT_COUNT="$(printf '%s' "$VALID_ENTRIES" | grep -c '|' || true)"
   # Collect cert domains into ALLOWED_HOSTS
   CERT_DOMAINS="$(printf '%s' "$VALID_ENTRIES" | cut -d'|' -f2 | tr '\n' ' ')"
@@ -256,6 +233,7 @@ if [ "$CERT_COUNT" -gt 0 ] && [ "$ENABLE_HSTS" = "true" ]; then
   printf 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n' > "$TMP_HSTS"
 fi
 
+DEDICATED_TLS=""
 # 4. Custom reverse proxy rules (optional 5th column: require_auth=0|1)
 PROXY_SRC="${CERT_DIR}/.proxy-rules.tsv"
 if [ -r "$PROXY_SRC" ]; then
@@ -298,7 +276,7 @@ if [ -r "$PROXY_SRC" ]; then
       printf '        proxy_http_version 1.1;\n'
       printf '        proxy_set_header Host              $http_host;\n'
       printf '        proxy_set_header X-Real-IP         $real_client_ip;\n'
-      printf '        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;\n'
+      printf '        proxy_set_header X-Forwarded-For   $remote_addr;\n'
       printf '        proxy_set_header X-Forwarded-Proto $forwarded_proto;\n'
       if [ "$p_ws" = "1" ]; then
         printf '        proxy_set_header Upgrade           $http_upgrade;\n'
@@ -325,6 +303,7 @@ if [ -r "$PROXY_SRC" ]; then
     } >> "$TMP_PROXY"
 
     if [ -n "$match_cert" ]; then
+      DEDICATED_TLS="$DEDICATED_TLS $p_domain"
       {
         printf 'server {\n'
         printf '    include /etc/nginx/snippets/listen-https.conf;\n'
@@ -414,6 +393,7 @@ if [ -r "$SITES_SRC" ]; then
     } >> "$TMP_SITES"
 
     if [ -n "$match_cert" ]; then
+      DEDICATED_TLS="$DEDICATED_TLS $s_domain"
       {
         printf 'server {\n'
         printf '    include /etc/nginx/snippets/listen-https.conf;\n'
@@ -428,6 +408,55 @@ if [ -r "$SITES_SRC" ]; then
       } >> "$TMP_SITES"
     fi
   done < "$SITES_SRC"
+fi
+
+if [ -n "$VALID_ENTRIES" ]; then
+  # Deduplicate SANs across certificates and omit only names already served by
+  # an HTTPS proxy or static site. Keep the default TLS listener even if empty.
+  printf '%s' "$VALID_ENTRIES" | awk -F'|' -v dedicated="$DEDICATED_TLS" '
+    BEGIN {
+      n=split(dedicated, names, " ")
+      for(i=1;i<=n;i++) seen[tolower(names[i])]=1
+    }
+    {
+      n=split($2, names, " ")
+      out=""
+      for(i=1;i<=n;i++) {
+        key=tolower(names[i])
+        if(!seen[key]++) out=out (out ? " " : "") names[i]
+      }
+      print $1 "|" out
+    }' | while IFS='|' read -r dir domains; do
+    [ -n "$dir" ] || continue
+    if [ -z "$domains" ]; then
+      [ "$dir" = "$DEFAULT_DIR" ] || continue
+      domains='""'
+    fi
+    if [ "$dir" = "$DEFAULT_DIR" ]; then
+      if [ -r /proc/net/if_inet6 ]; then
+        listen_block="    listen 443 ssl http2 default_server;\n    listen [::]:443 ssl http2 default_server;"
+      else
+        listen_block="    listen 443 ssl http2 default_server;"
+      fi
+    else
+      listen_block="    include /etc/nginx/snippets/listen-https.conf;"
+    fi
+
+    {
+      printf 'server {\n'
+      printf '%b\n' "$listen_block"
+      printf '    server_name %s;\n\n' "$domains"
+      printf '    ssl_certificate     %s/fullchain.pem;\n' "$dir"
+      printf '    ssl_certificate_key %s/privkey.pem;\n' "$dir"
+      printf '    ssl_protocols       TLSv1.2 TLSv1.3;\n'
+      printf '    ssl_ciphers         HIGH:!aNULL:!MD5;\n'
+      printf '    ssl_session_cache   shared:SSL:10m;\n'
+      printf '    ssl_session_timeout 10m;\n\n'
+      printf '    include /etc/nginx/snippets/block-ip-direct.conf;\n'
+      printf '    include /etc/nginx/snippets/qingci-locations.conf;\n'
+      printf '}\n\n'
+    } >> "$TMP_SSL"
+  done
 fi
 
 # 4c. Custom domain redirect rules (domain|source_path|target_url|status_code)

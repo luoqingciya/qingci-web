@@ -436,6 +436,11 @@ onBeforeRouteLeave(async () => {
     <!-- 密码 -->
     <section class="block">
       <h2 class="block__title">密码</h2>
+      <details class="login-policy">
+        <summary>登录保护规则</summary>
+        <p>同一 IP 在 10 分钟内输错密码、动态码或恢复码累计 5 次，将暂停该 IP 的密码登录 15 分钟。账号连续失败 5 次后另有逐次延长的等待时间。</p>
+        <p>仍可使用 Passkey 登录。登录成功后会清除本次来源 IP 的失败记录。</p>
+      </details>
       <p class="block__hint">
         密码用于「密码 + 动态码」这条登录路径。Passkey 登录不受影响。
       </p>
@@ -594,12 +599,8 @@ onBeforeRouteLeave(async () => {
         </button>
       </div>
       <p class="block__hint">
-        这些设备当前无需再验证身份即可进入后台。看到不认识的设备时，撤销它的登录。
-        <template v-if="hasUnidentified">
-          标注「本功能上线前登录的设备」的那几条，是加设备记录之前创建的会话——
-          重新登录一次就会显示成可辨认的设备。
-        </template>
-        设备名解析不出来或认错了时，把鼠标停在名称上可以看到浏览器报上来的原始标识。
+        登录 IP 为登录时服务器看到的来源地址，使用代理或共享网络时可能是出口地址。
+        <template v-if="hasUnidentified">旧设备重新登录后会更新记录。</template>
       </p>
 
       <p v-if="loading" class="muted">加载中…</p>
@@ -611,7 +612,13 @@ onBeforeRouteLeave(async () => {
               <span v-if="item.current" class="badge badge--on">当前设备</span>
             </span>
             <span class="device__meta">
-              {{ item.ip_address || 'IP 未记录' }} · 登录于
+              登录 IP <bdi>{{ item.ip_address || '未记录' }}</bdi>
+              <template v-if="item.current && item.current_ip_address && item.current_ip_address !== item.ip_address">
+                · 当前 IP <bdi>{{ item.current_ip_address }}</bdi>
+              </template>
+            </span>
+            <span class="device__meta">
+              登录于
               {{ formatDateTime(item.created_at) }}
               <template v-if="item.last_seen_at">
                 · 最近活跃 {{ formatDateTime(item.last_seen_at) }}
@@ -710,11 +717,14 @@ onBeforeRouteLeave(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.7rem 0;
+  padding: 1rem 0;
   border-bottom: 1px solid var(--color-border-soft);
 }
 
+.login-policy {font-size:var(--text-sm);margin-block:.8rem 1.2rem;color:var(--color-text-muted);line-height:1.7}
+.login-policy summary {cursor:pointer;color:var(--color-text-secondary)}
 .device__info {
+  min-width:0;overflow-wrap:anywhere;
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -725,7 +735,8 @@ onBeforeRouteLeave(async () => {
 }
 
 .device__meta {
-  font-size: 0.75rem;
+  line-height:1.6;
+  font-size: 0.8125rem;
   color: var(--color-text-muted);
 }
 

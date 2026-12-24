@@ -50,3 +50,29 @@ bash allinone-manage.sh status | grep '内置 HTTPS 正常'
 port=$(compose port qingci 443)
 curl --noproxy '*' --resolve "admin.example.test:${port##*:}:127.0.0.1" --cacert ca.crt \
   -fsS "https://admin.example.test:${port##*:}/api/auth/setup/status" | grep '"requires_token":true'
+
+# A multi-domain certificate can serve the default app, static sites and a proxy.
+# Exercise reload twice to catch stale and duplicate 443 vhosts.
+openssl x509 -req -in req.pem -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 \
+  -extfile <(printf 'subjectAltName=DNS:first.example.test,DNS:second.example.test,DNS:app.example.test,DNS:proxy.example.test,DNS:admin.example.test\nauthorityKeyIdentifier=keyid:always\n') -out multi.pem
+cid=$(compose ps -q qingci)
+compose exec -T qingci mkdir -p /data/certs/multi
+docker cp multi.pem "$cid":/data/certs/multi/fullchain.pem
+docker cp admin.example.test.key "$cid":/data/certs/multi/privkey.pem
+compose exec -T qingci sh -ec '
+  for slug in first second; do
+    mkdir -p "/data/sites/$slug"
+    echo "$slug" > "/data/sites/$slug/index.html"
+    echo "$slug|$slug.example.test|0|0|0|index.html|0" >>/data/certs/.static-sites.tsv
+  done
+  echo "proxy.example.test|http://127.0.0.1:8000|0|20|0" >/data/certs/.proxy-rules.tsv
+  qingci-reload-nginx
+  qingci-reload-nginx
+  grep -Fq "server_name app.example.test;" /etc/nginx/conf.d/ssl-auto.conf
+  nginx -t
+' >nginx-test.log 2>&1 || { cat nginx-test.log; exit 1; }
+if grep -qi 'conflicting server name' nginx-test.log; then cat nginx-test.log; exit 1; fi
+for slug in first second; do
+  curl --retry 3 --retry-all-errors --noproxy '*' --resolve "$slug.example.test:${port##*:}:127.0.0.1" --cacert ca.crt \
+    -fsS "https://$slug.example.test:${port##*:}/" | grep -Fx "$slug"
+done

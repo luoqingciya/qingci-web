@@ -12,6 +12,7 @@ RUN npm run build
 
 FROM nginx:1.27-alpine AS runtime
 
+COPY --chmod=755 deploy/docker/trusted-proxies.sh /docker-entrypoint.d/15-trusted-proxies.sh
 COPY deploy/docker/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/docker/default.conf /etc/nginx/conf.d/default.conf
 COPY deploy/docker/security-headers.conf /etc/nginx/snippets/security-headers.conf

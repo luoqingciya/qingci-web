@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import affected_rows
 from app.core.utils import utc_now_naive
 from app.modules.auth.models import (
+    LoginIpWindow,
     PasskeyChallenge,
     PendingSecondFactor,
     RecoveryCode,
@@ -164,6 +165,7 @@ async def purge_expired_sessions(
     cond = Session.expires_at <= now
     if min_created_at is not None:
         cond = or_(cond, Session.created_at <= min_created_at)
+    await db.execute(delete(LoginIpWindow).where(LoginIpWindow.expires_at <= now))
     result = await db.execute(delete(Session).where(cond))
     return affected_rows(result)
 

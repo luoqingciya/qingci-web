@@ -80,7 +80,7 @@ export MYSQL_USER="${MYSQL_USER:-qingci_web}"
 export MYSQL_BUFFER_POOL_SIZE="${MYSQL_BUFFER_POOL_SIZE:-256M}"
 export UPLOAD_DIR CERT_DIR SITES_DIR DROPS_DIR LOG_DIR SECRET_KEY FERNET_KEY MYSQL_PASSWORD MYSQL_ROOT_PASSWORD
 export CERT_RELOAD_CMD="${CERT_RELOAD_CMD:-sudo -n /usr/local/bin/qingci-reload-nginx}"
-export FORWARDED_ALLOW_IPS="${FORWARDED_ALLOW_IPS:-*}"
+export FORWARDED_ALLOW_IPS="${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}"
 
 if [ -z "${RP_ORIGIN:-}" ]; then
   if [ "$FORCE_HTTPS" = "true" ] || ls "$CERT_DIR"/*/fullchain.pem >/dev/null 2>&1; then
@@ -234,6 +234,7 @@ if [ "$MEILI_ENABLED" = true ] && [ "$MEILI_URL" = http://127.0.0.1:7700 ]; then
 fi
 
 # ---------------- 3. Nginx Listeners & Auto-TLS ----------------
+sh /usr/local/bin/qingci-trusted-proxies
 : > /etc/nginx/snippets/ip-blacklist.conf
 : > /etc/nginx/snippets/block-ip-direct.conf
 : > /etc/nginx/snippets/hsts.conf

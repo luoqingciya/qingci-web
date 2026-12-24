@@ -18,6 +18,7 @@ services:
       - "${HTTP_BIND:-80}:80"
       - "${HTTPS_BIND:-443}:443"
     environment:
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
       APP_ENV: ${APP_ENV:-production}
       APP_NAME: ${APP_NAME:-qingci-web}
       SITE_DOMAIN: ${SITE_DOMAIN:-localhost}
@@ -54,6 +55,10 @@ services:
       timeout: 5s
       retries: 3
       start_period: 120s
+
+networks:
+  default:
+    enable_ipv6: ${QINGCI_IPV6:-false}
 
 volumes:
   qingci_data:

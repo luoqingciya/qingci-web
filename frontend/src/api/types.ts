@@ -193,6 +193,7 @@ export interface LoginSession {
   id: number
   /** 原始 UA 串；展示时解析成「Chrome · Windows」这类可读文案 */
   user_agent: string | null
+  current_ip_address?: string | null
   ip_address: string | null
   created_at: string | null
   last_seen_at: string | null

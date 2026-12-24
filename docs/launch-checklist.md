@@ -48,6 +48,9 @@ print('APP_ENV=', settings.APP_ENV, 'RP_ID=', settings.RP_ID, 'CORS=', settings.
 
 ## 四、容器 Nginx 与外层 HTTPS 反向代理
 
+- [ ] 核对双栈直连与可信代理地址，登录设备页显示预期的出口 IP。详见[部署手册](deploy-guide.md)。
+- [ ] 同一证书覆盖的独立站点和后台分别返回正确首页，执行 `nginx -t` 无重复域名警告。
+
 - [ ] `example.com`（301 → `www`）及 `www` / `blog` / `share` / `admin` / `exam` 五站点均已签发 HTTPS 证书并强制 HTTPS，反代至 `127.0.0.1:8080` 并透传 `Host`、`X-Real-IP`、`X-Forwarded-Proto`。
 - [ ] 容器内置安全头、CSP 与 gzip 生效，**关键边界实测**：
   ```bash

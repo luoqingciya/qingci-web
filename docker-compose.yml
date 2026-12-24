@@ -6,7 +6,7 @@
 # 手动启动：
 #   1. cp .env.example .env && chmod 600 .env   # 填写「第一部分：必填项」即可
 #   2. docker compose pull && docker compose up -d
-#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.2-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
+#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.3-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
 #   3. 若启用内嵌 MySQL / Meilisearch（或在 .env 设置 COMPOSE_PROFILES=db,search）：
 #      docker compose --profile db --profile search up -d
 
@@ -59,6 +59,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    environment:
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
     ports:
       - "${HTTP_BIND:-127.0.0.1:8080}:80"
     volumes:
@@ -124,6 +126,7 @@ networks:
   qingci_net:
     name: ${DOCKER_NETWORK:-qingci-net}
     driver: bridge
+    enable_ipv6: ${QINGCI_IPV6:-false}
 
 volumes:
   uploads_data:

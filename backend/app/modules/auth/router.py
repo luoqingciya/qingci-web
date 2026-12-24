@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response, status
 
 from app.core.response import ok
-from app.modules.auth import service
+from app.modules.auth import ip_guard, service
 from app.modules.auth.cookies import clear_session_cookie, set_session_cookie
 from app.modules.auth.dependencies import CurrentUser, DbSession, SessionToken
 from app.modules.auth.schemas import (
@@ -170,13 +170,10 @@ async def password_login(
     from app.core.errors import BizError
     from app.modules.ops.service import record_audit
 
-    client_ip = (
-        request.headers.get("x-real-ip")
-        or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-        or (request.client.host if request.client else "")
-    )
+    client_ip = service.extract_client_ip(request) or ""
     try:
-        user, totp_required = await service.login_with_password(db, password=body.password)
+        async with ip_guard.guard(db, request):
+            user, totp_required = await service.login_with_password(db, password=body.password)
     except BizError as exc:
         await record_audit(
             "auth",
@@ -258,7 +255,8 @@ async def totp_confirm(
 async def totp_verify(
     body: TotpVerifyRequest, response: Response, request: Request, db: DbSession
 ) -> dict[str, Any]:
-    user = await service.verify_pending_totp(db, body.pending_token, body.code)
+    async with ip_guard.guard(db, request):
+        user = await service.verify_pending_totp(db, body.pending_token, body.code)
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     await service.notify_if_new_device_login(db, user, request=request, method="密码 + TOTP")
@@ -294,7 +292,8 @@ async def recovery_verify(
     request: Request,
     db: DbSession,
 ) -> dict[str, Any]:
-    user = await service.verify_pending_recovery(db, body.pending_token, body.code)
+    async with ip_guard.guard(db, request):
+        user = await service.verify_pending_recovery(db, body.pending_token, body.code)
     token = await service.create_session(db, user, request=request)
     set_session_cookie(response, token)
     await service.notify_if_new_device_login(db, user, request=request, method="恢复码")
@@ -326,8 +325,13 @@ async def recovery_regenerate(
 
 
 @router.get("/sessions", summary="列出已登录设备")
-async def sessions(user: CurrentUser, db: DbSession, token: SessionToken = None) -> dict[str, Any]:
+async def sessions(
+    request: Request, user: CurrentUser, db: DbSession, token: SessionToken = None
+) -> dict[str, Any]:
     items = await service.list_sessions(db, user, current_token=token)
+    for item in items:
+        if item["current"]:
+            item["current_ip_address"] = service.extract_client_ip(request)
     return ok({"items": items})
 
 
