@@ -113,6 +113,7 @@ const autoModeOptions: SelectOption[] = [
 const restoreDialogRef = ref<HTMLDialogElement | null>(null)
 const restoreTarget = ref<BackupRecord | null>(null)
 const restoreDb = ref(true)
+const preserveSecurity = ref(false)
 const restoreUploads = ref(true)
 const restoring = ref(false)
 
@@ -174,9 +175,14 @@ const preview = ref<RestorePreview | null>(null)
 const restoreError = ref('')
 const acknowledged = ref(false)
 let previewRequest = 0
-watch([restoreDb, restoreUploads], () => { acknowledged.value = false })
+watch([restoreDb, restoreUploads, preserveSecurity], () => {
+  acknowledged.value = false
+  if (preview.value) restoreError.value = ''
+})
+const restoreTableCount = computed(() => (preview.value?.tables ?? 0) -
+  (preserveSecurity.value ? preview.value?.security_tables?.length ?? 0 : 0))
 const canRestore = computed(() => Boolean(preview.value && !restoring.value && acknowledged.value &&
-  ((restoreDb.value && preview.value.tables) || (restoreUploads.value && preview.value.uploads))))
+  ((restoreDb.value && restoreTableCount.value > 0) || (restoreUploads.value && preview.value.uploads))))
 
 const formHasUrl = computed(() => form.url.trim().length > 0)
 const savedHasUrl = computed(() => Boolean(summary.value?.config.url?.trim()))
@@ -378,6 +384,7 @@ async function openRestoreDialog(rec: BackupRecord) {
   acknowledged.value = false
   restoreTarget.value = rec
   restoreDb.value = true
+  preserveSecurity.value = false
   restoreUploads.value = false
   await nextTick()
   if (!restoreDialogRef.value?.open) restoreDialogRef.value?.showModal()
@@ -418,6 +425,7 @@ async function confirmRestore(): Promise<void> {
     const res = await restoreWebDavBackup(target.backup_id, {
       restore_db: restoreDb.value,
       restore_uploads: restoreUploads.value,
+      preserve_security: restoreDb.value && preserveSecurity.value,
     })
     restoreDialogRef.value?.close()
     restoreTarget.value = null
@@ -508,9 +516,6 @@ onBeforeRouteLeave(async () => {
     <div class="head">
       <div>
         <h1 class="title">WebDAV 备份与恢复</h1>
-        <p class="subtitle">
-          支持数据库与上传文件的全量 / 链式增量备份、定时自动备份及任意节点一键灾备恢复。
-        </p>
       </div>
       <div class="head__actions">
         <button
@@ -594,12 +599,8 @@ onBeforeRouteLeave(async () => {
       <!-- All-in-One 密钥灾备提示 -->
       <section class="panel recovery-banner" aria-label="密钥灾备提醒">
         <div class="recovery-banner__body">
-          <strong>异机恢复必备：请离线备份 <code>FERNET_KEY</code></strong>
-          <p class="panel__desc">
-            WebDAV 归档包含数据库与上传文件，但出于安全隔离不包含容器内的 <code>/data/secrets.env</code>。
-            若换机恢复时缺少原 <code>FERNET_KEY</code>，库内已加密的 DNS 凭据、SSH 密钥、ACME 私钥与 TOTP 将无法解密。
-            恢复数据库后系统会自动重新落盘有效 SSL 证书。
-          </p>
+          <strong>换机前请单独保存密钥</strong>
+          <p class="panel__desc">WebDAV 备份不含 FERNET_KEY。恢复 TOTP、SSH 凭据和证书私钥需要旧站密钥。</p>
         </div>
         <button class="button button--sm" type="button" @click="openRecoveryDialog">
           导出密钥灾备包
@@ -633,151 +634,148 @@ onBeforeRouteLeave(async () => {
       </dialog>
 
       <!-- WebDAV 连接与策略配置 -->
-      <form class="panel" :inert="saving" @submit.prevent="saveConfig">
-        <div class="panel__head">
-          <div>
-            <h2 class="panel__title">
-              WebDAV 连接与定时策略
-              <span role="status" :class="{ 'dirty-tag': configDirty }">
-                {{ saving ? '保存中…' : !configDirty ? '已保存' : saveFailed ? '保存失败，请重试' : '未保存' }}
+      <details class="panel backup-policy" :open="!savedHasUrl || Boolean(summary.config.last_error)">
+        <summary>
+          <strong>WebDAV 连接与定时策略</strong>
+          <span role="status" :class="{ 'dirty-tag': configDirty }">
+            {{ saving ? '保存中…' : saveFailed ? '保存失败，请重试' : configDirty ? '未保存' : savedHasUrl ? '已配置' : '待配置' }}
+          </span>
+        </summary>
+        <form :inert="saving" @submit.prevent="saveConfig">
+          <div class="panel__head">
+            <p class="panel__desc">支持标准 WebDAV 服务。密码加密保存，留空可沿用原密码。</p>
+            <div class="panel__actions">
+              <button
+                class="button button--sm"
+                type="button"
+                :disabled="isBusy || !formHasUrl"
+                @click="handleTestConnection"
+              >
+                {{ testing ? '测试中…' : '测试连接' }}
+              </button>
+              <button
+                class="button button--sm button--primary"
+                ref="saveButton" title="保存配置（Ctrl / ⌘ + S）" aria-keyshortcuts="Control+s Meta+s"
+                type="submit"
+                :disabled="isBusy || !configDirty"
+              >
+                {{ saving ? '保存中…' : '保存配置' }}
+              </button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label class="field field--wide">
+              <span class="field__label">WebDAV 服务地址</span>
+              <input
+                v-model="form.url"
+                class="field__input"
+                type="url"
+                placeholder="例如 https://dav.jianguoyun.com/dav 或 https://nas.example.com/dav"
+              />
+            </label>
+
+            <label class="field">
+              <span class="field__label">远端备份子目录</span>
+              <input
+                v-model="form.remote_dir"
+                class="field__input"
+                type="text"
+                placeholder="/qingci-backup"
+              />
+            </label>
+
+            <label class="field">
+              <span class="field__label">用户名</span>
+              <input
+                v-model="form.username"
+                class="field__input"
+                type="text"
+                autocomplete="username"
+                placeholder="WebDAV 账号（匿名可留空）"
+              />
+            </label>
+
+            <label class="field">
+              <span class="field__label">
+                密码 / 应用授权码
+                <span v-if="form.has_password" class="badge badge--muted">已加密保存</span>
               </span>
-            </h2>
-            <p class="panel__desc">
-              兼容坚果云、Nextcloud、Alist / OpenList、群晖 / 飞牛 NAS 等标准 WebDAV 服务。密码使用
-              <code>FERNET_KEY</code> 加密入库，永不回传明文。
-            </p>
-          </div>
-          <div class="panel__actions">
-            <button
-              class="button button--sm"
-              type="button"
-              :disabled="isBusy || !formHasUrl"
-              @click="handleTestConnection"
-            >
-              {{ testing ? '测试中…' : '测试连接' }}
-            </button>
-            <button
-              class="button button--sm button--primary"
-              ref="saveButton" title="保存配置（Ctrl / ⌘ + S）" aria-keyshortcuts="Control+s Meta+s"
-              type="submit"
-              :disabled="isBusy || !configDirty"
-            >
-              {{ saving ? '保存中…' : '保存配置' }}
-            </button>
-          </div>
-        </div>
+              <input
+                v-model="form.password"
+                class="field__input"
+                type="password"
+                autocomplete="new-password"
+                :placeholder="form.has_password ? '留空表示保持现有密码不变' : '输入 WebDAV 密码或应用密码'"
+              />
+            </label>
 
-        <div class="form-grid">
-          <label class="field field--wide">
-            <span class="field__label">WebDAV 服务地址</span>
-            <input
-              v-model="form.url"
-              class="field__input"
-              type="url"
-              placeholder="例如 https://dav.jianguoyun.com/dav 或 https://nas.example.com/dav"
-            />
-          </label>
+            <div class="field">
+              <span class="field__label">自动备份周期</span>
+              <SelectField
+                :model-value="form.auto_interval_hours"
+                :options="intervalOptions"
+                @update:model-value="form.auto_interval_hours = Number($event ?? 0)"
+              />
+            </div>
 
-          <label class="field">
-            <span class="field__label">远端备份子目录</span>
-            <input
-              v-model="form.remote_dir"
-              class="field__input"
-              type="text"
-              placeholder="/qingci-backup"
-            />
-          </label>
+            <div class="field">
+              <span class="field__label">优先执行时段（错峰）</span>
+              <SelectField
+                :model-value="form.preferred_hour ?? -1"
+                :options="preferredHourOptions"
+                @update:model-value="form.preferred_hour = Number($event) < 0 ? null : Number($event)"
+              />
+            </div>
 
-          <label class="field">
-            <span class="field__label">用户名</span>
-            <input
-              v-model="form.username"
-              class="field__input"
-              type="text"
-              autocomplete="username"
-              placeholder="WebDAV 账号（匿名可留空）"
-            />
-          </label>
+            <div class="field">
+              <span class="field__label">自动备份模式</span>
+              <SelectField
+                :model-value="form.auto_mode"
+                :options="autoModeOptions"
+                @update:model-value="form.auto_mode = ($event as BackupMode) || 'incremental'"
+              />
+            </div>
 
-          <label class="field">
-            <span class="field__label">
-              密码 / 应用授权码
-              <span v-if="form.has_password" class="badge badge--muted">已加密保存</span>
-            </span>
-            <input
-              v-model="form.password"
-              class="field__input"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="form.has_password ? '留空表示保持现有密码不变' : '输入 WebDAV 密码或应用密码'"
-            />
-          </label>
+            <label class="field">
+              <span class="field__label">每连续增量 N 次自动切全量</span>
+              <input
+                v-model.number="form.full_every_n"
+                class="field__input"
+                type="number"
+                min="1"
+                max="100"
+              />
+            </label>
 
-          <div class="field">
-            <span class="field__label">自动备份周期</span>
-            <SelectField
-              :model-value="form.auto_interval_hours"
-              :options="intervalOptions"
-              @update:model-value="form.auto_interval_hours = Number($event ?? 0)"
-            />
+            <label class="field">
+              <span class="field__label">保留备份数量（超出自动清理旧链）</span>
+              <input
+                v-model.number="form.retention_count"
+                class="field__input"
+                type="number"
+                min="1"
+                max="200"
+              />
+            </label>
           </div>
 
-          <div class="field">
-            <span class="field__label">优先执行时段（错峰）</span>
-            <SelectField
-              :model-value="form.preferred_hour ?? -1"
-              :options="preferredHourOptions"
-              @update:model-value="form.preferred_hour = Number($event) < 0 ? null : Number($event)"
-            />
+          <div class="checks">
+            <label class="check">
+              <input v-model="form.enabled" type="checkbox" />
+              <span>启用后台定时自动备份</span>
+            </label>
+            <label class="check">
+              <input v-model="form.include_uploads" type="checkbox" />
+              <span>备份上传文件目录（<code>uploads/</code>）</span>
+            </label>
+            <label class="check">
+              <input v-model="form.verify_tls" type="checkbox" />
+              <span>校验 HTTPS 证书（自签名 NAS 可关闭）</span>
+            </label>
           </div>
-
-          <div class="field">
-            <span class="field__label">自动备份模式</span>
-            <SelectField
-              :model-value="form.auto_mode"
-              :options="autoModeOptions"
-              @update:model-value="form.auto_mode = ($event as BackupMode) || 'incremental'"
-            />
-          </div>
-
-          <label class="field">
-            <span class="field__label">每连续增量 N 次自动切全量</span>
-            <input
-              v-model.number="form.full_every_n"
-              class="field__input"
-              type="number"
-              min="1"
-              max="100"
-            />
-          </label>
-
-          <label class="field">
-            <span class="field__label">保留备份数量（超出自动清理旧链）</span>
-            <input
-              v-model.number="form.retention_count"
-              class="field__input"
-              type="number"
-              min="1"
-              max="200"
-            />
-          </label>
-        </div>
-
-        <div class="checks">
-          <label class="check">
-            <input v-model="form.enabled" type="checkbox" />
-            <span>启用后台定时自动备份</span>
-          </label>
-          <label class="check">
-            <input v-model="form.include_uploads" type="checkbox" />
-            <span>备份上传文件目录（<code>uploads/</code>）</span>
-          </label>
-          <label class="check">
-            <input v-model="form.verify_tls" type="checkbox" />
-            <span>校验 HTTPS 证书（自签名 NAS 可关闭）</span>
-          </label>
-        </div>
-      </form>
+        </form>
+      </details>
 
       <!-- 备份历史列表 -->
       <section class="panel">
@@ -910,8 +908,21 @@ onBeforeRouteLeave(async () => {
           <p v-if="preview.skipped_tables.length">跳过旧表：{{ preview.skipped_tables.join('、') }}</p>
           <label class="check">
             <input v-model="restoreDb" type="checkbox" :disabled="restoring || !preview.tables" />
-            <span>覆盖 {{ preview.tables }} 张业务表（含账号和站点配置）</span>
+            <span>覆盖 {{ restoreTableCount }} 张业务表{{ preserveSecurity ? '' : '（含账号和站点配置）' }}</span>
           </label>
+          <template v-if="restoreDb && preview.security_tables?.length">
+            <label class="check">
+              <input v-model="preserveSecurity" type="checkbox" :disabled="restoring" />
+              <span>保留本站账号与凭据（旧密钥丢失时使用）</span>
+            </label>
+            <p class="panel__desc" v-if="!preserveSecurity">
+              WebDAV 不备份 FERNET_KEY。若本站无法解密 TOTP 等凭据，恢复会在覆盖数据前停止。
+            </p>
+            <details v-else>
+              <summary>保留登录方式、证书、DNS、SSH、告警和运行设置</summary>
+              {{ preview.security_tables.join('、') }}
+            </details>
+          </template>
           <label class="check">
             <input v-model="restoreUploads" type="checkbox" :disabled="restoring || !preview.uploads" />
             <span v-if="preview.uploads">同步上传目录，预计新增 {{ preview.uploads.add }}、覆盖 {{ preview.uploads.replace }}、移除 {{ preview.uploads.remove }} 个文件</span>
@@ -1038,7 +1049,7 @@ summary { cursor: pointer; }
 }
 .recovery-banner__body {
   flex: 1;
-  min-width: 16rem;
+  min-width: min(16rem, 100%);
 }
 .recovery-dialog {
   width: min(30rem, 92vw);
@@ -1071,6 +1082,9 @@ summary { cursor: pointer; }
   backdrop-filter: blur(14px);
 }
 
+.backup-policy summary { line-height: 1.8; }
+.backup-policy summary span { margin-left: .6rem; color: var(--color-text-muted); font-size: var(--text-sm); }
+.backup-policy form { margin-top: 1.2rem; }
 .panel__head {
   display: flex;
   flex-wrap: wrap;
@@ -1372,5 +1386,7 @@ summary { cursor: pointer; }
     width: 100%;
     justify-content: flex-end;
   }
+  .head .head__actions { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .panel { padding: 1rem; }
 }
 </style>

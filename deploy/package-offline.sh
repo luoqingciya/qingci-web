@@ -23,10 +23,12 @@ save allinone "$base-allinone:$version"
 save compose "$base-api:$version" "$base-web:$version" mysql:8.4 getmeili/meilisearch:v1.12.8
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
-mkdir -p "$stage/deploy"
+mkdir -p "$stage/deploy/allinone"
+cp deploy/allinone/bootstrap_tls.py "$stage/deploy/allinone/"
 cp -a allinone-manage.sh docker-setup.sh install-offline.sh docker-compose*.yml .env.example LICENSE README.md docs "$stage/"
 cp -a deploy/licenses "$stage/deploy/"
 printf '%s\n' "$version" > "$stage/VERSION"
 (cd "$out"; sha256sum "$stem-allinone.tar.gz" "$stem-compose.tar.gz") > "$stage/IMAGES.sha256"
 tar -czf "$out/qingci-web-$version-deploy.tar.gz" -C "$stage" .
+tar -tzf "$out/qingci-web-$version-deploy.tar.gz" ./allinone-manage.sh ./deploy/allinone/bootstrap_tls.py ./install-offline.sh ./IMAGES.sha256 ./VERSION >/dev/null
 (cd "$out"; sha256sum "$stem-allinone.tar.gz" "$stem-compose.tar.gz" "qingci-web-$version-deploy.tar.gz" > SHA256SUMS; sha256sum --check SHA256SUMS)

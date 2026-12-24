@@ -4,9 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mode=${1:-allinone}
 action=${2:-init}
+# 在原部署目录补装证书时，直接操作运行中的容器，无需保留镜像压缩包。
+if [[ "$mode:$action" == allinone:https ]]; then
+  shift 2
+  exec bash ./allinone-manage.sh https "$@"
+fi
 case "$mode:$action" in
   allinone:init|allinone:upgrade|compose:init|compose:upgrade|allinone:load|compose:load) ;;
-  *) echo "用法: $0 {allinone|compose} {init|upgrade|load}" >&2; exit 2 ;;
+  *) echo "用法: $0 {allinone|compose} {init|upgrade|load} 或 $0 allinone https <ZIP 或证书链和私钥>" >&2; exit 2 ;;
 esac
 [[ -s VERSION && -s IMAGES.sha256 ]] || { echo '请使用 Release 附带的 deploy 包。' >&2; exit 1; }
 read -r tag < VERSION

@@ -10,6 +10,7 @@
 
 - [ ] 正式 GitHub Release 包含一体化与分容器两个镜像包、部署工具包和 `SHA256SUMS`。校验本次下载的文件，确认目标 Docker 守护进程为 Linux amd64。
 - [ ] 一体化使用 `.env.allinone`，已保存 `/data/secrets.env`，未覆盖已绑定 Passkey 的 RP ID。用 `bash allinone-manage.sh status` 验证健康并检查原数据卷。
+- [ ] 从外网验证后台域名 HTTPS 和初始化页。只映射 443 不会启用 TLS。保存密钥灾备包，旧备份换机时先看[恢复范围与密钥](backup-restore.md)。
 - [ ] 内置 Meilisearch 仅对内部服务可见。用“备案与维护”核对索引状态，检索一篇已发布文章，并确认未发布文章不可查。关闭或连接失败时检查文章 SQL 降级。
 
 ## 二、分容器环境变量核对（`/opt/qingci-web/.env`）

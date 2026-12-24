@@ -6,9 +6,15 @@ attestation / assertion，因此这些用例覆盖的是完整密码学校验链
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 from fastapi_passkeys.testing import SoftwareAuthenticator
 
+from app.core.config import settings
+from app.modules.auth.passkey_store import build_passkey_config
+from tests import auth_helpers
 from tests.auth_helpers import (
     ORIGIN,
     TEST_PASSWORD,
@@ -267,3 +273,41 @@ def test_failed_passkey_login_consumes_challenge_permanently(client: TestClient)
     )
     assert replay.status_code == 401
     assert "挑战已失效" in replay.json()["message"]
+
+
+def test_passkey_after_nginx_settings_change(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = "https://admin.example.org"
+    monkeypatch.setattr(settings, "RP_ID", "admin.example.org")
+    monkeypatch.setattr(settings, "RP_ORIGIN", origin)
+    monkeypatch.setattr(settings, "CERT_DIR", str(tmp_path))
+    monkeypatch.setattr(auth_helpers, "ORIGIN", origin)
+    setup_account(client)
+    first = register_passkey(client)
+    runtime = tmp_path / ".runtime.env"
+    runtime.write_text("SITE_DOMAIN=example.org\nFORCE_HTTPS=true\n")
+    assert build_passkey_config().expected_origins == [origin]
+    client.post("/api/auth/logout")
+    assert login_with_passkey(client, first)["code"] == 0
+    second = register_passkey(client, "新设备")
+    runtime.write_text("SITE_DOMAIN=other.example.org\nFORCE_HTTPS=false\n")
+    assert build_passkey_config().expected_origins == [origin]
+    client.post("/api/auth/logout")
+    assert login_with_passkey(client, second)["code"] == 0
+
+
+@pytest.mark.parametrize("port,expected", [(":80", ""), (":8443", ":8443")])
+def test_passkey_https_upgrade_keeps_admin_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: str, expected: str
+) -> None:
+    monkeypatch.setattr(settings, "RP_ID", "admin.example.org")
+    monkeypatch.setattr(settings, "RP_ORIGIN", "http://admin.example.org" + port)
+    monkeypatch.setattr(settings, "CERT_DIR", str(tmp_path))
+    (tmp_path / ".runtime.env").write_text("SITE_DOMAIN=example.org\nFORCE_HTTPS=true\n")
+    config = build_passkey_config()
+    assert config.rp_id == "admin.example.org"
+    assert config.expected_origins == [
+        "http://admin.example.org" + expected,
+        "https://admin.example.org" + expected,
+    ]

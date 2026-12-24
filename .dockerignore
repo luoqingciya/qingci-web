@@ -22,6 +22,8 @@ backend/gateway/target
 # Runtime state & secrets (never bake into images)
 **/.env
 **/.env.*
+**/fullchain.pem
+**/privkey.pem
 !backend/.env.example
 backend/uploads
 backend/certs

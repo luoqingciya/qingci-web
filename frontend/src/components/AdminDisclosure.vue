@@ -14,6 +14,10 @@ function outside(event: Event) {
 }
 function toggle() {
   if (root.value?.open) {
+    const bounds = root.value.getBoundingClientRect()
+    const space = innerHeight - bounds.bottom
+    const needed = root.value.querySelector('.options')?.scrollHeight ?? 0
+    root.value.classList.toggle('above', space < needed + 12 && bounds.top - 64 > space)
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('focusin', outside)
   } else close()
@@ -41,6 +45,7 @@ summary { display:flex; align-items:center; gap:.45rem; list-style:none; color:v
   cursor:pointer; background:var(--color-surface); }
 summary::-webkit-details-marker { display:none; }
 summary:hover, details[open] summary { color:var(--color-accent); border-color:var(--color-accent-border); }
+.above .options { top: auto; bottom: calc(100% + .4rem); }
 details[open] svg { transform:rotate(180deg); }
 .options {
   position:absolute; right:0; top:calc(100% + .4rem); z-index:var(--z-dropdown,40);

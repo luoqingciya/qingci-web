@@ -149,6 +149,7 @@ export function syncRemoteBackups(): Promise<BackupSyncResult> {
 export interface RestorePreview {
   chain: string[]
   tables: number
+  security_tables: string[]
   preserved_tables: string[]
   skipped_tables: string[]
   uploads: { add: number; replace: number; remove: number } | null
@@ -160,7 +161,7 @@ export function previewRestore(id: string) {
 
 export function restoreWebDavBackup(
   backupId: string,
-  payload: { restore_db: boolean; restore_uploads: boolean },
+  payload: { restore_db: boolean; restore_uploads: boolean; preserve_security: boolean },
 ): Promise<BackupRestoreResult> {
   return http.post<BackupRestoreResult>(`/backup/records/${encodeURIComponent(backupId)}/restore`, payload, { timeout: 600_000 })
 }

@@ -4,6 +4,7 @@
 #
 # 用法：
 #   ./allinone-manage.sh init      # 交互式初始化配置并启动 All-in-One 容器
+#   ./allinone-manage.sh https /path/fullchain.pem /path/privkey.pem  # 首次导入后台证书
 #   ./allinone-manage.sh upgrade   # 升级前自动备份数据库 → 拉取镜像 → 探活（失败自动回滚）
 #   ./allinone-manage.sh backup    # 立即在容器数据卷内保存 MySQL 快照
 #   ./allinone-manage.sh status    # 查看容器健康状态与端口映射
@@ -17,7 +18,7 @@ cd "$SCRIPT_DIR"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.allinone.yml}"
 ENV_FILE="${ENV_FILE:-.env.allinone}"
 SERVICE_NAME="qingci"
-if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.1; fi
+if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.2; fi
 release_tag="${QINGCI_RELEASE_TAG:-$release_tag}"
 [[ "$release_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "镜像标签格式不正确" >&2; exit 2; }
 umask 077
@@ -110,6 +111,54 @@ prepare_image() {
   fi
 }
 
+admin_origin() {
+  compose exec -T "$SERVICE_NAME" printenv RP_ORIGIN
+}
+
+check_https() {
+  local origin="$1" host
+  [[ "$origin" =~ ^https://([a-zA-Z0-9.-]+)(:[0-9]+)?$ ]] || return 1
+  host="${BASH_REMATCH[1]}"
+  compose exec -T "$SERVICE_NAME" curl --noproxy '*' --max-time 5 -fsS -o /dev/null \
+    --resolve "$host:443:127.0.0.1" "https://$host/setup"
+}
+
+https_hint() {
+  warn "内置 HTTPS 尚未通过验证。端口映射和容器健康检查不能确认 TLS 已启用。"
+  info "已有证书可执行 bash allinone-manage.sh https /路径/fullchain.pem /路径/privkey.pem"
+  info "也支持 bash allinone-manage.sh https /路径/admin.zip。使用外部反代时，请在反代配置并验证 HTTPS。"
+}
+
+cmd_https() {
+  require_docker
+  [[ -s "$ENV_FILE" ]] || { err "请先运行 init"; return 1; }
+  if (( $# < 1 || $# > 2 )); then
+    err "用法: $0 https <证书链 PEM> <私钥 PEM> 或 $0 https <证书 ZIP>"
+    return 1
+  fi
+  local file origin program
+  for file in "$@"; do
+    [[ -f "$file" && -r "$file" && -s "$file" ]] || { err "无法读取 $file"; return 1; }
+  done
+  origin="$(admin_origin)"
+  [[ "$origin" == https://* ]] || { err "请先配置 HTTPS 的 RP_ORIGIN 并重建容器"; return 1; }
+  program="$(cat deploy/allinone/bootstrap_tls.py)"
+  # 只通过标准输入传输证书与私钥。容器 exec 需重新加载入口脚本生成的密钥。
+  {
+    cat -- "$1"
+    if (( $# == 2 )); then printf '\0'; cat -- "$2"; fi
+  } | compose exec -T "$SERVICE_NAME" sh -eu -c '
+    cd /app
+    set -a
+    . /data/secrets.env
+    set +a
+    unset MYSQL_ROOT_PASSWORD
+    export MEILI_MASTER_KEY="${MEILI_MASTER_KEY:-${EMBEDDED_SEARCH_KEY:-}}"
+    exec gosu appuser python -c "$1" "$2"
+  ' bootstrap "$program" "$#"
+  ok "已验证内置 HTTPS。请确认 DNS 和防火墙后访问 ${origin}/setup"
+}
+
 cmd_init() {
   [[ ! -e "$ENV_FILE" ]] || { err "已存在 $ENV_FILE，请使用 upgrade 或 start。"; exit 1; }
   require_docker
@@ -128,9 +177,20 @@ cmd_init() {
   local search=true
   case "$use_search" in n|N|no|NO) search=false ;; esac
   local origin="https://admin.$domain"
+  local cert="${QINGCI_CERT_FILE:-}" key="${QINGCI_KEY_FILE:-}"
   if [[ "$domain" = localhost ]]; then
     origin=http://admin.localhost
     [[ "$http_port" = 80 ]] || origin="http://admin.localhost:${http_port##*:}"
+  else
+    if [[ -t 0 && -z "$cert" ]]; then
+      read -r -p "后台证书链 PEM 或 ZIP 的绝对路径（回车跳过，外部反代可跳过）: " cert
+      if [[ -n "$cert" && "${cert,,}" != *.zip ]]; then
+        read -r -p "对应私钥 PEM 的绝对路径: " key
+      fi
+    fi
+    if [[ "${https_port##*:}" != 443 && ( -n "$cert" || "$https_port" != *:* ) ]]; then
+      origin="https://admin.$domain:${https_port##*:}"
+    fi
   fi
   local setup_token
   setup_token="$(gen_token)"
@@ -156,10 +216,18 @@ LOG_TIMEZONE=Asia/Shanghai
 EOF
   chmod 600 "$ENV_FILE"
   ok "配置已写入 ${ENV_FILE}"
-  info "首次初始化引导口令 SETUP_TOKEN=${setup_token}（建完管理员后可从 ${ENV_FILE} 删除）"
+  info "请在服务器私下查看 ${ENV_FILE} 中的 SETUP_TOKEN，建完管理员后可删除。请勿截图分享。"
 
   cmd_start
-  ok "部署完成！访问 ${origin}/setup 完成初始化。生产域名需要先配置 HTTPS。"
+  if [[ "$domain" = localhost ]]; then
+    ok "本地初始化地址 ${origin}/setup"
+  elif [[ -n "$cert" ]]; then
+    cmd_https "$cert" ${key:+"$key"}
+  elif check_https "$origin" 2>/dev/null; then
+    ok "已验证内置 HTTPS，初始化地址 ${origin}/setup"
+  else
+    https_hint
+  fi
   warn "请务必在登录后前往「后台 → 备份」导出 FERNET_KEY 灾备密钥包离线保存！"
 }
 
@@ -204,6 +272,15 @@ cmd_upgrade() {
 cmd_status() {
   require_docker
   compose ps
+  local origin
+  origin="$(admin_origin 2>/dev/null || true)"
+  if [[ "$origin" == https://* ]]; then
+    if check_https "$origin"; then
+      ok "内置 HTTPS 正常，后台地址 $origin"
+    else
+      https_hint
+    fi
+  fi
 }
 
 cmd_logs() {
@@ -213,6 +290,7 @@ cmd_logs() {
 
 case "${1:-}" in
   init)    cmd_init ;;
+  https)   shift; cmd_https "$@" ;;
   start)   cmd_start ;;
   reindex) require_docker; compose exec -T qingci /usr/local/bin/qingci-reindex ;;
   upgrade) cmd_upgrade ;;
@@ -220,7 +298,7 @@ case "${1:-}" in
   status)  cmd_status ;;
   logs)    cmd_logs ;;
   *)
-    echo "用法: $0 {init|start|upgrade|backup|reindex|status|logs}"
+    echo "用法: $0 {init|https|start|upgrade|backup|reindex|status|logs}"
     exit 1
     ;;
 esac

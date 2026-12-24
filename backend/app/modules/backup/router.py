@@ -134,6 +134,7 @@ async def restore_backup(
         target=backup_id,
         detail=(
             f"restore_db={body.restore_db}, restore_uploads={body.restore_uploads}, "
+            f"preserve_security={body.preserve_security}, "
             f"restored_certs={res.get('restored_certs', 0)}"
         ),
     )

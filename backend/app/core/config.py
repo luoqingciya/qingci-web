@@ -11,6 +11,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -255,6 +256,15 @@ class Settings(BaseSettings):
         """上传根目录的绝对路径。"""
         path = Path(self.UPLOAD_DIR)
         return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+    @property
+    def rp_https_origin(self) -> str:
+        """只切换后台自身的协议，保留非默认端口，禁止由站点根域推导信任来源。"""
+        origin = urlsplit(self.RP_ORIGIN.strip())
+        if origin.scheme != "http":
+            return self.RP_ORIGIN
+        authority = origin.netloc.removesuffix(":80")
+        return origin._replace(scheme="https", netloc=authority).geturl().rstrip("/")
 
     @property
     def cert_path(self) -> Path:

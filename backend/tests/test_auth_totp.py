@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 
 import pyotp
+import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -134,6 +136,41 @@ def test_totp_verify_completes_login(client: TestClient) -> None:
     assert body["code"] == 0
     assert body["data"]["status"] == "authenticated"
     assert client.get("/api/auth/me").json()["data"]["totp_enabled"] is True
+
+
+def test_rebind_after_restore_with_different_key(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import settings
+
+    _, secret, codes = prepare_account(client)
+    client.post("/api/auth/logout")
+    monkeypatch.setattr(settings, "FERNET_KEY", Fernet.generate_key().decode())
+    pending = pending_token_via_password(client)
+    failed = client.post(
+        "/api/auth/totp/verify",
+        json={"pending_token": pending, "code": pyotp.TOTP(secret).now()},
+    ).json()
+    assert failed["code"] != 0 and "恢复码" in failed["message"]
+    assert client.get("/api/auth/me").status_code == 401
+    recovered = client.post(
+        "/api/auth/recovery/verify", json={"pending_token": pending, "code": codes[0]}
+    ).json()
+    assert recovered["code"] == 0
+    assert (
+        client.post("/api/auth/totp/disable", json={"password": TEST_PASSWORD}).json()["code"] == 0
+    )
+    new_secret, new_codes = bind_totp(client)
+    assert set(codes).isdisjoint(new_codes)
+    client.post("/api/auth/logout")
+    pending = pending_token_via_password(client)
+    assert (
+        client.post(
+            "/api/auth/totp/verify",
+            json={"pending_token": pending, "code": pyotp.TOTP(new_secret).now()},
+        ).json()["code"]
+        == 0
+    )
 
 
 def test_totp_verify_rejects_wrong_code(client: TestClient) -> None:

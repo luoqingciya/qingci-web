@@ -133,7 +133,12 @@ prompt_input() {
     else
       printf '%s: ' "$__label"
     fi
-    IFS= read -r __reply || { err "输入中断，已取消配置。"; exit 1; }
+    if [[ "$__mask" == 1 && -t 0 ]]; then
+      IFS= read -rs __reply || { err "输入中断，已取消配置。"; exit 1; }
+      printf '\n'
+    else
+      IFS= read -r __reply || { err "输入中断，已取消配置。"; exit 1; }
+    fi
     __reply="$(trim "$__reply")"
     if [[ -z "$__reply" ]]; then
       if [[ -n "$__default" ]]; then
@@ -235,7 +240,7 @@ if [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   info "检测到本机已导入的镜像标签：${LOCAL_TAGS[*]}"
 fi
 
-release_tag=v1.3.1
+release_tag=v1.3.2
 if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
 DEFAULT_TAG="${QINGCI_RELEASE_TAG:-$(old_val IMAGE_TAG "$release_tag")}"
 if [[ "${QINGCI_OFFLINE:-0}" = 1 ]]; then
@@ -426,7 +431,7 @@ fi
 
 OLD_SETUP="$(old_val SETUP_TOKEN "")"
 if [[ -n "$OLD_SETUP" ]]; then
-  prompt_input SETUP_TOKEN "初始化引导口令 SETUP_TOKEN（若已完成 /admin/setup 请填 - 清空）" "$OLD_SETUP" 1 1
+  prompt_input SETUP_TOKEN "初始化引导口令 SETUP_TOKEN（若已完成 /setup 请填 - 清空）" "$OLD_SETUP" 1 1
   [[ "$SETUP_TOKEN" == "-" ]] && SETUP_TOKEN=""
 elif [[ "$IS_RERUN" == "1" ]]; then
   prompt_yn WANT_SETUP "是否重新启用 SETUP_TOKEN（已完成初始化一般选 N）？" "n"
@@ -439,7 +444,7 @@ else
   prompt_yn WANT_SETUP "是否设置首次初始化口令 SETUP_TOKEN（强烈建议开启防抢注）？" "y"
   if [[ "$WANT_SETUP" == "y" ]]; then
     AUTO_SETUP="$(gen_urlsafe_secret 24)"
-    prompt_input SETUP_TOKEN "初始化引导口令 SETUP_TOKEN" "$AUTO_SETUP"
+    prompt_input SETUP_TOKEN "初始化引导口令 SETUP_TOKEN" "$AUTO_SETUP" 0 1
   else
     SETUP_TOKEN=""
   fi
@@ -685,7 +690,7 @@ echo "  镜像标签:   $IMAGE_TAG"
 echo "  启用 Profile: ${COMPOSE_PROFILES:-无（仅 api + web）}"
 echo "  主域名:     $SITE_DOMAIN | Passkey Origin: $RP_ORIGIN"
 if [[ -n "$SETUP_TOKEN" ]]; then
-  echo "  SETUP_TOKEN: $SETUP_TOKEN  （首次在后台域名的 /setup 注册后请清空并重新创建 api）"
+  echo "  请在服务器私下查看 .env 的 SETUP_TOKEN，完成 /setup 后请清空并重新创建 api。"
 fi
 echo ""
 warn "请务必离线备份 .env 中的 FERNET_KEY（变更会失效已绑定的 TOTP 两步验证）。"
@@ -694,7 +699,7 @@ if [[ "${1:-}" == --up ]]; then
   docker compose config -q
   if [[ "${QINGCI_OFFLINE:-0}" != 1 ]]; then docker compose pull; fi
   docker compose up -d --no-build --pull never --wait --wait-timeout 240
-  ok "部署完成。请在后台域名的 /setup 初始化管理员。"
+  ok "服务已启动。请在外部反代配置并验证 HTTPS 后，访问后台域名的 /setup。"
 elif [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   echo "下一步启动服务（使用本机已导入镜像）："
   echo "  docker compose up -d --no-build --pull never"

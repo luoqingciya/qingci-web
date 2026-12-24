@@ -221,11 +221,12 @@ header strong { letter-spacing:.04em; }
 @keyframes favorite { 0% { transform:scale(.72); } 55% { transform:scale(1.24) rotate(12deg); } }
 @keyframes active-link { from { transform:translateX(-4px); opacity:.5; } }
 nav { flex: 1; overflow-y: auto; padding: .4rem .55rem; overscroll-behavior: contain; scrollbar-width: thin; }
-section + section { margin-top: .25rem; }
-.group, summary { width: 100%; justify-content: space-between; color: var(--color-text-dim); font-size: .73rem; }
+section + section { margin-top: .75rem; }
+.group, summary { width: 100%; justify-content: space-between; color: var(--color-text-dim); font-size: .8rem; }
 .group svg, .star svg { width: .83rem; height: .83rem; }
 .group[aria-expanded=false] svg { transform: rotate(-90deg); }
-.entry { border-radius: var(--radius-sm); }
+.entry { border-radius: var(--radius-sm); margin-block: .12rem; }
+.entry :is(a,button) { min-height: 2.5rem; }
 .entry a, .account a { flex: 1; min-width: 0; }
 .account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .active { background:linear-gradient(95deg, var(--color-accent-soft), var(--color-hover)); color:var(--color-accent); box-shadow:inset 3px 0 var(--color-accent); font-weight:600; }
@@ -236,12 +237,6 @@ footer { border-top: 1px solid var(--color-border-soft); }
 .slim :is(header, a, button) { justify-content: center; }
 .slim .account { flex-direction: column; gap: 0; }
 .slim section + section { border-top: 1px solid var(--color-border-soft); padding-top: .25rem; }
-@media (min-width: 60.01rem) and (max-height: 65rem) {
-  nav :is(button,a,summary) { min-height:1.8rem; padding-block:.16rem; }
-  nav .group { min-height:1.65rem; }
-  nav { padding-block:.18rem; }
-  section + section { margin-top:.32rem; }
-}
 @media (max-width: 60rem) {
   .admin-top { padding: .4rem .75rem; margin: -1rem -1rem 1rem; gap: .25rem; background: var(--color-glass-nav-strong); }
   button, a, summary { min-height: 2.6rem; }

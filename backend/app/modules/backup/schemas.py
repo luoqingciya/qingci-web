@@ -116,6 +116,7 @@ class BackupRestoreRequest(BaseModel):
 
     restore_db: bool = True
     restore_uploads: bool = True
+    preserve_security: bool = False
 
 
 class RecoveryBundleRequest(BaseModel):

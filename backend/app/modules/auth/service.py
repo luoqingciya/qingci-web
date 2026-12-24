@@ -87,7 +87,11 @@ def _decrypt_secret(payload: bytes) -> str:
         return _fernet().decrypt(bytes(payload)).decode("utf-8")
     except InvalidToken as exc:
         # FERNET_KEY 变更或密文损坏，属于部署问题
-        raise BizError(ErrorCode.INTERNAL_ERROR, "TOTP 密钥无法解密，请检查 FERNET_KEY") from exc
+        raise BizError(
+            ErrorCode.INTERNAL_ERROR,
+            "TOTP 密钥无法解密。请改用 Passkey 或恢复码登录。"
+            "如刚恢复过备份，请核对旧站的 FERNET_KEY。",
+        ) from exc
 
 
 def _translate_passkey_error(exc: PasskeyError) -> BizError:

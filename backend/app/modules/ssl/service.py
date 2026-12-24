@@ -1486,8 +1486,10 @@ async def get_runtime_tls_config(db: AsyncSession) -> dict[str, Any]:
         "reload_hook_configured": bool(settings.CERT_RELOAD_CMD.strip()),
         "rp_origin": rp_origin,
         "rp_origin_mismatch": rp_origin_mismatch,
-        "rp_origin_dynamic_active": True,
-        "expected_https_origin": f"https://{site_domain}",
+        "rp_origin_dynamic_active": bool(
+            settings.FORCE_HTTPS or _runtime_override_file().is_file()
+        ),
+        "expected_https_origin": settings.rp_https_origin,
         "override_path": str(_runtime_override_file()),
     }
 

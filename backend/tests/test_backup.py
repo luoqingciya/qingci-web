@@ -235,10 +235,13 @@ def test_restore_preview_and_roundtrip(
     client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """真实测试库 + 临时文件存储。只替换 WebDAV 的传输层。"""
+    from cryptography.fernet import Fernet
+
     from app.core.config import settings
-    from tests.auth_helpers import setup_account
+    from tests.auth_helpers import bind_totp, setup_account
 
     setup_account(client)
+    bind_totp(client)
     uploads = tmp_path / "site"
     uploads.mkdir()
     monkeypatch.setattr(settings, "UPLOAD_DIR", str(uploads))
@@ -283,6 +286,9 @@ def test_restore_preview_and_roundtrip(
     (uploads / "new").write_text("changed")
     info = preview(inc)
     assert info["chain"] == [base, inc]
+    assert {"users", "totp_secrets", "ssh_hosts", "ssl_certificates"} <= set(
+        info["security_tables"]
+    )
     assert info["uploads"] == {"add": 1, "replace": 1, "remove": 1}
     records = client.get(prefix + "/status").json()["data"]["records"]
     assert next(r for r in records if r["backup_id"] == base)["dependents_count"] == 2
@@ -290,6 +296,31 @@ def test_restore_preview_and_roundtrip(
     assert blocked["code"] != 0
     assert (uploads / "other").exists()
     assert client.get("/api/ws/todos").json()["data"]["total"] == 2
+
+    # 增量包未修改 TOTP，必须检查全量基线里的密文，并在覆盖前拒绝错误密钥。
+    with monkeypatch.context() as other_site:
+        other_site.setattr(settings, "FERNET_KEY", Fernet.generate_key().decode())
+        refused = client.post(f"{prefix}/records/{inc}/restore", json={}).json()
+        assert refused["code"] != 0 and "FERNET_KEY" in refused["message"]
+        assert (uploads / "other").read_text() == "only local"
+        assert (uploads / "new").read_text() == "changed"
+        assert client.get("/api/ws/todos").json()["data"]["total"] == 2
+
+        from tests.auth_helpers import TEST_PASSWORD
+
+        assert (
+            client.post("/api/auth/totp/disable", json={"password": TEST_PASSWORD}).json()["code"]
+            == 0
+        )
+        kept = client.post(
+            f"{prefix}/records/{inc}/restore",
+            json={"preserve_security": True, "restore_uploads": False},
+        ).json()
+        assert kept["code"] == 0, kept["message"]
+        assert kept["data"]["restored_tables"] == info["tables"] - len(info["security_tables"])
+        assert client.get("/api/auth/me").json()["data"]["totp_enabled"] is False
+        assert client.get("/api/ws/todos").json()["data"]["total"] == 1
+        assert (uploads / "other").exists()
 
     result = client.post(f"{prefix}/records/{inc}/restore", json={}).json()
     assert result["code"] == 0, result["message"]

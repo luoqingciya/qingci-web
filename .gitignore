@@ -13,6 +13,9 @@ htmlcov/
 
 # ---------------- 环境变量（含密钥，禁止提交） ----------------
 .env
+.env.allinone
+fullchain.pem
+privkey.pem
 .env.local
 .env.production
 .env.bak.*

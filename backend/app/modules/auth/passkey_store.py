@@ -200,47 +200,16 @@ class SqlCredentialRepository:
         await self._db.flush()
 
 
-def _read_runtime_tls_overrides() -> dict[str, str]:
-    """安全读取 CERT_DIR/.runtime.env（不存在或不可读时返回空字典）。"""
-    path = settings.cert_path / ".runtime.env"
-    if not path.is_file():
-        return {}
-    out: dict[str, str] = {}
-    try:
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            key = k.strip()
-            if key in {"SITE_DOMAIN", "FORCE_HTTPS"}:
-                out[key] = v.strip().strip('"').strip("'")
-    except OSError:
-        return {}
-    return out
-
-
 def build_passkey_config() -> PasskeyConfig:
-    """由项目配置构造依赖方策略，并兼容 All-in-One 热切 HTTPS（零重启适配）。"""
-    overrides = _read_runtime_tls_overrides()
-    origins: list[str] = [settings.RP_ORIGIN]
-    rp_id = settings.RP_ID
-
-    runtime_domain = overrides.get("SITE_DOMAIN", "").strip()
-    if runtime_domain:
-        https_origin = f"https://{runtime_domain}"
-        if https_origin not in origins:
-            origins.append(https_origin)
-        if overrides.get("FORCE_HTTPS", "false").lower() != "true":
-            http_origin = f"http://{runtime_domain}"
-            if http_origin not in origins:
-                origins.append(http_origin)
-        host_only = runtime_domain.split(":", 1)[0]
-        if rp_id == "localhost" and host_only and host_only != "localhost":
-            rp_id = host_only
+    """Nginx 的 SITE_DOMAIN 只用于站点路由，不能改变 Passkey 的 RP ID 和来源主机。"""
+    origins = [settings.RP_ORIGIN]
+    if settings.RP_ORIGIN.startswith("http://") and (
+        settings.FORCE_HTTPS or (settings.cert_path / ".runtime.env").is_file()
+    ):
+        origins.append(settings.rp_https_origin)
 
     return PasskeyConfig(
-        rp_id=rp_id,
+        rp_id=settings.RP_ID,
         rp_name=settings.RP_NAME,
         expected_origins=origins,
         user_verification=USER_VERIFICATION,

@@ -27,20 +27,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.1 为例。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.2 为例。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.1-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.1-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.1-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.2-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.2-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.2-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.1
+version=v1.3.2
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -57,7 +57,29 @@ bash install-offline.sh "$mode" init
 
 主站、博客、动态、管理和考试分别使用 `www`、`blog`、`share`、`admin`、`exam` 子域名。生产后台路径为 `/setup` 与 `/login`，Vite 本地开发才使用 `/admin/setup`。Passkey 的 RP ID 只填主机名，RP Origin 要完整匹配浏览器的协议、域名和非默认端口。已有部署不要随意修改 RP ID。
 
-一体化默认映射 80 和 443，内置 Nginx 可在配置证书后启用 HTTPS。若前置反代，改用回环地址和空闲端口。分容器 Web 默认绑定 `127.0.0.1:8080`。用 Caddy 可以这样配置。
+### 首次配置 HTTPS
+
+一体化默认映射 80 和 443。健康检查只验证 HTTP 和 API，内置 Nginx 收到证书后才监听 443。首次安装时，联网和离线向导均可填写服务器上的证书绝对路径。证书须覆盖 `admin.example.com`，可使用包含该域名的多域名证书或 `*.example.com`。仅含 `example.com` 的证书无法用于后台。
+
+如果已启动，可在原部署目录任选一种方式补装，无需重装镜像或删除卷。旧版 v1.3.1 部署包未包含此命令，可从本版源码一起复制 `allinone-manage.sh` 和 `deploy/allinone/bootstrap_tls.py` 并保留相对路径。
+
+```bash
+# ZIP 根目录包含 fullchain.pem 和 privkey.pem
+bash allinone-manage.sh https /root/certs/admin.zip
+
+# 或分别指定完整 PEM 证书链与无口令私钥
+bash allinone-manage.sh https /root/certs/fullchain.pem /root/certs/privkey.pem
+```
+
+使用新版离线工具包也可执行 `bash install-offline.sh allinone https /root/certs/admin.zip`。此操作只访问正在运行的一体化容器，无需再次加载镜像。迁移旧站请先阅读[备份与恢复](backup-restore.md)，在决定使用的密钥后再导入证书。
+
+自动安装可设置 `QINGCI_CERT_FILE` 指向 ZIP，或同时设置 `QINGCI_CERT_FILE` 和 `QINGCI_KEY_FILE` 指向两个 PEM 文件。将私钥和压缩包保存在仅部署用户可读的目录，放在代码库之外。导入时会检查容器信任链、域名、有效期和私钥配对，使用后台证书服务加密入库并部署到数据卷。脚本会检查内置 HTTPS 的实际证书与 `/setup` 响应，拒绝覆盖已有同名目录或记录。手动导入的证书需在到期前更新，后续请在后台「证书」页管理。其他子域也要有对应证书，全部准备好后再开启全站强制 HTTPS。
+
+执行 `bash allinone-manage.sh status` 检查容器内的 HTTPS，再从外部浏览器打开 `https://admin.example.com/setup`，使用非标准端口时带上端口并匹配 `RP_ORIGIN`。在服务器私下查看 `.env.allinone` 中的 `SETUP_TOKEN`。如口令泄露且尚未建号，先用 `openssl rand -hex 24` 生成新值并替换原值，按第五节命令重建容器后再初始化。
+
+### 外部反向代理
+
+若由外部反代处理 HTTPS，可在向导中跳过证书导入，内部端口改用回环地址和空闲端口，`RP_ORIGIN` 使用浏览器看到的公网地址。此时内置 HTTPS 未启用属于预期。分容器 Web 默认绑定 `127.0.0.1:8080`。用 Caddy 可以这样配置。
 
 ```caddyfile
 example.com {
@@ -99,10 +121,10 @@ docker compose exec -T api python -m app.cli rebuild-search
 
 ```bash
 # 一体化。也可通过 QINGCI_RELEASE_TAG 指定目标版本
-QINGCI_RELEASE_TAG=v1.3.1 bash allinone-manage.sh upgrade
+QINGCI_RELEASE_TAG=v1.3.2 bash allinone-manage.sh upgrade
 bash allinone-manage.sh status
 
-# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.1
+# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.2
 docker compose pull
 docker compose up -d --no-build --wait --wait-timeout 240
 docker compose ps
@@ -116,7 +138,9 @@ docker compose ps
 
 | 现象 | 排查方式 |
 | --- | --- |
+| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.2。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
 | 容器启动失败 | 一体化运行 `bash allinone-manage.sh logs`，分容器运行 `docker compose logs --tail 100 api web`。核对密钥、数据库和迁移 |
+| 容器 healthy，后台提示 ERR_CONNECTION_CLOSED | 参考[首次配置 HTTPS](#首次配置-https) 检查证书。内置 HTTPS 验证通过后仍无法访问时，核对 DNS、映射端口、防火墙与外部反代 |
 | 搜索无结果 | 检查一体化 `/data/logs/meili.log` 或 `docker compose logs meilisearch`。确认已发布、分词命中和索引文档数 |
 | 升级后看似空站 | 检查 Compose 项目名、卷名和目标数据库，定位原数据再操作，避免重复初始化 |
 | 离线时要求拉取镜像 | 核对 VERSION、IMAGE_TAG、镜像架构及配置中服务标签。用 `docker image ls` 和 `docker compose config --images` 比较 |

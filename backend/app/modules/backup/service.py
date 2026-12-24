@@ -42,6 +42,7 @@ from app.core import accel
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.errors import BizError, ErrorCode
+from app.core.runtime_settings import KV_KEY
 from app.core.utils import to_iso8601, utc_now, utc_now_naive
 from app.modules.backup.models import BackupRecord, WebDavConfig
 from app.modules.backup.schemas import (
@@ -60,6 +61,29 @@ EXCLUDED_TABLES = frozenset({"alembic_version", "webdav_configs", "backup_record
 _SAFE_IDENT_RE = re.compile(r"^[a-zA-Z0-9_]+$")
 _BACKUP_ARCHIVE_RE = re.compile(r"^qingci_[0-9a-zA-Z_-]+\.tar\.gz$")
 _BATCH_INSERT_SIZE = 200
+
+# 按功能整体保留，避免旧密码与新验证器、旧证书与新 DNS 账户混用。
+_ENCRYPTED_FIELDS = {
+    "totp_secrets": ("secret_encrypted",),
+    "ssh_hosts": ("secret_encrypted", "passphrase_encrypted"),
+    "ssl_certificates": ("privkey_encrypted",),
+    "ssl_dns_accounts": ("credentials_encrypted",),
+    "ssl_acme_accounts": ("account_key_encrypted", "eab_hmac_encrypted"),
+    "ops_alert_configs": (
+        "smtp_password_encrypted",
+        "webhook_url_encrypted",
+        "webhook_secret_encrypted",
+    ),
+    "ops_kv_state": ("ai_api_key_encrypted",),
+}
+_SECURITY_TABLES = frozenset(_ENCRYPTED_FIELDS) | {
+    "users",
+    "passkey_credentials",
+    "passkey_challenges",
+    "pending_2fa_tokens",
+    "recovery_codes",
+    "sessions",
+}
 
 
 # ---------------- 凭据加解密 ----------------
@@ -917,6 +941,7 @@ async def preview_restore(db: AsyncSession, backup_id: str) -> dict[str, Any]:
     return {
         "chain": [rec.backup_id for rec in chain],
         "tables": len(snapshot & tables),
+        "security_tables": sorted(snapshot & tables & _SECURITY_TABLES),
         "skipped_tables": sorted(snapshot - tables),
         "preserved_tables": sorted(tables - snapshot),
         "uploads": uploads,
@@ -993,7 +1018,7 @@ async def _restore_backup_locked(
             # 1. 恢复数据库
             if body.restore_db:
                 restored_tables, restored_rows = await _restore_database(
-                    db, archive_paths, target_manifest
+                    db, archive_paths, target_manifest, preserve_security=body.preserve_security
                 )
 
             # 2. 恢复上传目录
@@ -1002,7 +1027,7 @@ async def _restore_backup_locked(
 
             # 3. 恢复数据库后自动将有效 SSL 证书重新落盘并触发重载钩子（一键迁机）
             restored_certs = 0
-            if body.restore_db:
+            if body.restore_db and not body.preserve_security:
                 with contextlib.suppress(Exception):
                     from app.modules.ssl import service as ssl_service
 
@@ -1049,10 +1074,55 @@ def _stage_tables(
     return {tbl: Path(path) for tbl, path in raw.items()}
 
 
+def _check_restored_credentials(staged_tables: dict[str, Path]) -> None:
+    """在删除任何数据前逐项校验最终快照中的密文，兼容旧版和混用密钥的备份。"""
+    fernet = _fernet()
+    for table, fields in _ENCRYPTED_FIELDS.items():
+        if table not in staged_tables:
+            continue
+        try:
+            with staged_tables[table].open("rb") as rows:
+                for line in rows:
+                    row = json.loads(line)
+                    if table == "ops_kv_state":
+                        if row["key"] != KV_KEY:
+                            continue
+                        row = json.loads(_decode_cell(row["value_json"]))
+                    for field in fields:
+                        token = _decode_cell(row.get(field))
+                        if not token and table != "totp_secrets":
+                            continue
+                        if not isinstance(token, (bytes, str)):
+                            raise InvalidToken
+                        fernet.decrypt(token).decode("utf-8")
+        except (InvalidToken, ValueError, TypeError, KeyError, AttributeError) as exc:
+            label = "TOTP" if table == "totp_secrets" else table
+            raise BizError(
+                ErrorCode.PARAM_INVALID,
+                f"无法验证备份中的 {label} 凭据，数据库和上传文件均未覆盖。"
+                "请核对旧站 FERNET_KEY 和备份完整性，或选择保留本站账号与凭据。",
+            ) from exc
+
+
+async def _preserve_security(db: AsyncSession, staged_tables: dict[str, Path]) -> None:
+    """站点仅有一个管理员。ID 不一致时不能把关联业务行直接移给另一账号。"""
+    users = staged_tables.get("users")
+    current = (await db.execute(text("SELECT id FROM users FOR UPDATE"))).scalars().all()
+    saved = (
+        [json.loads(line).get("id") for line in users.read_bytes().splitlines()] if users else []
+    )
+    if len(current) != 1 or list(current) != saved:
+        raise BizError(ErrorCode.PARAM_INVALID, "备份与本站的账号 ID 不一致，无法保留本站账号")
+    for table in _SECURITY_TABLES:
+        staged_tables.pop(table, None)
+
+
 async def _restore_database(
     db: AsyncSession,
     archive_paths: list[tuple[BackupRecord, Path, dict[str, Any]]],
     target_manifest: dict[str, Any],
+    *,
+    preserve_security: bool = False,
 ) -> tuple[int, int]:
     """在关闭外键检查的事务中按表恢复最新快照数据。"""
     existing_tables = set(await _list_business_tables(db))
@@ -1061,6 +1131,10 @@ async def _restore_database(
     staged_tables = await asyncio.to_thread(
         _stage_tables, archive_paths, target_tables_meta, existing_tables
     )
+    if preserve_security:
+        await _preserve_security(db, staged_tables)
+    else:
+        await asyncio.to_thread(_check_restored_credentials, staged_tables)
     restored_tables = 0
     restored_rows = 0
 

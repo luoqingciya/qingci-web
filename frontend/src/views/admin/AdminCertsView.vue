@@ -3,7 +3,8 @@ import { moveTabFocus } from '../../utils/tabKeys'
 import SelectField from '../../components/SelectField.vue'
 import ConfigReview from '../../components/ConfigReview.vue'
 import DomainLinks from '../../components/DomainLinks.vue'
-import { matchesDomain } from '../../utils/domains'
+import AdminDisclosure from '../../components/AdminDisclosure.vue'
+import { certificateDomains, matchesDomain } from '../../utils/domains'
 import { useRoute, useRouter } from 'vue-router'
 /**
  * 后台域名 SSL 证书、DNS 账户（含华为云 / 自定义 Webhook / Cloudflare / 阿里云 / DNSPod）与 ACME 账户管理页。
@@ -91,7 +92,7 @@ const certFilter = ref('')
 // ---------------- 证书列表过滤 ----------------
 const filteredCerts = computed(() => {
   const list = (overview.value?.certificates ?? []).filter(c =>
-    !domain.value || [c.primary_domain, ...c.domains].some(d => matchesDomain(d, domain.value) || matchesDomain(domain.value, d)))
+    !domain.value || certificateDomains(c).some(d => matchesDomain(d, domain.value) || matchesDomain(domain.value, d)))
   const kw = certFilter.value.trim().toLowerCase()
   if (!kw) return list
   return list.filter(
@@ -183,7 +184,7 @@ function openEditCert(cert: SslCertificate, presetConvertAcme = false): void {
   editingCertSource.value = cert.source === 'manual' ? 'manual' : 'acme'
   convertToAcme.value = cert.source === 'manual' && presetConvertAcme
   certForm.name = cert.name
-  certForm.domainsText = cert.domains.join('\n')
+  certForm.domainsText = certificateDomains(cert).join('\n')
   certForm.key_type = cert.key_type === 'ec384' ? 'ec384' : 'ec256'
   certForm.dns_account_id = cert.dns_account_id ?? overview.value?.dns_accounts[0]?.id ?? 0
   certForm.acme_account_id = cert.acme_account_id ?? overview.value?.acme_accounts[0]?.id ?? 0
@@ -1037,27 +1038,19 @@ onMounted(() => {
           <span class="stat-mini__val is-danger">{{ overview.summary.expired + overview.summary.failed }}</span>
           <span class="stat-mini__label">过期 / 失败</span>
         </div>
-        <div class="stat-mini stat-mini--wide">
-          <span class="stat-mini__label">
-            落盘目录：<code>{{ overview.cert_dir }}</code>
-          </span>
-          <span class="stat-mini__sub">
-            重载钩子（<code>CERT_RELOAD_CMD</code>）：{{ overview.reload_hook_configured ? '已配置' : '未配置（仅写盘）' }}
-            · 自动续签周期：每 6 小时巡检
-          </span>
-        </div>
       </section>
 
-      <!-- All-in-One HTTPS 与站点热配置 -->
-      <section v-if="runtimeCfg" class="card runtime-bar">
+      <details v-if="runtimeCfg" class="card runtime-bar">
+        <summary>
+          HTTPS 与 Nginx 设置
+          <span class="muted">{{ runtimeCfg.site_domain }} · {{ runtimeCfg.force_https ? '已强制 HTTPS' : '未强制 HTTPS' }}</span>
+          <span v-if="runtimeCfg.rp_origin_mismatch" class="is-warn">请核对 Passkey 地址</span>
+        </summary>
         <form class="runtime-form-stack" @submit.prevent="saveRuntimeConfig">
           <div class="runtime-bar__main">
-            <div>
-              <strong>HTTPS 与 Nginx 安全热配置（无需重启容器）</strong>
-              <p class="muted runtime-bar__sub">
-                修改后原子更新 <code>.runtime.env</code> / 黑名单并重载 Nginx；当前有效证书 {{ runtimeCfg.active_certs_count }} 张，已启用 Passkey 动态 HTTPS 协议适配。
-              </p>
-            </div>
+            <p class="muted runtime-bar__sub">
+              证书目录 <code>{{ overview.cert_dir }}</code> · {{ overview.reload_hook_configured ? '已配置自动重载' : '仅写入磁盘' }} · 每 6 小时检查续签
+            </p>
             <button class="button button--sm button--primary" type="submit" :disabled="runtimeSaving">
               {{ runtimeSaving ? '应用中…' : '应用并重载 Nginx' }}
             </button>
@@ -1107,10 +1100,12 @@ onMounted(() => {
           </label>
         </form>
         <p v-if="runtimeCfg.rp_origin_mismatch" class="runtime-warn">
-          提示：环境变量 <code>RP_ORIGIN={{ runtimeCfg.rp_origin }}</code> 仍为 HTTP，但系统已启用 <strong>Passkey 动态协议热适配</strong>（无需重启容器即可兼容
-          <code>{{ runtimeCfg.expected_https_origin }}</code>）。建议下次重启容器时同步更新环境变量保持一致。
+          当前 <code>RP_ORIGIN={{ runtimeCfg.rp_origin }}</code>。
+          <template v-if="runtimeCfg.rp_origin_dynamic_active">已兼容同一后台主机的 HTTPS 地址。</template>
+          请核对浏览器地址与端口，将 <code>RP_ORIGIN</code> 更新为
+          <code>{{ runtimeCfg.expected_https_origin }}</code> 后重建容器。保留原 RP ID。
         </p>
-      </section>
+      </details>
 
       <!-- Tabs -->
       <div class="tabs" role="tablist" @keydown="moveTabFocus" aria-label="证书管理分组">
@@ -1181,103 +1176,54 @@ onMounted(() => {
             placeholder="搜索名称或域名…"
             aria-label="筛选证书"
           />
-          <span class="muted">支持泛域名 <code>*.example.com</code>，全部经 Rust ACME DNS-01 自动申请与清理 TXT 记录。</span>
+          <span class="muted" role="status">共 {{ filteredCerts.length }} 张证书</span>
         </div>
 
         <p v-if="!filteredCerts.length" class="empty-tip">
-          暂无证书记录。请先在「DNS 账户」与「ACME 账户」中添加凭据，再点击右上角「申请新证书」或「上传 PEM」。
+          {{ overview.certificates.length ? '没有匹配的证书，请调整搜索条件。' : '暂无证书。可上传 PEM，或配置 DNS 与 ACME 账户后申请。' }}
         </p>
-
-        <div v-else class="table-wrapper" tabindex="0" role="region" aria-label="域名证书列表">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>名称 / 主域名</th>
-                <th>状态</th>
-                <th>来源 / DNS 账户</th>
-                <th>到期时间</th>
-                <th>自动续签</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="cert in filteredCerts" :key="cert.id">
-                <th>
-                  <div class="cell-title">{{ cert.name }}</div>
-                  <div class="muted cell-sub">
-                    {{ cert.primary_domain }}
-                    <template v-if="cert.domains.length > 1"> +{{ cert.domains.length - 1 }}</template>
-                  </div>
-                  <DomainLinks :domain="domain || cert.primary_domain" from="certs" />
-                </th>
-                <td data-label="状态">
-                  <span class="pill" :class="statusMeta(cert.status).cls">
-                    {{ statusMeta(cert.status).label }}
-                  </span>
-                </td>
-                <td data-label="来源 / DNS">
-                  <div>{{ cert.source === 'acme' ? 'ACME' : '手动上传' }}</div>
-                  <div class="muted cell-sub">{{ cert.dns_account_name || '—' }}</div>
-                </td>
-                <td data-label="到期时间">
-                  <template v-if="cert.not_after">
-                    <div>{{ formatDateTime(cert.not_after) }}</div>
-                    <div
-                      class="cell-sub"
-                      :class="
-                        (cert.days_remaining ?? 99) <= 0
-                          ? 'is-danger'
-                          : (cert.days_remaining ?? 99) <= cert.renew_before_days
-                            ? 'is-warn'
-                            : 'muted'
-                      "
-                    >
-                      剩余 {{ cert.days_remaining }} 天
-                    </div>
-                  </template>
-                  <span v-else class="muted">尚未签发</span>
-                </td>
-                <td data-label="自动续签">
-                  <span v-if="cert.source === 'acme'" class="muted">
-                    {{ cert.auto_renew ? `开启 (<${cert.renew_before_days}天)` : '关闭' }}
-                  </span>
-                  <span v-else class="muted">—</span>
-                </td>
-                <td class="actions-cell" data-label="操作">
-                  <button
-                    v-if="cert.source === 'acme'"
-                    class="link-btn"
-                    type="button"
-                    :disabled="issuingIds.has(cert.id)"
-                    @click="handleIssue(cert)"
-                  >
-                    {{ issuingIds.has(cert.id) ? '签发中…' : cert.has_certificate ? '续签' : '签发' }}
-                  </button>
-                  <button
-                    v-else
-                    class="link-btn"
-                    type="button"
-                    @click="openEditCert(cert, true)"
-                  >
-                    转 ACME 续签
-                  </button>
-                  <button
-                    v-if="cert.has_certificate"
-                    class="link-btn"
-                    type="button"
-                    :disabled="deployingIds.has(cert.id)"
-                    @click="handleDeploy(cert)"
-                  >
-                    {{ deployingIds.has(cert.id) ? '落盘中…' : '落盘' }}
-                  </button>
-                  <button class="link-btn" type="button" @click="openCertDetail(cert)">详情</button>
-                  <button class="link-btn" type="button" @click="openEditCert(cert)">编辑</button>
-                  <button class="link-btn link-btn--danger" type="button" @click="handleDeleteCert(cert)">删除</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <ul v-else class="cert-list" aria-label="域名证书列表">
+          <li v-for="cert in filteredCerts" :key="cert.id" class="cert-row">
+            <div class="cert-identity">
+              <div class="cert-title">
+                <strong>{{ cert.name }}</strong>
+                <span class="pill" :class="statusMeta(cert.status).cls">{{ statusMeta(cert.status).label }}</span>
+              </div>
+              <ul class="cert-domains" aria-label="覆盖域名">
+                <li v-for="name in certificateDomains(cert)" :key="name">{{ name }}</li>
+              </ul>
+            </div>
+            <div class="cert-validity">
+              <span v-if="cert.not_after" :class="{
+                'is-danger': (cert.days_remaining ?? 99) <= 0,
+                'is-warn': (cert.days_remaining ?? 99) > 0 && (cert.days_remaining ?? 99) <= cert.renew_before_days,
+              }">
+                {{ formatDateTime(cert.not_after) }} 到期
+                <template v-if="cert.days_remaining != null && cert.days_remaining >= 0"> · 剩余 {{ cert.days_remaining }} 天</template>
+              </span>
+              <span v-else>尚未签发</span>
+              <span class="muted" v-if="cert.source === 'acme'">
+                ACME · {{ cert.dns_account_name || '未指定 DNS' }} · {{ cert.auto_renew ? `提前 ${cert.renew_before_days} 天续签` : '手动续签' }}
+              </span>
+              <span v-else class="muted">手动上传</span>
+            </div>
+            <div class="cert-actions">
+              <button type="button" class="link-btn" @click="openCertDetail(cert)">详情</button>
+              <AdminDisclosure label="更多" class="cert-menu">
+                <button v-if="cert.source === 'acme'" type="button" :disabled="issuingIds.has(cert.id)" @click="handleIssue(cert)">
+                  {{ issuingIds.has(cert.id) ? '签发中…' : cert.has_certificate ? '续签' : '签发' }}
+                </button>
+                <button v-else type="button" @click="openEditCert(cert, true)">转 ACME 续签</button>
+                <button v-if="cert.has_certificate" type="button" :disabled="deployingIds.has(cert.id)" @click="handleDeploy(cert)">
+                  {{ deployingIds.has(cert.id) ? '落盘中…' : '落盘' }}
+                </button>
+                <button type="button" @click="openEditCert(cert)">编辑</button>
+                <DomainLinks :domain="domain || cert.primary_domain" from="certs" />
+                <button type="button" class="is-danger" @click="handleDeleteCert(cert)">删除</button>
+              </AdminDisclosure>
+            </div>
+          </li>
+        </ul>
       </section>
 
       <!-- Tab 2: DNS 账户 -->
@@ -1839,7 +1785,12 @@ onMounted(() => {
       <div v-if="detailCert" class="modal__form">
         <h1 id="detail-dialog-title" class="modal__title">{{ detailCert.name }}</h1>
         <dl class="kv-grid">
-          <dt>覆盖域名</dt><dd>{{ detailCert.domains.join(', ') }}</dd>
+          <dt>覆盖域名</dt>
+          <dd>
+            <ul class="cert-domains">
+              <li v-for="name in certificateDomains(detailCert)" :key="name">{{ name }}</li>
+            </ul>
+          </dd>
           <dt>颁发机构</dt><dd>{{ detailCert.issuer || '—' }}</dd>
           <dt>有效期</dt>
           <dd>
@@ -1900,7 +1851,7 @@ onMounted(() => {
 }
 .summary-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 2fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap:0; overflow-wrap:anywhere;
   margin-bottom: var(--space-5);
 }
@@ -1911,9 +1862,6 @@ onMounted(() => {
   justify-content: center;
   gap: 0.25rem;
 }
-.stat-mini--wide {
-  font-size: var(--text-xs);
-}
 .stat-mini__val {
   font-size: 1.55rem;
   font-weight: 600;
@@ -1922,9 +1870,6 @@ onMounted(() => {
 .stat-mini__label {
   font-size: var(--text-xs);
   color: var(--color-text-dim);
-}
-.stat-mini__sub {
-  color: var(--color-text-muted);
 }
 .is-ok { color: var(--color-ok); }
 .is-warn { color: var(--color-warn); }
@@ -1991,10 +1936,57 @@ onMounted(() => {
 }
 .runtime-bar {
   margin-bottom: 1rem;
-  padding: 0.9rem 1.05rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
+  padding: .45rem 1.25rem;
+  overflow-wrap: anywhere;
+}
+.runtime-bar summary {
+  cursor: pointer;
+  line-height: 1.7;
+  padding-block: .65rem;
+  font-size: var(--text-sm);
+}
+.runtime-bar summary span { margin-left: .8rem; }
+.runtime-form-stack { padding: 1rem 0; border-top: 1px solid var(--color-border-soft); }
+.cert-list, .cert-domains { margin: 0; padding: 0; list-style: none; }
+.cert-list { container-type: inline-size; font-size: var(--text-sm); }
+.cert-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem 1.6rem;
+  padding: 1.35rem .25rem;
+  border-top: 1px solid var(--color-border-soft);
+  overflow-wrap: anywhere;
+}
+.cert-row:last-child { padding-bottom: .45rem; }
+.cert-identity, .cert-validity { display: grid; gap: .6rem; min-width: 0; }
+.cert-title, .cert-actions, .cert-domains { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .7rem; }
+.cert-domains li {
+  max-width: 100%;
+  font-family: ui-monospace, monospace;
+  color: var(--color-text-secondary);
+  font-size: .84rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  padding: .12rem .45rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+}
+.cert-menu button {
+  display: block; width: 100%; text-align: left; padding: .55rem .65rem;
+  background: none; border: 0; border-radius: var(--radius-sm); cursor: pointer;
+  min-height: var(--tap-size);
+}
+.cert-menu button:not(.is-danger) { color: var(--color-text); }
+.cert-menu button:enabled:hover { background: var(--color-hover); }
+.cert-menu :deep(.related) { padding: .65rem; margin: 0; border-block: 1px solid var(--color-border-soft); }
+@container (width < 49rem) {
+  .cert-row { grid-template-columns: minmax(0, 1fr) auto; gap: .9rem; }
+  .cert-identity { grid-column: 1 / -1; }
+}
+@container (width < 28rem) {
+  .cert-row { display: flex; flex-direction: column; align-items: stretch; }
+  .cert-actions { justify-content: flex-end; }
 }
 .runtime-bar__main {
   display: flex;
@@ -2302,7 +2294,7 @@ onMounted(() => {
   font-size: var(--text-xs);
 }
 .kv-grid dt { color: var(--color-text-dim); }
-.kv-grid dd { margin: 0; }
+.kv-grid dd { margin: 0; overflow-wrap: anywhere; }
 .break-all { word-break: break-all; }
 .download-row {
   display: flex;
@@ -2408,17 +2400,19 @@ onMounted(() => {
   border: 0;
 }
 
-@media (max-width: 72rem) {
-  .summary-strip {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .stat-mini--wide {
-    border-top:1px solid var(--color-border-soft);
-    grid-column: 1/-1;
-  }
-}
 @media (max-width: 40rem) {
   .summary-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .panel-block { padding: 1rem; }
+  .stat-mini { flex-direction: row-reverse; align-items: center; justify-content: space-between; }
+  .stat-mini__val { font-size: 1.25rem; }
+  .tabs { gap: .5rem; }
+  .tab { padding: .45rem .65rem; flex: 1 1 auto; }
+  .toolbar .input--sm { flex: 1; width: auto; min-width: 0; }
+  .cert-menu :deep(summary) { min-height: 2.75rem; }
+  .cert-menu :deep(.related a) { display:flex; align-items:center; min-height:2.75rem; }
+  .runtime-bar summary span { display: block; margin: .25rem 0 0 1rem; }
+  .kv-grid { grid-template-columns: minmax(0, 1fr); }
+  .kv-grid dt:not(:first-child) { margin-top: .65rem; }
   .form-row { grid-template-columns: 1fr; }
 }
 </style>

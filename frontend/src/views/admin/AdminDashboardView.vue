@@ -56,7 +56,7 @@ const shortcuts = [
   { name:'备份与恢复', icon:DatabaseBackup, path:'/backup' },
   { name:'站点设置', icon:Settings, path:'/settings' },
 ]
-const defaults = shortcuts.slice(0,7).map(s => s.name)
+const defaults = shortcuts.slice(0,4).map(s => s.name)
 const selected = useAdminPreference<string[]>('shortcuts', defaults.slice())
 const pinned = computed(() => shortcuts.filter(s => selected.value.includes(s.name)))
 const panels = ['工作概览', '服务器与证书', '流量与活动', '内容与待办']
@@ -237,7 +237,7 @@ onUnmounted(() => {
 
     <template v-else-if="data">
       <p v-if="stale" role="alert" class="muted">刷新未成功，当前数字可能已过期。请重新刷新。</p>
-      <div v-if="pinned.length" class="actions" :class="{ custom: pinned.length !== 7 }" aria-label="常用操作">
+      <div v-if="pinned.length" class="actions" aria-label="常用操作">
         <template v-for="(item,i) in pinned" :key="item.name">
           <RouterLink v-if="item.path" class="button" :class="{ 'button--primary': !i }" :to="areaPath('admin', item.path)">
             <component :is="item.icon" :size="17" aria-hidden="true" />{{ item.name }}
@@ -265,7 +265,12 @@ onUnmounted(() => {
       </section>
 
       <!-- 服务器与证书实时概览 -->
-      <section v-else-if="panel === panels[1] && serverStatus" class="card server-strip" aria-label="服务器与证书概览">
+      <details v-else-if="panel === panels[1] && serverStatus" class="card server-strip" :open="alerts.length > 0">
+        <summary>
+          服务器与证书
+          <span class="muted">CPU {{ serverStatus.cpu.usage_percent.toFixed(0) }}% · 内存 {{ serverStatus.memory.usage_percent.toFixed(0) }}%</span>
+          <span v-if="alerts.length" class="is-warn">{{ alerts.length }} 项需关注</span>
+        </summary>
         <div class="server-strip__head">
           <div class="server-strip__title">
             <span class="server-dot" :class="{ 'server-dot--warn': serverStatus.database.status !== 'up' }" aria-hidden="true" />
@@ -335,9 +340,9 @@ onUnmounted(() => {
         <div class="health-links">
           <RouterLink :to="areaPath('admin','/portal')">服务在线 {{ health.services?.filter(s=>s.health_status === 'up').length ?? '—' }} / {{ health.services?.length ?? '—' }}</RouterLink>
           <RouterLink :to="areaPath('admin','/certs?tab=proxy')">代理在线 {{ health.proxies?.filter(s=>s.health_status === 'up').length ?? '—' }} / {{ health.proxies?.length ?? '—' }}</RouterLink>
-          <span class="muted">共计已启用项，未检测项不计入在线</span>
+          <span class="muted">统计已启用项，未检测项不计入在线</span>
         </div>
-      </section>
+      </details>
       <AdminInsights v-else-if="panel === panels[2]" :data="data" />
 
       <!-- 两栏：左侧是「读」，右侧是「做」。
@@ -489,7 +494,10 @@ onUnmounted(() => {
   padding: var(--space-4) var(--space-5);
   margin-bottom: var(--space-6);
 }
+.server-strip summary { cursor:pointer; padding:.35rem 0; font-weight:500; }
+.server-strip summary span { font-size:var(--text-sm); margin-inline-start:1rem; font-weight:400; }
 .server-strip__head {
+  margin-top:1.25rem;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -635,9 +643,8 @@ onUnmounted(() => {
   .actions .button { font-size:.82rem; padding-inline:.4rem; }
 }
 @media(max-width:48rem) {
-  .actions { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:.45rem; }
-  .actions .button { grid-column:span 4; }
-  .actions .button:nth-child(-n+4) { grid-column:span 3; }
+  .actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 8rem),1fr)); gap:.75rem; }
+  .server-strip summary span { display:block; margin:.4rem 0 0 1rem; }
   .sky svg { height:auto; width:76%; }
   .head__meta { gap:.45rem; }
   .dashboard-head { padding:1rem; min-height:7rem; }
@@ -658,7 +665,7 @@ onUnmounted(() => {
   .stat__icon svg { width:17px; }
   .stat__label { font-size:.8rem; overflow-wrap:anywhere; }
   .actions .button { padding-inline:.1rem; gap:.28rem; border-color:var(--color-border); }
-  .actions .button:nth-child(-n+4) { flex-direction:column; }
+
   .actions .button--primary { border-color:transparent; }
   .refresh { justify-content:center; min-width:44px; }
   .stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
@@ -766,7 +773,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.6rem 0.55rem;
+  padding: .9rem .6rem;
   margin-inline: -0.55rem;
   border-radius: var(--radius-sm);
   font-size: var(--text-base);
@@ -804,7 +811,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.55rem 0.5rem;
+  padding: .8rem .5rem;
   margin-inline: -0.5rem;
   border-bottom: 1px solid var(--color-border-soft);
   border-radius: var(--radius-xs);
@@ -912,7 +919,5 @@ onUnmounted(() => {
 .shortcuts { display:grid; grid-template-columns:1fr 1fr; padding:.4rem 0; margin:.5rem 0 0; border:none; min-width:0; font-size:.82rem; }
 .shortcuts legend { font-size:.78rem; color:var(--color-text-muted); padding:.25rem .45rem; }
 .layout :deep(.options) { overscroll-behavior:contain; }
-.actions.custom { display:flex; flex-wrap:wrap; }
-.actions.custom .button { flex:1 1 7rem; max-width:14rem; flex-direction:row; padding-inline:.45rem; }
 @media(max-width:25rem) { .layout :deep(.options) { max-width:calc(100vw - 3rem); } }
 </style>

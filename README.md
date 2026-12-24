@@ -12,9 +12,13 @@ Linux amd64 服务器先安装 Docker 和 Compose 插件。从正式版部署包
 bash allinone-manage.sh init
 ```
 
+一体化首次部署可直接导入后台域名的证书 ZIP 或 PEM 文件。已启动但打不开 HTTPS 时，参照[首次配置 HTTPS](docs/deploy-guide.md#首次配置-https) 补装证书，无需重新初始化。
+
 分容器安装使用 `bash docker-setup.sh --up`。仅生成配置可省略 `--up`。生产环境在 `https://admin.example.com/setup` 初始化。请将示例域名换成实际域名，先配置解析与 HTTPS。
 
 **离线安装**需要同一版本的 `SHA256SUMS`、`-deploy.tar.gz` 工具包及 `-allinone.tar.gz` 或 `-compose.tar.gz` 镜像包。按[部署指南第三节](docs/deploy-guide.md)校验，解开工具包后运行 `bash install-offline.sh allinone init`，分容器将 `allinone` 换成 `compose`。安装脚本不联网拉取镜像。
+
+**WebDAV 迁移**前请在后台导出密钥灾备包。缺少旧密钥时可选择[保留本站账号与凭据](docs/backup-restore.md#丢失旧密钥时恢复业务数据)，恢复文章等业务数据。
 
 **搜索**可在“站点设置 → 备案与维护 → 全文搜索”查看引擎状态与重建索引。默认只索引公开文章和按考试隔离的题目。生活动态由 `SEARCH_INDEX_SHARES` 单独控制。关闭引擎后文章仍可用数据库检索。
 

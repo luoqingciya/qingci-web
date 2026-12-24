@@ -1,12 +1,21 @@
 /* 管理端共用控件。保留 input 原生语义、焦点与表单行为。 */
 .shell--admin {
   --control-line: color-mix(in srgb, var(--color-text-muted) 52%, transparent);
-  --tap-size: 2rem;
+  --tap-size: 2.35rem;
+  --grid-gutter: clamp(1.1rem, 2vw, 1.75rem);
   --admin-bar-height: 3.5rem;
   --admin-scroll-top: calc(var(--admin-bar-height) + .75rem);
   --admin-scroll-bottom: 1rem;
   min-height:100dvh;
   background:var(--color-canvas-admin);
+}
+.shell--admin .shell__main > .head { row-gap: 1rem; margin-block-end: clamp(1.25rem, 2vw, 2rem); }
+.shell--admin .shell__main > .head :is(.head__actions, .header-actions) { gap: .75rem; }
+.shell--admin .shell__main > .head .button { min-height: var(--tap-size); }
+.shell--admin :is(.panel__desc, .block__hint, .field__hint) { line-height: 1.7; }
+.shell--admin :is(.data-table, .manage-list) tbody :is(th, td) { line-height: 1.6; }
+@media (min-width: 60.01rem) {
+  .shell--admin :is(.data-table, .manage-list) tbody :is(th, td) { padding-block: .9rem; }
 }
 .shell--admin:has(.admin-sticky) { --admin-scroll-top: 10rem; }
 .shell--admin:has(.submit-bar,.savebar) { --admin-scroll-bottom: 7rem; }
