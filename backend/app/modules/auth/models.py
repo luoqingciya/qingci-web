@@ -206,3 +206,14 @@ class LoginIpWindow(Base):
     ip_address: Mapped[str] = mapped_column(String(45), primary_key=True)
     failures: Mapped[int] = mapped_column(Integer, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    blocked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    reason: Mapped[str | None] = mapped_column(String(160))
+
+
+class LoginRateBucket(Base):
+    """跨 worker 共享的登录限流状态。"""
+
+    __tablename__ = "login_rate_buckets"
+
+    ip_address: Mapped[str] = mapped_column(String(45), primary_key=True)
+    next_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)

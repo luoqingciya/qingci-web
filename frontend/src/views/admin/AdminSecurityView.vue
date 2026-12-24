@@ -438,8 +438,8 @@ onBeforeRouteLeave(async () => {
       <h2 class="block__title">密码</h2>
       <details class="login-policy">
         <summary>登录保护规则</summary>
-        <p>同一 IP 在 10 分钟内输错密码、动态码或恢复码累计 5 次，将暂停该 IP 的密码登录 15 分钟。账号连续失败 5 次后另有逐次延长的等待时间。</p>
-        <p>仍可使用 Passkey 登录。登录成功后会清除本次来源 IP 的失败记录。</p>
+        <p>同一 IP 多次验证失败会暂停密码登录，期间仍可使用 Passkey。账号连续失败 5 次后会另行延长等待时间。</p>
+        <RouterLink :to="{name: 'admin-ops', query: {tab: 'protection'}}">管理限流规则和 IP 封禁 →</RouterLink>
       </details>
       <p class="block__hint">
         密码用于「密码 + 动态码」这条登录路径。Passkey 登录不受影响。

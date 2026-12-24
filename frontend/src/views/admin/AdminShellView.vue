@@ -3,11 +3,13 @@
  * 后台远程终端（WebSSH）。
  *
  * - 多标签页并发 SSH 会话（最多 5 个独立标签，保留各自的 Terminal / WebSocket / SFTP 上下文）；
- * - 沉浸式工作区：可折叠左侧主机书签栏与顶部连接配置（连上后自动折叠，书签支持一键直连）；
+ * - 沉浸式工作区：可折叠左侧主机书签栏与弹窗连接配置（连上后自动折叠，书签支持一键直连）；
  * - 运维增强：WebGL 加速（失败自动降级）、Ctrl+Shift+F 终端内搜索、可点击链接、
  *   自定义快捷命令抽屉、实时 RTT 延迟、选即复制/右键粘贴、日志导出、断线自动重连；
  * - 复用 Rust 网关同一 SSH 会话的 SFTP 文件管理器（含拖拽上传）。
  */
+import { SquareTerminal, PanelLeft, Plus, Settings2, FolderOpen, ScrollText, Search, Maximize, Minimize, X, Server, Braces, SlidersHorizontal, ArrowUpRight } from '@lucide/vue'
+import { downloadLog } from '../../utils/download'
 import '@xterm/xterm/css/xterm.css'
 
 import { FitAddon } from '@xterm/addon-fit'
@@ -172,8 +174,6 @@ interface TerminalPreset {
   id: string
   label: string
   stageBg: string
-  barBg: string
-  barFg: string
   swatch: string
   theme: ITheme
 }
@@ -183,8 +183,6 @@ const TERMINAL_THEMES: TerminalPreset[] = [
     id: 'arch',
     label: 'Arch 极客蓝',
     stageBg: '#0c1017',
-    barBg: '#090d13',
-    barFg: '#38bdf8',
     swatch: '#1793d1',
     theme: {
       background: '#0c1017',
@@ -214,8 +212,6 @@ const TERMINAL_THEMES: TerminalPreset[] = [
     id: 'obsidian',
     label: '暗夜曜金',
     stageBg: '#09090b',
-    barBg: '#111114',
-    barFg: '#a1a1aa',
     swatch: '#d9a441',
     theme: {
       background: '#09090b',
@@ -245,8 +241,6 @@ const TERMINAL_THEMES: TerminalPreset[] = [
     id: 'matrix',
     label: '赛博矩阵',
     stageBg: '#020a04',
-    barBg: '#06150a',
-    barFg: '#4ade80',
     swatch: '#39ff14',
     theme: {
       background: '#020a04',
@@ -276,8 +270,6 @@ const TERMINAL_THEMES: TerminalPreset[] = [
     id: 'dracula',
     label: '德古拉',
     stageBg: '#282a36',
-    barBg: '#21222c',
-    barFg: '#bd93f9',
     swatch: '#bd93f9',
     theme: {
       background: '#282a36',
@@ -307,8 +299,6 @@ const TERMINAL_THEMES: TerminalPreset[] = [
     id: 'tokyo',
     label: '东京霓虹',
     stageBg: '#1a1b26',
-    barBg: '#16161e',
-    barFg: '#7aa2f7',
     swatch: '#7aa2f7',
     theme: {
       background: '#1a1b26',
@@ -338,8 +328,6 @@ const TERMINAL_THEMES: TerminalPreset[] = [
     id: 'solarized-light',
     label: '日光羊皮',
     stageBg: '#fdf6e3',
-    barBg: '#eee8d5',
-    barFg: '#586e75',
     swatch: '#eee8d5',
     theme: {
       background: '#fdf6e3',
@@ -403,15 +391,15 @@ const fontSize = ref(
   Number.isFinite(savedFontSize) && savedFontSize >= 12 && savedFontSize <= 20 ? savedFontSize : 14,
 )
 const autoColorShell = ref(readPref(AUTO_COLOR_KEY) !== '0')
-const sidebarOpen = ref(readPref(SIDEBAR_KEY) !== '0')
-const configOpen = ref(true)
+const sidebarOpen = ref(readPref(SIDEBAR_KEY) === '1' && window.innerWidth > 1024)
+const configOpen = ref(false)
 const preferencesOpen = ref(false)
 const webglEnabled = ref(readPref(WEBGL_KEY) !== '0')
 const copyOnSelect = ref(readPref(COPY_ON_SELECT_KEY) === '1')
 const autoReconnect = ref(readPref(AUTO_RECONNECT_KEY) !== '0')
 const dangerGuard = ref(readPref(DANGER_GUARD_KEY) !== '0')
 const broadcastMode = ref(false)
-const sidePanel = ref<'none' | 'sftp' | 'snippets'>('none')
+const sidePanel = ref<'none' | 'sftp' | 'snippets' | 'events'>('none')
 const themeMenuOpen = ref(false)
 const themeMenuRef = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
@@ -512,6 +500,7 @@ function createTab(label = '新终端'): ShellTab {
     lastConnect: null,
     sftpApi: null,
   }
+  recordEvent(tab, '打开终端标签')
   tabs.push(tab)
   activeTabId.value = id
   return tab
@@ -596,12 +585,6 @@ function initTabTerminal(tab: ShellTab): void {
   rt.searchAddon = searchAddon
   loadWebgl(tab.id)
   fitAddon.fit()
-
-  term.writeln('\x1b[1;38;2;23;147;209m       /\\\x1b[0m')
-  term.writeln('\x1b[1;38;2;23;147;209m      /  \\\x1b[0m      \x1b[1;36mqingci-webssh\x1b[0m \x1b[90m(Rust + russh + SFTP + Multi-Tab)\x1b[0m')
-  term.writeln('\x1b[1;38;2;23;147;209m     /\\   \\\x1b[0m     \x1b[90m快捷键：\x1b[0mCtrl+Shift+F 搜索 · Ctrl+Shift+C/V 复制粘贴')
-  term.writeln('\x1b[1;38;2;23;147;209m    /  __  \\\x1b[0m    \x1b[90m常用主机可直接连接，支持多个会话。\x1b[0m')
-  term.writeln('')
 
   term.onData((data) => {
     if (broadcastMode.value && connectedTabCount.value >= 2) {
@@ -878,6 +861,7 @@ function disconnectTab(tab: ShellTab, notice = '已主动断开连接'): void {
   if (rt) rt.userDisconnected = true
   cleanupTabSocket(tab)
   if (tab.state !== 'idle') {
+    recordEvent(tab, '本地断开连接')
     tab.state = 'idle'
     tab.target = ''
     tab.fingerprint = ''
@@ -924,6 +908,7 @@ async function closeTab(id: number): Promise<void> {
     })
     if (!ok) return
   }
+  recordEvent(tab, '关闭终端标签')
   disposeTab(tab)
   tabs.splice(idx, 1)
   if (tabs.length === 0) {
@@ -931,7 +916,7 @@ async function closeTab(id: number): Promise<void> {
     void nextTick(() => {
       const rt = getRuntime(fresh.id)
       if (rt?.mountEl && !rt.term) initTabTerminal(fresh)
-      configOpen.value = true
+      configOpen.value = false
     })
   } else if (activeTabId.value === id) {
     const fallback = tabs[Math.max(0, idx - 1)]!
@@ -946,6 +931,7 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
     tab.reconnectCount = 0
   }
   rt.userDisconnected = false
+  recordEvent(tab, isAutoRetry ? '自动重连 · 第 ' + tab.reconnectCount + ' 次' : '开始连接')
   tab.lastConnect = snap
   tab.label = snap.label || `${snap.username}@${snap.host}`
   tab.error = null
@@ -961,6 +947,7 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
   tab.fingerprint = ''
   rt.connectTimer = window.setTimeout(() => {
     if (rt.attempt !== currentAttempt || tab.state !== 'connecting') return
+    recordEvent(tab, '等待连接超时', 'error')
     tab.error = '连接超时，请检查网络和主机状态后重试'
     disconnectTab(tab, '连接超时')
   }, 30_000)
@@ -994,6 +981,7 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
     tab.state = 'idle'
     tab.target = ''
     const msg = err instanceof Error ? err.message : '申请连接票据失败'
+    recordEvent(tab, '申请连接票据失败', 'error')
     tab.error = msg
     rt.term?.writeln(`\r\n\x1b[31m[错误] ${msg}\x1b[0m`)
     return
@@ -1042,11 +1030,12 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
       rt.sessionTimer = window.setInterval(() => {
         tab.elapsed = Math.floor((Date.now() - started) / 1000)
       }, 1000)
+      recordEvent(tab, 'SSH 连接已建立')
       tab.state = 'connected'
       if (typeof msg.target === 'string') tab.target = msg.target
       if (typeof msg.fingerprint === 'string') tab.fingerprint = msg.fingerprint
       tab.sftpApi = buildSftpApi(tab)
-      configOpen.value = false
+      if (activeTabId.value === tab.id && !isAutoRetry) configOpen.value = false
       rt.term?.clear()
       void nextTick(() => {
         syncTabSize(tab)
@@ -1115,6 +1104,7 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
       return
     }
     if (type === 'sftp_error') {
+      recordEvent(tab, 'SFTP 请求失败', 'warning')
       const pending = rt.sftpPending.get(String(msg.req_id))
       if (pending) {
         window.clearTimeout(pending.timer)
@@ -1124,11 +1114,13 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
       return
     }
     if (type === 'error' && typeof msg.message === 'string') {
+      recordEvent(tab, '网关报告 SSH 错误', 'error')
       tab.error = msg.message
       rt.term?.writeln(`\r\n\x1b[31m[错误] ${msg.message}\x1b[0m`)
       return
     }
     if (type === 'closed') {
+      recordEvent(tab, '远端已关闭会话')
       cleanupTabSocket(tab)
       const reason = typeof msg.reason === 'string' ? msg.reason : '连接已关闭'
       rt.term?.writeln(`\r\n\x1b[33m[${reason}]\x1b[0m`)
@@ -1139,11 +1131,13 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
   }
 
   socket.onerror = () => {
+    recordEvent(tab, '网关连接失败', 'error')
     tab.error = 'WebSocket 网关连接失败，请确认 Rust 网关 (:8001) 已启动'
   }
 
   socket.onclose = (event) => {
     if (rt.ws !== socket) return
+    recordEvent(tab, '连接关闭 · ' + event.code, event.code === 1000 ? 'info' : 'warning')
     const wasConnected = tab.state === 'connected'
     cleanupTabSocket(tab)
     if (tab.state !== 'idle') {
@@ -1158,6 +1152,7 @@ async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = fa
           tab.reconnectCount++
           const delay = 2 ** tab.reconnectCount * 1000
           rt.term?.writeln(`\x1b[90m将在 ${delay / 1000}s 后自动重连（${tab.reconnectCount}/${MAX_RECONNECT}）…\x1b[0m`)
+          recordEvent(tab, delay / 1000 + ' 秒后重连', 'warning')
           const targetSnap = tab.lastConnect
           rt.reconnectTimer = window.setTimeout(() => {
             void connectTab(tab, targetSnap, true)
@@ -1211,7 +1206,7 @@ async function quickConnectHost(item: SshHost): Promise<void> {
   if (!item.has_secret) {
     await selectHost(item)
     configOpen.value = true
-    toast.error('该书签未保存凭据，请在上方填写密码/私钥后连接')
+    toast.error('该书签未保存凭据，请填写密码或私钥后连接')
     return
   }
   let targetTab = activeTab.value
@@ -1285,7 +1280,7 @@ function toggleConfig(): void {
   }, 60)
 }
 
-function toggleSidePanel(panel: 'sftp' | 'snippets'): void {
+function toggleSidePanel(panel: 'sftp' | 'snippets' | 'events'): void {
   sidePanel.value = sidePanel.value === panel ? 'none' : panel
   window.setTimeout(() => {
     if (activeTab.value) syncTabSize(activeTab.value)
@@ -1401,7 +1396,39 @@ function insertPathIntoTerminal(quotedPath: string): void {
   rt.term?.focus()
 }
 
-function exportSessionLog(): void {
+interface SessionEvent {
+  at: string
+  tab: number
+  message: string
+  level: 'info' | 'warning' | 'error'
+}
+const events = ref<SessionEvent[]>([])
+const eventFilter = ref('')
+const onlyCurrent = ref(false)
+const issuesOnly = ref(false)
+const visibleEvents = computed(() => events.value.filter(e =>
+  (!onlyCurrent.value || e.tab === activeTabId.value) && (!issuesOnly.value || e.level !== 'info') &&
+  e.message.includes(eventFilter.value.trim())))
+function recordEvent(tab: ShellTab, message: string, level: SessionEvent['level'] = 'info') {
+  events.value.unshift({at:new Date().toISOString(), tab:tab.id, level, message})
+  if (events.value.length > 300) events.value.pop()
+}
+function exportEvents() {
+  downloadLog('ssh-events', visibleEvents.value.map(e => JSON.stringify(e)))
+}
+const hostInput = ref<HTMLInputElement>()
+watch(configOpen, async open => {
+  if (!open) {
+    await nextTick()
+    if (activeTab.value?.state === 'connected') getRuntime(activeTab.value.id)?.term?.focus()
+    return
+  }
+  if (window.innerWidth <= 1024) sidebarOpen.value = false
+  await nextTick()
+  hostInput.value?.focus()
+})
+async function exportSessionLog() {
+  if (!await dialog.confirm({title:'导出终端输出',message:'将保存当前终端缓冲区，其中可能包含命令、凭据及其他敏感内容。',confirmText:'确认导出'})) return
   const tab = activeTab.value
   const rt = tab ? getRuntime(tab.id) : undefined
   if (!tab || !rt?.term) return
@@ -1414,18 +1441,8 @@ function exportSessionLog(): void {
   while (lines.length && !lines[lines.length - 1]?.trim()) {
     lines.pop()
   }
-  const content = lines.join('\n') + '\n'
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  const safeName = (tab.label || 'session').replace(/[^a-zA-Z0-9._-]+/g, '_')
-  a.href = url
-  a.download = `${safeName}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  URL.revokeObjectURL(url)
-  toast.success('会话日志已导出')
+  downloadLog('ssh-output', lines)
+  toast.success('终端输出已导出')
 }
 
 function openSearch(): void {
@@ -1727,6 +1744,10 @@ function onDocClick(event: MouseEvent): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && sidePanel.value === 'events') {
+    toggleSidePanel('events')
+    return
+  }
   if (event.key === 'Escape' && isFullscreen.value && !document.fullscreenElement) {
     isFullscreen.value = false
     void nextTick(() => {
@@ -1757,6 +1778,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', beforeUnload)
   await loadHosts()
+  if (hosts.value.length && !readPref(SIDEBAR_KEY) && window.innerWidth > 1024) sidebarOpen.value = true
 })
 
 onUnmounted(() => {
@@ -1796,21 +1818,14 @@ onBeforeRouteLeave(async () => {
     <AdminNav />
 
     <div class="head">
+      <h1 class="title">远程终端</h1>
       <div class="head__left">
-        <h1 class="title">远程终端</h1>
-        <button class="button button--sm" type="button" :aria-expanded="sidebarOpen" @click="toggleSidebar">
-          {{ sidebarOpen ? '隐藏书签' : '显示书签' }}
+        <button class="button button--sm" :aria-expanded="sidebarOpen" @click="toggleSidebar">
+          <PanelLeft :size="16" /> 常用主机
         </button>
-        <button class="button button--sm" type="button" :aria-expanded="configOpen" @click="toggleConfig">
-          {{ configOpen ? '收起配置' : '连接配置' }}
+        <button class="button button--sm" :aria-expanded="configOpen" @click="toggleConfig">
+          <SlidersHorizontal :size="16" /> 连接配置
         </button>
-      </div>
-      <div class="head__status" :class="`is-${activeTab?.state ?? 'idle'}`">
-        <span class="head__dot" aria-hidden="true" />
-        <span>{{ statusLabel }}</span>
-        <span v-if="activeTab?.rttMs !== null && activeTab?.state === 'connected'" class="mono rtt-badge" :class="rttClass(activeTab.rttMs)">
-          {{ activeTab.rttMs }} ms
-        </span>
       </div>
     </div>
 
@@ -1818,7 +1833,7 @@ onBeforeRouteLeave(async () => {
       <!-- 左侧：常用主机书签 -->
       <aside v-show="sidebarOpen" :inert="savingHost" class="hosts" aria-label="常用主机">
         <div class="hosts__head">
-          <h2 class="hosts__title">常用主机</h2>
+          <h2 class="hosts__title"><Server :size="15" /> 常用主机</h2>
           <button class="link" type="button" @click="resetForm">＋ 新建</button>
         </div>
 
@@ -1903,11 +1918,23 @@ onBeforeRouteLeave(async () => {
 
       <!-- 右侧：连接配置 + 多标签沉浸式终端舞台 -->
       <div class="main">
-        <form v-show="configOpen" :inert="savingHost" class="connect-card" @submit.prevent="connectFromForm">
+        <!-- 沉浸式多标签终端舞台 -->
+        <section
+          ref="termStageRef"
+          class="terminal-stage"
+          :class="{ 'is-fullscreen': isFullscreen }"
+          :style="{ background: activePreset.stageBg }"
+          aria-label="SSH 终端窗口"
+        >
+        <div v-show="configOpen" class="connect-layer" @click.self="toggleConfig" @keydown.esc.stop="toggleConfig">
+        <form role="dialog" aria-label="连接配置" :inert="savingHost" class="connect-card" @submit.prevent="connectFromForm">
+          <header><h2>{{ selectedHost ? '编辑连接' : '新建 SSH 连接' }}</h2>
+            <button type="button" class="link" aria-label="关闭配置" @click="toggleConfig"><X :size="19"/></button>
+          </header>
           <div class="connect-grid">
             <label class="field">
               <span class="field__label">主机地址 *</span>
-              <input v-model="form.host" class="field__input mono" type="text" required placeholder="IP 或域名" />
+              <input ref="hostInput" v-model="form.host" class="field__input mono" type="text" required placeholder="IP 或域名" />
             </label>
             <label class="field">
               <span class="field__label">端口</span>
@@ -2017,17 +2044,11 @@ onBeforeRouteLeave(async () => {
             </button>
           </div>
         </form>
+        </div>
 
-        <!-- 沉浸式多标签终端舞台 -->
-        <section
-          ref="termStageRef"
-          class="terminal-stage"
-          :class="{ 'is-fullscreen': isFullscreen, 'is-expanded': !configOpen }"
-          :style="{ background: activePreset.stageBg }"
-          aria-label="SSH 终端窗口"
-        >
+          <div class="console" :inert="configOpen">
           <!-- 标签栏 -->
-          <div class="tab-bar" :style="{ background: activePreset.barBg }">
+          <div class="tab-bar">
             <div class="tab-list" role="tablist" aria-label="SSH 会话标签">
               <div
                 v-for="tab in tabs"
@@ -2060,22 +2081,16 @@ onBeforeRouteLeave(async () => {
                 ＋
               </button>
             </div>
-            <div v-if="activeTab?.state === 'connected'" class="tab-meta mono">
-              <span>{{ formatDuration(activeTab.elapsed) }}</span>
-              <span v-if="activeTab.rttMs !== null" :class="rttClass(activeTab.rttMs)">
-                {{ activeTab.rttMs }}ms
-              </span>
+            <div class="tools">
+              <button title="SFTP 文件" aria-label="SFTP 文件" :aria-pressed="sidePanel === 'sftp'" @click="toggleSidePanel('sftp')"><FolderOpen :size="16"/><span>文件</span></button>
+              <button title="快捷命令" aria-label="快捷命令" :aria-pressed="sidePanel === 'snippets'" @click="toggleSidePanel('snippets')"><Braces :size="16"/><span>命令</span></button>
+              <button title="会话日志" aria-label="会话日志" :aria-pressed="sidePanel === 'events'" @click="toggleSidePanel('events')"><ScrollText :size="16"/><span>会话日志</span></button>
+              <button v-if="activeTab?.lastConnect" title="搜索终端输出" aria-label="搜索终端输出" @click="openSearch"><Search :size="16"/></button>
+              <button title="偏好设置" aria-label="偏好设置" :aria-expanded="preferencesOpen" @click="preferencesOpen = !preferencesOpen"><Settings2 :size="16"/></button>
+              <button :title="isFullscreen ? '退出全屏':'全屏'" :aria-label="isFullscreen ? '退出全屏':'全屏'" @click="toggleFullscreen"><Minimize v-if="isFullscreen" :size="16"/><Maximize v-else :size="16"/></button>
             </div>
           </div>
-
-          <!-- 工具栏 -->
-          <div class="terminal-bar" :style="{ background: activePreset.barBg, color: activePreset.barFg }">
-            <span class="terminal-bar__title mono">
-              {{ activeTab?.target || '未连接' }}
-              <template v-if="activeTab?.fingerprint"> · {{ activeTab.fingerprint }}</template>
-            </span>
-            <div class="terminal-bar__actions">
-              <button class="link" type="button" :aria-expanded="preferencesOpen" @click="preferencesOpen = !preferencesOpen">偏好设置</button>
+          <div v-show="preferencesOpen" class="terminal-preferences">
               <div ref="themeMenuRef" class="theme-dropdown">
                 <button
                   class="theme-trigger"
@@ -2115,27 +2130,6 @@ onBeforeRouteLeave(async () => {
                 {{ broadcastMode ? `● 广播中(${connectedTabCount})` : '广播输入' }}
               </button>
 
-              <span class="terminal-bar__sep" aria-hidden="true" />
-              <button class="link" :class="{ 'is-panel-on': sidePanel === 'sftp' }" type="button" @click="toggleSidePanel('sftp')">
-                SFTP 文件
-              </button>
-              <button class="link" :class="{ 'is-panel-on': sidePanel === 'snippets' }" type="button" @click="toggleSidePanel('snippets')">
-                快捷命令
-              </button>
-              <button class="link" type="button" title="终端内搜索 (Ctrl+Shift+F)" @click="openSearch">
-                搜索
-              </button>
-              <span class="terminal-bar__sep" aria-hidden="true" />
-              <button class="link" type="button" title="导出当前终端缓存日志" @click="exportSessionLog">日志</button>
-              <button v-if="activeTab?.state === 'connected'" class="link" type="button" title="Ctrl+Shift+V" @click="pasteToActiveTerminal">粘贴</button>
-              <button v-if="activeTab?.state === 'connected'" class="link" type="button" @click="disconnectTab(activeTab)">断开</button>
-              <button v-else-if="activeTab?.state === 'idle' && (activeTab.lastConnect || (form.host.trim() && form.username.trim()))" class="link" type="button" @click="reconnectActive">重连</button>
-              <button class="link" type="button" @click="clearScreen">清屏</button>
-              <button class="link" type="button" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏' : '全屏' }}</button>
-            </div>
-          </div>
-
-          <div v-show="preferencesOpen" class="terminal-preferences" :style="{ background: activePreset.barBg, color: activePreset.barFg }">
               <button class="theme-chip" :class="{ 'is-active': autoColorShell }" :aria-pressed="autoColorShell" type="button" title="连接后自动开启 Arch 彩色提示符" @click="toggleAutoColorShell">
                 {{ autoColorShell ? '✓ 彩显' : '彩显' }}
               </button>
@@ -2162,6 +2156,15 @@ onBeforeRouteLeave(async () => {
           <!-- 终端主体 + 可选右侧 SFTP / 快捷命令抽屉 -->
           <div class="terminal-body">
             <div class="terminal-pane" @paste.capture="onPaste" @contextmenu.prevent="onTerminalContextMenu">
+              <div v-if="activeTab && !activeTab.lastConnect" class="welcome">
+                <div class="welcome-icon"><SquareTerminal :size="34" :stroke-width="1.6" /></div>
+                <h2>连接远程主机</h2>
+                <p>通过 SSH 建立会话，使用 SFTP 管理文件</p>
+                <button class="button button--primary" type="button" @click="toggleConfig"><Plus :size="17" /> {{ form.host ? '继续配置' : '新建连接' }}</button>
+                <div v-if="hosts.length && !sidebarOpen" class="shortcuts">
+                  <button v-for="h in hosts.slice(0,3)" :key="h.id" @click="quickConnectHost(h)">{{ h.name }} <ArrowUpRight :size="13"/></button>
+                </div>
+              </div>
               <!-- 搜索浮条 -->
               <form v-if="searchOpen" class="search-bar" @submit.prevent="runSearch('next')">
                 <input
@@ -2189,7 +2192,7 @@ onBeforeRouteLeave(async () => {
                 :key="tab.id"
                 v-show="tab.id === activeTabId"
                 :ref="(el) => setTabMountRef(tab, el)"
-                class="terminal-mount"
+                class="terminal-mount" :inert="!tab.lastConnect"
               />
             </div>
 
@@ -2206,8 +2209,50 @@ onBeforeRouteLeave(async () => {
               @run="runSnippetInTerminal"
               @close="sidePanel = 'none'"
             />
+            <aside v-else-if="sidePanel === 'events'" class="events" aria-label="会话日志">
+              <header><h2>会话日志 · {{ visibleEvents.length }}</h2>
+                <button aria-label="关闭会话日志" class="link" @click="toggleSidePanel('events')"><X :size="17"/></button>
+              </header>
+              <small>仅在本页保留最近 300 条事件，不记录命令或凭据。</small>
+              <input v-model="eventFilter" type="search" class="field__input" placeholder="搜索事件" aria-label="搜索事件"/>
+              <div class="event-actions">
+                <button :aria-pressed="onlyCurrent" @click="onlyCurrent = !onlyCurrent">当前标签</button>
+                <button :aria-pressed="issuesOnly" @click="issuesOnly = !issuesOnly">仅异常</button>
+              </div>
+              <ol>
+                <li v-for="(e,i) in visibleEvents" :key="i" :class="e.level">
+                  <small><time :title="e.at">{{ new Date(e.at).toLocaleTimeString('zh-CN') }}</time> · #{{ e.tab }} · {{ e.level.toUpperCase() }}</small>
+                  {{ e.message }}
+                </li>
+                <li v-if="!visibleEvents.length">没有匹配事件</li>
+              </ol>
+              <div class="event-actions">
+                <button :disabled="!visibleEvents.length" @click="exportEvents">导出事件</button>
+                <button v-if="activeTab?.lastConnect" @click="exportSessionLog">导出终端输出</button>
+                <button @click="events = []">清空</button>
+              </div>
+            </aside>
           </div>
-
+          <footer class="status">
+      <div class="head__status" :class="`is-${activeTab?.state ?? 'idle'}`">
+        <span class="head__dot" aria-hidden="true" />
+        <span>{{ statusLabel }}</span>
+        <span v-if="activeTab?.rttMs !== null && activeTab?.state === 'connected'" class="mono rtt-badge" :class="rttClass(activeTab.rttMs)">
+          {{ activeTab.rttMs }} ms
+        </span>
+      </div>
+            <span v-if="activeTab?.state === 'connected'" :title="activeTab.fingerprint">{{ formatDuration(activeTab.elapsed) }}</span>
+            <span v-else class="caption">SSH · {{ connectedTabCount }} / {{ MAX_TABS }} 个连接</span>
+            <div class="tools">
+              <button v-if="isFullscreen" @click="toggleConfig">连接配置</button>
+              <button v-if="activeTab?.state === 'connected'" @click="pasteToActiveTerminal">粘贴</button>
+              <button v-if="activeTab?.lastConnect" @click="clearScreen">清屏</button>
+              <button v-if="activeTab && activeTab.state !== 'idle'" @click="disconnectTab(activeTab)">{{ activeTab.state === 'connecting' ? '取消连接' : '断开' }}</button>
+              <button v-else-if="activeTab?.lastConnect" @click="reconnectActive">重连</button>
+              <span v-else class="caption">{{ activePreset.label }} · {{ fontSize }} px</span>
+            </div>
+          </footer>
+          </div>
           <dialog ref="pasteDialog" class="paste-confirm" aria-labelledby="paste-heading" @cancel.prevent="finishPaste()">
             <h3 id="paste-heading">粘贴到 {{ activeTab?.target }}？</h3>
             <p>共 {{ pendingLines }} 行，{{ pasteText.length }} 个字符。换行可能立即执行命令，请核对内容。</p>
@@ -2369,7 +2414,7 @@ onBeforeRouteLeave(async () => {
 }
 .connect-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) 5.5rem minmax(0, 1fr) minmax(9rem, 1.15fr);
+  grid-template-columns:minmax(0,1fr) 6rem;
   gap: 1rem;
 }
 .host-groups {
@@ -2515,62 +2560,12 @@ onBeforeRouteLeave(async () => {
 }
 .tab-add:hover:not(:disabled) { color: var(--color-accent); }
 .tab-add:disabled { opacity: 0.35; cursor: not-allowed; }
-.tab-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.7rem;
-  color: var(--color-text-muted);
-  padding-bottom: 0.25rem;
-  white-space: nowrap;
-}
-
-.terminal-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem 0.7rem;
-  padding: 0.4rem 0.75rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: var(--text-xs);
-}
-.terminal-bar__title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 24rem;
-}
-.terminal-bar__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.3rem;
-}
-.terminal-bar__sep {
-  width: 1px;
-  height: 0.85rem;
-  margin: 0 0.2rem;
-  background: var(--color-border);
-}
-.is-panel-on {
-  color: var(--color-accent);
-  font-weight: 600;
-}
-
 .terminal-body {
-  display: flex;
-  min-width: 0;
-  height: 31rem;
-  position: relative;
-}
-.terminal-stage.is-expanded .terminal-body {
-  height: calc(100vh - 13.5rem);
-  min-height: 28rem;
-}
-.terminal-stage.is-fullscreen .terminal-body {
-  flex: 1;
-  height: auto;
+  position:relative;
+  display:flex;
+  flex:1;
+  min-height:0;
+  min-width:0;
 }
 .terminal-pane {
   position: relative;
@@ -2694,36 +2689,87 @@ onBeforeRouteLeave(async () => {
 .bookmark-fields { display:grid; gap:1rem; grid-template-columns:repeat(2,minmax(0,1fr)); padding-bottom:1rem; }
 .terminal-preferences { display:flex; gap:.65rem; flex-wrap:wrap; padding:.65rem 1rem; align-items:center; }
 .terminal-preferences .link {color:inherit}
-.terminal-bar__actions button, .terminal-preferences button { min-height:2rem; }
-.host-card__ops button { min-height:1.8rem; font-size:var(--text-xs); }
-.field, .terminal-bar__actions { min-width:0; }
-.main {container-type:inline-size}
-@container (max-width: 40rem) {
-  .connect-grid {grid-template-columns:minmax(0,1fr) 6rem}
-  .connect-grid > :nth-child(n+3) {grid-column:1/-1}
+
+.title{margin:0}
+.head__left .button {display:flex;gap:.45rem}
+.workspace {align-items:stretch;gap:.75rem;position:relative}
+.hosts {overflow:auto;min-width:0;max-height:max(32rem,calc(100dvh - 11rem))}
+.hosts__title {display:flex;gap:.45rem;align-items:center}
+.field {min-width:0}
+.terminal-stage {position:relative;height:max(32rem,calc(100dvh - 11rem))}
+.terminal-stage.is-fullscreen {height:100dvh;position:fixed}
+.console {display:flex;flex-direction:column;min-height:0;flex:1;container-type:inline-size}
+.tab-bar,.terminal-preferences,.status {background:var(--color-surface);color:var(--color-text-muted);border-color:var(--color-border-soft)}
+.tab-bar {padding:.4rem .75rem 0;min-height:3.25rem}
+.tab-list {align-self:stretch;scrollbar-width:thin}
+.tab-item {height:100%;border-radius:.6rem .6rem 0 0;flex-shrink:0}
+.tab-item.is-active {background:var(--color-input);border-color:var(--color-border-soft);box-shadow:inset 0 2px var(--color-accent)}
+.tab-item__btn {padding:.6rem .7rem;font-size:var(--text-xs)}
+.tools,.event-actions,.status {display:flex;align-items:center;gap:.35rem}
+.tools {margin-left:auto;flex-shrink:0}
+.tab-bar .tools {padding-bottom:.4rem}
+.tools button,.event-actions button,.shortcuts button {
+  display:inline-flex;align-items:center;justify-content:center;gap:.38rem;
+  font:inherit;font-size:var(--text-xs);color:inherit;cursor:pointer;
+  padding:.45rem;border:0;border-radius:.45rem;background:transparent;min-height:2rem
+}
+.tools button:hover,.event-actions button:hover,.tools [aria-pressed=true],.event-actions [aria-pressed=true],.tools [aria-expanded=true],.shortcuts button:hover {
+  color:var(--color-accent);background:var(--color-accent-soft)
+}
+.terminal-preferences {border-top:1px solid var(--color-border-soft)}
+.terminal-preferences button {min-height:2rem}
+.theme-menu {right:auto;left:0;max-height:12rem;overflow:auto}
+.status {padding:.25rem .9rem;gap:.75rem;border-top:1px solid var(--color-border-soft);font-size:var(--text-xs);font-variant-numeric:tabular-nums;min-height:2.6rem}
+.status .head__status {border:0;min-width:0;padding:0}
+.head__status span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.head__dot,.rtt-badge {flex-shrink:0}
+.welcome {position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;justify-content:center;align-items:center;overflow:auto;padding:1rem;text-align:center;color:#f2f1f3;background:radial-gradient(ellipse at center, #20212a77,transparent 65%),#0d1017}
+.welcome::before {content:'';position:absolute;inset:0;background-image:radial-gradient(#faf3d526 .8px,transparent 1px);background-size:22px 22px;mask-image:radial-gradient(ellipse,black,transparent 78%);pointer-events:none}
+.welcome > * {position:relative;flex-shrink:0}
+.welcome-icon {display:grid;place-items:center;width:4rem;height:4rem;border-radius:1.15rem;border:1px solid #ebcc9140;color:#f1d599;background:linear-gradient(140deg,#f9daa12b,#efcf9810);box-shadow:0 0 0 .55rem #e9bd7206,0 0 4rem #e9bd7214;margin-top:auto}
+.welcome h2 {margin:1.5rem 0 .5rem;font-size:clamp(1.2rem,2vw,1.55rem);font-weight:600;letter-spacing:.025em}
+.welcome p {margin:0 0 1.55rem;line-height:1.7;color:#abb1c0;font-size:var(--text-sm)}
+.welcome .button {display:inline-flex;gap:.45rem;align-items:center;padding-inline:1.35rem}
+.welcome > :last-child {margin-bottom:auto}
+.shortcuts {margin-top:1rem;display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;max-width:100%}
+.shortcuts button {color:#d9c59f;max-width:100%;overflow-wrap:anywhere}
+.connect-layer {position:absolute;inset:0;background:#08091099;display:flex;padding:clamp(.5rem,2vw,1.5rem);overflow:auto;z-index:55;backdrop-filter:blur(5px)}
+.connect-card {width:min(100%,34rem);padding:clamp(1rem,2vw,1.65rem);margin:auto;min-width:0;container-type:inline-size}
+.connect-card header,.events header {display:flex;justify-content:space-between;align-items:center}
+.connect-card header {margin-bottom:1.25rem}
+.connect-card h2,.events h2 {margin:0;font-size:1rem}
+.connect-grid > :nth-child(n+3){grid-column:1/-1}
+.connect-actions {margin-top:1rem}
+.events {display:flex;flex-direction:column;width:min(21rem,48%);padding:1rem;gap:.75rem;min-height:0;background:var(--color-surface);border-left:1px solid var(--color-border-soft);font-size:var(--text-sm);overflow:auto}
+.events small {font-size:var(--text-xs);color:var(--color-text-muted);line-height:1.6;display:block}
+.events ol {list-style:none;padding:0;margin:0;overflow:auto;flex:1;min-height:6rem}
+.events li {padding:.65rem .4rem;line-height:1.75;border-top:1px solid var(--color-border-soft)}
+.events .warning {color:var(--color-warn)}
+.events .error {color:var(--color-danger)}
+.event-actions {flex-wrap:wrap}
+.event-actions button {background:var(--color-input)}
+@container (max-width: 46rem) {
+  .tab-bar .tools span {display:none}
+  .events {position:absolute;inset:0 0 0 auto;z-index:11;width:min(100%,22rem)}
+}
+@container (max-width: 31rem) {
+  .tab-bar {flex-wrap:wrap;gap:.25rem;min-height:auto;padding:.3rem .5rem}
+  .tab-list {width:100%}
+  .tab-bar .tools {width:100%;justify-content:space-around;padding:0}
+  .tools button {min-width:2.25rem;min-height:2.35rem}
+  .status .caption,.status .rtt-badge {display:none}
+  .status {gap:.25rem;padding:.25rem .5rem}
   .bookmark-fields {grid-template-columns:1fr}
-  .terminal-bar {flex-wrap:wrap}
-  .terminal-bar__actions {flex-wrap:wrap; justify-content:flex-start; gap:.6rem}
+  .search-bar {max-width:95%;flex-wrap:wrap}
 }
 @media (max-width: 64rem) {
-  .workspace { grid-template-columns: minmax(0,1fr); }
-  .hosts {min-width:0; max-height: min(38dvh,22rem); overflow:auto}
-  .host-card__ops button, .terminal-bar__actions button, .terminal-preferences button { min-height:2.75rem; }
-  .host-card__ops {gap:.25rem}
-  .head__left {display:contents}
-  .head .title {order:-2; margin:0}
-  .head__status {order:-1; margin-left:auto}
-  .head {justify-content:flex-start;display:grid;grid-template-columns:auto 1fr}
-  .head__left button {justify-self:start}
-  .terminal-stage .terminal-body,
-  .terminal-stage.is-expanded .terminal-body {
-    flex-direction: column;
-    height: auto;
-    min-height: 0;
-  }
-  .terminal-mount {
-    height: 24rem;
-    min-height: 20rem;
-  }
+  .workspace {grid-template-columns:minmax(0,1fr)}
+  .hosts {max-height:min(38dvh,22rem)}
+  .terminal-stage {height:max(28rem,calc(100dvh - 12rem))}
+  .terminal-body {flex-direction:column}
+  .terminal-pane,.terminal-mount {min-height:0}
+  .head {gap:.6rem}
+  .head__left {gap:.4rem}
+  .host-card__ops button {min-height:2.5rem}
 }
 </style>

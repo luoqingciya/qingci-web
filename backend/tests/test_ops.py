@@ -177,3 +177,21 @@ def test_ssl_runtime_config_and_backup_recovery_bundle(
     assert bundle["secrets"]["SECRET_KEY"] == settings.SECRET_KEY
     assert "FERNET_KEY=" in bundle["secrets_env_snippet"]
     assert len(bundle["restore_guide"]) >= 3
+
+
+def test_log_preview_severity_and_masking() -> None:
+    from app.modules.ops.service import _log_level, _log_preview
+
+    assert _log_level("app", "10:22:22 | INFO | ERROR counts") == "INFO"
+    assert _log_level("nginx_error", "2026/01/01 [crit] sample") == "ERROR"
+    assert _log_level("gateway", "2026-01-01T10:22:00Z  WARN gateway") == "WARNING"
+    for code, level in [(200, "INFO"), (404, "WARNING"), (503, "ERROR")]:
+        assert _log_level("nginx_access", f'[now] "GET /error HTTP/1.1" {code} 30') == level
+    for item in [
+        "?ticket=sensitive&x=1",
+        "Authorization: Bearer sensitive",
+        "cookie: a=sensitive",
+        '{"password":"sensitive phrase"}',
+        "?access_token=sensitive",
+    ]:
+        assert "sensitive" not in _log_preview(item)

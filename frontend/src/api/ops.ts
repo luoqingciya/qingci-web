@@ -149,6 +149,7 @@ export interface RuntimeLogsResult {
   path: string
   file_size_bytes: number
   line_count: number
+  levels: string[]
   lines: string[]
   sources: LogSourceMeta[]
 }
@@ -227,9 +228,9 @@ export function logDownloadUrl(source: LogSource): string {
 }
 
 export function banIpAddress(
-  ip: string,
+  ip: string, reason = '',
 ): Promise<{ ip: string; already_banned: boolean; total_banned: number; reload_message: string }> {
-  return http.post('/ops/ip-ban', { ip })
+  return http.post('/ops/ip-ban', { ip, reason })
 }
 
 export function fetchRuntimeSettings(): Promise<RuntimeSettingsView> {
@@ -240,4 +241,29 @@ export function updateRuntimeSettings(
   payload: RuntimeSettingsPayload,
 ): Promise<RuntimeSettingsView> {
   return http.put<RuntimeSettingsView>('/ops/runtime-settings', payload)
+}
+
+export interface LoginPolicy {
+  requests_per_minute: number
+  burst: number
+  failure_limit: number
+  window_minutes: number
+  ban_minutes: number
+}
+export interface IpBan {
+  kind: 'auto' | 'manual'
+  ip: string
+  reason: string
+  blocked_at: string | null
+  until: string | null
+  remaining: number | null
+}
+export function fetchProtection() {
+  return http.get<{rules: LoginPolicy; bans: IpBan[]; reload_enabled: boolean}>('/ops/login-protection')
+}
+export function saveProtection(rules: LoginPolicy) {
+  return http.put<LoginPolicy>('/ops/login-protection', rules)
+}
+export function releaseBan({ip, kind}: IpBan) {
+  return http.post('/ops/ip-unban', {ip, kind})
 }

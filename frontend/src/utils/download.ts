@@ -49,3 +49,12 @@ export async function downloadAuthenticatedFile(
   anchor.remove()
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000)
 }
+
+export function downloadLog(name: string, lines: string[]) {
+  const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type:'text/plain;charset=utf-8'}))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.log'
+  a.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

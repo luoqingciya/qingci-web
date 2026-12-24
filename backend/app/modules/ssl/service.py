@@ -1332,6 +1332,18 @@ def _read_runtime_override() -> dict[str, str]:
     return result
 
 
+def _check_new_ban(target: str, client_ip: str) -> None:
+    import ipaddress
+
+    try:
+        own = ipaddress.ip_address(client_ip)
+    except ValueError:
+        own = None
+    net = ipaddress.ip_network(target)
+    if not net.prefixlen or (own and own in net):
+        raise BizError(ErrorCode.PARAM_INVALID, "不能封禁全部地址或当前访问来源")
+
+
 def _validate_ip_blacklist(entries: list[str]) -> list[str]:
     import ipaddress
 
@@ -1342,6 +1354,8 @@ def _validate_ip_blacklist(entries: list[str]) -> list[str]:
         if not item:
             continue
         try:
+            if "%" in item:
+                raise ValueError
             net = ipaddress.ip_network(item, strict=False)
         except ValueError as exc:
             raise BizError(
@@ -1451,6 +1465,7 @@ async def _load_nginx_advanced(db: AsyncSession) -> dict[str, Any]:
         "enable_hsts": bool(adv.get("enable_hsts", False)),
         "client_max_body_mb": int(adv.get("client_max_body_mb") or 20),
         "ip_blacklist": list(adv.get("ip_blacklist") or []),
+        "ip_notes": adv.get("ip_notes") or {},
     }
 
 
@@ -1531,6 +1546,8 @@ async def update_runtime_tls_config(
         if ip_blacklist is not None
         else list(prev_adv["ip_blacklist"])
     )
+    for item in set(validated_blacklist) - set(prev_adv["ip_blacklist"]):
+        _check_new_ban(item, ip)
     clamped_mb = max(1, min(1024, int(client_max_body_mb)))
 
     from app.modules.ops.service import record_audit, set_kv_state
@@ -1543,6 +1560,11 @@ async def update_runtime_tls_config(
             "enable_hsts": bool(enable_hsts),
             "client_max_body_mb": clamped_mb,
             "ip_blacklist": validated_blacklist,
+            "ip_notes": {
+                key: value
+                for key, value in prev_adv.get("ip_notes", {}).items()
+                if key in validated_blacklist
+            },
         },
     )
     await _sync_nginx_runtime_artifacts(
@@ -1586,35 +1608,94 @@ async def ban_ip_address(
     *,
     actor: str = "",
     client_ip: str = "",
+    reason: str = "",
+    remove: bool = False,
 ) -> dict[str, Any]:
-    """将指定 IP / CIDR 加入 Nginx 黑名单并尝试即时重载。"""
+    """仅修改黑名单文件，避免将无关的站点配置覆盖掉。"""
+    from sqlalchemy.dialects.mysql import insert
+
+    from app.modules.ops.models import OpsKvState
+    from app.modules.ops.service import record_audit
+
     normalized = _validate_ip_blacklist([ip_str])
     if not normalized:
         raise BizError(ErrorCode.PARAM_INVALID, "请提供有效的 IP 地址或 CIDR")
-    target_ip = normalized[0]
-
-    current = await get_runtime_tls_config(db)
-    existing: list[str] = list(current["ip_blacklist"])
-    already = target_ip in existing
-    if not already:
-        existing.append(target_ip)
-
-    updated = await update_runtime_tls_config(
-        db,
-        site_domain=str(current["site_domain"]),
-        force_https=bool(current["force_https"]),
-        block_ip_direct=bool(current["block_ip_direct"]),
-        enable_hsts=bool(current["enable_hsts"]),
-        client_max_body_mb=int(current["client_max_body_mb"]),
-        ip_blacklist=existing,
+    target = normalized[0]
+    if not remove:
+        _check_new_ban(target, client_ip)
+    initial = await _load_nginx_advanced(db)
+    stmt = insert(OpsKvState).values(
+        key=NGINX_ADV_KV_KEY, value_json=json.dumps(initial), updated_at=utc_now_naive()
+    )
+    await db.execute(stmt.on_duplicate_key_update(key=stmt.inserted.key))
+    row = (
+        await db.scalars(
+            select(OpsKvState)
+            .where(OpsKvState.key == NGINX_ADV_KV_KEY)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).one()
+    data = json.loads(row.value_json)
+    entries = list(data.get("ip_blacklist", []))
+    already = target in entries
+    if remove and not already:
+        raise BizError(ErrorCode.RESOURCE_NOT_FOUND, "该黑名单条目已不存在")
+    if not remove and already:
+        await db.rollback()
+        return {
+            "ip": target,
+            "already_banned": True,
+            "total_banned": len(entries),
+            "reload_message": "",
+        }
+    notes = data.setdefault("ip_notes", {})
+    if remove:
+        entries.remove(target)
+        notes.pop(target, None)
+    else:
+        entries.append(target)
+        notes[target] = {
+            "reason": reason.strip() or "管理员手动封禁",
+            "at": to_iso8601(utc_now_naive()),
+        }
+    data["ip_blacklist"] = entries
+    path = _ip_blacklist_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    previous = path.read_bytes() if path.exists() else b""
+    cmd = settings.CERT_RELOAD_CMD.strip()
+    msg = "已更新文件，需手动重载外部网关"
+    try:
+        row.value_json = json.dumps(data, ensure_ascii=False)
+        row.updated_at = utc_now_naive()
+        await db.flush()
+        await asyncio.to_thread(
+            _write_atomic, path, "".join(f"{entry}\n" for entry in entries).encode(), 0o644
+        )
+        if cmd:
+            success, msg = await asyncio.to_thread(_run_reload_cmd_sync, cmd)
+            if not success:
+                raise BizError(ErrorCode.CERT_DEPLOY_FAILED, msg)
+        await db.commit()
+    except Exception:
+        await asyncio.to_thread(_write_atomic, path, previous, 0o644)
+        if cmd:
+            await asyncio.to_thread(_run_reload_cmd_sync, cmd)
+        await db.rollback()
+        raise
+    await record_audit(
+        "ops",
+        "ip_unban" if remove else "ip_ban",
         actor=actor,
-        ip=client_ip,
+        ip_address=client_ip,
+        target=target,
+        detail=reason or ("手动解除黑名单" if remove else "手动加入黑名单"),
     )
     return {
-        "ip": target_ip,
+        "ip": target,
         "already_banned": already,
-        "total_banned": len(updated["ip_blacklist"]),
-        "reload_message": updated.get("reload_message", ""),
+        "total_banned": len(entries),
+        "reload_message": msg,
     }
 
 

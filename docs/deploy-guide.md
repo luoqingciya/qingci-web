@@ -27,20 +27,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.3 为例。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.4 为例。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.3-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.3-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.3-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.4-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.4-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.4-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.3
+version=v1.3.4
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -97,13 +97,18 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 - **公网直连**时保持 `TRUSTED_PROXY_CIDRS` 为空。内置 Nginx 覆写传给应用的来源头，登录设备记录服务器所见的网络出口。安全页分别展示登录地址与发生变化的当前地址。旧会话无法追溯丢失的来源。
 - **接入反向代理**时，在一体化的 `.env.allinone` 或分容器的 `.env` 中填写 Nginx 实际看到的可信上游地址，例如 `TRUSTED_PROXY_CIDRS=192.0.2.10,2001:db8::10`，然后重建容器。最外层入口须用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆写访客传来的头。仅在上游隔离可靠时才信任代理，切勿信任所有来源或将后端 API 直接暴露公网。多层代理请按[官方 realip 文档](https://nginx.org/en/docs/http/ngx_http_realip_module.html)配置完整可信链。
 - **双栈直连**时，IPv6 请求转交纯 IPv4 容器可能只显示 Docker 网关地址。宿主机、Docker 和防火墙支持双栈时，设置 `QINGCI_IPV6=true`。使用支持自动分配 IPv6 子网的 Docker Engine 27 或更高版本。已有一体化实例建议先按原网络升级，确认正常并完成备份，再修改配置，在维护窗口执行下列命令重建项目网络。会短暂断连，请勿添加 `-v`。若 Docker 不支持，恢复为 `false` 后再次启动。分容器如使用外部网络，应由网络维护者配置双栈。详见 [Docker 端口映射](https://docs.docker.com/engine/network/port-publishing/)。
-- **限流**覆盖密码、Passkey 登录开始与完成、动态码及恢复码验证，内置 Nginx 按 IP 共享每分钟 20 次的速率和 10 次突发额度，超额返回 429。
-- **自动临时封禁**只限制密码登录路径。同一地址从首次失败起 10 分钟内输错密码、动态码或恢复码共 5 次，从第 5 次开始暂停 15 分钟。成功登录清除对应 IP 的计数。另有独立的账号锁定，从连续失败 5 次起等待 30 秒，逐次翻倍，上限 15 分钟。Passkey 可用于恢复，仍受入口限流。运维审计中的手动封禁是单独的 Nginx 黑名单，需在证书页手动解除。
+- **登录限流**可在「运维 → 登录保护」修改。密码、Passkey 开始和完成、动态码及恢复码验证按 IP 共享额度。默认平均每分钟 20 次，允许额外突发 10 次。超额返回 429，额度随时间恢复。支持每分钟 2–120 次、突发 2–30 次。保存新速率会重置限流计数。内置 Nginx 另设每分钟 240 次、突发 60 次的入口上限。外部代理仍可能提前限流，请检查自己的代理配置。
+- **自动临时封禁**默认从首次失败起 10 分钟内输错密码、动态码或恢复码累计 5 次，暂停该 IP 的密码登录 15 分钟。可设置统计窗口 1–1440 分钟、失败阈值 2–30 次、封禁时长 1–10080 分钟。修改窗口或阈值将清零未封禁的失败计数。已有封禁保留原到期时间。账号连续失败 5 次起另有 30 秒至 15 分钟的指数退避，可能先于自定义阈值生效。Passkey 可用于恢复，仍受限流。
+- **查看和解除**在同一页按 IP 或原因搜索。自动封禁显示剩余时间，手动添加的 IP 或 CIDR 网段由 Nginx 持续拦截。解封只解除选中的条目，账号等待、限流和其他重叠网段仍有效。一体化部署自动重载 Nginx。外部代理需自行接入黑名单文件并重载。变更记录可在「运维 → 操作审计」查询。
 
 ```bash
 docker compose --env-file .env.allinone -f docker-compose.allinone.yml down
 docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --no-build --pull never --wait --wait-timeout 240
 ```
+
+「运维 → 运行日志」可查看应用、Rust 网关、Nginx 错误及访问日志。按来源读取最近 100–1000 行，输入关键词、IP 或路径并选择级别可缩小范围。访问日志将 4xx 标为警告、5xx 标为错误，点击精简行可展开完整内容。「操作审计」支持按当前筛选导出本页记录。开启实时跟随后每 3 秒刷新，上滚暂停。筛选导出沿用预览中的常见敏感字段遮盖。完整原件未遮盖，分享前请审核。
+
+「终端 → 会话日志」按标签或异常筛选本页最近 300 条事件，支持逐行 JSON 导出，离开页面后清空。事件不包含凭据、命令或终端输出。「导出终端输出」会另外保存当前缓冲区，请注意敏感数据。
 
 终端仅支持直连。旧中转书签不会自动连接，核对直连地址后更新书签。旧密钥丢失时请重新填写 SSH 密码或私钥。
 
@@ -136,10 +141,10 @@ docker compose exec -T api python -m app.cli rebuild-search
 
 ```bash
 # 一体化。也可通过 QINGCI_RELEASE_TAG 指定目标版本
-QINGCI_RELEASE_TAG=v1.3.3 bash allinone-manage.sh upgrade
+QINGCI_RELEASE_TAG=v1.3.4 bash allinone-manage.sh upgrade
 bash allinone-manage.sh status
 
-# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.3
+# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.4
 docker compose pull
 docker compose up -d --no-build --wait --wait-timeout 240
 docker compose ps
@@ -153,7 +158,7 @@ docker compose ps
 
 | 现象 | 排查方式 |
 | --- | --- |
-| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.3。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
+| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.4。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
 | 容器启动失败 | 一体化运行 `bash allinone-manage.sh logs`，分容器运行 `docker compose logs --tail 100 api web`。核对密钥、数据库和迁移 |
 | 容器 healthy，后台提示 ERR_CONNECTION_CLOSED | 参考[首次配置 HTTPS](#首次配置-https) 检查证书。内置 HTTPS 验证通过后仍无法访问时，核对 DNS、映射端口、防火墙与外部反代 |
 | 搜索无结果 | 检查一体化 `/data/logs/meili.log` 或 `docker compose logs meilisearch`。确认已发布、分词命中和索引文档数 |

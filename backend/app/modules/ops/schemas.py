@@ -77,8 +77,14 @@ class OpsAlertConfigUpdate(BaseModel):
     audit_retain_days: int = Field(90, ge=7, le=3650)
 
 
+class OpsUnbanRequest(BaseModel):
+    ip: str = Field(..., min_length=2, max_length=64)
+    kind: Literal["auto", "manual"]
+
+
 class OpsIpBanRequest(BaseModel):
-    ip: str = Field(..., min_length=3, max_length=64)
+    reason: str = Field("", max_length=120)
+    ip: str = Field(..., min_length=2, max_length=64)
 
 
 class RuntimeSettingsUpdate(BaseModel):

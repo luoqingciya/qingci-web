@@ -8,12 +8,14 @@ import contextlib
 import hashlib
 import hmac
 import json
+import re
 import smtplib
 import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -748,17 +750,28 @@ async def update_runtime_settings(
     return await get_runtime_settings_view(db)
 
 
-def read_full_log_download(source: str) -> tuple[str, bytes]:
+def _log_chunks(path: Path, size: int) -> Iterator[bytes]:
+    # 固定下载范围，避免持续写入时下载无法结束。
+    with path.open("rb") as stream:
+        while size > 0:
+            chunk = stream.read(min(size, 65536))
+            if not chunk:
+                break
+            size -= len(chunk)
+            yield chunk
+
+
+def read_full_log_download(source: str) -> tuple[str, Iterator[bytes]]:
     if source not in LOG_SOURCE_FILES:
         source = "app"
     filename, _ = LOG_SOURCE_FILES[source]
     log_path = settings.log_dir / filename
     if log_path.is_file():
-        return filename, log_path.read_bytes()
+        return filename, _log_chunks(log_path, log_path.stat().st_size)
     if source == "app":
         text_body = "\n".join(get_recent_log_lines(600)) + "\n"
-        return filename, text_body.encode("utf-8")
-    return filename, b""
+        return filename, iter([text_body.encode("utf-8")])
+    return filename, iter(())
 
 
 # ---------------- 运行日志只读查看 ----------------
@@ -777,6 +790,42 @@ def _tail_file_lines(path: Path, max_lines: int) -> list[str]:
         raw = f.read().decode("utf-8", errors="replace")
     lines = raw.splitlines()
     return lines[-max_lines:]
+
+
+_LOG_SEVERITY = re.compile(
+    r"(?:^|\|\s*|\[|\dZ\s+|\d\s+)(ERROR|CRIT(?:ICAL)?|EMERG|ALERT|FATAL|WARN(?:ING)?|INFO|DEBUG|TRACE|NOTICE|SUCCESS)\b",
+    re.I,
+)
+_ACCESS_STATUS = re.compile(r'\] "[^"]*" (\d{3}) ')
+_SECRET_FIELD = re.compile(
+    r"""(?i)(\b(?:[a-z_]*token|password|passwd|ticket|secret|api[_-]?key|otp|code|signature)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&"'#;,]+)"""
+)
+_SECRET_HEADER = re.compile(r"""(?i)(\b(?:authorization|cookie|set-cookie)["']?\s*[:=]\s*).*""")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _log_preview(line: str) -> str:
+    clean = _SECRET_HEADER.sub(r"\1[hidden]", _ANSI.sub("", line))
+    return _SECRET_FIELD.sub(r"\1[hidden]", clean)
+
+
+def _log_level(source: str, line: str) -> str:
+    if source == "nginx_access":
+        status = _ACCESS_STATUS.search(line)
+        if status:
+            return {"4": "WARNING", "5": "ERROR"}.get(status[1][0], "INFO")
+        return "OTHER"
+    match = _LOG_SEVERITY.search(line[:160])
+    if not match:
+        return "OTHER"
+    tag = match[1].upper()
+    if tag.startswith("WARN"):
+        return "WARNING"
+    if tag in {"INFO", "SUCCESS", "NOTICE"}:
+        return "INFO"
+    if tag in {"TRACE", "DEBUG"}:
+        return "DEBUG"
+    return "ERROR"
 
 
 def read_runtime_logs(
@@ -805,9 +854,14 @@ def read_runtime_logs(
         origin = "missing"
         raw_lines = []
 
+    raw_lines = [_log_preview(ln) for ln in raw_lines]
     if level and level.strip():
         lvl = level.strip().upper()
-        raw_lines = [ln for ln in raw_lines if lvl in ln.upper()]
+        raw_lines = [
+            ln
+            for ln in raw_lines
+            if _log_level(source, ln) == ("WARNING" if lvl == "WARN" else lvl)
+        ]
     if keyword and keyword.strip():
         kw = keyword.strip().lower()
         raw_lines = [ln for ln in raw_lines if kw in ln.lower()]
@@ -833,5 +887,6 @@ def read_runtime_logs(
         "file_size_bytes": file_size,
         "line_count": len(final_lines),
         "lines": final_lines,
+        "levels": [_log_level(source, ln) for ln in final_lines],
         "sources": sources_meta,
     }

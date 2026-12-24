@@ -58,7 +58,13 @@ from app.modules.backup.webdav import WebDavClient
 CONFIG_ROW_ID = 1
 BACKUP_LOCK_NAME = "qingci_webdav_backup"
 EXCLUDED_TABLES = frozenset(
-    {"alembic_version", "webdav_configs", "backup_records", "login_ip_windows"}
+    {
+        "alembic_version",
+        "webdav_configs",
+        "backup_records",
+        "login_ip_windows",
+        "login_rate_buckets",
+    }
 )
 _SAFE_IDENT_RE = re.compile(r"^[a-zA-Z0-9_]+$")
 _BACKUP_ARCHIVE_RE = re.compile(r"^qingci_[0-9a-zA-Z_-]+\.tar\.gz$")

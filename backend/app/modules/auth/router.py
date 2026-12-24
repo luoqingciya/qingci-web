@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.core.response import ok
 from app.modules.auth import ip_guard, service
@@ -32,6 +32,10 @@ from app.modules.auth.schemas import (
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+async def _limit_login(db: DbSession, request: Request) -> None:
+    await ip_guard.rate_limit(db, request)
 
 
 # ---------------- 初始化 ----------------
@@ -130,13 +134,17 @@ async def passkey_delete(
 # ---------------- Passkey 登录（公开） ----------------
 
 
-@router.post("/passkey/login/begin", summary="开始 Passkey 登录")
+@router.post(
+    "/passkey/login/begin", dependencies=[Depends(_limit_login)], summary="开始 Passkey 登录"
+)
 async def passkey_login_begin(db: DbSession) -> dict[str, Any]:
     options, state = await service.begin_passkey_login(db)
     return ok({"publicKey": options, "state": state})
 
 
-@router.post("/passkey/login/finish", summary="完成 Passkey 登录")
+@router.post(
+    "/passkey/login/finish", dependencies=[Depends(_limit_login)], summary="完成 Passkey 登录"
+)
 async def passkey_login_finish(
     body: PasskeyLoginFinishRequest,
     response: Response,
@@ -160,7 +168,7 @@ async def passkey_login_finish(
 # ---------------- 密码登录（公开） ----------------
 
 
-@router.post("/password/login", summary="使用密码登录")
+@router.post("/password/login", dependencies=[Depends(_limit_login)], summary="使用密码登录")
 async def password_login(
     body: PasswordLoginRequest,
     response: Response,
@@ -251,7 +259,7 @@ async def totp_confirm(
     return ok({"recovery_codes": codes, "recovery_codes_notice": "恢复码仅显示这一次，请立即保存"})
 
 
-@router.post("/totp/verify", summary="登录时校验 TOTP")
+@router.post("/totp/verify", dependencies=[Depends(_limit_login)], summary="登录时校验 TOTP")
 async def totp_verify(
     body: TotpVerifyRequest, response: Response, request: Request, db: DbSession
 ) -> dict[str, Any]:
@@ -285,7 +293,7 @@ async def totp_disable(
 # ---------------- 恢复码 ----------------
 
 
-@router.post("/recovery/verify", summary="登录时使用恢复码")
+@router.post("/recovery/verify", dependencies=[Depends(_limit_login)], summary="登录时使用恢复码")
 async def recovery_verify(
     body: RecoveryVerifyRequest,
     response: Response,

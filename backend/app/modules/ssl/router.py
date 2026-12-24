@@ -29,10 +29,9 @@ router = APIRouter(prefix="/ssl", tags=["ssl"])
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for") or ""
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    from app.modules.auth.ip_guard import client_address
+
+    return client_address(request) or ""
 
 
 @router.get("/overview", summary="获取 SSL 证书、DNS 账户、ACME 账户及服务商元信息")

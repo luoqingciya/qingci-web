@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useRoute, useRouter } from 'vue-router'
+import LoginProtection from '../../components/ops/LoginProtection.vue'
+import RuntimeLogViewer from '../../components/ops/RuntimeLogViewer.vue'
+import { downloadLog } from '../../utils/download'
 import { moveTabFocus } from '../../utils/tabKeys'
 import SelectField from '../../components/SelectField.vue'
 import ConfigReview from '../../components/ConfigReview.vue'
@@ -8,24 +12,20 @@ import ConfigReview from '../../components/ConfigReview.vue'
  * 2. 运行日志查看器（FastAPI / Rust 网关 / Nginx 错误与访问日志，支持搜索与级别筛选）；
  * 3. 安全与运维操作审计日志（登录、证书、备份恢复、SSH 票据等关键记录）。
  */
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import {
   banIpAddress,
   fetchAlertConfig,
   fetchAlertHistory,
   fetchAuditLogs,
-  fetchRuntimeLogs,
   fetchRuntimeSettings,
-  logDownloadUrl,
   testAlertChannel,
   updateAlertConfig,
   updateRuntimeSettings,
-  type LogSource,
   type OpsAlertConfig,
   type OpsAlertHistoryItem,
   type OpsAuditLog,
-  type RuntimeLogsResult,
   type RuntimeSettingsView,
   type WebhookProvider,
 } from '../../api/ops'
@@ -48,8 +48,16 @@ const toast = useToast()
 const dialog = useDialog()
 const review = ref<InstanceType<typeof ConfigReview>>()
 
-type OpsTab = 'alerts' | 'logs' | 'audit' | 'runtime'
-const activeTab = ref<OpsTab>('alerts')
+const route = useRoute()
+const router = useRouter()
+const tabs = [
+  ['alerts', '告警设置'], ['protection', '登录保护'], ['logs', '运行日志'],
+  ['audit', '操作审计'], ['runtime', '动态参数'],
+] as const
+const activeTab = computed(() => tabs.find(([key]) => route.query.tab === key)?.[0] ?? 'alerts')
+function selectTab(tab: string) {
+  void router.replace({ query: { ...route.query, tab } })
+}
 
 // ---------------- 1. 告警与定时任务 ----------------
 const alertLoading = ref(true)
@@ -124,7 +132,6 @@ async function handleResetTraffic(): Promise<void> {
 }
 
 async function loadAlertHistory(): Promise<void> {
-  void loadTraffic()
   alertHistoryLoading.value = true
   try {
     const res = await fetchAlertHistory(1, 15)
@@ -262,67 +269,6 @@ async function handleTestAlert(channel: 'all' | 'smtp' | 'webhook'): Promise<voi
     testingChannel.value = null
   }
 }
-
-// ---------------- 2. 运行日志 ----------------
-const logSource = ref<LogSource>('app')
-const logLinesLimit = ref(200)
-const logLevel = ref('')
-const logKeyword = ref('')
-const logLoading = ref(false)
-const logAutoRefresh = ref(false)
-const logResult = ref<RuntimeLogsResult | null>(null)
-let logTimer: number | null = null
-
-async function loadLogs(): Promise<void> {
-  logLoading.value = true
-  try {
-    logResult.value = await fetchRuntimeLogs({
-      source: logSource.value,
-      lines: logLinesLimit.value,
-      level: logLevel.value || undefined,
-      keyword: logKeyword.value || undefined,
-    })
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '读取运行日志失败')
-  } finally {
-    logLoading.value = false
-  }
-}
-
-function logLineClass(line: string): string {
-  const upper = line.toUpperCase()
-  if (upper.includes('| ERROR') || upper.includes(' [ERROR]') || upper.includes('CRITICAL')) {
-    return 'is-err'
-  }
-  if (upper.includes('| WARNING') || upper.includes(' [WARN]')) {
-    return 'is-warn'
-  }
-  return ''
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-watch([logSource, logLinesLimit, logLevel], () => {
-  if (activeTab.value === 'logs') void loadLogs()
-})
-
-watch(logAutoRefresh, (on) => {
-  if (logTimer !== null) {
-    window.clearInterval(logTimer)
-    logTimer = null
-  }
-  if (on) {
-    logTimer = window.setInterval(() => {
-      if (activeTab.value === 'logs' && document.visibilityState === 'visible') {
-        void loadLogs()
-      }
-    }, 5000)
-  }
-})
 
 // ---------------- 3. 操作审计 ----------------
 const auditItems = ref<OpsAuditLog[]>([])
@@ -466,10 +412,10 @@ async function saveRuntimeSettings(): Promise<void> {
 }
 
 watch(activeTab, (tab) => {
-  if (tab === 'logs' && !logResult.value) void loadLogs()
-  if (tab === 'audit' && !auditItems.value.length) void loadAudit()
+  if (tab === 'logs') void loadTraffic()
+  if (tab === 'audit') void loadAudit()
   if (tab === 'runtime' && !runtimeView.value) void loadRuntimeSettings()
-})
+}, { immediate: true })
 
 onMounted(() => {
   setPageMeta({ title: '运维中心' })
@@ -477,12 +423,6 @@ onMounted(() => {
   void loadAlertHistory()
 })
 
-onUnmounted(() => {
-  if (logTimer !== null) {
-    window.clearInterval(logTimer)
-    logTimer = null
-  }
-})
 </script>
 
 <template>
@@ -492,52 +432,14 @@ onUnmounted(() => {
 
     <PageHeader title="运维中心">
       <div class="ops-tabs" aria-label="运维功能" role="tablist" @keydown="moveTabFocus">
-        <button
-          type="button"
-          role="tab"
-          class="button button--sm"
-          :class="{ 'button--primary': activeTab === 'alerts' }"
-          :aria-selected="activeTab === 'alerts'"
-          :tabindex="activeTab === 'alerts' ? 0 : -1"
-          @click="activeTab = 'alerts'"
-        >
-          告警设置
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="button button--sm"
-          :class="{ 'button--primary': activeTab === 'logs' }"
-          :aria-selected="activeTab === 'logs'"
-          :tabindex="activeTab === 'logs' ? 0 : -1"
-          @click="activeTab = 'logs'"
-        >
-          运行日志
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="button button--sm"
-          :class="{ 'button--primary': activeTab === 'audit' }"
-          :aria-selected="activeTab === 'audit'"
-          :tabindex="activeTab === 'audit' ? 0 : -1"
-          @click="activeTab = 'audit'"
-        >
-          操作审计
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="button button--sm"
-          :class="{ 'button--primary': activeTab === 'runtime' }"
-          :aria-selected="activeTab === 'runtime'"
-          :tabindex="activeTab === 'runtime' ? 0 : -1"
-          @click="activeTab = 'runtime'"
-        >
-          动态参数
-        </button>
+        <button v-for="[key, title] in tabs" :key="key" type="button" role="tab"
+          class="button button--sm" :class="{ 'button--primary': activeTab === key }"
+          :aria-selected="activeTab === key" :tabindex="activeTab === key ? 0 : -1"
+          @click="selectTab(key)">{{ title }}</button>
       </div>
     </PageHeader>
+
+    <LoginProtection v-if="activeTab === 'protection'" />
 
     <!-- ============ Tab 1: 告警与定时任务 ============ -->
     <section v-show="activeTab === 'alerts'">
@@ -833,7 +735,9 @@ onUnmounted(() => {
 
     <!-- ============ Tab 2: 运行日志 ============ -->
     <section v-show="activeTab === 'logs'" class="ops-stack">
-      <div v-if="traffic" class="card">
+      <RuntimeLogViewer v-if="activeTab === 'logs'" />
+      <details v-if="traffic" class="card ops-fold">
+        <summary>网关流量统计 <span>{{ traffic.total_requests }} 次请求</span></summary>
         <div class="log-toolbar" style="margin-bottom: 0.75rem;">
           <strong>Rust 网关实时流量统计</strong>
           <div style="display: flex; gap: 0.5rem;">
@@ -855,77 +759,7 @@ onUnmounted(() => {
             {{ tp.path }} ({{ tp.count }})
           </code>
         </div>
-      </div>
-
-      <div class="card">
-        <div class="log-toolbar">
-          <div class="log-sources">
-            <button
-              v-for="src in logResult?.sources ?? [
-                { key: 'app', label: 'FastAPI 应用日志', available: true, size_bytes: 0 },
-                { key: 'gateway', label: 'Rust 网关日志', available: false, size_bytes: 0 },
-                { key: 'nginx_error', label: 'Nginx 错误日志', available: false, size_bytes: 0 },
-                { key: 'nginx_access', label: 'Nginx 访问日志', available: false, size_bytes: 0 },
-              ]"
-              :key="src.key"
-              type="button"
-              class="button button--sm"
-              :class="{ 'button--primary': logSource === src.key }"
-              @click="logSource = src.key as LogSource"
-            >
-              {{ src.label }}
-              <span v-if="src.size_bytes > 0" class="size-tag">{{ formatBytes(src.size_bytes) }}</span>
-            </button>
-          </div>
-
-          <div class="log-filters">
-            <SelectField v-model="logLevel" aria-label="日志级别"
-                :options="[{ value:'', label:'全部级别' }, { value:'ERROR', label:'ERROR' }, { value:'WARNING', label:'WARNING' }, { value:'INFO', label:'INFO' }]" />
-            <SelectField v-model="logLinesLimit" aria-label="显示行数"
-                :options="[{ value:100, label:'末尾 100 行' }, { value:200, label:'末尾 200 行' }, { value:500, label:'末尾 500 行' }, { value:1000, label:'末尾 1000 行' }]" />
-            <input
-              v-model="logKeyword"
-              type="search"
-              placeholder="关键词过滤，回车搜索…"
-              @keyup.enter="loadLogs"
-            />
-            <label class="inline-check">
-              <input v-model="logAutoRefresh" type="checkbox" />
-              <span>5s 自动刷新</span>
-            </label>
-            <button class="button button--sm" type="button" :disabled="logLoading" @click="loadLogs">
-              {{ logLoading ? '加载中…' : '刷新' }}
-            </button>
-            <a class="button button--sm" :href="logDownloadUrl(logSource)" download>
-              下载完整日志
-            </a>
-          </div>
-        </div>
-
-        <p v-if="logResult" class="muted log-meta mono">
-          来源：{{ logResult.origin === 'memory' ? '进程内存环形缓冲' : logResult.path }}
-          · 共 {{ logResult.line_count }} 行
-          <template v-if="logResult.file_size_bytes > 0">
-            · 文件大小 {{ formatBytes(logResult.file_size_bytes) }}
-          </template>
-        </p>
-
-        <div class="log-viewer mono">
-          <div v-if="!logResult || !logResult.lines.length" class="log-empty">
-            {{ logResult?.origin === 'missing' ? '当前部署模式下未检测到该日志文件（All-in-One 镜像会自动落盘至 /data/logs/）' : '暂无匹配日志行' }}
-          </div>
-          <div
-            v-for="(line, idx) in logResult?.lines ?? []"
-            v-else
-            :key="idx"
-            class="log-line"
-            :class="logLineClass(line)"
-          >
-            <span class="log-ln">{{ idx + 1 }}</span>
-            <span class="log-text">{{ line }}</span>
-          </div>
-        </div>
-      </div>
+      </details>
     </section>
 
     <!-- ============ Tab 3: 操作审计 ============ -->
@@ -950,6 +784,8 @@ onUnmounted(() => {
           >
             {{ auditLoading ? '查询中…' : '查询' }}
           </button>
+          <button class="button button--sm" :disabled="auditLoading || !auditItems.length"
+            @click="downloadLog('audit', auditItems.map(item => JSON.stringify(item)))">导出本页</button>
           <span class="muted audit-total">共 {{ auditTotal }} 条（保留 {{ alertForm.audit_retain_days }} 天）</span>
         </div>
 
@@ -1178,7 +1014,6 @@ onUnmounted(() => {
   grid-column: 1 / -1;
 }
 .field input,
-.log-filters input,
 .audit-toolbar input {
   min-width:0; min-height:2.55rem;
   padding: 0.6rem 0.75rem;
@@ -1215,15 +1050,12 @@ onUnmounted(() => {
   gap: 0.7rem;
   margin-bottom: 0.7rem;
 }
-.log-sources,
-.log-filters,
 .audit-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
-.log-filters input[type='search'],
 .audit-toolbar input[type='search'] {
   min-width: min(100%, 13rem);
   flex: 1;
@@ -1239,41 +1071,6 @@ onUnmounted(() => {
   gap: 0.35rem;
   font-size: var(--text-xs);
 }
-.log-meta {
-  margin: 0 0 0.55rem;
-  font-size: 0.72rem;
-}
-.log-viewer {
-  max-height: 36rem;
-  overflow: auto;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-soft);
-  background: #10131a;
-  color: #dce2ee;
-  padding: 0.55rem 0.75rem;
-  font-size: 0.75rem;
-  line-height: 1.5;
-}
-.log-line {
-  display: flex;
-  gap: 0.75rem;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.log-line.is-err {
-  color: #f38ba8;
-}
-.log-line.is-warn {
-  color: #f9e2af;
-}
-.log-ln {
-  user-select: none;
-  color: #6c7086;
-  min-width: 2.4rem;
-  text-align: right;
-  flex-shrink: 0;
-}
-.log-empty,
 .empty-tip {
   padding: 2rem 1rem;
   text-align: center;
@@ -1346,8 +1143,6 @@ onUnmounted(() => {
 .ops-fold .check-card {margin-bottom:.5rem}
 .submit-bar__actions {flex-wrap:wrap}
 .field {min-width:0; gap:.45rem; font-size:var(--text-sm)}
-.log-line {padding-block:.16rem}
-.log-viewer {line-height:1.7}
 @media (max-width: 48rem) {
   .ops-tabs {display:grid; grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
   .ops-tabs button {min-height:2.75rem}
