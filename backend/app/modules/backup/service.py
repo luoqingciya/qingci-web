@@ -21,8 +21,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import gzip
 import hashlib
-import io
 import json
 import re
 import secrets
@@ -274,38 +274,33 @@ async def export_local_snapshot(
     filename = f"qingci_{backup_id}_full.tar.gz"
     alembic_rev = await _get_alembic_revision(db)
 
-    tables = await _list_business_tables(db)
-    db_tables_meta: dict[str, dict[str, Any]] = {}
-    changed_tables_payload: list[tuple[str, bytes]] = []
-    for tbl in tables:
-        raw_jsonl, row_count, sha256_hex = await _dump_table_jsonl(db, tbl)
-        db_tables_meta[tbl] = {"rows": row_count, "sha256": sha256_hex, "changed": True}
-        changed_tables_payload.append((tbl, raw_jsonl))
-
-    upload_root = settings.upload_path
-    files_snapshot = _scan_uploads_dir(upload_root, {}) if include_uploads else {}
-    files_changed = sorted(files_snapshot.keys())
-
-    manifest: dict[str, Any] = {
-        "format_version": 1,
-        "backup_id": backup_id,
-        "mode": "full",
-        "base_backup_id": None,
-        "parent_backup_id": None,
-        "created_at": to_iso8601(now_utc),
-        "app_version": __version__,
-        "alembic_revision": alembic_rev,
-        "include_uploads": include_uploads,
-        "db_tables": db_tables_meta,
-        "files": files_snapshot,
-        "files_changed": files_changed,
-        "files_deleted": [],
-    }
-    manifest_bytes = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
     tmp_dir = Path(tempfile.mkdtemp(prefix="qingci_local_export_"))
     archive_path = tmp_dir / filename
     try:
+        db_tables_meta, changed_tables_payload = await _dump_tables(db, tmp_dir, {})
+        upload_root = settings.upload_path
+        files_snapshot = _scan_uploads_dir(upload_root, {}) if include_uploads else {}
+        files_changed = sorted(files_snapshot.keys())
+
+        manifest: dict[str, Any] = {
+            "format_version": 1,
+            "backup_id": backup_id,
+            "mode": "full",
+            "base_backup_id": None,
+            "parent_backup_id": None,
+            "created_at": to_iso8601(now_utc),
+            "app_version": __version__,
+            "alembic_revision": alembic_rev,
+            "include_uploads": include_uploads,
+            "db_tables": db_tables_meta,
+            "files": files_snapshot,
+            "files_changed": files_changed,
+            "files_deleted": [],
+        }
+        manifest_bytes = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
+
         await asyncio.to_thread(
             accel.backup_create_archive,
             str(archive_path),
@@ -314,7 +309,9 @@ async def export_local_snapshot(
             str(upload_root),
             files_changed if include_uploads else [],
         )
-    except Exception:
+        for _, table_path in changed_tables_payload:
+            await asyncio.to_thread(Path(table_path).unlink)
+    except BaseException:
         import shutil
 
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -418,21 +415,54 @@ async def _get_alembic_revision(db: AsyncSession) -> str:
         return ""
 
 
-async def _dump_table_jsonl(db: AsyncSession, table_name: str) -> tuple[bytes, int, str]:
-    """将单张表导出为 UTF-8 JSONL 字节流，返回 ``(jsonl_bytes, row_count, sha256)``。"""
-    result = await db.execute(text(f"SELECT * FROM `{table_name}`"))
-    columns = list(result.keys())
-    buf = io.BytesIO()
+async def _dump_tables(
+    db: AsyncSession, directory: Path, previous: dict[str, Any]
+) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """逐表写入私有临时目录。沿用未压缩 JSONL 的摘要，兼容旧的增量链。"""
+    metadata: dict[str, Any] = {}
+    changed = []
+    for table in await _list_business_tables(db):
+        path = directory / f"{table}.jsonl.gz"
+        count, digest = await _dump_table_jsonl(db, table, path)
+        dirty = (previous.get(table) or {}).get("sha256") != digest
+        metadata[table] = {"rows": count, "sha256": digest, "changed": dirty}
+        if dirty:
+            changed.append((table, str(path)))
+        else:
+            path.unlink()
+    return metadata, changed
+
+
+async def _dump_table_jsonl(db: AsyncSession, table_name: str, path: Path) -> tuple[int, str]:
+    """使用服务端游标，逐行计算校验值并分块压缩，避免同时保留整库及其副本。"""
+    digest = hashlib.sha256()
     count = 0
-    for row in result.fetchall():
-        record = {col: _encode_cell(val) for col, val in zip(columns, row, strict=True)}
-        line = json.dumps(record, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
-        buf.write(line.encode("utf-8"))
-        buf.write(b"\n")
-        count += 1
-    raw = buf.getvalue()
-    digest = hashlib.sha256(raw).hexdigest()
-    return raw, count, digest
+    result = await db.stream(text(f"SELECT * FROM `{table_name}`"))
+    try:
+        columns = list(result.keys())
+        with (
+            path.open("wb") as output,
+            gzip.GzipFile(
+                filename="", fileobj=output, mode="wb", compresslevel=3, mtime=0
+            ) as compressed,
+        ):
+            pending = bytearray()
+            async for row in result.yield_per(16):
+                record = {col: _encode_cell(val) for col, val in zip(columns, row, strict=True)}
+                line = json.dumps(record, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
+                pending.extend(line.encode("utf-8"))
+                pending.append(10)
+                count += 1
+                if len(pending) >= 256 * 1024 or count % 512 == 0:
+                    digest.update(pending)
+                    compressed.write(pending)
+                    pending.clear()
+                    await asyncio.sleep(0)
+            digest.update(pending)
+            compressed.write(pending)
+    finally:
+        await result.close()
+    return count, digest.hexdigest()
 
 
 def _scan_uploads_dir(
@@ -596,71 +626,56 @@ async def _run_backup_locked(
             )
 
         try:
-            # 1. 导出数据库表
-            tables = await _list_business_tables(db)
-            alembic_rev = await _get_alembic_revision(db)
-            prev_db_tables: dict[str, Any] = (
-                parent_manifest.get("db_tables", {}) if parent_manifest else {}
-            )
-
-            db_tables_meta: dict[str, dict[str, Any]] = {}
-            changed_tables_payload: list[tuple[str, bytes]] = []
-
-            for tbl in tables:
-                raw_jsonl, row_count, sha256_hex = await _dump_table_jsonl(db, tbl)
-                prev_meta = prev_db_tables.get(tbl)
-                is_changed = (
-                    effective_mode == "full"
-                    or prev_meta is None
-                    or prev_meta.get("sha256") != sha256_hex
-                )
-                db_tables_meta[tbl] = {
-                    "rows": row_count,
-                    "sha256": sha256_hex,
-                    "changed": is_changed,
-                }
-                if is_changed:
-                    changed_tables_payload.append((tbl, raw_jsonl))
-
-            # 2. 扫描上传目录
-            prev_files: dict[str, dict[str, Any]] = (
-                parent_manifest.get("files", {}) if parent_manifest else {}
-            )
-            upload_root = settings.upload_path
-            files_snapshot = _scan_uploads_dir(upload_root, prev_files) if use_uploads else {}
-
-            if effective_mode == "full":
-                files_changed = sorted(files_snapshot.keys())
-                files_deleted: list[str] = []
-            else:
-                files_changed = sorted(
-                    rel
-                    for rel, meta in files_snapshot.items()
-                    if rel not in prev_files or prev_files[rel].get("sha256") != meta["sha256"]
-                )
-                files_deleted = sorted(rel for rel in prev_files if rel not in files_snapshot)
-
-            manifest: dict[str, Any] = {
-                "format_version": 1,
-                "backup_id": backup_id,
-                "mode": effective_mode,
-                "base_backup_id": base_backup_id,
-                "parent_backup_id": parent_backup_id,
-                "created_at": to_iso8601(now_utc),
-                "app_version": __version__,
-                "alembic_revision": alembic_rev,
-                "include_uploads": use_uploads,
-                "db_tables": db_tables_meta,
-                "files": files_snapshot,
-                "files_changed": files_changed,
-                "files_deleted": files_deleted,
-            }
-            manifest_bytes = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode(
-                "utf-8"
-            )
-
-            # 3. 打成 .tar.gz（manifest.json 放首位，由 Rust `qingci_accel` 压缩打包）
             with tempfile.TemporaryDirectory(prefix="qingci_backup_") as tmp_dir:
+                # 1. 导出数据库表
+                alembic_rev = await _get_alembic_revision(db)
+                previous = (
+                    parent_manifest.get("db_tables", {})
+                    if effective_mode == "incremental" and parent_manifest
+                    else {}
+                )
+                db_tables_meta, changed_tables_payload = await _dump_tables(
+                    db, Path(tmp_dir), previous
+                )
+
+                # 2. 扫描上传目录
+                prev_files: dict[str, dict[str, Any]] = (
+                    parent_manifest.get("files", {}) if parent_manifest else {}
+                )
+                upload_root = settings.upload_path
+                files_snapshot = _scan_uploads_dir(upload_root, prev_files) if use_uploads else {}
+
+                if effective_mode == "full":
+                    files_changed = sorted(files_snapshot.keys())
+                    files_deleted: list[str] = []
+                else:
+                    files_changed = sorted(
+                        rel
+                        for rel, meta in files_snapshot.items()
+                        if rel not in prev_files or prev_files[rel].get("sha256") != meta["sha256"]
+                    )
+                    files_deleted = sorted(rel for rel in prev_files if rel not in files_snapshot)
+
+                manifest: dict[str, Any] = {
+                    "format_version": 1,
+                    "backup_id": backup_id,
+                    "mode": effective_mode,
+                    "base_backup_id": base_backup_id,
+                    "parent_backup_id": parent_backup_id,
+                    "created_at": to_iso8601(now_utc),
+                    "app_version": __version__,
+                    "alembic_revision": alembic_rev,
+                    "include_uploads": use_uploads,
+                    "db_tables": db_tables_meta,
+                    "files": files_snapshot,
+                    "files_changed": files_changed,
+                    "files_deleted": files_deleted,
+                }
+                manifest_bytes = json.dumps(
+                    manifest, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+
+                # 3. 打成 .tar.gz（manifest.json 放首位，由 Rust `qingci_accel` 压缩打包）
                 archive_path = Path(tmp_dir) / filename
                 archive_size = await asyncio.to_thread(
                     accel.backup_create_archive,
@@ -1116,9 +1131,13 @@ async def _preserve_security(db: AsyncSession, staged_tables: dict[str, Path]) -
     """站点仅有一个管理员。ID 不一致时不能把关联业务行直接移给另一账号。"""
     users = staged_tables.get("users")
     current = (await db.execute(text("SELECT id FROM users FOR UPDATE"))).scalars().all()
-    saved = (
-        [json.loads(line).get("id") for line in users.read_bytes().splitlines()] if users else []
-    )
+    saved = []
+    if users:
+        with users.open("rb") as rows:
+            for line in rows:
+                saved.append(json.loads(line).get("id"))
+                if len(saved) > 1:
+                    break
     if len(current) != 1 or list(current) != saved:
         raise BizError(ErrorCode.PARAM_INVALID, "备份与本站的账号 ID 不一致，无法保留本站账号")
     for table in _SECURITY_TABLES:
@@ -1152,9 +1171,8 @@ async def _restore_database(
             await db.execute(text(f"DELETE FROM `{tbl}`"))
 
         for tbl, path in staged_tables.items():
-            lines = path.read_bytes().splitlines()
             restored_tables += 1
-            if not lines:
+            if not path.stat().st_size:
                 continue
 
             # 查询当前表的真实列集合，忽略旧备份中可能已废弃的列
@@ -1170,29 +1188,35 @@ async def _restore_database(
             ).all()
             valid_cols = {str(r[0]) for r in col_rows}
 
-            first_obj = json.loads(lines[0])
-            insert_cols = [c for c in first_obj if c in valid_cols and _SAFE_IDENT_RE.match(c)]
-            if not insert_cols:
-                raise BizError(ErrorCode.PARAM_INVALID, f"表 {tbl} 字段不兼容")
+            with path.open("rb") as lines:
+                first_obj = json.loads(lines.readline())
+                insert_cols = [c for c in first_obj if c in valid_cols and _SAFE_IDENT_RE.match(c)]
+                if not insert_cols:
+                    raise BizError(ErrorCode.PARAM_INVALID, f"表 {tbl} 字段不兼容")
 
-            cols_sql = ", ".join(f"`{c}`" for c in insert_cols)
-            params_sql = ", ".join(f":p_{idx}" for idx in range(len(insert_cols)))
-            insert_stmt = text(f"INSERT INTO `{tbl}` ({cols_sql}) VALUES ({params_sql})")
+                cols_sql = ", ".join(f"`{c}`" for c in insert_cols)
+                params_sql = ", ".join(f":p_{idx}" for idx in range(len(insert_cols)))
+                insert_stmt = text(f"INSERT INTO `{tbl}` ({cols_sql}) VALUES ({params_sql})")
 
-            batch: list[dict[str, Any]] = []
-            for line in lines:
-                obj = json.loads(line)
-                row_params = {
-                    f"p_{idx}": _decode_cell(obj.get(col)) for idx, col in enumerate(insert_cols)
-                }
-                batch.append(row_params)
-                if len(batch) >= _BATCH_INSERT_SIZE:
+                batch: list[dict[str, Any]] = []
+                batch_bytes = 0
+                lines.seek(0)
+                for line in lines:
+                    obj = json.loads(line)
+                    row_params = {
+                        f"p_{idx}": _decode_cell(obj.get(col))
+                        for idx, col in enumerate(insert_cols)
+                    }
+                    batch.append(row_params)
+                    batch_bytes += len(line)
+                    if len(batch) >= _BATCH_INSERT_SIZE or batch_bytes >= 1024 * 1024:
+                        await db.execute(insert_stmt, batch)
+                        restored_rows += len(batch)
+                        batch.clear()
+                        batch_bytes = 0
+                if batch:
                     await db.execute(insert_stmt, batch)
                     restored_rows += len(batch)
-                    batch.clear()
-            if batch:
-                await db.execute(insert_stmt, batch)
-                restored_rows += len(batch)
 
         await db.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
         await db.commit()

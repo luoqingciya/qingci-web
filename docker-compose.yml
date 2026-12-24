@@ -6,7 +6,7 @@
 # 手动启动：
 #   1. cp .env.example .env && chmod 600 .env   # 填写「第一部分：必填项」即可
 #   2. docker compose pull && docker compose up -d
-#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.5-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
+#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.6-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
 #   3. 若启用内嵌 MySQL / Meilisearch（或在 .env 设置 COMPOSE_PROFILES=db,search）：
 #      docker compose --profile db --profile search up -d
 
@@ -84,6 +84,14 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL_SIZE:-128M}
+      - --innodb-log-buffer-size=16M
+      - --table-open-cache=512
+      - --performance-schema-digests-size=1024
+      - --performance-schema-events-statements-history-long-size=512
+      - --performance-schema-events-transactions-history-long-size=512
+      - --performance-schema-events-stages-history-long-size=512
+      - --performance-schema-events-waits-history-long-size=512
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-qingci_web}
       MYSQL_USER: ${MYSQL_USER:-qingci_web}

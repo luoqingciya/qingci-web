@@ -3,14 +3,14 @@
 要点：
 
 - 新文章一律以**草稿**创建，通过 ``POST /posts/{id}/publish`` 发布；
-- ``slug`` 未提供时按标题自动生成；纯中文标题生成不出 ASCII slug，退化为
-  ``post-YYYYMMDD-<随机>``（接入拼音方案可改善，属后续可选项）；
+- ``slug`` 未提供时按标题自动生成，中文转为拼音；
 - ``summary`` 未提供时从正文提取纯文本摘要；
 - 公开读取只返回已发布文章，草稿仅在登录后可见。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -18,7 +18,6 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from pypinyin import lazy_pinyin
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import accel
@@ -144,9 +143,12 @@ def _slugify(text: str) -> str:
     纯符号标题得到空串，由调用方用 ``post`` / ``kind`` 占位。
     """
     lowered = text.lower()
-    # lazy_pinyin 把中文按字转成无声调拼音，非中文片段原样保留；
-    # 多音字取最常用读音（如「重」→ zhong），对 URL 而言可接受
-    joined = "-".join(part for part in lazy_pinyin(lowered) if part.strip())
+    joined = lowered
+    if not lowered.isascii():
+        # 仅自动生成非 ASCII 别名时才加载拼音词典，读文章的进程无需常驻词典。
+        from pypinyin import lazy_pinyin
+
+        joined = "-".join(part for part in lazy_pinyin(lowered) if part.strip())
     return re.sub(r"[^a-z0-9]+", "-", joined).strip("-")[:SLUG_BASE_MAX_LENGTH].strip("-")
 
 
@@ -161,7 +163,7 @@ async def _generate_post_slug(db: AsyncSession, title: str) -> str:
     后缀用随机 token 而不是 ``-2`` 计数器：同标题文章的 URL 彼此无关，
     也不向外泄漏「这是同类标题的第几篇」。
     """
-    base = _slugify(title) or "post"
+    base = await asyncio.to_thread(_slugify, title) or "post"
     for _ in range(_SLUG_TOKEN_ATTEMPTS):
         slug = f"{base}-{_slug_token()}"
         if not await repo.slug_exists(db, slug):
@@ -170,7 +172,7 @@ async def _generate_post_slug(db: AsyncSession, title: str) -> str:
 
 
 async def _generate_taxonomy_slug(db: AsyncSession, name: str, kind: str) -> str:
-    base = _slugify(name) or kind
+    base = await asyncio.to_thread(_slugify, name) or kind
     for _ in range(_SLUG_TOKEN_ATTEMPTS):
         slug = f"{base}-{_slug_token()}"
         existing = (

@@ -487,10 +487,14 @@ mod tests {
         })
         .to_string();
         let arc_path = tmp.join("b1.tar.gz");
+        let table = tmp.join("todos.jsonl.gz");
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut encoder, b"{\"id\":1}\n").unwrap();
+        std::fs::write(&table, encoder.finish().unwrap()).unwrap();
         let size = create_archive_core(
             &arc_path,
             manifest.as_bytes(),
-            &[("todos".to_string(), b"{\"id\":1}\n".to_vec())],
+            &[("todos".to_string(), table)],
             &uploads,
             &["sub/a.txt".to_string()],
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import struct
 from decimal import Decimal
@@ -226,10 +227,12 @@ def test_importers_exporters_and_backup_via_rust(tmp_path) -> None:
     snap = json.loads(accel.backup_scan_uploads_dir(str(uploads), "{}"))
     manifest = json.dumps({"backup_id": "t1", "include_uploads": True, "files": snap})
     arc = tmp_path / "t1.tar.gz"
+    table = tmp_path / "todos.jsonl.gz"
+    table.write_bytes(gzip.compress(b'{"id":1}\n'))
     size = accel.backup_create_archive(
         str(arc),
         manifest.encode("utf-8"),
-        [("todos", b'{"id":1}\n')],
+        [("todos", str(table))],
         str(uploads),
         ["note.txt"],
     )

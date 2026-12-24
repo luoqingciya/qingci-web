@@ -27,20 +27,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.5 为例。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.6 为例。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.5-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.5-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.5-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.6-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.6-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.6-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.5
+version=v1.3.6
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -112,6 +112,18 @@ docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --n
 
 终端仅支持直连。旧中转书签不会自动连接，核对直连地址后更新书签。旧密钥丢失时请重新填写 SSH 密码或私钥。
 
+### 内存与备份空间
+
+一体化使用 `.env.allinone`，分容器使用 `.env`。修改后按第五节用原项目和数据卷重建相关容器。使用 `docker stats --no-stream` 在相近负载下对比，结合运维页的 MySQL 缓冲池命中率、慢查询和接口延迟判断。
+
+| 参数 | 默认值与取舍 |
+| --- | --- |
+| `MYSQL_BUFFER_POOL_SIZE` | 仅内置 MySQL 生效。新装默认 `128M`，旧配置中的 `256M` 会保留。小站可改为 `128M`，持续出现磁盘读取增多或慢查询时可调回。日志缓冲区为 16M，性能统计保持开启，保留的历史记录减少 |
+| `UVICORN_WORKERS` | 默认 2。低流量且内存紧张可改为 1，先评估并发考试、上传和导出时的响应延迟 |
+| `MALLOC_ARENA_MAX` | 默认 2，限制 glibc 分配区数量。高并发时可按实测调整 |
+
+本地导出和 WebDAV 备份把压缩后的表暂存到容器临时目录，再生成归档。请为两者同时存在预留磁盘空间。恢复时还会暂存解压的表。如将临时目录挂载为 tmpfs，这部分会占用内存。
+
 ### 全文搜索
 
 | 开关 | 行为 |
@@ -141,10 +153,10 @@ docker compose exec -T api python -m app.cli rebuild-search
 
 ```bash
 # 一体化。也可通过 QINGCI_RELEASE_TAG 指定目标版本
-QINGCI_RELEASE_TAG=v1.3.5 bash allinone-manage.sh upgrade
+QINGCI_RELEASE_TAG=v1.3.6 bash allinone-manage.sh upgrade
 bash allinone-manage.sh status
 
-# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.5
+# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.6
 docker compose pull
 docker compose up -d --no-build --wait --wait-timeout 240
 docker compose ps
@@ -158,7 +170,7 @@ docker compose ps
 
 | 现象 | 排查方式 |
 | --- | --- |
-| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.5。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
+| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.6。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
 | 容器启动失败 | 一体化运行 `bash allinone-manage.sh logs`，分容器运行 `docker compose logs --tail 100 api web`。核对密钥、数据库和迁移 |
 | 容器 healthy，后台提示 ERR_CONNECTION_CLOSED | 参考[首次配置 HTTPS](#首次配置-https) 检查证书。内置 HTTPS 验证通过后仍无法访问时，核对 DNS、映射端口、防火墙与外部反代 |
 | 搜索无结果 | 检查一体化 `/data/logs/meili.log` 或 `docker compose logs meilisearch`。确认已发布、分词命中和索引文档数 |

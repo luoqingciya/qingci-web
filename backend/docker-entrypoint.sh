@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+
 if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
   echo "[qingci-api] running alembic upgrade head..."
   alembic upgrade head

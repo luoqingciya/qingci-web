@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
+import hashlib
 import json
 import tarfile
 from datetime import date, datetime, time
@@ -10,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 from app.core.errors import BizError
 from app.modules.backup.models import BackupRecord
@@ -17,6 +20,7 @@ from app.modules.backup.schemas import WebDavConfigUpdate
 from app.modules.backup.service import (
     _apply_uploads,
     _decode_cell,
+    _dump_table_jsonl,
     _encode_cell,
     _resolve_chain,
     _safe_rel_path,
@@ -328,3 +332,24 @@ def test_restore_preview_and_roundtrip(
     assert (uploads / "new").read_text() == "delta"
     assert not (uploads / "other").exists()
     assert client.get("/api/ws/todos").json()["data"]["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_streamed_table_matches_legacy_jsonl(db, tmp_path: Path) -> None:
+    """跨越游标批次和压缩分块后，旧版的表摘要仍可用于增量备份。"""
+    await db.execute(text("CREATE TEMPORARY TABLE sample (id INT PRIMARY KEY, body TEXT)"))
+    path = tmp_path / "sample.jsonl.gz"
+    assert await _dump_table_jsonl(db, "sample", path) == (0, hashlib.sha256(b"").hexdigest())
+    assert gzip.decompress(path.read_bytes()) == b""
+
+    rows = [{"id": i, "body": "中文\n" * 100} for i in range(600)]
+    await db.execute(text("INSERT INTO sample (id, body) VALUES (:id, :body)"), rows)
+    count, digest = await _dump_table_jsonl(db, "sample", path)
+    expected = b"".join(
+        json.dumps(row, separators=(",", ":"), ensure_ascii=False, sort_keys=True).encode() + b"\n"
+        for row in rows
+    )
+    assert count == len(rows)
+    assert digest == hashlib.sha256(expected).hexdigest()
+    assert gzip.decompress(path.read_bytes()) == expected
+    assert (await db.execute(text("SELECT 1"))).scalar_one() == 1

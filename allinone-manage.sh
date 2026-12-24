@@ -18,7 +18,7 @@ cd "$SCRIPT_DIR"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.allinone.yml}"
 ENV_FILE="${ENV_FILE:-.env.allinone}"
 SERVICE_NAME="qingci"
-if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.5; fi
+if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.6; fi
 release_tag="${QINGCI_RELEASE_TAG:-$release_tag}"
 [[ "$release_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "镜像标签格式不正确" >&2; exit 2; }
 umask 077
@@ -171,8 +171,8 @@ cmd_init() {
   http_port="${http_port:-80}"
   read -r -p "HTTPS 宿主机映射端口 (默认 443): " https_port
   https_port="${https_port:-443}"
-  read -r -p "内置 MySQL 缓冲池大小 (1G内存建议 128M，默认 256M): " bp
-  bp="${bp:-256M}"
+  read -r -p "内置 MySQL 缓冲池大小 (默认 128M，大站点可填 256M 或更高): " bp
+  bp="${bp:-128M}"
   read -r -p "启用内置 Meilisearch？[Y/n] " use_search
   local search=true
   case "$use_search" in n|N|no|NO) search=false ;; esac

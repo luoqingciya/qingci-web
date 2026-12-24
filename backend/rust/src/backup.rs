@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use flate2::{Compression, GzBuilder};
+use flate2::Compression;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use roxmltree::{Document, ParsingOptions};
@@ -307,7 +307,7 @@ fn append_bytes<W: Write>(
 pub(crate) fn create_archive_core(
     archive_path: &Path,
     manifest_bytes: &[u8],
-    changed_tables: &[(String, Vec<u8>)],
+    changed_tables: &[(String, PathBuf)],
     upload_root: &Path,
     files_changed: &[String],
 ) -> Result<u64, String> {
@@ -318,18 +318,11 @@ pub(crate) fn create_archive_core(
 
     append_bytes(&mut tar, "manifest.json", manifest_bytes)?;
 
-    for (tbl, raw_jsonl) in changed_tables {
-        let mut gz_buf = Vec::new();
-        {
-            let mut enc = GzBuilder::new()
-                .mtime(0)
-                .write(&mut gz_buf, Compression::new(6));
-            enc.write_all(raw_jsonl)
-                .map_err(|e| format!("压缩表 {tbl} 失败：{e}"))?;
-            enc.finish()
-                .map_err(|e| format!("完成表 {tbl} 压缩失败：{e}"))?;
-        }
-        append_bytes(&mut tar, &format!("db/{tbl}.jsonl.gz"), &gz_buf)?;
+    // Python streams the JSONL into private gzip files while hashing the uncompressed rows.
+    for (tbl, path) in changed_tables {
+        let mut compressed = File::open(path).map_err(|e| format!("打开临时表 {tbl} 失败：{e}"))?;
+        tar.append_file(format!("db/{tbl}.jsonl.gz"), &mut compressed)
+            .map_err(|e| format!("归档表 {tbl} 失败：{e}"))?;
     }
 
     for rel in files_changed {
@@ -676,7 +669,7 @@ pub fn backup_create_archive(
     py: Python<'_>,
     archive_path: &str,
     manifest_bytes: &[u8],
-    changed_tables: Vec<(String, Vec<u8>)>,
+    changed_tables: Vec<(String, PathBuf)>,
     upload_root: &str,
     files_changed: Vec<String>,
 ) -> PyResult<u64> {

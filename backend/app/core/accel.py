@@ -230,7 +230,7 @@ def backup_scan_uploads_dir(upload_root: str, prev_files_json: str) -> str:
 def backup_create_archive(
     archive_path: str,
     manifest_bytes: bytes,
-    changed_tables: list[tuple[str, bytes]],
+    changed_tables: list[tuple[str, str]],
     upload_root: str,
     files_changed: list[str],
 ) -> int:
