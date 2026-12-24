@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PanelsTopLeft } from '@lucide/vue'
 import SelectField from '../../components/SelectField.vue'
 import ConfigReview from '../../components/ConfigReview.vue'
 import AdminListTools from '../../components/AdminListTools.vue'
@@ -250,7 +251,7 @@ function batchAction(id: number, action: string) {
 
     <dialog ref="dialogRef" class="modal" aria-labelledby="portal-dlg-title">
       <form class="modal__form" @submit.prevent="submitForm">
-        <h2 id="portal-dlg-title" class="modal__title">{{ editingId === null ? '新增导航卡片' : '编辑导航卡片' }}</h2>
+        <h2 id="portal-dlg-title" class="modal__title"><PanelsTopLeft aria-hidden="true" />{{ editingId === null ? '新增导航卡片' : '编辑导航卡片' }}</h2>
         <div class="form-row">
           <label class="field">
             <span>名称</span>
@@ -310,7 +311,6 @@ function batchAction(id: number, action: string) {
 .data-table th, .data-table td { padding: 0.7rem 0.6rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
 .cell-title { font-weight: 600; }
 .cell-sub { font-size: 0.72rem; margin: 0.15rem 0 0; }
-.actions-cell { display: flex; gap: 0.6rem; white-space: nowrap; }
 .link-btn { background: none; border: none; padding: 0; color: var(--color-accent); font-size: var(--text-xs); cursor: pointer; }
 .link-btn--danger { color: var(--color-danger); }
 .pill { display: inline-flex; padding: 0.15rem 0.5rem; border-radius: var(--radius-pill); font-size: 0.72rem; }

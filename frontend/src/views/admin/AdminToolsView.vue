@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import ToolScene from '../../components/ToolScene.vue'
+import PageState from '../../components/PageState.vue'
+import AdminTabBar from '../../components/AdminTabBar.vue'
 import SelectField from '../../components/SelectField.vue'
 import FileUploader from '../../components/FileUploader.vue'
-import { onMounted, reactive, ref } from 'vue'
+import { Link2, ClipboardList, PackageOpen, Timer } from '@lucide/vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
   createCronJob,
@@ -28,7 +32,6 @@ import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useRoute, useRouter } from 'vue-router'
-import { computed } from 'vue'
 import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 
@@ -230,22 +233,29 @@ onMounted(loadAll)
         <p class="muted">创建短链接、分享临时内容或管理定时任务。</p>
       </header>
 
-      <div class="tabs" role="group" aria-label="工具类型">
-        <button class="tab" :aria-pressed="tab === 'links'" type="button" @click="tab = 'links'">短链接 ({{ links.length }})</button>
-        <button class="tab" :aria-pressed="tab === 'pastes'" type="button" @click="tab = 'pastes'">加密剪贴板 ({{ pastes.length }})</button>
-        <button class="tab" :aria-pressed="tab === 'drops'" type="button" @click="tab = 'drops'">文件中转 ({{ drops.length }})</button>
-        <button class="tab" :aria-pressed="tab === 'cron'" type="button" @click="tab = 'cron'">定时任务 ({{ jobs.length }})</button>
-      </div>
+      <AdminTabBar role="group" aria-label="工具类型">
+        <button class="form-tab" :aria-pressed="tab === 'links'" type="button" @click="tab = 'links'"><Link2 :size="16" aria-hidden="true" />短链接<span>{{ links.length }}</span></button>
+        <button class="form-tab" :aria-pressed="tab === 'pastes'" type="button" @click="tab = 'pastes'"><ClipboardList :size="16" aria-hidden="true" />加密剪贴板<span>{{ pastes.length }}</span></button>
+        <button class="form-tab" :aria-pressed="tab === 'drops'" type="button" @click="tab = 'drops'"><PackageOpen :size="16" aria-hidden="true" />文件中转<span>{{ drops.length }}</span></button>
+        <button class="form-tab" :aria-pressed="tab === 'cron'" type="button" @click="tab = 'cron'"><Timer :size="16" aria-hidden="true" />定时任务<span>{{ jobs.length }}</span></button>
+      </AdminTabBar>
 
-      <p v-if="loading" role="status" class="muted">正在加载记录…</p>
+      <PageState v-if="loading" kind="loading" title="正在加载记录" />
       <p v-else-if="loadFailures.includes(tab)" role="alert">记录加载失败，<button class="link" type="button" @click="loadAll">重试</button></p>
       <!-- 短链接 -->
       <section v-show="tab === 'links'" class="tool-section">
         <form class="tool-form" @submit.prevent="submit(addLink)" :aria-busy="submitting">
-          <label class="wide">目标地址（必填）<input v-model="linkForm.target_url" class="input" type="url" required placeholder="https://example.com" /></label>
-          <label>自定义短码<input v-model="linkForm.code" class="input" placeholder="留空自动生成" /></label>
-          <label>备注标题<input v-model="linkForm.title" class="input" placeholder="选填" /></label>
-          <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '创建中…' : '创建短链' }}</button>
+          <header class="tool-intro">
+            <ToolScene scene="links" />
+            <h2>新建短链接</h2>
+            <p>{{ linkForm.code.trim() ? '/go/' + linkForm.code.trim() : '/go/…' }}</p>
+          </header>
+          <div class="tool-fields">
+            <label class="wide">目标地址（必填）<input v-model="linkForm.target_url" class="input" type="url" required placeholder="https://example.com" /></label>
+            <label>自定义短码<input v-model="linkForm.code" class="input" placeholder="留空自动生成" /></label>
+            <label>备注标题<input v-model="linkForm.title" class="input" placeholder="选填" /></label>
+            <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '创建中…' : '创建短链' }}</button>
+          </div>
         </form>
         <table v-if="links.length" class="data-table manage-list">
           <thead><tr><th>短链</th><th>目标地址</th><th>点击</th><th>操作</th></tr></thead>
@@ -261,18 +271,29 @@ onMounted(loadAll)
             </tr>
           </tbody>
         </table>
+        <p v-else-if="!loading && !loadFailures.includes('links')" class="tool-empty">
+          <Link2 :size="18" aria-hidden="true" />创建后可在这里复制短链接、查看点击次数。
+        </p>
       </section>
 
       <!-- 加密剪贴板 -->
       <section v-show="tab === 'pastes'" class="tool-section">
         <form class="tool-form" @submit.prevent="submit(addPaste)" :aria-busy="submitting">
-          <label>标题<input v-model="pasteForm.title" class="input" placeholder="选填" /></label>
-          <label>内容语言<input v-model="pasteForm.language" class="input" placeholder="text / json / sh" /></label>
-          <label>访问密码<input v-model="pasteForm.password" type="password" class="input" autocomplete="new-password" placeholder="选填" /></label>
-          <label>有效期（小时，0 为永久）<input v-model.number="pasteForm.expire_hours" class="input" type="number" min="0" required /></label>
-          <label class="wide">分享内容（必填）<textarea v-model="pasteForm.content" class="input" rows="5" required placeholder="输入文本或代码" /></label>
-          <label class="check"><input v-model="pasteForm.burn_after_read" type="checkbox" /> 阅后即焚</label>
-          <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '加密中…' : '加密生成分享链接' }}</button>
+          <header class="tool-intro">
+            <ToolScene scene="pastes" />
+            <h2>加密分享</h2>
+            <p>{{ pasteForm.content.length }} 字符 · {{ pasteForm.burn_after_read ? '阅后即焚' : '可重复查看' }}</p>
+            <small>{{ pasteForm.password ? '密码保护' : '未设密码' }} · {{ pasteForm.expire_hours === 0 ? '永久有效' : pasteForm.expire_hours + ' 小时' }}</small>
+          </header>
+          <div class="tool-fields">
+            <label>标题<input v-model="pasteForm.title" class="input" placeholder="选填" /></label>
+            <label>内容语言<input v-model="pasteForm.language" class="input" placeholder="text / json / sh" /></label>
+            <label>访问密码<input v-model="pasteForm.password" type="password" class="input" autocomplete="new-password" placeholder="选填" /></label>
+            <label>有效期（小时，0 为永久）<input v-model.number="pasteForm.expire_hours" class="input" type="number" min="0" required /></label>
+            <label class="wide">分享内容（必填）<textarea v-model="pasteForm.content" class="input" rows="5" required placeholder="输入文本或代码" /></label>
+            <label class="check"><input v-model="pasteForm.burn_after_read" type="checkbox" class="admin-switch" role="switch" /> 阅后即焚</label>
+            <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '加密中…' : '加密生成分享链接' }}</button>
+          </div>
         </form>
         <table v-if="pastes.length" class="data-table manage-list">
           <thead><tr><th>分享链接</th><th>标题</th><th>保护</th><th>查看</th><th>操作</th></tr></thead>
@@ -289,16 +310,26 @@ onMounted(loadAll)
             </tr>
           </tbody>
         </table>
+        <p v-else-if="!loading && !loadFailures.includes('pastes')" class="tool-empty">
+          <ClipboardList :size="18" aria-hidden="true" />生成的分享链接和查看次数会显示在这里。
+        </p>
       </section>
 
       <!-- 文件中转站 -->
       <section v-show="tab === 'drops'" class="tool-section">
         <form class="tool-form" @submit.prevent="submit(addDrop)" :aria-busy="submitting">
-          <FileUploader :key="uploadKey" class="wide" :disabled="submitting" @select="dropForm.file = $event[0]" />
-          <label>提取码<input v-model="dropForm.password" class="input" type="password" autocomplete="new-password" placeholder="选填" /></label>
-          <label>下载次数上限<input v-model.number="dropForm.max_downloads" class="input" type="number" min="1" placeholder="不限制" /></label>
-          <label>有效期（小时）<input v-model.number="dropForm.expire_hours" class="input" type="number" min="0" required /></label>
-          <button class="button button--primary" type="submit" :disabled="submitting || !dropForm.file">{{ submitting ? '上传中…' : '上传分享' }}</button>
+          <header class="tool-intro">
+            <ToolScene scene="drops" />
+            <h2>文件分享</h2>
+            <p>{{ dropForm.file ? fmtBytes(dropForm.file.size) : '待选择文件' }} · {{ dropForm.max_downloads ? '限下载 ' + dropForm.max_downloads + ' 次' : '不限下载次数' }}</p>
+          </header>
+          <div class="tool-fields">
+            <FileUploader :key="uploadKey" class="wide" :disabled="submitting" @select="dropForm.file = $event[0]" />
+            <label>提取码<input v-model="dropForm.password" class="input" type="password" autocomplete="new-password" placeholder="选填" /></label>
+            <label>下载次数上限<input v-model.number="dropForm.max_downloads" class="input" type="number" min="1" placeholder="不限制" /></label>
+            <label>有效期（小时）<input v-model.number="dropForm.expire_hours" class="input" type="number" min="0" required /></label>
+            <button class="button button--primary" type="submit" :disabled="submitting || !dropForm.file">{{ submitting ? '上传中…' : '上传分享' }}</button>
+          </div>
         </form>
         <table v-if="drops.length" class="data-table manage-list">
           <thead><tr><th>提取页</th><th>文件名</th><th>大小</th><th>下载</th><th>操作</th></tr></thead>
@@ -315,16 +346,26 @@ onMounted(loadAll)
             </tr>
           </tbody>
         </table>
+        <p v-else-if="!loading && !loadFailures.includes('drops')" class="tool-empty">
+          <PackageOpen :size="18" aria-hidden="true" />上传后可在这里查看提取链接和下载次数。
+        </p>
       </section>
 
       <!-- 定时任务 -->
       <section v-show="tab === 'cron'" class="tool-section">
         <form class="tool-form" @submit.prevent="submit(addCron)" :aria-busy="submitting">
-          <label class="wide">请求地址（必填）<input v-model="cronForm.url" class="input" type="url" required placeholder="https://example.com/health" /></label>
-          <label>任务名称（必填）<input v-model="cronForm.name" class="input" required placeholder="例如，服务检查" /></label>
-          <div>请求方法<SelectField v-model="cronForm.method" aria-label="请求方法" :options="['GET','POST','HEAD'].map(value => ({value,label:value}))" /></div>
-          <label>执行间隔（分钟）<input v-model.number="cronForm.interval_minutes" class="input" type="number" min="1" required /></label>
-          <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '添加中…' : '添加任务' }}</button>
+          <header class="tool-intro">
+            <ToolScene scene="cron" />
+            <h2>新建定时任务</h2>
+            <p>{{ cronForm.method }} · {{ cronForm.interval_minutes > 0 ? '每 ' + cronForm.interval_minutes + ' 分钟' : '请设置间隔' }}</p>
+          </header>
+          <div class="tool-fields">
+            <label class="wide">请求地址（必填）<input v-model="cronForm.url" class="input" type="url" required placeholder="https://example.com/health" /></label>
+            <label>任务名称（必填）<input v-model="cronForm.name" class="input" required placeholder="例如，服务检查" /></label>
+            <div>请求方法<SelectField v-model="cronForm.method" aria-label="请求方法" :options="['GET','POST','HEAD'].map(value => ({value,label:value}))" /></div>
+            <label>执行间隔（分钟）<input v-model.number="cronForm.interval_minutes" class="input" type="number" min="1" required /></label>
+            <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '添加中…' : '添加任务' }}</button>
+          </div>
         </form>
         <table v-if="jobs.length" class="data-table manage-list">
           <thead><tr><th>名称 / URL</th><th>周期</th><th>最近状态</th><th>操作</th></tr></thead>
@@ -341,6 +382,9 @@ onMounted(loadAll)
             </tr>
           </tbody>
         </table>
+        <p v-else-if="!loading && !loadFailures.includes('cron')" class="tool-empty">
+          <Timer :size="18" aria-hidden="true" />添加任务后可在这里查看运行结果和日志。
+        </p>
       </section>
     </div>
 
@@ -366,29 +410,63 @@ onMounted(loadAll)
 .tools-page { display: flex; flex-direction: column; gap: 1.15rem; }
 .page-title { margin: 0; font-size: 1.5rem; font-weight: 600; }
 .muted { color: var(--color-text-muted); font-size: var(--text-xs); margin: 0.25rem 0 0; }
-.tabs { display: flex; flex-wrap: wrap; gap: 0.45rem; }
-.tab { padding: 0.45rem 0.9rem; border: 1px solid var(--color-border); border-radius: var(--radius-pill); background: var(--color-surface); color: var(--color-text-muted); font-size: var(--text-sm); cursor: pointer; }
-.tab[aria-pressed=true] { border-color: var(--color-accent-border); background: var(--color-accent-soft); color: var(--color-accent); }
-.tool-section { min-width:0; border-top:1px solid var(--color-border-soft); }
+.tools-page .form-tabs { margin:0; }
+.form-tab span {
+  min-width:1.45rem; padding:.05rem .35rem; border-radius:var(--radius-pill);
+  background:var(--color-hover); font-size:var(--text-xs); font-variant-numeric:tabular-nums;
+}
+.tool-section { min-width:0; container-type:inline-size; }
 .tool-form {
-  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));
-  gap:1rem; align-items:end; padding:1.3rem 0; color:var(--color-text-secondary); font-size:var(--text-sm);
+  display:grid; grid-template-columns:minmax(0,27%) minmax(0,1fr);
+  background:var(--color-surface); border:1px solid var(--color-border-soft);
+  border-radius:var(--radius-lg); margin-bottom:1.5rem;
+  color:var(--color-text-secondary); font-size:var(--text-sm);
 }
-.tool-form > :is(label,div):not(.check,.uploader) { display:grid; gap:.45rem; min-width:0; }
-.tool-form .wide { grid-column:1/-1; }
-.tool-form .check { display:flex; align-items:center; gap:.5rem; min-height:2.65rem; }
-.tool-form .button { justify-self:start; min-height:2.65rem; }
-.tool-form .input { min-width:0; }
-@media(max-width:60rem) { .tab { min-height:44px; } }
-@media(max-width:32rem) {
-  .tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .tab { padding:.45rem .25rem; }
-  .tool-form .button { width:100%; }
+.tool-intro {
+  position:relative; isolation:isolate; overflow:hidden; display:grid; justify-items:center;
+  align-content:center; text-align:center; gap:.5rem; padding:1.5rem;
+  border-radius:inherit; border-start-end-radius:0; border-end-end-radius:0;
+  border-right:1px solid var(--color-border-soft); color:var(--color-accent);
+  background:radial-gradient(ellipse at 50% 38%,#34313a,#191e2d 54%,#111521);
 }
+.tool-intro small { font-size:var(--text-xs); color:var(--color-text-muted); }
+.tool-empty {
+  display:flex; align-items:center; justify-content:center; gap:.65rem; color:var(--color-text-muted);
+  font-size:var(--text-xs); line-height:1.65; margin:0; padding:1.5rem .4rem;
+  border-top:1px solid var(--color-border-soft);
+}
+.tool-empty svg { flex:none; }
+.tool-intro h2 { margin:.5rem 0 0; color:var(--color-text); font-size:1.18rem; }
+.tool-intro p { margin:0; font-size:var(--text-xs); overflow-wrap:anywhere; max-width:100%; }
+.tool-fields {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem 1.25rem;
+  align-items:end; padding:clamp(1.1rem, 3cqi, 2rem);
+}
+.tool-fields > :is(label,div):not(.check,.uploader) { display:grid; gap:.45rem; min-width:0; }
+.tool-fields .wide { grid-column:1/-1; }
+.tool-fields .check { display:flex; align-items:center; gap:.6rem; min-height:44px; cursor:pointer; }
+.tool-fields .button { grid-column:-2/-1; justify-self:end; min-height:44px; min-width:8rem; }
+.tool-fields .input { min-width:0; }
+@container(max-width:52rem) {
+  .tool-intro {
+    grid-template-columns:minmax(0,1fr); justify-items:start; text-align:left; align-items:center;
+    padding:1rem 35% 1rem 1.15rem; gap:.18rem; border-radius:var(--radius-lg) var(--radius-lg) 0 0;
+    border-right:none; border-bottom:1px solid var(--color-border-soft);
+    background:linear-gradient(110deg,var(--color-accent-soft),transparent);
+  }
+  .tool-intro svg { position:absolute; right:1%; top:50%; transform:translateY(-50%); width:34%; max-width:10rem; }
+  .tool-intro h2 { font-size:var(--text-base); margin:0; }
+  .tool-form { grid-template-columns:minmax(0,1fr); }
+}
+@container(max-width:32rem) {
+  .tool-fields { grid-template-columns:minmax(0,1fr); }
+  .tool-fields .button { width:100%; }
+  .tool-intro { padding-left:1rem; }
+}
+@media(max-width:23rem) { .form-tab span { display:none; } }
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
 .data-table th, .data-table td { padding: 0.65rem 0.5rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
 .break-all { overflow-wrap:anywhere; }
-.actions-cell { display: flex; gap: 0.6rem; white-space: nowrap; }
 .link-btn { background: none; border: none; padding: 0; color: var(--color-accent); font-size: var(--text-xs); cursor: pointer; }
 .link-btn--danger { color: var(--color-danger); }
 .modal { width: min(640px, calc(100vw - 2rem)); padding: 0; border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface-modal); color: var(--color-text); }

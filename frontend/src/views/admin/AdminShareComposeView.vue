@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useAuthStore } from '../../stores/auth'
+import AdminHorizon from '../../components/AdminHorizon.vue'
+import { Eye, Images, Smile, Send, Save, ArrowLeft, ArrowRight, X } from '@lucide/vue'
 import PageHeader from '../../components/PageHeader.vue'
 /**
  * 后台「发动态」（规划书 9.3 / 9.4 / 9.5）。
@@ -32,6 +35,9 @@ const router = useRouter()
 const toast = useToast()
 
 const dialog = useDialog()
+const auth = useAuthStore()
+const author = computed(() => auth.user?.display_name || auth.user?.username || '站长')
+const moods = ['开心', '平静', '期待', '感慨', '疲惫']
 
 const shareId = computed(() => String(route.params.id ?? 'new'))
 const isNew = computed(() => shareId.value === 'new')
@@ -53,6 +59,30 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
 const uploading = ref(false)
+const previewImages = computed(() => form.images.filter(image => image.url))
+const dragging = ref<number>()
+const dropTarget = ref<number>()
+const sortMessage = ref('')
+
+function endDrag() {
+  dragging.value = dropTarget.value = undefined
+}
+function startDrag(event: DragEvent, index: number) {
+  if (uploading.value || !event.dataTransfer) return
+  dragging.value = index
+  event.dataTransfer.setData('application/x-qingci-share-image', String(index))
+  event.dataTransfer.effectAllowed = 'move'
+}
+function moveImage(from: number | undefined, to: number) {
+  endDrag()
+  if (from == null || from === to || uploading.value || saving.value || !form.images[to]) return
+  const moved = form.images[from]
+  if (!moved) return
+  form.images.splice(from, 1)
+  form.images.splice(to, 0, moved)
+  sortMessage.value = `第 ${from + 1} 张图片已移至第 ${to + 1} 位`
+}
+
 const incomplete = computed(() => form.images.some(image => !image.url))
 let disposed = false
 const error = ref<string | null>(null)
@@ -150,6 +180,7 @@ async function onPickImages(files: File[]): Promise<void> {
     toast.error('请等当前图片上传完成后再添加')
     return
   }
+  endDrag()
   const start = form.images.length
   const accepted = files.slice(0, MAX_IMAGES - start)
   if (files.length > accepted.length) {
@@ -258,17 +289,15 @@ function returnToList() {
   <ContentPage area="admin">
     <AdminNav />
 
-    <PageHeader :title="heading">
+    <PageHeader class="admin-sticky" :title="heading">
       <div class="head__actions">
-        <span v-if="!loading && !loadError && !saving && (dirty || !isNew)" role="status" :class="{ 'head__dirty': dirty }">
-          {{ dirty ? '未保存' : '已保存' }}
-        </span>
         <button
           class="button button--sm button--primary"
           type="button"
-          :disabled="loading || Boolean(loadError) || saving || uploading || incomplete"
+          :disabled="loading || Boolean(loadError) || saving || uploading || incomplete || (!charCount && !form.images.length)"
           @click="save"
         >
+          <component :is="isNew ? Send : Save" :size="15" aria-hidden="true" />
           {{ uploading ? '上传图片中…' : saving ? '保存中…' : isNew ? '发布' : '保存' }}
         </button>
         <button type="button" class="button button--sm" @click="returnToList">返回列表</button>
@@ -289,66 +318,106 @@ function returnToList() {
       <p v-if="error" class="alert">{{ error }}</p>
 
       <div class="form" :inert="saving">
-        <label class="field">
-          <span class="field__label">
-            正文
+        <section class="composer" aria-label="动态编辑器">
+          <div class="byline">
+            <span class="avatar" aria-hidden="true">{{ Array.from(author)[0] }}</span>
+            <div>
+              <strong>{{ author }}</strong>
+              <span role="status" :class="{ 'head__dirty':dirty }">
+                {{ saving ? '保存中…' : dirty ? '草稿 · 未保存' : isNew ? '新草稿' : '已保存' }}
+              </span>
+            </div>
             <span class="counter" :class="{ 'counter--over': overThreshold }">
               {{ charCount }} 字
             </span>
-          </span>
+          </div>
           <textarea
+            aria-label="动态正文"
             v-model="form.content"
             class="textarea"
-            rows="8"
-            placeholder="记录点什么… 支持粘贴截图或 Ctrl/⌘ + Enter 发布"
+            rows="6"
+            placeholder="此刻想分享什么？"
             @paste="onPaste"
           />
-        </label>
+          <div class="editor-help">支持粘贴图片<span>Ctrl / ⌘ + Enter {{ isNew ? '发布' : '保存' }}</span></div>
 
-        <p v-if="overThreshold" class="boundary">
-          内容已超过 {{ BLOG_HINT_THRESHOLD }} 字，这类内容更适合作为博客文章。
-          <button class="link" type="button" :disabled="uploading || incomplete" @click="switchToBlog">改为博客</button>
-        </p>
+          <p v-if="overThreshold" class="boundary">
+            内容已超过 {{ BLOG_HINT_THRESHOLD }} 字，这类内容更适合作为博客文章。
+            <button class="link" type="button" :disabled="uploading || incomplete" @click="switchToBlog">改为博客</button>
+          </p>
 
-        <div class="field">
-          <span class="field__label">图片（最多 {{ MAX_IMAGES }} 张）</span>
-          <div v-if="form.images.length" class="grid">
-            <div v-for="(image, index) in form.images" :key="image.id" class="grid__item">
-              <img v-if="image.url" class="grid__image" :src="image.url" :alt="`第 ${index + 1} 张图片`" />
-              <div v-else class="grid__pending" role="status">
-                <span>{{ image.file?.name }}</span>
-                <span v-if="image.error" class="hint--error">{{ image.error }}</span>
-                <button v-if="image.error" class="link" type="button" :disabled="uploading"
-                  @click="uploadImages([image])">重试</button>
-                <span v-else>等待上传完成…</span>
+          <div class="field media">
+            <span class="field__label"><Images :size="17" aria-hidden="true" /> 图片 <span class="counter">{{ form.images.length }} / {{ MAX_IMAGES }}</span></span>
+            <span role="status" class="sr-only">{{ sortMessage }}</span>
+            <div v-if="form.images.length" class="grid">
+              <div v-for="(image, index) in form.images" :key="image.id" class="grid__item"
+                :class="{ 'is-target':dropTarget === index && dragging !== index }"
+                :draggable="!uploading && form.images.length > 1"
+                @dragstart="startDrag($event, index)" @dragend="endDrag"
+                @dragover.prevent="dragging != null && (dropTarget = index)"
+                @drop.prevent="moveImage(dragging, index)">
+                <div v-if="form.images.length > 1" class="reorder">
+                  <button type="button" :disabled="uploading || !index" :aria-label="`前移第 ${index+1} 张图片`" @click="moveImage(index,index-1)">
+                    <ArrowLeft :size="16" aria-hidden="true" />
+                  </button>
+                  <button type="button" :disabled="uploading || index === form.images.length - 1" :aria-label="`后移第 ${index+1} 张图片`" @click="moveImage(index,index+1)">
+                    <ArrowRight :size="16" aria-hidden="true" />
+                  </button>
+                </div>
+                <img v-if="image.url" draggable="false" class="grid__image" :src="image.url" :alt="`第 ${index + 1} 张图片`" />
+                <div v-else class="grid__pending" role="status">
+                  <span>{{ image.file?.name }}</span>
+                  <span v-if="image.error" class="hint--error">{{ image.error }}</span>
+                  <button v-if="image.error" class="link" type="button" :disabled="uploading"
+                    @click="uploadImages([image])">重试</button>
+                  <span v-else>等待上传完成…</span>
+                </div>
+                <button
+                  class="grid__remove"
+                  type="button"
+                  :aria-label="`移除第 ${index + 1} 张图片`"
+                  :disabled="uploading"
+                  @click="form.images.splice(index, 1)"
+                >
+                  <X :size="16" aria-hidden="true" />
+                </button>
               </div>
-              <button
-                class="grid__remove"
-                type="button"
-                :aria-label="`移除第 ${index + 1} 张图片`"
-                :disabled="uploading"
-                @click="form.images.splice(index, 1)"
-              >
-                ×
-              </button>
+            </div>
+            <p v-if="incomplete && !uploading" class="hint hint--error">请重试或移除失败的图片后再发布。</p>
+            <FileUploader
+              :key="form.images.length"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              :disabled="uploading || form.images.length >= MAX_IMAGES"
+              :label="uploading ? '上传中…' : '添加图片'"
+              hint="可拖入或粘贴 · JPG / PNG / WebP"
+              @select="onPickImages"
+            />
+          </div>
+
+          <div class="field">
+            <label for="share-mood" class="field__label"><Smile :size="17" aria-hidden="true" /> 心情（可选）</label>
+            <div class="moods">
+              <button v-for="mood in moods" :key="mood" type="button" :aria-pressed="form.mood === mood"
+                @click="form.mood = form.mood === mood ? '' : mood">{{ mood }}</button>
+              <input id="share-mood" v-model="form.mood" class="input" type="text" maxlength="32" placeholder="自定义心情" />
             </div>
           </div>
-          <p v-if="incomplete && !uploading" class="hint hint--error">请重试或移除失败的图片后再发布。</p>
-          <FileUploader
-            accept="image/jpeg,image/png,image/webp"
-            multiple
-            :disabled="uploading || form.images.length >= MAX_IMAGES"
-            :label="uploading ? '上传中…' : '添加图片'"
-            :hint="`最多 ${MAX_IMAGES} 张，JPG / PNG / WebP`"
-            compact
-            @select="onPickImages"
-          />
-        </div>
-
-        <label class="field field--narrow">
-          <span class="field__label">心情（可选）</span>
-          <input v-model="form.mood" class="input" type="text" maxlength="32" placeholder="开心" />
-        </label>
+        </section>
+        <aside class="post-preview" aria-label="动态预览">
+          <div class="preview-head"><Eye :size="17" aria-hidden="true" /> 实时预览</div>
+          <div v-if="!charCount && !previewImages.length && !form.mood.trim()" class="post-empty">
+            <AdminHorizon />
+            <p>写下此刻，预览动态的排版。</p>
+          </div>
+          <article v-else>
+            <div class="post-meta">动态 <span v-if="form.mood.trim()">{{ form.mood.trim() }}</span></div>
+            <p v-if="charCount" class="post-body">{{ form.content.trim() }}</p>
+            <div v-if="previewImages.length" class="post-grid" :data-count="previewImages.length">
+              <img v-for="(image,index) in previewImages" :key="image.id" :src="image.url" :alt="`预览图片 ${index + 1}`" />
+            </div>
+          </article>
+        </aside>
       </div>
     </template>
   </ContentPage>
@@ -362,38 +431,60 @@ function returnToList() {
   gap: 0.6rem;
 }
 
-.head__dirty {
-  font-size: 0.75rem;
-  color: var(--color-warn);
-}
 
 .form {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
+  display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);
+  background:var(--color-surface); border:1px solid var(--color-border-soft);
+  border-radius:var(--radius-lg); overflow:clip;
 }
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+.composer,.post-preview { padding:clamp(1rem,2vw,1.7rem); min-width:0; }
+.byline,.editor-help,.preview-head,.post-meta,.moods { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; }
+.byline { font-size:var(--text-sm); margin-bottom:1.1rem; }
+.byline strong { display:block; overflow-wrap:anywhere; }
+.byline > div { min-width:0; }
+.byline [role=status] { color:var(--color-text-muted); font-size:var(--text-xs); }
+.byline .head__dirty { color:var(--color-warn); }
+.avatar {
+  display:grid; place-items:center; background:linear-gradient(145deg,var(--color-accent),var(--color-accent-2));
+  border-radius:50%; font-size:1.1rem; font-weight:600; color:var(--color-bg-deep); width:2.65rem; height:2.65rem;
 }
-
-.field--narrow {
-  max-width: 16rem;
+.editor-help { font-size:var(--text-xs); color:var(--color-text-muted); justify-content:space-between; padding:.5rem 0; }
+.field { min-width:0; display:flex; flex-direction:column; gap:.7rem; margin-top:1.15rem; }
+.media .uploader { justify-content:center; }
+.field__label { display:flex; align-items:center; gap:.5rem; font-size:var(--text-sm); font-weight:600; }
+.field__label svg { color:var(--color-accent); }
+.moods button {
+  min-height:var(--tap-size); padding:.25rem .75rem; color:var(--color-text-secondary); cursor:pointer;
+  background:var(--color-hover); border:1px solid transparent; border-radius:var(--radius-pill); font-size:var(--text-xs);
 }
-
-.field__label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 0.8125rem;
+.moods button:is(:hover,[aria-pressed=true]) { background:var(--color-accent-soft); color:var(--color-accent); border-color:var(--color-accent-border); }
+.moods .input { flex:1 1 8rem; min-width:0; }
+.post-preview { border-left:1px solid var(--color-border-soft); background:radial-gradient(ellipse at 50% 28%,#292834,#151a28 55%,#10131d); }
+.preview-head,.post-meta,.post-empty { font-size:var(--text-sm); color:var(--color-text-muted); }
+.post-meta { overflow-wrap:anywhere; font-size:var(--text-xs); }
+.post-meta span { color:var(--color-accent); background:var(--color-accent-soft); padding:.18rem .55rem; border-radius:var(--radius-sm); }
+.post-preview article { margin-top:1.25rem; border-left:1px solid var(--color-accent-border); padding-left:1.1rem; }
+.post-body { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.9; font-size:.9375rem; margin:.8rem 0 0; }
+.post-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.4rem; margin-top:.85rem; }
+.post-grid img { width:100%; aspect-ratio:1; border-radius:var(--radius-sm); object-fit:cover; }
+.post-grid[data-count="1"] { grid-template-columns:1fr; }
+.post-grid[data-count="1"] img { aspect-ratio:auto; }
+.post-grid:is([data-count="2"],[data-count="4"]) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.post-empty { overflow:hidden; text-align:center; padding:5rem 0; }
+.post-empty .horizon { width:150%; margin-left:-48%; mask-image:radial-gradient(ellipse 54% 61% at 60% 53%,#000 54%,transparent); }
+.counter { margin-left:auto; color:var(--color-text-muted); font-size:var(--text-xs); font-variant-numeric:tabular-nums; font-weight:400; }
+@media(max-width:65rem) {
+  .form { grid-template-columns:minmax(0,1fr); }
+  .post-preview { border-left:0; border-top:1px solid var(--color-border-soft); }
+  .post-empty { padding:1rem 0; }
+  .post-empty .horizon { max-height:8rem; }
 }
-
-.counter {
-  font-variant-numeric: tabular-nums;
+@media(max-width:40rem) {
+  .editor-help span { display:none; }
+  .moods { gap:.4rem; }
+  .moods button { padding-inline:.6rem; }
+  .grid__item .grid__remove { width:44px; height:44px; }
 }
-
 .counter--over {
   color: var(--color-warn);
 }
@@ -411,6 +502,7 @@ function returnToList() {
 }
 
 .textarea {
+  display:block; min-height:11rem;
   resize: vertical;
 }
 
@@ -421,7 +513,7 @@ function returnToList() {
 }
 
 .boundary {
-  margin: -0.5rem 0 0;
+  margin: .35rem 0 0;
   padding: 0.6rem 0.8rem;
   border: 1px solid var(--color-warn-soft);
   border-radius: var(--radius-sm);
@@ -431,14 +523,22 @@ function returnToList() {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%,7rem), 1fr));
   gap: 0.5rem;
   max-width: 30rem;
 }
 
 .grid__item {
-  position: relative;
+  position:relative; min-width:0; display:flex; flex-direction:column; border-radius:var(--radius-sm);
 }
+.grid__item[draggable=true] { cursor:grab; }
+.grid__item.is-target { outline:2px solid var(--color-accent); outline-offset:2px; }
+.reorder { order:1; display:flex; justify-content:space-between; }
+.reorder button,.grid__remove { display:grid; place-items:center; cursor:pointer; border:0; color:var(--color-text); }
+.reorder button { min-height:var(--tap-size); flex:1; background:transparent; }
+.reorder button:disabled { cursor:default; opacity:.4; }
+.reorder button:enabled:hover { color:var(--color-accent); background:var(--color-hover); }
+.sr-only { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
 
 .grid__pending {
   display: grid;
@@ -463,8 +563,8 @@ function returnToList() {
   position: absolute;
   top: 0.25rem;
   right: 0.25rem;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 2rem;
+  height: 2rem;
   padding: 0;
   border: none;
   border-radius: 50%;

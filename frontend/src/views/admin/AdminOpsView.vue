@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import AdminTabBar from '../../components/AdminTabBar.vue'
+import {
+  Bell, TriangleAlert, Check, Save, ScrollText, Settings2, Activity, ShieldCheck, CloudUpload, Cpu, ListChecks, MonitorSmartphone,
+  HeartPulse, SlidersHorizontal, Mail, Webhook, History, ChartNoAxesCombined,
+} from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import LoginProtection from '../../components/ops/LoginProtection.vue'
 import RuntimeLogViewer from '../../components/ops/RuntimeLogViewer.vue'
@@ -12,7 +17,7 @@ import ConfigReview from '../../components/ConfigReview.vue'
  * 2. 运行日志查看器（FastAPI / Rust 网关 / Nginx 错误与访问日志，支持搜索与级别筛选）；
  * 3. 安全与运维操作审计日志（登录、证书、备份恢复、SSH 票据等关键记录）。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import {
   banIpAddress,
@@ -51,8 +56,11 @@ const review = ref<InstanceType<typeof ConfigReview>>()
 const route = useRoute()
 const router = useRouter()
 const tabs = [
-  ['alerts', '告警设置'], ['protection', '登录保护'], ['logs', '运行日志'],
-  ['audit', '操作审计'], ['runtime', '动态参数'],
+  ['alerts', '告警设置', '告警', Bell],
+  ['protection', '登录保护', '防护', ShieldCheck],
+  ['logs', '运行日志', '日志', ScrollText],
+  ['audit', '操作审计', '审计', History],
+  ['runtime', '动态参数', '参数', Settings2],
 ] as const
 const activeTab = computed(() => tabs.find(([key]) => route.query.tab === key)?.[0] ?? 'alerts')
 function selectTab(tab: string) {
@@ -105,8 +113,23 @@ const activeRules = computed(() => [
   alertForm.todo_digest_enabled, alertForm.alert_login_new_device, alertForm.alert_recovery_enabled,
 ].filter(Boolean).length)
 const activeChannels = computed(() =>
-  Number(alertForm.smtp_enabled) + Number(alertForm.webhook_enabled),
+  [alertForm.smtp_enabled, alertForm.webhook_enabled].filter(Boolean).length,
 )
+
+// 测试接口使用服务端已保存的配置，不能把一次测试当作实时在线状态。
+const lastTest = reactive<{ smtp?: boolean; webhook?: boolean }>({})
+const alertSaved = ref(false)
+let savedTimer: ReturnType<typeof setTimeout> | undefined
+onUnmounted(() => clearTimeout(savedTimer))
+const smtpSummary = computed(() => {
+  if (alertForm.smtp_host) return alertForm.smtp_host + (alertForm.smtp_port ? ' · ' + alertForm.smtp_port : '')
+  return rawConfig.value?.env_smtp_ready ? '使用环境变量' : '未配置 SMTP'
+})
+const webhookSummary = computed(() => {
+  const provider = webhookProviders.find(p => p.code === alertForm.webhook_provider)?.label ?? 'Webhook'
+  return provider + (alertForm.webhook_url.trim() ? ' · 待保存' : rawConfig.value?.has_webhook_url ? ' · 已配置' : ' · 未配置')
+})
+watch(alertForm, () => { alertSaved.value = false }, { flush:'sync' })
 
 const alertHistory = ref<OpsAlertHistoryItem[]>([])
 const alertHistoryTotal = ref(0)
@@ -239,6 +262,10 @@ async function saveAlertConfig(): Promise<void> {
       audit_retain_days: Number(alertForm.audit_retain_days) || 90,
     })
     hydrateAlertForm(saved)
+    lastTest.smtp = lastTest.webhook = undefined
+    clearTimeout(savedTimer)
+    alertSaved.value = true
+    savedTimer = setTimeout(() => { alertSaved.value = false }, 2100)
     toast.success('运维告警配置已保存')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '保存告警配置失败')
@@ -251,7 +278,9 @@ async function handleTestAlert(channel: 'all' | 'smtp' | 'webhook'): Promise<voi
   testingChannel.value = channel
   try {
     const res = await testAlertChannel(channel)
-    if (res.sent) {
+    if (channel !== 'webhook') lastTest.smtp = res.smtp?.ok
+    if (channel !== 'smtp') lastTest.webhook = res.webhook?.ok
+    if (res.sent && res.smtp?.ok !== false && res.webhook?.ok !== false) {
       toast.success('测试通知已发送，请检查邮箱或 Webhook 终端')
     } else {
       const reasons = [
@@ -430,13 +459,17 @@ onMounted(() => {
     <AdminNav />
     <ConfigReview ref="review" />
 
-    <PageHeader title="运维中心">
-      <div class="ops-tabs" aria-label="运维功能" role="tablist" @keydown="moveTabFocus">
-        <button v-for="[key, title] in tabs" :key="key" type="button" role="tab"
-          class="button button--sm" :class="{ 'button--primary': activeTab === key }"
+    <PageHeader class="ops-head" title="运维中心">
+      <AdminTabBar class="ops-tabs form-tabs--compact" aria-label="运维功能" role="tablist" @keydown="moveTabFocus">
+        <button v-for="[key, title, short, icon] in tabs" :key="key" type="button" role="tab"
+          class="form-tab" :aria-label="title"
           :aria-selected="activeTab === key" :tabindex="activeTab === key ? 0 : -1"
-          @click="selectTab(key)">{{ title }}</button>
-      </div>
+          @click="selectTab(key)">
+          <component :is="icon" :size="16" aria-hidden="true" />
+          <span class="full-label">{{ title }}</span>
+          <span class="short-label">{{ short }}</span>
+        </button>
+      </AdminTabBar>
     </PageHeader>
 
     <LoginProtection v-if="activeTab === 'protection'" />
@@ -457,55 +490,65 @@ onMounted(() => {
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">自动巡检</h2>
+              <h2 class="card-title inspection"><Activity :size="19" aria-hidden="true" />自动巡检</h2>
               <p class="muted card-sub">
                 {{ activeRules }} 项规则已选 · {{ activeChannels }} 个通知通道已启用
               </p>
             </div>
-            <label class="switch-label">
-              <input v-model="alertForm.enabled" type="checkbox" />
+            <label class="switch-label master-switch">
+              <input v-model="alertForm.enabled" type="checkbox" class="admin-switch" role="switch" />
               <span>{{ alertForm.enabled ? '告警已启用' : '告警已暂停' }}</span>
             </label>
           </div>
 
+          <div v-if="alertForm.enabled && !activeChannels" class="channel-notice" role="status">
+            <TriangleAlert :size="17" aria-hidden="true" />
+            <span>尚未启用通知通道。请在下方开启邮件或 Webhook 并保存，才能收到告警。</span>
+          </div>
           <div class="rule-grid">
             <label class="check-card">
-              <input v-model="alertForm.alert_ssl_failure" type="checkbox" />
+              <ShieldCheck :size="19" aria-hidden="true" />
+              <input v-model="alertForm.alert_ssl_failure" type="checkbox" class="admin-switch" role="switch" />
               <span>
                 <strong>证书续签与到期提醒</strong>
                 <small class="muted">证书续签失败或临近到期时立即推送</small>
               </span>
             </label>
             <label class="check-card">
-              <input v-model="alertForm.alert_backup_failure" type="checkbox" />
+              <CloudUpload :size="19" aria-hidden="true" />
+              <input v-model="alertForm.alert_backup_failure" type="checkbox" class="admin-switch" role="switch" />
               <span>
                 <strong>WebDAV 备份失败告警</strong>
                 <small class="muted">自动或手动备份上传异常时推送</small>
               </span>
             </label>
             <label class="check-card">
-              <input v-model="alertForm.alert_resource_enabled" type="checkbox" />
+              <Cpu :size="19" aria-hidden="true" />
+              <input v-model="alertForm.alert_resource_enabled" type="checkbox" class="admin-switch" role="switch" />
               <span>
                 <strong>服务器资源阈值告警</strong>
                 <small class="muted">每 5 分钟检查磁盘和内存</small>
               </span>
             </label>
             <label class="check-card">
-              <input v-model="alertForm.todo_digest_enabled" type="checkbox" />
+              <ListChecks :size="19" aria-hidden="true" />
+              <input v-model="alertForm.todo_digest_enabled" type="checkbox" class="admin-switch" role="switch" />
               <span>
                 <strong>每日待办到期摘要</strong>
                 <small class="muted">按时推送今日和逾期待办</small>
               </span>
             </label>
             <label class="check-card">
-              <input v-model="alertForm.alert_login_new_device" type="checkbox" />
+              <MonitorSmartphone :size="19" aria-hidden="true" />
+              <input v-model="alertForm.alert_login_new_device" type="checkbox" class="admin-switch" role="switch" />
               <span>
                 <strong>新设备 / 新 IP 登录提醒</strong>
                 <small class="muted">检测到未知来源 IP 或设备登录后台时推送</small>
               </span>
             </label>
             <label class="check-card">
-              <input v-model="alertForm.alert_recovery_enabled" type="checkbox" />
+              <HeartPulse :size="19" aria-hidden="true" />
+              <input v-model="alertForm.alert_recovery_enabled" type="checkbox" class="admin-switch" role="switch" />
               <span>
                 <strong>资源恢复通知</strong>
                 <small class="muted">磁盘或内存回落至阈值 5% 以下时补发恢复消息</small>
@@ -514,9 +557,9 @@ onMounted(() => {
           </div>
 
           <details class="ops-fold">
-            <summary>阈值与通知时间<span>{{ alertForm.quiet_hours_enabled ? '免打扰已开启' : '全天接收' }}</span></summary>
+            <summary><SlidersHorizontal :size="17" aria-hidden="true" />阈值与通知时间<span>{{ alertForm.quiet_hours_enabled ? '免打扰已开启' : '全天接收' }}</span></summary>
             <label class="check-card">
-              <input v-model="alertForm.quiet_hours_enabled" type="checkbox" />
+              <input v-model="alertForm.quiet_hours_enabled" type="checkbox" class="admin-switch" role="switch" />
               <span>
                 <strong>开启免打扰静默时段</strong>
                 <small class="muted">仅暂停一般告警，紧急错误仍会发送</small>
@@ -562,7 +605,15 @@ onMounted(() => {
         <div class="channels">
           <!-- SMTP 通道 -->
           <details class="card ops-fold">
-            <summary>邮件通知<span :class="{ enabled: alertForm.smtp_enabled }">{{ alertForm.smtp_enabled ? '已启用' : '未启用' }}</span></summary>
+            <summary class="channel-summary">
+              <Mail :size="18" aria-hidden="true" />
+              <div>邮件通知<small>{{ smtpSummary }}</small></div>
+              <span :class="{ enabled: alertForm.smtp_enabled }">{{ alertForm.smtp_enabled ? '已启用' : '未启用' }}
+                <small v-if="lastTest.smtp != null" :class="lastTest.smtp ? 'test-ok' : 'test-failed'">
+                  上次测试{{ lastTest.smtp ? '成功' : '失败' }}
+                </small>
+              </span>
+            </summary>
             <div class="card-head">
               <div>
                 <p class="muted card-sub">
@@ -570,7 +621,7 @@ onMounted(() => {
                 </p>
               </div>
               <label class="switch-label">
-                <input v-model="alertForm.smtp_enabled" type="checkbox" />
+                <input v-model="alertForm.smtp_enabled" type="checkbox" class="admin-switch" role="switch" />
                 <span>启用</span>
               </label>
             </div>
@@ -603,10 +654,11 @@ onMounted(() => {
             </div>
 
             <div class="card-actions">
+              <small class="card-sub">使用已保存的配置测试</small>
               <button
                 class="button button--sm"
                 type="button"
-                :disabled="testingChannel !== null"
+                :disabled="testingChannel !== null || alertSaving"
                 @click="handleTestAlert('smtp')"
               >
                 {{ testingChannel === 'smtp' ? '发送中…' : '测试邮件通道' }}
@@ -616,13 +668,21 @@ onMounted(() => {
 
           <!-- Webhook 通道 -->
           <details class="card ops-fold">
-            <summary>Webhook 推送<span :class="{ enabled: alertForm.webhook_enabled }">{{ alertForm.webhook_enabled ? '已启用' : '未启用' }}</span></summary>
+            <summary class="channel-summary">
+              <Webhook :size="18" aria-hidden="true" />
+              <div>Webhook 推送<small>{{ webhookSummary }}</small></div>
+              <span :class="{ enabled: alertForm.webhook_enabled }">{{ alertForm.webhook_enabled ? '已启用' : '未启用' }}
+                <small v-if="lastTest.webhook != null" :class="lastTest.webhook ? 'test-ok' : 'test-failed'">
+                  上次测试{{ lastTest.webhook ? '成功' : '失败' }}
+                </small>
+              </span>
+            </summary>
             <div class="card-head">
               <div>
                 <p class="muted card-sub">支持企业微信、钉钉、Bark、Telegram 及通用 JSON。</p>
               </div>
               <label class="switch-label">
-                <input v-model="alertForm.webhook_enabled" type="checkbox" />
+                <input v-model="alertForm.webhook_enabled" type="checkbox" class="admin-switch" role="switch" />
                 <span>启用</span>
               </label>
             </div>
@@ -658,10 +718,11 @@ onMounted(() => {
             </div>
 
             <div class="card-actions">
+              <small class="card-sub">使用已保存的配置测试</small>
               <button
                 class="button button--sm"
                 type="button"
-                :disabled="testingChannel !== null"
+                :disabled="testingChannel !== null || alertSaving"
                 @click="handleTestAlert('webhook')"
               >
                 {{ testingChannel === 'webhook' ? '推送中…' : '测试 Webhook' }}
@@ -678,19 +739,20 @@ onMounted(() => {
             <button
               class="button button--sm"
               type="button"
-              :disabled="testingChannel !== null"
+              :disabled="testingChannel !== null || alertSaving"
               @click="handleTestAlert('all')"
             >
               {{ testingChannel === 'all' ? '测试中…' : '测试全部已启通道' }}
             </button>
-            <button class="button button--primary" type="submit" :disabled="alertSaving">
-              {{ alertSaving ? '保存中…' : '保存告警配置' }}
+            <button class="button button--primary" type="submit" :class="{ 'is-saved': alertSaved }" :disabled="alertSaving || testingChannel !== null">
+              <component :is="alertSaved ? Check : Save" :size="16" aria-hidden="true" />
+              {{ alertSaving ? '保存中…' : alertSaved ? '保存成功' : '保存告警配置' }}
             </button>
           </div>
         </div>
 
         <details class="card ops-fold">
-          <summary>投递记录<span>共 {{ alertHistoryTotal }} 条</span></summary>
+          <summary><History :size="17" aria-hidden="true" />投递记录<span>共 {{ alertHistoryTotal }} 条</span></summary>
           <div class="card-head">
             <div>
               <p class="muted card-sub">展示最近 {{ alertHistory.length }} 条告警投递、静默抑制与恢复通知（总计 {{ alertHistoryTotal }} 条）。</p>
@@ -737,7 +799,7 @@ onMounted(() => {
     <section v-show="activeTab === 'logs'" class="ops-stack">
       <RuntimeLogViewer v-if="activeTab === 'logs'" />
       <details v-if="traffic" class="card ops-fold">
-        <summary>网关流量统计 <span>{{ traffic.total_requests }} 次请求</span></summary>
+        <summary><ChartNoAxesCombined :size="17" aria-hidden="true" />网关流量统计 <span>{{ traffic.total_requests }} 次请求</span></summary>
         <div class="log-toolbar" style="margin-bottom: 0.75rem;">
           <strong>Rust 网关实时流量统计</strong>
           <div style="display: flex; gap: 0.5rem;">
@@ -926,10 +988,10 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.ops-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
+.ops-head .ops-tabs { margin:0; }
+@media(max-width:44rem) {
+  .ops-head :deep(.title) { font-size:1.3rem; }
+  .ops-tabs { width:100%; }
 }
 .ops-stack {
   display: flex;
@@ -955,11 +1017,15 @@ onMounted(() => {
   margin: 0;
   font-size: var(--text-base);
 }
+.inspection { display:flex; align-items:center; gap:.55rem; }
+.inspection svg, .ops-fold summary svg { color:var(--color-accent); flex:none; }
 .card-sub {
+  color:var(--color-text-muted);
   margin: 0.25rem 0 0;
   font-size: var(--text-xs);
 }
 .switch-label {
+  min-height:44px;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -969,24 +1035,44 @@ onMounted(() => {
 }
 .rule-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  gap: 0 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
+  gap: 0 2.5rem;
   margin-bottom: .25rem;
 }
 .check-card {
   display: flex;
-  align-items: flex-start;
-  gap: 0.55rem;
+  align-items: center;
+  gap: .85rem;
   padding:1rem 0;
   border-top:1px solid var(--color-border-soft);
   cursor: pointer;
 }
+.check-card svg { color:var(--color-text-muted); flex:none; }
+.check-card:has(:checked) svg { color:var(--color-text-secondary); }
+.master-switch { padding-inline:.85rem; border-radius:var(--radius-sm); background:var(--color-hover); }
+.master-switch:has(:checked) { color:var(--color-accent); background:var(--color-accent-soft); }
+.channel-notice { display:flex; align-items:center; gap:.7rem; background:var(--color-warn-bg); color:var(--color-warn); padding:.75rem 1rem; border-radius:var(--radius-sm); font-size:var(--text-sm); margin-bottom:.85rem; }
+.channel-notice svg { flex:none; }
+.ops-fold .channel-summary { padding-block:.4rem; }
+.channel-summary > div { flex:1; min-width:0; }
+.channel-summary small { display:block; margin-top:.22rem; font-size:var(--text-xs); font-weight:400; color:var(--color-text-muted); }
+.channel-summary > span { text-align:right; }
+.channel-summary .test-ok { color:var(--color-ok); }
+.channel-summary .test-failed { color:var(--color-danger); }
+@media(max-width:32rem) {
+  .master-switch { width:100%; justify-content:space-between; flex-direction:row-reverse; }
+  .rule-grid .check-card { gap:.65rem; }
+  .rule-grid .check-card svg { display:none; }
+  .ops-fold .channel-summary { gap:.45rem; }
+}
+.check-card .admin-switch { order:1; margin-left:auto; }
 .check-card:hover strong { color:var(--color-accent); }
 .check-card strong {
   display: block;
   font-size: var(--text-sm);
 }
 .check-card small {
+  color:var(--color-text-muted);
   display: block;
   font-size: var(--text-xs);
   margin-top: 0.3rem;
@@ -1144,8 +1230,6 @@ onMounted(() => {
 .submit-bar__actions {flex-wrap:wrap}
 .field {min-width:0; gap:.45rem; font-size:var(--text-sm)}
 @media (max-width: 48rem) {
-  .ops-tabs {display:grid; grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
-  .ops-tabs button {min-height:2.75rem}
   .submit-bar {position:static}
   .card {padding:1rem}
   .submit-bar__actions {width:100%}

@@ -1,5 +1,6 @@
 /* 管理端共用控件。保留 input 原生语义、焦点与表单行为。 */
 .shell--admin {
+  --form-edge:color-mix(in srgb,var(--color-text-muted) 36%,transparent);
   --control-line: color-mix(in srgb, var(--color-text-muted) 52%, transparent);
   --tap-size: 2.35rem;
   --grid-gutter: clamp(1.1rem, 2vw, 1.75rem);
@@ -7,7 +8,17 @@
   --admin-scroll-top: calc(var(--admin-bar-height) + .75rem);
   --admin-scroll-bottom: 1rem;
   min-height:100dvh;
-  background:var(--color-canvas-admin);
+  --color-border-soft:rgba(208,218,240,.095);
+  --color-surface:#171a23;
+  --shadow-primary:0 3px 10px -6px var(--color-accent-border);
+  --shadow-primary-hover:0 5px 16px -6px var(--color-accent-border);
+  --shadow-card:0 6px 22px -14px #0008, inset 0 1px 0 #ffffff04;
+  --admin-title:clamp(1.35rem,1.12rem + .62vw,1.72rem);
+  background:
+    radial-gradient(ellipse 60rem 29rem at 86% 0%,#20294040,transparent),
+    radial-gradient(ellipse 36rem 24rem at 15% 0%,#ad87510a,transparent),
+    var(--color-canvas-admin);
+  background-repeat:no-repeat;
 }
 .shell--admin .shell__main > .head { row-gap: 1rem; margin-block-end: clamp(1.25rem, 2vw, 2rem); }
 .shell--admin .shell__main > .head :is(.head__actions, .header-actions) { gap: .75rem; }
@@ -18,7 +29,7 @@
   .shell--admin :is(.data-table, .manage-list) tbody :is(th, td) { padding-block: .9rem; }
 }
 .shell--admin:has(.admin-sticky) { --admin-scroll-top: 10rem; }
-.shell--admin:has(.submit-bar,.savebar) { --admin-scroll-bottom: 7rem; }
+.shell--admin:has(.submit-bar) { --admin-scroll-bottom: 7rem; }
 .shell--admin :is(input, textarea, button, a, [tabindex], summary) {
   scroll-margin-block:var(--admin-scroll-top) var(--admin-scroll-bottom);
 }
@@ -47,7 +58,7 @@
   background:var(--color-accent);
   border-color:var(--color-accent);
 }
-.shell--admin input[type=checkbox]:not(.st-switch__input):checked::after {
+.shell--admin input[type=checkbox]:not(.st-switch__input,.admin-switch):checked::after {
   content:""; width:.3rem; height:.56rem; margin-top:-.12rem;
   border:solid var(--color-bg-deep); border-width:0 2px 2px 0;
   transform:rotate(45deg);
@@ -63,7 +74,7 @@
 }
 .shell--admin :is(input, textarea):disabled:not(.st-switch__input) { cursor:not-allowed; opacity:.55; }
 .shell--admin :is(input.input,input.field__input,textarea,button.select__trigger,.dt__trigger):enabled {
-  border-color:var(--control-line);
+  border-color:var(--form-edge);
 }
 .shell--admin :is(input,textarea)::placeholder { color:var(--color-text-dim); opacity:1; }
 .shell--admin :is(.link-btn,.actions-cell button,.table__actions button) {
@@ -73,8 +84,11 @@
   cursor:pointer;
 }
 .shell--admin :is(.link-btn,.actions-cell button,.table__actions button):enabled:hover { background:var(--color-hover); }
-.shell--admin .data-table td.actions-cell { display:table-cell; vertical-align:middle; }
-.shell--admin .data-table td.actions-cell button + button { margin-left:.35rem; }
+.shell--admin .data-table td.actions-cell { vertical-align:middle; }
+.shell--admin .data-table td.actions-cell > button + button { margin-left:.35rem; }
+@media (max-width:75rem) {
+  .shell--admin .manage-list td.actions-cell > button + button { margin-left:0; }
+}
 .shell--admin :is(.data-table,.table) :is(th,td) { overflow-wrap:anywhere; }
 .shell--admin .manage-list tbody tr:last-child > * { border-bottom:0; }
 .shell--admin .checks-row, .shell--admin .modal__actions { flex-wrap:wrap; }
@@ -85,12 +99,15 @@
 .shell--admin input[type=number]::-webkit-inner-spin-button { appearance:none; }
 .shell--admin input[type=range] { accent-color:var(--color-accent); }
 .shell--admin .admin-top { min-height:var(--admin-bar-height); }
-.shell--admin .shell__main > .admin-sticky { top:var(--admin-bar-height); }
+.shell--admin .shell__main > .admin-sticky {
+  top:var(--admin-bar-height); background:color-mix(in srgb,var(--color-canvas-admin) 76%, transparent);
+  backdrop-filter:blur(18px);
+}
 .shell--admin.writing .shell__main > .admin-sticky { top:0; }
 @media(max-width:60rem) {
   .shell--admin { --tap-size:2.75rem; --admin-bar-height:3.6rem; }
   .shell--admin:has(.admin-sticky) { --admin-scroll-top:12rem; }
-  .shell--admin:has(.submit-bar,.savebar) { --admin-scroll-bottom:10rem; }
+  .shell--admin:has(.submit-bar) { --admin-scroll-bottom:10rem; }
   .shell--admin :is(.button,button.link,button.chip,.check,.admin-top button,.admin-nav a,.admin-nav button,.admin-nav summary,.dt__trigger) { min-height:var(--tap-size); }
   .shell--admin .admin-top button { min-width:var(--tap-size); justify-content:center; }
   .shell--admin :is(.input,.field__input,.field__textarea,.field input:not([type=checkbox],[type=radio],[type=range],[type=color])) {
@@ -102,26 +119,28 @@
 }
 @media(max-width:40rem) {
   .shell--admin .modal .form-row { grid-template-columns:minmax(0,1fr); }
-  .shell--admin .modal .modal__form { padding:1rem; }
+  .shell--admin .modal div.modal__form { padding:1rem; }
   .shell--admin .modal .checks-row { gap:.2rem .8rem; }
   .shell--admin .modal .file-row { flex-wrap:wrap; }
 }
 @media(max-height:32rem) {
   .shell--admin .shell__main > .admin-sticky,
-  .shell--admin .shell__main :is(.submit-bar,.savebar) { position:static; }
+  .shell--admin .shell__main .submit-bar { position:static; }
 }
 @media(forced-colors:active) {
   .shell--admin input:is([type=checkbox],[type=radio]):not(.st-switch__input) { appearance:auto; }
   .shell--admin input:is([type=checkbox],[type=radio])::after { display:none; }
+  .shell--admin input.admin-switch[type=checkbox]:not(.st-switch__input) { width:1.25rem; }
 }
 
 /* 路由切换时保持导航稳定，入场位移只应用在内容上，避免改变固定定位的参照系。 */
 .shell--admin:is(.page-enter-active,.page-leave-active) { transition:none; opacity:1; }
 .shell--admin :is(.tab, [role=tab], .chip) { min-height:var(--tap-size); }
 .shell--admin :is(.tab,[role=tab]):hover:not(:disabled) { color:var(--color-accent); border-color:var(--color-accent-border); }
-.shell--admin :is(.input,.field__input,textarea,.select__trigger):enabled:focus-visible {
+.shell--admin :is(input.input,input.field__input,textarea,button.select__trigger):enabled:focus-visible {
+  outline:2px solid transparent;
   border-color:var(--color-accent);
-  box-shadow:0 0 0 4px var(--color-accent-soft);
+  box-shadow:0 0 0 3px var(--color-accent-soft);
 }
 @keyframes admin-drawer {
   from { transform:translateX(-100%); }
@@ -129,7 +148,10 @@
 @keyframes admin-fade { from { opacity:0; } }
 @keyframes admin-check { from { scale:.45; opacity:0; } }
 @media (prefers-reduced-motion:no-preference) {
-  .shell--admin .shell__main > :is(.head,.dashboard-head) > .title { animation:admin-rise .28s var(--ease-out); }
+  .shell--admin .shell__main > :is(.head,.dashboard-head,.sites-page,.tools-page,.settings-panel,.panel-block,.ops-stack,.card,.table-wrap,.form),
+  .shell--admin .tool-section, .shell--admin .settings-panel > * { animation:admin-fade .23s var(--ease-out); }
+  .shell--admin :is(.ops-fold,.site-options)[open] > :not(summary) { animation:admin-rise .2s var(--ease-out); }
+  .shell--admin .ops-fold summary::after, .shell--admin .site-options summary svg { transition:transform .2s var(--ease-out); }
   .shell--admin .disclosure[open] .options { animation:admin-rise .2s var(--ease-out); }
   .shell--admin .disclosure summary svg { transition:transform .2s var(--ease-out); }
   .shell--admin input:is([type=checkbox],[type=radio]):checked::after { animation:admin-check .18s var(--ease-out); }
@@ -150,6 +172,132 @@
   }
 }
 @media (prefers-reduced-motion:reduce) {
+  .shell--admin *, .shell--admin *::after, .shell--admin *::before { animation-duration:.01ms !important; transition-duration:0s !important; }
   :is(.shell--admin, .login), :is(.shell--admin,.login) *,
   body:has(.shell--admin) :is(dialog,dialog *,[popover]) { transition:none !important; }
+}
+
+/* 表单统一使用比列表更宽松的行距，标题与操作栏共享左右边线。 */
+.shell--admin :is(input.input,input.field__input,textarea,button.select__trigger,.dt__trigger):enabled:hover:not(:focus) {
+  border-color:var(--control-line);
+}
+.shell--admin :is(.modal__form,.st-field,.tool-form,.ops-stack,.password-form,.backup-policy) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file]),.select__trigger) {
+  min-height:2.72rem;
+  font-size:max(16px,var(--text-sm));
+}
+.shell--admin dialog.modal:has(> form.modal__form) {
+  width:min(38rem,calc(100vw - 1.5rem));
+  border-radius:var(--radius-lg);
+  background:var(--color-surface);
+  box-shadow:var(--shadow-popover);
+}
+.shell--admin dialog.modal::backdrop { background:var(--color-overlay); backdrop-filter:blur(5px); }
+.shell--admin form.modal__form {
+  --form-pad:clamp(1rem,3vw,1.65rem);
+  gap:1.15rem;
+  padding:0 var(--form-pad);
+}
+.shell--admin form.modal__form .modal__title {
+  display:flex;
+  align-items:center;
+  gap:.8rem;
+  margin:0 calc(-1 * var(--form-pad)) .15rem;
+  padding:1.25rem var(--form-pad);
+  font-size:1.12rem;
+  font-weight:600;
+  border-bottom:1px solid var(--color-border-soft);
+  background:linear-gradient(105deg,var(--color-accent-soft),transparent 57%);
+  overflow-wrap:anywhere;
+}
+.shell--admin form.modal__form .modal__title svg { color:var(--color-accent); width:1.35rem; height:1.35rem; flex:none; }
+.shell--admin form.modal__form .field { gap:.48rem; font-size:var(--text-sm); min-width:0; }
+.shell--admin form.modal__form .form-row { gap:1rem; }
+.shell--admin form.modal__form .modal__actions {
+  border-top:1px solid var(--color-border-soft);
+  margin:0 calc(-1 * var(--form-pad));
+  padding:1rem var(--form-pad);
+  background:color-mix(in srgb,var(--color-input) 45%,var(--color-surface));
+  position:sticky; bottom:0; z-index:2;
+  align-items:center;
+}
+.shell--admin form.modal__form .check { min-height:2.5rem; gap:.55rem; font-size:var(--text-sm); cursor:pointer; }
+.shell--admin .control-row { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-height:2.75rem; font-size:var(--text-sm); cursor:pointer; }
+.shell--admin .control-row small { display:block; font-size:var(--text-xs); line-height:1.5; color:var(--color-text-muted); margin-top:.22rem; }
+.shell--admin input.admin-switch[type=checkbox] {
+  display:flex; align-items:center; justify-content:flex-start;
+  flex:none; width:2.35rem; height:1.35rem; border-radius:1rem;
+  padding:0 .16rem; background:var(--color-surface-strong);
+}
+.shell--admin input.admin-switch[type=checkbox]::after {
+  content:''; width:.94rem; height:.94rem; border-radius:50%;
+  background:var(--color-text-muted); transform:none; clip-path:none; border:none; opacity:1;
+}
+.shell--admin input.admin-switch[type=checkbox]:checked { border-color:var(--color-accent); background:var(--color-accent); }
+.shell--admin input.admin-switch[type=checkbox]:checked::after { background:var(--color-bg-deep); transform:translateX(1rem); animation:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .shell--admin input.admin-switch[type=checkbox]::after { transition:transform .2s var(--ease-out); }
+}
+
+@media(max-width:40rem) {
+  .shell--admin form.modal__form { gap:.9rem; }
+  .shell--admin form.modal__form .modal__title { padding-block:1rem; }
+  .shell--admin form.modal__form .modal__actions { padding-block:.8rem; }
+}
+
+/* 站点设置与工具切换 */
+.shell--admin .form-tabs {
+  display:flex; flex-wrap:wrap; align-items:center; gap:.35rem .55rem;
+  margin:0 0 1.35rem;
+}
+.shell--admin .form-tab {
+  display:inline-flex; gap:.45rem; align-items:center; justify-content:center;
+  padding:.52rem .85rem; min-height:2.6rem; border-radius:var(--radius-sm);
+  border:1px solid transparent; background:none; font-size:var(--text-sm); color:var(--color-text-muted);
+  cursor:pointer; white-space:nowrap;
+}
+.shell--admin .form-tab:enabled:hover:not([aria-pressed=true],[aria-selected=true]) { background:var(--color-hover); border-color:transparent; color:var(--color-text); }
+.shell--admin .form-tab:is([aria-pressed=true],[aria-selected=true]) {
+  color:var(--color-accent);
+}
+@media(max-width:52rem) {
+  .shell--admin .form-tabs { gap:.25rem; }
+  .shell--admin .form-tab { font-size:var(--text-xs); padding:.5rem .6rem; min-height:44px; }
+}
+@media(max-width:40rem) {
+  .shell--admin .form-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .shell--admin .form-tab { gap:.35rem; padding-inline:.25rem; }
+}
+.form-tabs--compact .short-label { display:none; }
+@media(max-width:44rem) {
+  .shell--admin .form-tabs.form-tabs--compact { display:grid; grid-auto-columns:minmax(0,1fr); grid-auto-flow:column; grid-template-columns:none; }
+  .shell--admin .form-tabs--compact .form-tab { flex-direction:column; gap:.25rem; position:relative; }
+  .form-tabs--compact .short-label { display:inline; }
+  .form-tabs--compact .full-label { display:none; }
+}
+
+/* 标题、状态与列表的共用层次 */
+.shell--admin .shell__main :is(.head .title,.page-head .page-title,.dashboard-head h1) {
+  font-size:var(--admin-title); font-weight:640; letter-spacing:.012em; line-height:1.4;
+}
+.shell--admin .shell__main :is(.card-title,.st-card__title,.panel-block h2) { font-size:1.02rem; font-weight:600; }
+.shell--admin .shell__main :is(.data-table,.table) thead th {
+  color:var(--color-text-muted); font-weight:500; font-size:var(--text-xs);
+}
+.shell--admin .data-table tbody tr:is(:hover,:focus-within) { background:rgba(175,191,224,.04); }
+.shell--admin .form-tab svg, .shell--admin .modal__actions svg { flex:none; width:1.05rem; height:1.05rem; }
+.shell--admin .page-state--empty .page-state__description { color:var(--color-text-muted); }
+.shell--admin .page-state__skeleton span { height:.9rem; background:linear-gradient(100deg,var(--color-border-soft),#d6def429,var(--color-border-soft)); }
+.shell--admin .page-state--loading { min-height:10rem; padding-block:1.5rem; }
+.shell--admin .page-state--loading .page-state__title { color:var(--color-text-muted); font-size:var(--text-sm); font-weight:400; }
+.shell--admin .button.is-saved:disabled { color:var(--color-ok); background:var(--color-ok-bg); opacity:1; box-shadow:none; }
+.shell--admin dialog.modal { scroll-padding-bottom:5.5rem; }
+@media(max-width:40rem) {
+  .shell--admin .shell__main > .head { gap:.65rem; margin-bottom:1rem; }
+  .shell--admin .shell__main > .head .head__actions { gap:.45rem; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .shell--admin .button.is-saved svg { animation:admin-check .22s var(--ease-out); }
+}
+@media(forced-colors:active) {
+  .shell--admin .form-tab:is([aria-pressed=true],[aria-selected=true]) { border-color:Highlight; }
 }

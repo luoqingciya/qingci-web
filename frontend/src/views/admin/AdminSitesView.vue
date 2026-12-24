@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import FileUploader from '../../components/FileUploader.vue'
-import { Folder } from '@lucide/vue'
+import PageState from '../../components/PageState.vue'
+import {
+  Folder, Globe2, PackageOpen, ChevronDown, Link2, Plus, Rows3,
+  LayoutGrid, CloudUpload, History, Settings2, Trash2, ArrowUpRight,
+} from '@lucide/vue'
 import SelectField from '../../components/SelectField.vue'
 import ConfigReview from '../../components/ConfigReview.vue'
+import AdminDisclosure from '../../components/AdminDisclosure.vue'
 import AdminListTools from '../../components/AdminListTools.vue'
 import { useAdminPreference } from '../../composables/useAdminPreference'
 
@@ -36,6 +41,8 @@ const dialog = useDialog()
 
 const sites = ref<StaticSite[]>([])
 const loading = ref(true)
+const loadError = ref('')
+const cards = useAdminPreference('sites-cards', false)
 const saving = ref(false)
 const siteDialogRef = ref<HTMLDialogElement | null>(null)
 const deployAttempt = ref(0)
@@ -57,6 +64,14 @@ const form = reactive<StaticSitePayload>({
   remark: '',
 })
 
+const advanced = ref<HTMLDetailsElement>()
+const siteEntries = computed(() => {
+  const entries: string[] = []
+  if (form.mount_mode !== 'domain') entries.push('/s/' + (form.slug.trim() || 'slug') + '/')
+  if (form.mount_mode !== 'subpath' && form.domain?.trim()) entries.push(form.domain.trim())
+  return entries
+})
+
 const deploySite = ref<StaticSite | null>(null)
 const deployMode = ref<'replace' | 'merge'>('replace')
 const deployStripRoot = ref(true)
@@ -76,10 +91,11 @@ function fmtBytes(bytes: number): string {
 
 async function load(): Promise<void> {
   loading.value = true
+  loadError.value = ''
   try {
     sites.value = await fetchStaticSites()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '加载静态站点失败')
+    loadError.value = err instanceof Error ? err.message : '加载静态站点失败'
   } finally {
     loading.value = false
   }
@@ -100,6 +116,7 @@ function openCreate(): void {
     cache_assets: true,
     remark: '',
   })
+  if (advanced.value) advanced.value.open = false
   siteDialogRef.value?.showModal()
 }
 
@@ -122,6 +139,7 @@ function openEdit(site: StaticSite): void {
     remark: site.remark,
   })
   original = { ...form }
+  if (advanced.value) advanced.value.open = false
   siteDialogRef.value?.showModal()
 }
 
@@ -283,17 +301,24 @@ function batchAction(id: number, action: string) {
           <h1 class="page-title">静态网站托管</h1>
           <p class="muted">上传发布包，配置域名、访问权限或回滚到历史版本。</p>
         </div>
-        <button class="button button--primary" type="button" @click="openCreate">新建静态站点</button>
+        <div class="site-controls">
+          <div class="view-choice" role="group" aria-label="站点布局">
+            <button type="button" aria-label="列表视图" title="列表视图" :aria-pressed="!cards" @click="cards = false"><Rows3 :size="17" /></button>
+            <button type="button" aria-label="卡片视图" title="卡片视图" :aria-pressed="cards" @click="cards = true"><LayoutGrid :size="17" /></button>
+          </div>
+          <button class="button button--primary" type="button" @click="openCreate"><Plus :size="17" aria-hidden="true" />新建静态站点</button>
+        </div>
       </header>
 
       <p v-if="domain">{{ domain }} · <RouterLink class="link" :to="route.path">清除域名筛选</RouterLink></p>
-    <AdminListTools v-model:sort="sort" v-model:hidden="hidden" v-model:selected="selected"
-      :ids="visible.map(i => i.id)" :sorts="['默认排序', '名称升序', '最近部署']" :columns="['模式 / 特性', '文件 / 体积', '最近部署']"
-      :actions="['启用', '停用']" :apply="batchAction" @reload="load()" />
-      <section class="table-card">
-        <p v-if="loading" class="empty-tip">加载中…</p>
-        <p v-else-if="!sites.length" class="empty-tip">暂无托管站点，点击右上角「新建静态站点」开始。</p>
-        <p v-else-if="!visible.length" class="empty-tip">该域名暂无匹配记录。</p>
+      <AdminListTools v-if="visible.length" v-model:sort="sort" v-model:hidden="hidden" v-model:selected="selected"
+        :ids="visible.map(i => i.id)" :sorts="['默认排序', '名称升序', '最近部署']" :columns="['模式 / 特性', '文件 / 体积', '最近部署']"
+        :actions="['启用', '停用']" :apply="batchAction" @reload="load()" />
+      <section class="table-card" :class="{ 'card-view': cards }">
+        <PageState v-if="loading" kind="loading" title="正在加载站点" />
+        <PageState v-else-if="loadError" kind="error" title="加载失败" :description="loadError" action-label="重试" @action="load" />
+        <PageState v-else-if="!sites.length" kind="empty" :icon="Globe2" title="还没有托管站点" description="新建站点后，上传发布包即可部署。" />
+        <PageState v-else-if="!visible.length" kind="empty" title="该域名暂无匹配记录" />
         <div v-else class="table-wrapper">
           <table class="data-table manage-list">
             <thead>
@@ -306,15 +331,21 @@ function batchAction(id: number, action: string) {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in visible" :key="s.id">
-                <th>
-                <input v-model="selected" class="row-check" type="checkbox" :value="s.id" :aria-label="'选择' + s.name" />
-                  <div class="cell-title">{{ s.name }} <span class="muted">({{ s.slug }})</span></div>
-                  <div class="cell-links">
-                    <a v-if="s.mount_mode !== 'domain'" :href="s.subpath_url" target="_blank" rel="noopener">{{ s.subpath_url }}</a>
-                    <a v-if="s.domain" :href="`https://${s.domain}`" target="_blank" rel="noopener">{{ s.domain }}</a>
+              <tr v-for="s in visible" :key="s.id" :class="{ picked:selected.includes(s.id) }">
+                <th scope="row">
+                  <div class="site-name">
+                    <input v-model="selected" type="checkbox" :value="s.id" :aria-label="'选择' + s.name" />
+                    <span class="site-icon" :class="{ enabled:s.enabled }" :title="s.enabled ? '已启用' : '已停用'">
+                      <Globe2 :size="19" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <div class="cell-title">{{ s.name }} <span class="muted">{{ s.slug }}</span></div>
+                      <div class="cell-links">
+                        <a v-if="s.domain && s.mount_mode !== 'subpath'" :href="`https://${s.domain}`" target="_blank" rel="noopener">{{ s.domain }}<ArrowUpRight :size="13" aria-hidden="true" /></a>
+                        <a v-if="s.mount_mode !== 'domain'" :href="s.subpath_url" target="_blank" rel="noopener">{{ s.subpath_url }}</a>
+                      </div>
+                    </div>
                   </div>
-                  <DomainLinks :domain="s.domain ?? ''" from="sites" />
                 </th>
                 <td v-if="!hidden.includes('模式 / 特性')" data-label="模式 / 特性">
                   <div class="pill-row">
@@ -327,14 +358,16 @@ function batchAction(id: number, action: string) {
                 <td v-if="!hidden.includes('文件 / 体积')" data-label="文件 / 体积">{{ s.file_count }} 文件 · {{ fmtBytes(s.total_bytes) }}</td>
                 <td v-if="!hidden.includes('最近部署')" data-label="最近部署" class="muted">{{ s.last_deployed_at ? formatDateTime(s.last_deployed_at) : '未部署' }}</td>
                 <td class="actions-cell">
-                  <button class="link-btn" type="button" @click="openDeploy(s)">上传发布包</button>
-                  <button class="link-btn" type="button" @click="openFiles(s)">文件</button>
-                  <details class="site-extra" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
-                    <summary>更多操作</summary>
-                    <button class="link-btn" type="button" @click="historySite = s">部署历史</button>
-                    <button class="link-btn" type="button" @click="openEdit(s)">设置</button>
-                    <button class="link-btn link-btn--danger" type="button" @click="handleDelete(s)">删除</button>
-                  </details>
+                  <div class="site-actions">
+                    <button class="link-btn" type="button" @click="openDeploy(s)"><CloudUpload :size="16" aria-hidden="true" />上传发布包</button>
+                    <button class="link-btn" type="button" @click="openFiles(s)"><Folder :size="16" aria-hidden="true" />文件</button>
+                    <AdminDisclosure label="更多操作" actions>
+                      <button type="button" @click="historySite = s"><History aria-hidden="true" />部署历史</button>
+                      <button type="button" @click="openEdit(s)"><Settings2 aria-hidden="true" />设置</button>
+                      <DomainLinks :domain="s.domain ?? ''" from="sites" />
+                      <button class="is-danger" type="button" @click="handleDelete(s)"><Trash2 aria-hidden="true" />删除</button>
+                    </AdminDisclosure>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -347,15 +380,15 @@ function batchAction(id: number, action: string) {
     <!-- 新建/编辑弹窗 -->
     <dialog ref="siteDialogRef" class="modal" aria-labelledby="site-dlg-title">
       <form class="modal__form" @submit.prevent="submitForm">
-        <h2 id="site-dlg-title" class="modal__title">{{ editingId === null ? '新建静态站点' : '站点设置' }}</h2>
+        <h2 id="site-dlg-title" class="modal__title"><Globe2 aria-hidden="true" />{{ editingId === null ? '新建静态站点' : '站点设置' }}</h2>
         <div class="form-row">
           <label class="field">
             <span>站点名称</span>
             <input v-model="form.name" class="input" required placeholder="例如：个人文档站" />
           </label>
           <label class="field">
-            <span>站点标识 (slug)</span>
-            <input v-model="form.slug" class="input" :disabled="editingId !== null" required placeholder="docs" pattern="[a-z0-9][a-z0-9-]*" />
+            <span>站点标识（slug）</span>
+            <input v-model="form.slug" class="input" :disabled="editingId !== null" required :aria-describedby="editingId !== null ? 'slug-hint' : undefined" placeholder="docs" pattern="[a-z0-9][a-z0-9-]*" />
           </label>
         </div>
         <div class="form-row">
@@ -369,26 +402,46 @@ function batchAction(id: number, action: string) {
                 :options="[{ value:'both', label:'域名 + 子路径 (/s/slug/)' }, { value:'subpath', label:'仅子路径 (/s/slug/)' }, { value:'domain', label:'仅独立域名' }]" />
           </div>
         </div>
-        <div class="form-row">
-          <label class="field">
-            <span>默认首页文件</span>
-            <input v-model="form.index_file" class="input" placeholder="index.html" />
+        <div class="site-entries">
+          <Link2 :size="16" aria-hidden="true" /> 访问入口
+          <code v-for="entry in siteEntries" :key="entry">{{ entry }}</code>
+          <span v-if="!siteEntries.length">请填写独立域名</span>
+          <span v-if="editingId !== null" id="slug-hint">创建后标识不可更改</span>
+        </div>
+        <div class="site-access">
+          <label class="control-row">
+            <span>启用站点<small>{{ form.enabled ? '站点可接收访问请求' : '已暂停访问' }}</small></span>
+            <input v-model="form.enabled" type="checkbox" role="switch" class="admin-switch" />
           </label>
-          <label class="field">
-            <span>备注</span>
-            <input v-model="form.remark" class="input" placeholder="可选说明" />
+          <label class="control-row">
+            <span>登录保护<small>{{ form.require_auth ? '仅已登录的管理员可访问' : '允许匿名访问' }}</small></span>
+            <input v-model="form.require_auth" type="checkbox" role="switch" class="admin-switch" />
           </label>
         </div>
-        <div class="checks-row">
-          <label class="check"><input v-model="form.enabled" type="checkbox" /> <span>启用站点</span></label>
-          <label class="check"><input v-model="form.spa_fallback" type="checkbox" /> <span>SPA 路由回退</span></label>
-          <label class="check"><input v-model="form.cache_assets" type="checkbox" /> <span>缓存 /assets/</span></label>
-          <label class="check"><input v-model="form.autoindex" type="checkbox" /> <span>允许目录浏览</span></label>
-          <label class="check"><input v-model="form.require_auth" type="checkbox" /> <span>需管理员登录 (SSO)</span></label>
-        </div>
+        <details ref="advanced" class="site-options">
+          <summary>高级设置
+            <span>{{ form.index_file || 'index.html' }}{{ form.autoindex ? ' · 目录浏览' : '' }}</span>
+            <ChevronDown :size="16" aria-hidden="true" />
+          </summary>
+          <div class="form-row">
+            <label class="field">
+              <span>默认首页文件</span>
+              <input v-model="form.index_file" class="input" placeholder="index.html" />
+            </label>
+            <label class="field">
+              <span>备注</span>
+              <input v-model="form.remark" class="input" placeholder="可选说明" />
+            </label>
+          </div>
+          <div class="checks-row">
+            <label class="check"><input v-model="form.spa_fallback" type="checkbox" /> SPA 路由回退</label>
+            <label class="check"><input v-model="form.cache_assets" type="checkbox" /> 缓存 /assets/</label>
+            <label class="check"><input v-model="form.autoindex" type="checkbox" /> 允许目录浏览</label>
+          </div>
+        </details>
         <div class="modal__actions">
           <button class="button" type="button" @click="siteDialogRef?.close()">取消</button>
-          <button class="button button--primary" type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存' }}</button>
+          <button class="button button--primary" type="submit" :disabled="saving">{{ saving ? '保存中…' : editingId === null ? '创建站点' : '保存设置' }}</button>
         </div>
       </form>
     </dialog>
@@ -396,7 +449,7 @@ function batchAction(id: number, action: string) {
     <!-- 上传发布包弹窗 -->
     <dialog ref="deployDialogRef" class="modal" aria-labelledby="deploy-dlg-title">
       <form class="modal__form" @submit.prevent="submitDeploy">
-        <h2 id="deploy-dlg-title" class="modal__title">发布静态包：{{ deploySite?.name }}</h2>
+        <h2 id="deploy-dlg-title" class="modal__title"><PackageOpen aria-hidden="true" />发布静态包：{{ deploySite?.name }}</h2>
         <FileUploader :key="deployAttempt" accept=".zip,.tar.gz,.tgz" :disabled="deploying"
           label="选择或拖入发布包" hint="支持 ZIP、TAR.GZ 和 TGZ，最大 200 MB"
           :max-size="200 * 1024 * 1024" @select="deployFile = $event[0]" />
@@ -464,14 +517,68 @@ function batchAction(id: number, action: string) {
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
 .data-table th, .data-table td { padding: 0.7rem 0.6rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
 .cell-title { font-weight: 600; }
-.cell-links { display: flex; flex-wrap: wrap; gap: 0.65rem; font-size: 0.72rem; margin-top: 0.2rem; }
+.site-controls,.view-choice,.view-choice button,.site-icon,.site-actions .link-btn { display:flex; align-items:center; justify-content:center; }
+.site-controls { gap:.85rem; }
+.view-choice { padding:2px; background:var(--color-surface); border:1px solid var(--color-border-soft); border-radius:var(--radius-sm); }
+.view-choice button {
+  min-width:var(--tap-size); min-height:var(--tap-size); color:var(--color-text-muted);
+  border:none; background:none; border-radius:.45rem; cursor:pointer;
+}
+.view-choice button:hover { color:var(--color-text); }
+.view-choice button[aria-pressed=true] { color:var(--color-accent); background:var(--color-accent-soft); }
+.sites-page :deep(.tools) { margin:.25rem 0 0; }
+.site-name { display:grid; grid-template-columns:auto auto minmax(0,1fr); align-items:center; gap:.8rem; }
+.site-icon { position:relative; border-radius:.68rem; background:var(--color-surface-strong); width:2.35rem; height:2.35rem; color:var(--color-text-muted); }
+.site-icon::after { content:''; position:absolute; bottom:-2px; right:-2px; border:2px solid var(--color-surface); background:currentColor; width:.7rem; height:.7rem; border-radius:50%; }
+.site-icon.enabled::after { background:var(--color-ok); }
+.cell-title .muted { margin-inline-start:.25rem; font-weight:400; font-size:.75rem; }
+.cell-links { display:flex; flex-wrap:wrap; gap:.1rem .65rem; font-size:var(--text-xs); color:var(--color-text-muted); font-weight:400; }
+.cell-links a { min-width:0; }
+.cell-links svg { vertical-align:middle; margin-left:.2rem; }
+.cell-links a:hover { color:var(--color-accent); }
+.site-actions .link-btn { gap:.35rem; color:var(--color-text-secondary); }
+.site-actions .link-btn:hover { color:var(--color-accent); }
+@media(max-width:75rem) {
+  .table-card:not(.card-view) .manage-list td[data-label] { display:flex; align-items:center; flex-wrap:wrap; gap:.2rem; font-size:var(--text-xs); }
+}
+.table-card .picked { background:var(--color-accent-soft); }
+.table-card.card-view { border:0; }
+.card-view table,.card-view .manage-list :is(th,td) { display:block; min-width:0; }
+.card-view .manage-list thead { display:none; }
+.card-view .manage-list tbody { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr)); gap:1rem; }
+.card-view .manage-list tbody tr {
+  display:flex; flex-direction:column; gap:.7rem; min-width:0; padding:1.1rem;
+  border:1px solid var(--color-border-soft); border-radius:var(--radius-md); background:var(--color-surface);
+}
+.card-view .manage-list tbody tr:is(:hover,.picked,:focus-within) { border-color:var(--color-accent-border); }
+.card-view .manage-list tbody tr > :is(td,th) { border:0; padding:0; }
+.card-view .manage-list tbody th { margin-bottom:.4rem; }
+.card-view .manage-list tbody td[data-label] { display:flex; justify-content:space-between; flex-wrap:wrap; gap:.25rem; font-size:var(--text-xs); color:var(--color-text-secondary); }
+.card-view .manage-list td[data-label]::before { content:attr(data-label); color:var(--color-text-muted); }
+.card-view .manage-list tbody td.actions-cell { margin-top:auto; padding-top:.65rem; border-top:1px solid var(--color-border-soft); }
+.card-view .site-actions { width:100%; justify-content:space-between; }
+@media(max-width:40rem) {
+  .page-head { gap:.6rem; }
+  .site-controls { width:100%; justify-content:space-between; gap:.5rem; }
+  .site-controls .button { padding-inline:.7rem; }
+  .card-view .manage-list tbody tr { padding:.85rem; }
+  .site-name { gap:.55rem; }
+  .site-actions { justify-content:space-between; width:100%; }
+  .site-actions :deep(summary) { min-height:44px; }
+  .site-actions .link-btn svg { display:none; }
+}
 .pill-row { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .pill { display: inline-flex; padding: 0.14rem 0.45rem; border-radius: var(--radius-pill); font-size: 0.7rem; }
 .pill--ok { background: var(--color-ok-bg); color: var(--color-ok); }
 .pill--warn { background: var(--color-warn-bg); color: var(--color-warn); }
-.pill--info { background: var(--color-accent-soft); color: var(--color-accent); }
+.pill--info { background:var(--color-hover); color:var(--color-text-secondary); }
 .pill--muted { background: var(--color-surface-soft); color: var(--color-text-muted); }
-.actions-cell { display: flex; flex-wrap: wrap; gap: 0.6rem; white-space: nowrap; }
+.site-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.25rem .4rem; }
+.site-actions :deep(summary) {
+  min-height:var(--tap-size); gap:.25rem; padding:.3rem; border:0;
+  background:transparent; font-size:var(--text-xs);
+}
+.site-actions :deep(summary:hover), .site-actions :deep(details[open] summary) { background:var(--color-hover); }
 .link-btn { background: none; border: none; padding: 0; color: var(--color-accent); font-size: var(--text-xs); cursor: pointer; }
 .link-btn--danger { color: var(--color-danger); }
 .modal { width: min(560px, calc(100vw - 2rem)); padding: 0; border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface-modal); color: var(--color-text); }
@@ -490,10 +597,16 @@ function batchAction(id: number, action: string) {
 .file-row { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0.2rem; border-bottom: 1px solid var(--color-border-soft); font-size: var(--text-xs); }
 .file-meta { display: flex; gap: 0.8rem; align-items: center; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
-.site-extra {font-size:var(--text-xs)}
-.site-extra summary {cursor:pointer;color:var(--color-text-secondary);padding-block:.55rem}
-.site-extra[open] {flex-basis:100%}
-.site-extra .link-btn {margin-right:.6rem}
 .cell-title,.cell-links a {overflow-wrap:anywhere}
-.actions-cell .link-btn {min-height:2.25rem}
+.site-entries { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem .65rem; color:var(--color-text-muted); font-size:var(--text-xs); }
+.site-entries svg { color:var(--color-accent); }
+.site-entries code { color:var(--color-accent-2); overflow-wrap:anywhere; }
+.site-entries #slug-hint { margin-left:auto; }
+.site-access { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.6rem 1.4rem; border-top:1px solid var(--color-border-soft); padding-top:1rem; }
+.site-options { border-top:1px solid var(--color-border-soft); font-size:var(--text-sm); }
+.site-options summary { min-height:2.75rem; padding-top:.8rem; display:flex; align-items:center; gap:.55rem; cursor:pointer; }
+.site-options summary::-webkit-details-marker { display:none; }
+.site-options summary span { margin-left:auto; color:var(--color-text-muted); font-size:var(--text-xs); max-width:55%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.site-options[open] svg { transform:rotate(180deg); }
+.site-options .form-row { margin:1rem 0 .65rem; }
 </style>

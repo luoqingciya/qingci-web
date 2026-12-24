@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AdminTabBar from '../../components/AdminTabBar.vue'
+import { ChevronDown, SlidersHorizontal, RefreshCw, HardDriveDownload, Settings2, Trash2, Eye, Route, Network, ShieldCheck, FileKey2, Globe2, KeyRound } from '@lucide/vue'
 import { moveTabFocus } from '../../utils/tabKeys'
 import SelectField from '../../components/SelectField.vue'
 import ConfigReview from '../../components/ConfigReview.vue'
@@ -1031,20 +1033,21 @@ onMounted(() => {
           <span class="stat-mini__label">有效中</span>
         </div>
         <div class="stat-mini">
-          <span class="stat-mini__val is-warn">{{ overview.summary.expiring_soon }}</span>
+          <span class="stat-mini__val" :class="{ 'is-warn': overview.summary.expiring_soon }">{{ overview.summary.expiring_soon }}</span>
           <span class="stat-mini__label">即将到期</span>
         </div>
         <div class="stat-mini">
-          <span class="stat-mini__val is-danger">{{ overview.summary.expired + overview.summary.failed }}</span>
+          <span class="stat-mini__val" :class="{ 'is-danger': overview.summary.expired + overview.summary.failed }">{{ overview.summary.expired + overview.summary.failed }}</span>
           <span class="stat-mini__label">过期 / 失败</span>
         </div>
       </section>
 
       <details v-if="runtimeCfg" class="card runtime-bar">
         <summary>
-          HTTPS 与 Nginx 设置
-          <span class="muted">{{ runtimeCfg.site_domain }} · {{ runtimeCfg.force_https ? '已强制 HTTPS' : '未强制 HTTPS' }}</span>
+          <SlidersHorizontal :size="17" aria-hidden="true" /> HTTPS 与 Nginx 设置
+          <span class="muted">{{ runtimeCfg.site_domain ? runtimeCfg.site_domain + ' · ' : '' }}{{ runtimeCfg.force_https ? '已强制 HTTPS' : '未强制 HTTPS' }}</span>
           <span v-if="runtimeCfg.rp_origin_mismatch" class="is-warn">请核对 Passkey 地址</span>
+          <ChevronDown class="fold-arrow" :size="16" aria-hidden="true" />
         </summary>
         <form class="runtime-form-stack" @submit.prevent="saveRuntimeConfig">
           <div class="runtime-bar__main">
@@ -1108,63 +1111,58 @@ onMounted(() => {
       </details>
 
       <!-- Tabs -->
-      <div class="tabs" role="tablist" @keydown="moveTabFocus" aria-label="证书管理分组">
+      <AdminTabBar class="cert-tabs form-tabs--compact" role="tablist" @keydown="moveTabFocus" aria-label="证书管理分组">
         <button
-          class="tab"
-          :class="{ 'tab--active': activeTab === 'certs' }"
+          class="form-tab"
           type="button"
           role="tab"
           :aria-selected="activeTab === 'certs'"
           :tabindex="activeTab === 'certs' ? 0 : -1"
           @click="activeTab = 'certs'"
         >
-          证书列表（{{ overview.certificates.length }}）
+          <ShieldCheck aria-hidden="true" /><span class="full-label">证书列表 <small>{{ overview.certificates.length }}</small></span><span class="short-label">证书</span>
         </button>
         <button
-          class="tab"
-          :class="{ 'tab--active': activeTab === 'dns' }"
+          class="form-tab"
           type="button"
           role="tab"
           :aria-selected="activeTab === 'dns'"
           :tabindex="activeTab === 'dns' ? 0 : -1"
           @click="activeTab = 'dns'"
         >
-          DNS 账户（{{ overview.dns_accounts.length }}）
+          <Globe2 aria-hidden="true" /><span class="full-label">DNS 账户 <small>{{ overview.dns_accounts.length }}</small></span><span class="short-label">DNS</span>
         </button>
         <button
-          class="tab"
-          :class="{ 'tab--active': activeTab === 'acme' }"
+          class="form-tab"
           type="button"
           role="tab"
           :aria-selected="activeTab === 'acme'"
           :tabindex="activeTab === 'acme' ? 0 : -1"
           @click="activeTab = 'acme'"
         >
-          ACME 账户（{{ overview.acme_accounts.length }}）
+          <KeyRound aria-hidden="true" /><span class="full-label">ACME 账户 <small>{{ overview.acme_accounts.length }}</small></span><span class="short-label">ACME</span>
         </button>
         <button
-          class="tab"
-          :class="{ 'tab--active': activeTab === 'proxy' }"
+          class="form-tab"
           type="button"
           role="tab"
           :aria-selected="activeTab === 'proxy'"
           :tabindex="activeTab === 'proxy' ? 0 : -1"
           @click="activeTab = 'proxy'"
         >
-          反向代理规则（{{ proxyRules.length }}）
+          <Network aria-hidden="true" /><span class="full-label">反向代理规则 <small>{{ proxyRules.length }}</small></span><span class="short-label">反代</span>
         </button>
         <button
-          class="tab"
-          :class="{ 'tab--active': activeTab === 'redirects' }"
+          class="form-tab"
           type="button"
           role="tab"
           :aria-selected="activeTab === 'redirects'"
           :tabindex="activeTab === 'redirects' ? 0 : -1"
           @click="activeTab = 'redirects'"
         >
-          重定向规则（{{ redirects.length }}）
+          <Route aria-hidden="true" /><span class="full-label">重定向规则 <small>{{ redirects.length }}</small></span><span class="short-label">重定向</span>
         </button>
-      </div>
+      </AdminTabBar>
 
       <!-- Tab 1: 证书列表 -->
       <section v-show="activeTab === 'certs'" class="card panel-block">
@@ -1186,7 +1184,7 @@ onMounted(() => {
           <li v-for="cert in filteredCerts" :key="cert.id" class="cert-row">
             <div class="cert-identity">
               <div class="cert-title">
-                <strong>{{ cert.name }}</strong>
+                <ShieldCheck :size="17" aria-hidden="true" /><strong>{{ cert.name }}</strong>
                 <span class="pill" :class="statusMeta(cert.status).cls">{{ statusMeta(cert.status).label }}</span>
               </div>
               <ul class="cert-domains" aria-label="覆盖域名">
@@ -1208,18 +1206,18 @@ onMounted(() => {
               <span v-else class="muted">手动上传</span>
             </div>
             <div class="cert-actions">
-              <button type="button" class="link-btn" @click="openCertDetail(cert)">详情</button>
-              <AdminDisclosure label="更多" class="cert-menu">
-                <button v-if="cert.source === 'acme'" type="button" :disabled="issuingIds.has(cert.id)" @click="handleIssue(cert)">
+              <button type="button" class="link-btn" @click="openCertDetail(cert)"><Eye :size="16" aria-hidden="true" />详情</button>
+              <AdminDisclosure label="更多" class="cert-menu" actions>
+                <button v-if="cert.source === 'acme'" type="button" :disabled="issuingIds.has(cert.id)" @click="handleIssue(cert)"><RefreshCw :size="16" aria-hidden="true" />
                   {{ issuingIds.has(cert.id) ? '签发中…' : cert.has_certificate ? '续签' : '签发' }}
                 </button>
-                <button v-else type="button" @click="openEditCert(cert, true)">转 ACME 续签</button>
-                <button v-if="cert.has_certificate" type="button" :disabled="deployingIds.has(cert.id)" @click="handleDeploy(cert)">
+                <button v-else type="button" @click="openEditCert(cert, true)"><RefreshCw :size="16" aria-hidden="true" />转 ACME 续签</button>
+                <button v-if="cert.has_certificate" type="button" :disabled="deployingIds.has(cert.id)" @click="handleDeploy(cert)"><HardDriveDownload :size="16" aria-hidden="true" />
                   {{ deployingIds.has(cert.id) ? '落盘中…' : '落盘' }}
                 </button>
-                <button type="button" @click="openEditCert(cert)">编辑</button>
+                <button type="button" @click="openEditCert(cert)"><Settings2 :size="16" aria-hidden="true" />编辑</button>
                 <DomainLinks :domain="domain || cert.primary_domain" from="certs" />
-                <button type="button" class="is-danger" @click="handleDeleteCert(cert)">删除</button>
+                <button type="button" class="is-danger" @click="handleDeleteCert(cert)"><Trash2 :size="16" aria-hidden="true" />删除</button>
               </AdminDisclosure>
             </div>
           </li>
@@ -1235,7 +1233,7 @@ onMounted(() => {
           <button class="button button--primary button--sm" type="button" @click="openCreateDns">新增 DNS 账户</button>
         </div>
 
-        <p v-if="!overview.dns_accounts.length" class="empty-tip">尚未添加任何 DNS 账户。</p>
+        <PageState v-if="!overview.dns_accounts.length" kind="empty" title="尚未添加任何 DNS 账户" />
 
         <div v-else class="table-wrapper" tabindex="0" role="region" aria-label="DNS 账户列表">
           <table class="data-table">
@@ -1298,7 +1296,7 @@ onMounted(() => {
           <button class="button button--primary button--sm" type="button" @click="openCreateAcme">新增 ACME 账户</button>
         </div>
 
-        <p v-if="!overview.acme_accounts.length" class="empty-tip">尚未添加任何 ACME 账户。</p>
+        <PageState v-if="!overview.acme_accounts.length" kind="empty" title="尚未添加任何 ACME 账户" />
 
         <div v-else class="table-wrapper" tabindex="0" role="region" aria-label="ACME 账户列表">
           <table class="data-table">
@@ -1342,7 +1340,7 @@ onMounted(() => {
             新增反代规则
           </button>
         </div>
-        <p v-if="!matchingRules.length" class="empty-tip">暂无反向代理规则，点击右上角「新增反代规则」添加。</p>
+        <PageState v-if="!matchingRules.length" kind="empty" title="暂无反向代理规则" />
         <div v-else class="table-wrapper">
           <table class="data-table">
             <thead>
@@ -1401,7 +1399,7 @@ onMounted(() => {
           <p class="muted" style="margin: 0">域名路径级 301 / 302 重定向规则，变更后由 Rust 网关同步 <code>.redirects.tsv</code> 并热重载 Nginx。</p>
           <button class="button button--primary button--sm" type="button" @click="redirectDialogRef?.showModal()">新增重定向</button>
         </div>
-        <p v-if="!redirects.length" class="empty-tip">暂无重定向规则。</p>
+        <PageState v-if="!redirects.length" kind="empty" title="暂无重定向规则" />
         <div v-else class="table-wrapper">
           <table class="data-table">
             <thead><tr><th>名称</th><th>域名 / 源路径</th><th>目标 URL</th><th>状态码</th><th>操作</th></tr></thead>
@@ -1421,7 +1419,7 @@ onMounted(() => {
 
     <dialog ref="redirectDialogRef" class="modal" aria-labelledby="rd-dialog-title">
       <form class="modal__form" @submit.prevent="submitRedirect">
-        <h1 id="rd-dialog-title" class="modal__title">新增重定向规则</h1>
+        <h2 id="rd-dialog-title" class="modal__title"><Route aria-hidden="true" />新增重定向规则</h2>
         <label class="field"><span>名称</span><input v-model="redirectForm.name" class="input" required placeholder="例如：旧博客跳转" /></label>
         <div class="form-row">
           <label class="field"><span>域名</span><input v-model="redirectForm.domain" class="input" required placeholder="old.example.com" /></label>
@@ -1440,9 +1438,7 @@ onMounted(() => {
     <!-- Dialog: 新增 / 编辑反向代理规则 -->
     <dialog ref="proxyDialogRef" class="modal" aria-labelledby="proxy-dialog-title">
       <form class="modal__form" @submit.prevent="submitProxyForm">
-        <h1 id="proxy-dialog-title" class="modal__title">
-          {{ editingProxyId === null ? '新增反向代理规则' : '编辑反向代理规则' }}
-        </h1>
+        <h2 id="proxy-dialog-title" class="modal__title"><Network aria-hidden="true" />{{ editingProxyId === null ? '新增反向代理规则' : '编辑反向代理规则' }}</h2>
         <label class="field">
           <span>规则名称</span>
           <input v-model="proxyForm.name" class="input" type="text" placeholder="例如：Alist 网盘" required />
@@ -1486,15 +1482,13 @@ onMounted(() => {
     <!-- Dialog: 申请 / 编辑 ACME 证书 -->
     <dialog ref="certDialogRef" class="modal" aria-labelledby="cert-dialog-title">
       <form class="modal__form" @submit.prevent="submitCertForm">
-        <h1 id="cert-dialog-title" class="modal__title">
-          {{
+        <h2 id="cert-dialog-title" class="modal__title"><ShieldCheck aria-hidden="true" />{{
             editingCertId === null
               ? '申请新 ACME 证书'
               : editingCertSource === 'manual' && convertToAcme
                 ? '转为 ACME 自动续签'
                 : '编辑证书配置'
-          }}
-        </h1>
+          }}</h2>
         <div v-if="editingCertId !== null && editingCertSource === 'manual'" class="convert-acme-box">
           <label class="check">
             <input v-model="convertToAcme" type="checkbox" />
@@ -1568,7 +1562,7 @@ onMounted(() => {
     <!-- Dialog: 手动上传 PEM -->
     <dialog ref="uploadDialogRef" class="modal" aria-labelledby="upload-dialog-title">
       <form class="modal__form" @submit.prevent="submitUploadCert">
-        <h1 id="upload-dialog-title" class="modal__title">手动上传 PEM 证书</h1>
+        <h2 id="upload-dialog-title" class="modal__title"><FileKey2 aria-hidden="true" />手动上传 PEM 证书</h2>
         <div
           class="pem-dropzone"
           :class="{ 'is-dragover': pemDragOver }"
@@ -1663,9 +1657,7 @@ onMounted(() => {
     <!-- Dialog: DNS 账户新增 / 编辑 -->
     <dialog ref="dnsDialogRef" class="modal" aria-labelledby="dns-dialog-title">
       <form class="modal__form" @submit.prevent="submitDnsForm">
-        <h1 id="dns-dialog-title" class="modal__title">
-          {{ editingDnsId === null ? '新增 DNS 账户' : '编辑 DNS 账户' }}
-        </h1>
+        <h2 id="dns-dialog-title" class="modal__title"><Globe2 aria-hidden="true" />{{ editingDnsId === null ? '新增 DNS 账户' : '编辑 DNS 账户' }}</h2>
         <div class="form-row">
           <label class="field">
             <span>账户名称</span>
@@ -1736,9 +1728,7 @@ onMounted(() => {
     <!-- Dialog: ACME 账户新增 / 编辑 -->
     <dialog ref="acmeDialogRef" class="modal" aria-labelledby="acme-dialog-title">
       <form class="modal__form" @submit.prevent="submitAcmeForm">
-        <h1 id="acme-dialog-title" class="modal__title">
-          {{ editingAcmeId === null ? '新增 ACME 账户' : '编辑 ACME 账户' }}
-        </h1>
+        <h2 id="acme-dialog-title" class="modal__title"><KeyRound aria-hidden="true" />{{ editingAcmeId === null ? '新增 ACME 账户' : '编辑 ACME 账户' }}</h2>
         <div class="form-row">
           <label class="field">
             <span>账户名称</span>
@@ -1875,25 +1865,17 @@ onMounted(() => {
 .is-warn { color: var(--color-warn); }
 .is-danger { color: var(--color-danger); }
 
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-bottom: 1rem;
+.cert-tabs small { font-size:var(--text-xs); margin-left:.2rem; color:var(--color-text-muted); }
+.cert-title svg { flex:none; color:var(--color-text-muted); }
+.cert-title strong { min-width:0; }
+.cert-actions .link-btn { display:inline-flex; align-items:center; gap:.4rem; color:var(--color-text-secondary); }
+.cert-actions .link-btn:hover { color:var(--color-accent); }
+@media(min-width:40.01rem) {
+  .stat-mini + .stat-mini { border-left:1px solid var(--color-border-soft); }
 }
-.tab {
-  padding: 0.48rem 0.95rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-soft);
-  background: var(--color-surface);
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-.tab--active {
-  color: var(--color-text);
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-soft);
+@media(min-width:44.01rem) and (max-width:75rem) {
+  .cert-tabs .form-tab { padding-inline:.6rem; }
+  .cert-tabs .form-tab svg { display:none; }
 }
 .panel-block {
   padding: var(--space-5);
@@ -1940,12 +1922,22 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 .runtime-bar summary {
+  display:flex; align-items:center; flex-wrap:wrap; gap:.45rem .75rem; list-style:none;
   cursor: pointer;
   line-height: 1.7;
   padding-block: .65rem;
   font-size: var(--text-sm);
 }
-.runtime-bar summary span { margin-left: .8rem; }
+.runtime-bar summary::-webkit-details-marker { display:none; }
+.runtime-bar summary svg:first-child { color:var(--color-accent); }
+.runtime-bar summary span { font-size:var(--text-xs); color:var(--color-text-muted); }
+.runtime-bar summary .is-warn { color:var(--color-warn); }
+.fold-arrow { margin-left:auto; }
+.runtime-bar[open] .fold-arrow { transform:rotate(180deg); }
+@media(prefers-reduced-motion:no-preference) {
+  .fold-arrow { transition:transform .2s var(--ease-out); }
+  .runtime-bar[open] .runtime-form-stack { animation:admin-rise .2s var(--ease-out); }
+}
 .runtime-form-stack { padding: 1rem 0; border-top: 1px solid var(--color-border-soft); }
 .cert-list, .cert-domains { margin: 0; padding: 0; list-style: none; }
 .cert-list { container-type: inline-size; font-size: var(--text-sm); }
@@ -1972,13 +1964,6 @@ onMounted(() => {
   border-radius: var(--radius-sm);
   background: var(--color-input);
 }
-.cert-menu button {
-  display: block; width: 100%; text-align: left; padding: .55rem .65rem;
-  background: none; border: 0; border-radius: var(--radius-sm); cursor: pointer;
-  min-height: var(--tap-size);
-}
-.cert-menu button:not(.is-danger) { color: var(--color-text); }
-.cert-menu button:enabled:hover { background: var(--color-hover); }
 .cert-menu :deep(.related) { padding: .65rem; margin: 0; border-block: 1px solid var(--color-border-soft); }
 @container (width < 49rem) {
   .cert-row { grid-template-columns: minmax(0, 1fr) auto; gap: .9rem; }
@@ -2405,12 +2390,10 @@ onMounted(() => {
   .panel-block { padding: 1rem; }
   .stat-mini { flex-direction: row-reverse; align-items: center; justify-content: space-between; }
   .stat-mini__val { font-size: 1.25rem; }
-  .tabs { gap: .5rem; }
-  .tab { padding: .45rem .65rem; flex: 1 1 auto; }
   .toolbar .input--sm { flex: 1; width: auto; min-width: 0; }
   .cert-menu :deep(summary) { min-height: 2.75rem; }
   .cert-menu :deep(.related a) { display:flex; align-items:center; min-height:2.75rem; }
-  .runtime-bar summary span { display: block; margin: .25rem 0 0 1rem; }
+  .runtime-bar summary span { flex-basis:100%; order:1; padding-left:1.8rem; }
   .kv-grid { grid-template-columns: minmax(0, 1fr); }
   .kv-grid dt:not(:first-child) { margin-top: .65rem; }
   .form-row { grid-template-columns: 1fr; }

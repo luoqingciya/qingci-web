@@ -1,6 +1,6 @@
 [package]
 name = "qingci_accel"
-version = "1.3.4"
+version = "1.3.5"
 license = "AGPL-3.0-only"
 edition = "2021"
 description = "Rust acceleration extension for qingci-web (image/SVG/text/statistics)"

@@ -539,7 +539,11 @@ async function main() {
     await waitFor(sessionId, `!!document.querySelector('.textarea')`, '发动态编辑器')
 
     await evaluate(sessionId, setTextarea('.textarea', '短内容'))
-    await sleep(400)
+    await waitFor(sessionId, `document.querySelector('.post-body')?.textContent === '短内容'`, '动态正文实时预览')
+    await evaluate(sessionId, clickByText('平静'))
+    await waitFor(sessionId, `document.querySelector('.post-meta span')?.textContent === '平静'`, '预览所选心情')
+    await evaluate(sessionId, clickByText('平静'))
+    await waitFor(sessionId, `!document.querySelector('.post-meta span')`, '再次点击清除心情')
     const hintOnShort = await evaluate(
       sessionId,
       `!!document.querySelector('.boundary')`,

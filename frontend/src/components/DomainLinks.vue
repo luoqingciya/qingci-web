@@ -17,5 +17,6 @@ const links = [
   </div>
 </template>
 <style scoped>
-.related { display:flex; flex-wrap:wrap; gap:.75rem; margin-top:.35rem; color:var(--color-accent); font-size:var(--text-xs); }
+.related { display:flex; flex-wrap:wrap; gap:.75rem; margin-top:.35rem; color:var(--color-text-muted); font-weight:400; font-size:var(--text-xs); }
+.related a:hover, .related a:focus-visible { color:var(--color-accent); text-decoration:underline; }
 </style>

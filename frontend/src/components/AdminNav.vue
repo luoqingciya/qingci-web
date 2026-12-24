@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
   Wrench, Globe, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, Settings, LockKeyhole,
-  Orbit, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, History, Plus, ArrowUpRight, LogOut,
+  Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, History, Plus, ArrowUpRight, LogOut,
 } from '@lucide/vue'
 import AdminSearch from './AdminSearch.vue'
 import AdminNotifications from './AdminNotifications.vue'
@@ -111,9 +111,9 @@ onUnmounted(() => small.removeEventListener('change', resize))
     <div class="admin-top">
       <button v-if="mobile" type="button" aria-label="展开导航" @click="openMenu"><Menu /></button>
       <div class="crumb">
-        <span v-if="!mobile">{{ section?.title }}　/　</span>
+        <template v-if="!mobile">{{ section?.title }}<ChevronRight aria-hidden="true" /></template>
         <RouterLink v-if="parent" :to="areaPath('admin', parent.path)">{{ parent.label }}</RouterLink>
-        <span v-if="subpage">　/　{{ route.path.endsWith('/new') ? '新建' : route.name === 'admin-post-edit' || route.name === 'admin-share-edit' ? '编辑' : '详情' }}</span>
+        <template v-if="subpage"><ChevronRight aria-hidden="true" />{{ route.path.endsWith('/new') ? '新建' : route.name === 'admin-post-edit' || route.name === 'admin-share-edit' ? '编辑' : '详情' }}</template>
       </div>
       <AdminSearch :groups="groups" />
       <AdminNotifications />
@@ -133,16 +133,19 @@ onUnmounted(() => small.removeEventListener('change', resize))
           <section v-for="group in menu" :key="group.title">
             <button v-if="!compact" class="group" type="button" :aria-expanded="!closed.includes(group.title)"
               @click="toggle(closed, group.title)">{{ group.title }}<ChevronDown /></button>
-            <template v-if="compact || !closed.includes(group.title)">
-              <div v-for="link in group.links" :key="link.path" class="entry" :class="{ active: link === parent }">
-                <RouterLink :to="areaPath('admin', link.path)" :title="link.label" :aria-label="link.label"
-                  @click="mobile && drawer?.close()">
-                  <component :is="link.icon" /><span v-if="!compact">{{ link.label }}</span>
-                </RouterLink>
-                <button v-if="!compact" class="star" type="button" :aria-label="(stars.includes(link.path) ? '取消收藏' : '收藏') + link.label"
-                  :aria-pressed="stars.includes(link.path)" @click="toggle(stars, link.path)"><Star /></button>
+            <div class="nav-group" :class="{ collapsed: !compact && closed.includes(group.title) }"
+              :inert="!compact && closed.includes(group.title)">
+              <div class="nav-links">
+                <div v-for="link in group.links" :key="link.path" class="entry" :class="{ active: link === parent }">
+                  <RouterLink :to="areaPath('admin', link.path)" :title="link.label" :aria-label="link.label"
+                    @click="mobile && drawer?.close()">
+                    <component :is="link.icon" /><span v-if="!compact">{{ link.label }}</span>
+                  </RouterLink>
+                  <button v-if="!compact" class="star" type="button" :aria-label="(stars.includes(link.path) ? '取消收藏' : '收藏') + link.label"
+                    :aria-pressed="stars.includes(link.path)" @click="toggle(stars, link.path)"><Star /></button>
+                </div>
               </div>
-            </template>
+            </div>
           </section>
           <details v-if="!compact && history.length">
             <summary><History /> 最近访问</summary>
@@ -166,7 +169,7 @@ onUnmounted(() => small.removeEventListener('change', resize))
 
 <style scoped>
 .admin-chrome { display: contents; font-size: var(--text-sm); color: var(--color-text-muted); }
-.admin-chrome :deep(svg) { flex: none; width: 1.05rem; height: 1.05rem; stroke-width: 1.7; }
+.admin-chrome :deep(svg) { flex: none; width: 1.12rem; height: 1.12rem; stroke-width: 1.7; }
 button, a, summary, strong, header, .entry, .account, .admin-top { display: flex; align-items: center; gap: .55rem; }
 button, a, summary {
   min-height: 2.1rem; padding: .3rem .55rem; background: transparent; border: none; border-radius: var(--radius-sm);
@@ -177,7 +180,8 @@ button:hover, a:hover, summary:hover { color: var(--color-text); background: var
   position: sticky; top: 0; z-index: var(--z-nav); padding: .45rem 0; margin: 0 0 1.35rem;
   border-bottom: 1px solid var(--color-border-soft); background: var(--color-canvas-admin);
 }
-.crumb { display: flex; align-items: center; margin-right: auto; font-size: var(--text-xs); }
+.crumb { display: flex; align-items: center; margin-right:auto; min-width:0; gap:.6rem; font-size:var(--text-xs); }
+.crumb svg { width:.83rem; height:.83rem; color:var(--color-text-dim); }
 .crumb a { padding-inline: 0; color: var(--color-text); }
 .admin-nav {
   position: fixed; inset: 0 auto 0 0; width: var(--admin-nav-w); height: 100dvh; max-height: none;
@@ -192,7 +196,7 @@ header { justify-content: space-between; border-bottom: 1px solid var(--color-bo
 strong { padding-left: .55rem; color: var(--color-text); font-size: 1rem; }
 header strong svg { width:1.55rem; height:1.55rem; color:var(--color-accent); }
 header strong { letter-spacing:.04em; }
-.rail { background:linear-gradient(155deg, #171923, #0e1018 38%, #10121b); }
+.rail { background:radial-gradient(circle,#e6eaff06 .6px,transparent .85px) 0 0/5px 5px,radial-gradient(ellipse 110% 12rem at 0 0,#25283780,transparent),linear-gradient(#121520,#0f111a); }
 .admin-top { background:color-mix(in srgb, var(--color-canvas-admin) 90%,transparent); backdrop-filter:blur(18px); }
 .admin-top .quick-note {
   color:var(--color-accent); background:var(--color-accent-soft); justify-content:center;
@@ -211,6 +215,7 @@ header strong { letter-spacing:.04em; }
   .entry :is(a, button):hover { background:transparent; }
 }
 @media(prefers-reduced-motion:no-preference) {
+  .nav-group { transition:grid-template-rows .22s var(--ease-out), opacity .18s; }
   .entry, .star, .group, .admin-top button { transition:background-color .18s, opacity .16s, color .18s, border-color .18s; }
   .group svg, .entry a svg, .quick-note svg { transition:transform .22s var(--ease-out); }
   .entry a:hover svg { transform:translateX(2px); }
@@ -221,7 +226,22 @@ header strong { letter-spacing:.04em; }
 @keyframes favorite { 0% { transform:scale(.72); } 55% { transform:scale(1.24) rotate(12deg); } }
 @keyframes active-link { from { transform:translateX(-4px); opacity:.5; } }
 nav { flex: 1; overflow-y: auto; padding: .4rem .55rem; overscroll-behavior: contain; scrollbar-width: thin; }
-section + section { margin-top: .75rem; }
+section + section { margin-top:.95rem; }
+.nav-group { display:grid; grid-template-rows:1fr; }
+.nav-links { min-height:0; overflow:clip; overflow-clip-margin:3px; }
+.nav-group.collapsed { grid-template-rows:0fr; opacity:0; }
+.entry { position:relative; }
+.active::before {
+  content:''; position:absolute; inset:24% auto 24% 0; width:3px;
+  border-radius:1rem; background:var(--color-accent);
+}
+.rail .active a { color:inherit; }
+.rail .group { padding-inline:.68rem; font-size:.76rem; font-weight:500; letter-spacing:.06em; }
+.rail .entry > a { gap:.75rem; padding-inline:.7rem; }
+@media(max-width:25rem) {
+  .crumb { gap:.2rem; }
+  .admin-top .crumb a { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block; line-height:2rem; }
+}
 .group, summary { width: 100%; justify-content: space-between; color: var(--color-text-dim); font-size: .8rem; }
 .group svg, .star svg { width: .83rem; height: .83rem; }
 .group[aria-expanded=false] svg { transform: rotate(-90deg); }
@@ -229,7 +249,7 @@ section + section { margin-top: .75rem; }
 .entry :is(a,button) { min-height: 2.5rem; }
 .entry a, .account a { flex: 1; min-width: 0; }
 .account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.active { background:linear-gradient(95deg, var(--color-accent-soft), var(--color-hover)); color:var(--color-accent); box-shadow:inset 3px 0 var(--color-accent); font-weight:600; }
+.active { background:linear-gradient(95deg, var(--color-accent-soft), var(--color-hover)); color:var(--color-accent); font-weight:600; }
 .star { opacity: .66; }
 .star[aria-pressed=true], .entry:hover .star, .star:focus-visible { opacity: 1; }
 .star[aria-pressed=true] svg { fill: var(--color-accent); color: var(--color-accent); }

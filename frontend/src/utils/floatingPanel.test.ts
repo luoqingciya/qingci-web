@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { positionFloatingPanel } from './floatingPanel'
+import { positionFixedPanel, positionFloatingPanel } from './floatingPanel'
 
 function createPanel() {
   const style = {} as CSSStyleDeclaration
@@ -36,6 +36,21 @@ describe('positionFloatingPanel', () => {
     const anchor = { left: 180, top: 220, bottom: 262 } as DOMRect
     positionFloatingPanel(panel, anchor, 340, 500)
     expect(panel.style).toMatchObject({ top: '12px', maxHeight: '202px' })
+  })
+
+  it('列表末行的操作菜单向上展开并与触发器右侧对齐', () => {
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 720 })
+    const panel = createPanel()
+    const anchor = { right: 1210, top: 635, bottom: 675 } as DOMRect
+    positionFixedPanel(panel, anchor, 170, 396, 'end')
+    expect(panel.style).toMatchObject({ left: '1040px', top: '233px', width: '170px' })
+  })
+
+  it.each([[100, '12px'], [319, '138px']])('窄屏右对齐菜单在触发器右边界为 %i 时不越界', (right, left) => {
+    vi.stubGlobal('window', { innerWidth: 320, innerHeight: 640 })
+    const panel = createPanel()
+    positionFixedPanel(panel, { right, top: 100, bottom: 144 } as DOMRect, 170, 352, 'end')
+    expect(panel.style).toMatchObject({ left, top: '150px' })
   })
 
   it('浏览器不支持弹出层时沿用普通布局', () => {

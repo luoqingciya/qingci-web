@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AdminTabBar from '../../components/AdminTabBar.vue'
+import { Globe2, Palette, PanelsTopLeft, Blocks, Wrench, Check, Save } from '@lucide/vue'
 import { moveTabFocus } from '../../utils/tabKeys'
 import ConfigReview from '../../components/ConfigReview.vue'
 /**
@@ -58,14 +60,15 @@ type ModuleBoolKey =
   | 'enable_tools'
   | 'enable_sites'
 
-const TABS: { key: SettingsTab; label: string; fields: string[] }[] = [
-  { key: 'general', label: '基础与品牌', fields: ['site_name', 'tagline', 'favicon', 'footer_text', 'about_content'] },
-  { key: 'appearance', label: '外观与主题', fields: ['theme'] },
-  { key: 'home', label: '首页与页脚', fields: ['home_mode', 'hero_images', 'social_links'] },
-  { key: 'modules', label: '平台模块', fields: ['modules'] },
-  { key: 'compliance', label: '备案与维护', fields: ['icp', 'police'] },
+const TABS: { key: SettingsTab; label: string; short: string; fields: string[] }[] = [
+  { key: 'general', label: '基础与品牌', short: '品牌', fields: ['site_name', 'tagline', 'favicon', 'footer_text', 'about_content'] },
+  { key: 'appearance', label: '外观与主题', short: '主题', fields: ['theme'] },
+  { key: 'home', label: '首页与页脚', short: '首页', fields: ['home_mode', 'hero_images', 'social_links'] },
+  { key: 'modules', label: '平台模块', short: '模块', fields: ['modules'] },
+  { key: 'compliance', label: '备案与维护', short: '维护', fields: ['icp', 'police'] },
 ]
 
+const tabIcons = { general: Globe2, appearance: Palette, home: PanelsTopLeft, modules: Blocks, compliance: Wrench }
 const VALID_TABS = new Set<SettingsTab>(TABS.map((t) => t.key))
 
 const route = useRoute()
@@ -101,6 +104,8 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
 const saveFailed = ref(false)
+const justSaved = ref(false)
+let savedTimer: ReturnType<typeof setTimeout> | undefined
 const saveButton = ref<HTMLButtonElement | null>(null)
 useSaveShortcut(saveButton)
 
@@ -481,6 +486,9 @@ async function save(): Promise<void> {
     }
     await Promise.all(tasks)
     if (dirty.value === fields) dirty.value = new Set()
+    justSaved.value = true
+    clearTimeout(savedTimer)
+    savedTimer = setTimeout(() => { justSaved.value = false }, 2000)
     toast.success('设置已保存并生效')
   } catch (err) {
     saveFailed.value = true
@@ -531,6 +539,7 @@ onBeforeRouteLeave(async () => {
 })
 
 onUnmounted(() => {
+  clearTimeout(savedTimer)
   window.removeEventListener('beforeunload', beforeUnload)
   applyThemeVars(buildThemeVars(site.config?.theme))
 })
@@ -541,7 +550,7 @@ onUnmounted(() => {
     <AdminNav />
     <ConfigReview ref="review" />
 
-    <PageHeader class="admin-sticky" title="站点设置" subtitle="统一管理站点品牌、主题外观、首页布局、功能模块及备案维护">
+    <PageHeader class="admin-sticky settings-head" title="站点设置">
       <div class="head__actions">
         <span
           v-if="!loading && !loadError"
@@ -549,6 +558,7 @@ onUnmounted(() => {
           class="head__status"
           :class="{ 'is-dirty': dirty.size, 'is-err': saveFailed }"
         >
+          <Check v-if="!dirty.size && !saving" :size="15" aria-hidden="true" />
           {{
             saving
               ? '保存中…'
@@ -559,8 +569,12 @@ onUnmounted(() => {
                   : `${dirty.size} 项未保存`
           }}
         </span>
+        <button v-if="dirty.size" class="button button--sm" type="button" :disabled="saving" @click="discardChanges">
+          放弃改动
+        </button>
         <button
           ref="saveButton"
+          :class="{ 'is-saved': justSaved && !dirty.size }"
           class="button button--sm button--primary"
           type="button"
           aria-keyshortcuts="Control+s Meta+s"
@@ -568,7 +582,8 @@ onUnmounted(() => {
           :disabled="saving || !dirty.size || loading || !!loadError"
           @click="save"
         >
-          {{ saving ? '保存中…' : '保存设置' }}
+          <component :is="justSaved && !dirty.size ? Check : Save" :size="16" aria-hidden="true" />
+          {{ saving ? '保存中…' : justSaved && !dirty.size ? '保存成功' : '保存设置' }}
         </button>
       </div>
     </PageHeader>
@@ -584,22 +599,24 @@ onUnmounted(() => {
     />
 
     <template v-else>
-      <div class="settings-tabs" role="tablist" @keydown="moveTabFocus" aria-label="站点设置分组">
+      <AdminTabBar class="form-tabs--compact" role="tablist" @keydown="moveTabFocus" aria-label="站点设置分组">
         <button
           v-for="tab in TABS"
           :key="tab.key"
-          class="settings-tab"
-          :class="{ 'is-active': activeTab === tab.key }"
+          class="form-tab"
+          :aria-label="tab.label + (tabHasDirty(tab) ? '，有未保存改动' : '')"
           type="button"
           role="tab"
           :aria-selected="activeTab === tab.key"
           :tabindex="activeTab === tab.key ? 0 : -1"
           @click="selectTab(tab.key)"
         >
-          <span>{{ tab.label }}</span>
+          <component :is="tabIcons[tab.key]" :size="16" aria-hidden="true" />
+          <span class="full-label">{{ tab.label }}</span>
+          <span class="short-label">{{ tab.short }}</span>
           <span v-if="tabHasDirty(tab)" class="tab-dot" aria-label="有未保存改动" />
         </button>
-      </div>
+      </AdminTabBar>
 
       <div class="settings-panel">
         <SettingsGeneralTab
@@ -662,22 +679,6 @@ onUnmounted(() => {
         />
       </div>
     </template>
-
-    <div v-if="dirty.size" class="savebar">
-      <span class="savebar__dot" aria-hidden="true" />
-      <span class="savebar__count">{{ dirty.size }} 项未保存改动（Ctrl / ⌘ + S 快速保存）</span>
-      <button class="button button--sm" type="button" :disabled="saving" @click="discardChanges">
-        放弃改动
-      </button>
-      <button
-        class="button button--sm button--primary"
-        type="button"
-        :disabled="saving"
-        @click="save"
-      >
-        {{ saving ? '保存中…' : '保存改动' }}
-      </button>
-    </div>
   </ContentPage>
 </template>
 
@@ -686,12 +687,14 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 0.75rem;
+  flex-wrap:wrap;
 }
 
 .head__status {
   font-size: 0.78rem;
   color: var(--color-text-dim);
   white-space: nowrap;
+  display:inline-flex; gap:.3rem; align-items:center;
 }
 
 .head__status.is-dirty {
@@ -700,54 +703,6 @@ onUnmounted(() => {
 
 .head__status.is-err {
   color: var(--color-danger);
-}
-
-/* 分栏导航：分段胶囊条 */
-.settings-tabs {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 0.35rem;
-  width: fit-content;
-  max-width: 100%;
-  margin: 0 0 1.25rem;
-  padding: 0.3rem;
-  overflow-x: auto;
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
-  scrollbar-width: none;
-}
-
-.settings-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.settings-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.42rem;
-  padding: 0.45rem 1.05rem;
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 0.84rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
-}
-
-.settings-tab:hover {
-  color: var(--color-text);
-  background: var(--color-hover);
-}
-
-.settings-tab.is-active {
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
 }
 
 .tab-dot {
@@ -762,46 +717,12 @@ onUnmounted(() => {
   min-height: 18rem;
 }
 
-/* 吸底保存栏 */
-.savebar {
-  position: sticky;
-  bottom: 0.85rem;
-  z-index: var(--z-nav, 40);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.65rem;
-  margin-top: 1.35rem;
-  padding: 0.72rem 1rem;
-  border: 1px solid var(--color-accent-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(12px);
+@media(max-width:44rem) {
+  .settings-head :deep(.title) { font-size:1.3rem; }
+  .tab-dot { position:absolute; top:.45rem; right:.35rem; }
 }
-
-.savebar__dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--color-warn);
-}
-
-.savebar__count {
-  margin-right: auto;
-  font-size: var(--text-xs);
-  color: var(--color-text-secondary);
-}
-
-@media (max-width: 65rem) {
-  .settings-tabs {
-    flex-wrap: wrap;
-    width: 100%;
-    border-radius: var(--radius-md);
-  }
-  .settings-tab {
-    padding: 0.42rem 0.8rem;
-  }
+@media(max-width:34rem) {
+  .head__status:not(.is-err) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .head__actions .button { padding-inline:.7rem; }
 }
 </style>
