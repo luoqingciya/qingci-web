@@ -447,6 +447,8 @@ async def _dump_table_jsonl(db: AsyncSession, table_name: str, path: Path) -> tu
             ) as compressed,
         ):
             pending = bytearray()
+            # 依靠游标的网络读取让出事件循环。每次压缩后主动 sleep 会使 asyncmy
+            # 在消费当前批次期间持续预读，大字段的接收缓冲区可能增长到整表大小。
             async for row in result.yield_per(16):
                 record = {col: _encode_cell(val) for col, val in zip(columns, row, strict=True)}
                 line = json.dumps(record, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
@@ -457,7 +459,6 @@ async def _dump_table_jsonl(db: AsyncSession, table_name: str, path: Path) -> tu
                     digest.update(pending)
                     compressed.write(pending)
                     pending.clear()
-                    await asyncio.sleep(0)
             digest.update(pending)
             compressed.write(pending)
     finally:
