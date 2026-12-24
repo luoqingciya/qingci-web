@@ -1,4 +1,6 @@
 /* 管理端共用控件。保留 input 原生语义、焦点与表单行为。 */
+#app:has(> .admin-rail-host > .slim) { --admin-nav-w:4rem; }
+#app:has(> .shell--admin.writing) > .admin-rail-host { display:none; }
 .shell--admin {
   --form-edge:color-mix(in srgb,var(--color-text-muted) 36%,transparent);
   --control-line: color-mix(in srgb, var(--color-text-muted) 52%, transparent);
@@ -145,11 +147,11 @@
 @keyframes admin-drawer {
   from { transform:translateX(-100%); }
 }
+@keyframes admin-enter { from { opacity:.76; } }
 @keyframes admin-fade { from { opacity:0; } }
 @keyframes admin-check { from { scale:.45; opacity:0; } }
 @media (prefers-reduced-motion:no-preference) {
-  .shell--admin .shell__main > :is(.head,.dashboard-head,.sites-page,.tools-page,.settings-panel,.panel-block,.ops-stack,.card,.table-wrap,.form),
-  .shell--admin .tool-section, .shell--admin .settings-panel > * { animation:admin-fade .23s var(--ease-out); }
+  .shell--admin .shell__main { animation:admin-enter .16s var(--ease-out); }
   .shell--admin :is(.ops-fold,.site-options)[open] > :not(summary) { animation:admin-rise .2s var(--ease-out); }
   .shell--admin .ops-fold summary::after, .shell--admin .site-options summary svg { transition:transform .2s var(--ease-out); }
   .shell--admin .disclosure[open] .options { animation:admin-rise .2s var(--ease-out); }

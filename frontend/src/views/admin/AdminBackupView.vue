@@ -28,7 +28,6 @@ import {
   type BackupRecord,
   type BackupStatusSummary,
 } from '../../api/backup'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import Pagination from '../../components/Pagination.vue'
 import PageState from '../../components/PageState.vue'
@@ -511,7 +510,6 @@ onBeforeRouteLeave(async () => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <div class="head">
       <div>

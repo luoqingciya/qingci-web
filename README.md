@@ -26,9 +26,9 @@ bash allinone-manage.sh init
 
 | 层面 | 选型 | 说明 |
 | --- | --- | --- |
-| Rust 统一网关与平台引擎 | Axum + SQLx + Tokio (`qingci-gateway`) | 承接公开只读 API、WebSSH/SFTP、Nginx `auth_request` SSO、静态站托管、导航门户、短链、加密剪贴板、文件中转、HTTP 定时任务、健康探针与实时流量统计 |
+| Rust 统一网关与平台引擎 | Axum + SQLx + Tokio (`qingci-gateway`) | 承接公开内容、搜索与分享卡片、会话查询与退出、首页配置、动态读写、文章历史版本、工作台仪表盘、待办与笔记读写、WebSSH/SFTP、Nginx `auth_request` SSO、静态站托管、导航门户、短链、加密剪贴板、文件中转、HTTP 定时任务、健康探针与实时流量统计 |
 | Rust 原生计算加速 | PyO3 + maturin (`qingci_accel`) | 加速图片压缩、SVG 消毒、文本摘要/高亮、考试统计、证书签发（ACME DNS-01）、系统监控与备份打包 |
-| Python 后端控制面 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8.4 + Alembic | 负责 Passkey/TOTP 认证、内容/考试/工作台写入、证书/运维/备份管理与数据库迁移 |
+| Python 后端控制面 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8.4 + Alembic | 负责账号初始化与登录、Passkey/TOTP、文章编辑、考试、工作台 AI 与数据库规整、到期提醒、文件上传、索引重建、证书、运维、备份与数据库迁移 |
 | 前端 | Vue 3 + Vite + TypeScript（`~5.9.x`） | 同一份 `dist` 按域名分发全部板块；支持经典首页 / 平台导航门户切换与模块开关 |
 | 可选外部服务 | OpenAI 兼容 AI / SMTP | 均默认可降级或关闭，不阻塞核心功能 |
 | 生产部署 | All-in-One 单镜像（`Dockerfile.allinone`）或 Docker Compose | All-in-One 内置 Nginx + MySQL 8.4 + Meilisearch 1.12.8 + Rust 网关 + FastAPI，单容器单卷（`/data`）开箱即用 |
@@ -109,7 +109,7 @@ VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml
 
 常用调试端点：`http://localhost:8000/docs`（Swagger UI）、`http://localhost:8000/api/health`、`http://localhost:8000/api/health/db`。
 
-另开终端，在 `backend` 下执行 `cargo run --manifest-path gateway/Cargo.toml` 启动网关（8001），导航服务、工具与站点管理依赖该进程。开发环境没有搜索实例时，在 `backend/.env` 中设置 `MEILI_ENABLED=false`。若启用，确保相关变量指向独立开发实例，再运行 `.venv/bin/python -m app.cli rebuild-search`。
+另开终端，在 `backend` 下执行 `cargo run --manifest-path gateway/Cargo.toml` 启动网关（8001）。Vite 将会话查询、首页配置、博客阅读、动态、搜索、工作台仪表盘、待办、笔记和平台请求转发给网关。开发时需同时运行两个进程，详见[路由分工](docs/dev-guide.md#rust-routes)。开发环境没有搜索实例时，在 `backend/.env` 中设置 `MEILI_ENABLED=false`。若启用，确保相关变量指向独立开发实例，再运行 `.venv/bin/python -m app.cli rebuild-search`。
 
 ### 3. 启动前端
 
@@ -127,9 +127,12 @@ npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 
 
 | 场景 | 命令 |
 | --- | --- |
+| 网关与一体化镜像联调 | `bash deploy/allinone/test-rust-routes.sh qingci-web-allinone:local`（在隔离测试容器中暂停 Python，验证工作台等 Rust 路由） |
 | Rust 扩展测试与检查 | `cd backend/rust && cargo fmt --check && PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python" cargo test && PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python" cargo clippy --all-targets -- -D warnings` |
 | 编译安装 Rust 扩展到 venv | `cd backend && VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml` |
-| 后端全套门禁 | `cd backend && .venv/bin/ruff check app tests alembic && .venv/bin/black --check app tests && .venv/bin/mypy app && .venv/bin/pytest` |
+| 后端并行全测 | `bash backend/test-parallel.sh`（需要开发依赖、已编译的扩展和 Docker，自动创建并清理测试服务，详见[测试说明](docs/dev-guide.md#backend-tests)） |
+| 无 MySQL 快测 | `cd backend && .venv/bin/pytest -m no_db` |
+| 后端本地串行检查 | `cd backend && .venv/bin/ruff check app tests alembic && .venv/bin/black --check app tests && .venv/bin/mypy app && .venv/bin/pytest` |
 | 前端类型、单测与构建 | `cd frontend && npm run type-check && npm run test -- --run && npm run build` |
 | 浏览器 E2E 冒烟（需空库） | `cd frontend && npm run test:e2e` |
 | 运维 CLI（在 `backend/` 或容器内） | `python -m app.cli {status\|unlock\|reset-password\|purge-snapshots\|purge-sessions\|rebuild-search\|purge-orphans\|notify-todo-due}` |

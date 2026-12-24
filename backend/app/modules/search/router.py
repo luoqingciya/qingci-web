@@ -19,6 +19,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 
+from app.core.config import settings
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
 from app.modules.search import service
@@ -26,26 +27,31 @@ from app.modules.search import service
 router = APIRouter(prefix="/search", tags=["search"])
 
 
-@router.get("", summary="聚合搜索（公开）")
-async def search(
-    db: DbSession,
-    q: Annotated[str, Query(min_length=1, max_length=100, description="搜索关键词")],
-    type: Annotated[
-        Literal["all", "post", "question", "share"],
-        Query(description="all 全部 / post 文章 / question 题目 / share 动态"),
-    ] = "all",
-    exam_token: Annotated[str | None, Query(description="检索题目时必填，限定在某场考试内")] = None,
-    limit: Annotated[int, Query(ge=1, le=service.MAX_LIMIT)] = service.DEFAULT_LIMIT,
-    offset: Annotated[int, Query(ge=0, le=service.MAX_OFFSET)] = 0,
-) -> dict[str, Any]:
-    return ok(
-        await service.search(db, q, kind=type, exam_token=exam_token, limit=limit, offset=offset)
-    )
+if not settings.QINGCI_RUST_ROUTES:
 
+    @router.get("", summary="聚合搜索（公开）")
+    async def search(
+        db: DbSession,
+        q: Annotated[str, Query(min_length=1, max_length=100, description="搜索关键词")],
+        type: Annotated[
+            Literal["all", "post", "question", "share"],
+            Query(description="all 全部 / post 文章 / question 题目 / share 动态"),
+        ] = "all",
+        exam_token: Annotated[
+            str | None, Query(description="检索题目时必填，限定在某场考试内")
+        ] = None,
+        limit: Annotated[int, Query(ge=1, le=service.MAX_LIMIT)] = service.DEFAULT_LIMIT,
+        offset: Annotated[int, Query(ge=0, le=service.MAX_OFFSET)] = 0,
+    ) -> dict[str, Any]:
+        return ok(
+            await service.search(
+                db, q, kind=type, exam_token=exam_token, limit=limit, offset=offset
+            )
+        )
 
-@router.get("/status", summary="索引状态（需登录）")
-async def index_status(user: CurrentUser) -> dict[str, Any]:
-    return ok(await service.status())
+    @router.get("/status", summary="索引状态（需登录）")
+    async def index_status(user: CurrentUser) -> dict[str, Any]:
+        return ok(await service.status())
 
 
 @router.post("/rebuild", summary="全量重建索引（需登录，供定时任务调用）")

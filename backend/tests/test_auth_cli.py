@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.cli import run
@@ -40,7 +40,9 @@ TEST_URL = os.environ["DATABASE_URL"]
 
 
 @pytest_asyncio.fixture
-async def cli_session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+async def cli_session_factory(
+    _schema: AsyncConnection,
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     from sqlalchemy.ext.asyncio import create_async_engine
 
     engine = create_async_engine(TEST_URL, poolclass=NullPool)

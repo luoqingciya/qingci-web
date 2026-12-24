@@ -4,6 +4,7 @@
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["no_db: 不需要 MySQL，按夹具依赖自动标记"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 

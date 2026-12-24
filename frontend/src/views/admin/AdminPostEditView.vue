@@ -32,7 +32,6 @@ import { uploadFile } from '../../api/upload'
 import { POST_STATUS, type Category, type PostWritePayload, type Tag } from '../../api/types'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
-import AdminNav from '../../components/AdminNav.vue'
 import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import PageState from '../../components/PageState.vue'
@@ -614,7 +613,6 @@ function returnToList() {
 
 <template>
   <ContentPage area="admin" :class="{ writing: focused }">
-    <AdminNav v-if="!focused" />
 
     <PageHeader class="admin-sticky" :title="heading">
       <div class="head__actions">

@@ -592,9 +592,16 @@ async function main() {
     )
     console.log('步骤 11 仪表盘：OK（', stats, '）')
 
-    // 10) 新建待办
-    await send('Page.navigate', { url: `${APP}/admin/todos` }, sessionId)
+    // 10) 从仪表盘的常用操作进入待办，工作区换页应保留同一个导航节点。
+    await waitFor(sessionId, "!!document.querySelector('.admin-nav')", '加载管理导航')
+    await evaluate(sessionId, `(() => {
+      window.initialNav = document.querySelector('.admin-nav')
+      document.querySelector('.actions a[href="/admin/todos"]').click()
+    })()`)
     await waitFor(sessionId, `!!document.querySelector('.composer__title')`, '待办页')
+    if (!await evaluate(sessionId, "window.initialNav === document.querySelector('.admin-nav') && window.initialNav.isConnected")) {
+      throw new Error('切换工作区时重新挂载了管理导航')
+    }
     const initialDate = await evaluate(sessionId, "document.querySelector('.dt__trigger').innerText")
     await evaluate(sessionId, "document.querySelector('.dt__trigger').click()")
     await waitFor(sessionId, "!!document.querySelector('.dt__panel')", '打开时间面板')
@@ -622,7 +629,16 @@ async function main() {
     await evaluate(sessionId, "document.querySelector('.batch input').click()")
     await evaluate(sessionId, clickByText('批量完成'))
     await waitFor(sessionId, "!!document.querySelector('.item--done') && !document.querySelector('.batch input')", '批量完成待办')
-    console.log('步骤 12 日期取消、确认和批量完成待办：OK')
+    await evaluate(sessionId, clickByText('待办中'))
+    await waitFor(sessionId, `location.search.includes('status=0') && !!document.querySelector('[data-list-ready="true"]') && !document.querySelector('.item--done')`, '完成项从待办中过滤')
+    await evaluate(sessionId, clickByText('已完成'))
+    await waitFor(sessionId, `!!document.querySelector('.item--done')`, '切换到已完成')
+    await evaluate(sessionId, "document.querySelector('.item--done .disclosure summary').focus()")
+    await evaluate(sessionId, clickSelector('.item--done .disclosure summary'))
+    await waitFor(sessionId, `!!document.querySelector('.item--done .disclosure[open]')`, '展开待办菜单')
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' }, sessionId)
+    await waitFor(sessionId, `!document.querySelector('.item--done .disclosure[open]')`, '关闭待办菜单')
+    console.log('步骤 12 导航保留、日期、批量完成、状态筛选和待办菜单：OK')
 
     // 11) Ctrl + K 唤起快速笔记（规划书 10.2）
     const ctrlK = {

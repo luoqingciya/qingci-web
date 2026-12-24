@@ -22,7 +22,7 @@
  * `area=admin` 时不渲染前台导航，也不套画布——后台是工具型界面，
  * 信息密度高，画布会白白吃掉左右各 2rem。`AdminNav` 自己是一根
  * **固定左侧栏**（`position: fixed`），因此内容区只需让出左侧宽度，
- * 各视图里原有的 `<AdminNav />` 调用不需要改动。
+ * 导航由 App.vue 统一挂载，工作区切换时保持原位。
  *
  * ⚠️ 不要在这里持有 SiteHeader 的模板 ref 去测高度：Vue 3 里**组件上的模板 ref
  * 拿到的是组件实例，不是 DOM 元素**——`实例.offsetHeight` 是 `undefined`，
@@ -45,7 +45,7 @@ const isAdmin = computed(() => props.area === 'admin')
 
 <template>
   <div class="shell" :class="{ 'shell--admin': isAdmin, 'public-site': !isAdmin }">
-    <!-- 后台只显示 AdminNav（各视图自己渲染），不叠前台导航 -->
+    <!-- 后台的 AdminNav 位于工作区外 -->
     <SiteHeader v-if="!isAdmin" :area="props.area" />
 
     <main class="shell__main">
@@ -86,12 +86,13 @@ const isAdmin = computed(() => props.area === 'admin')
   padding-right: var(--space-6);
 }
 
+.shell--admin:not(.writing) { min-height: calc(100dvh - var(--admin-bar-height, 3.5rem)); }
 .shell--admin .shell__main {
   flex: 1;
   width: 100%;
   max-width: var(--content-admin-max);
   margin: 0 auto;
-  padding: 0 var(--space-4) var(--space-8);
+  padding: 1.35rem var(--space-4) var(--space-8);
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -100,7 +101,6 @@ const isAdmin = computed(() => props.area === 'admin')
 
 /* 窄屏：画布去掉左右外边距，把宽度全部让给内容。
    卡片本身已有内边距，再套一层画布内边距会让正文窄到 20 个汉字以内。 */
-.shell--admin:has(.admin-chrome.slim) { --admin-nav-w: 4rem; }
 @media (max-width: 48rem) {
   .shell__main {
     width: calc(100% - 1rem);
@@ -109,16 +109,6 @@ const isAdmin = computed(() => props.area === 'admin')
 
 }
 @media (max-width: 60rem) {
-  /*
-   * 窄屏下后台**改成通栏**：
-   *
-   * 后台导航是 sticky 的横向条，它渲染在 <main> 里面。只要 main 有外边距、
-   * 边框与圆角，这根条就会左右各缩进 1.5rem，滚动时内容从两侧的缝里漏出来，
-   * 看着像「页面漏了」。手机上那张卡片的观感远不如一条齐边导航重要。
-   *
-   * 导航自己再用负外边距抵消 main 的 1rem 横向内边距（见 AdminNav.vue），
-   * 最终条带与视口同宽。
-   */
   .shell--admin {
     padding-left: 0;
     padding-right: 0;

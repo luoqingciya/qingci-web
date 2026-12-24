@@ -8,6 +8,8 @@ import PageHeader from '../../components/PageHeader.vue'
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { AlarmClock, Archive, ArchiveRestore, CalendarDays, Clock3, Flag, ListChecks, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
+import AdminDisclosure from '../../components/AdminDisclosure.vue'
 
 import {
   aiParseTodo,
@@ -18,7 +20,6 @@ import {
   updateTodo,
 } from '../../api/workspace'
 import { TODO_STATUS, type Todo } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import DateTimeField from '../../components/DateTimeField.vue'
@@ -67,6 +68,7 @@ const error = ref<string | null>(null)
 const composerRef = ref<HTMLElement | null>(null)
 const titleInputRef = ref<HTMLInputElement | null>(null)
 let loadRequestId = 0
+let pending: AbortController | undefined
 let searchTimer: number | undefined
 
 // 删除走「延迟提交 + 撤销」：本地先移除，6 秒后才真正调 API。
@@ -147,9 +149,11 @@ function toIso(localValue: string): string | null {
 }
 
 async function load(options: { silent?: boolean } = {}): Promise<void> {
+  pending?.abort()
+  pending = new AbortController()
   const reqId = ++loadRequestId
   const silent = options.silent ?? false
-  if (!silent && todos.value.length === 0) {
+  if (!silent) {
     loading.value = true
   }
   error.value = null
@@ -160,56 +164,58 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
       status: statusFilter.value ?? undefined,
       due: dueFilter.value || undefined,
       keyword: keywordQuery.value || undefined,
-    })
+    }, pending.signal)
     if (reqId !== loadRequestId) return
     todos.value = data.items.filter((item) => !isPending(item.id))
     total.value = data.total
   } catch (err) {
     if (reqId !== loadRequestId) return
     const msg = err instanceof Error ? err.message : '加载失败'
-    if (todos.value.length > 0) {
+    if (silent && todos.value.length > 0) {
       toast.error(msg)
     } else {
       error.value = msg
     }
   } finally {
-    if (reqId === loadRequestId) loading.value = false
+    if (reqId === loadRequestId) {
+      pending = undefined
+      loading.value = false
+    }
   }
 }
 
-function setFilter(patch: Record<string, unknown>): void {
-  void router.push({
-    path: areaPath('admin', '/todos'),
-    query: {
-      ...patch,
-      keyword: keywordQuery.value || undefined,
-      page: undefined,
-    },
-  })
-}
-
-function applySearch(): void {
-  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
-  const trimmed = searchInput.value.trim()
-  if (trimmed === keywordQuery.value) return
+function setFilter(patch: { status?: number; due?: string }): void {
+  window.clearTimeout(searchTimer)
   void router.push({
     path: areaPath('admin', '/todos'),
     query: {
       status: statusFilter.value ?? undefined,
       due: dueFilter.value || undefined,
-      keyword: trimmed || undefined,
+      ...patch,
+      keyword: searchInput.value.trim() || undefined,
     },
   })
 }
 
-function onSearchInput(): void {
-  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
-  searchTimer = window.setTimeout(applySearch, 300)
+function applySearch(): void {
+  window.clearTimeout(searchTimer)
+  const trimmed = searchInput.value.trim()
+  if (trimmed === keywordQuery.value) return
+  void router.replace({
+    query: { ...route.query, keyword: trimmed || undefined, page: undefined, selected: undefined },
+  })
 }
 
-function clearSearch(): void {
-  searchInput.value = ''
-  applySearch()
+// v-model 会等到输入法完成组词，中间的拼音不发请求。
+watch(searchInput, value => {
+  window.clearTimeout(searchTimer)
+  if (value.trim() !== keywordQuery.value) searchTimer = window.setTimeout(applySearch, 250)
+})
+
+function focusComposer() {
+  const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  composerRef.value?.scrollIntoView({ behavior: instant ? 'instant' : 'smooth', block: 'nearest' })
+  titleInputRef.value?.focus({ preventScroll: true })
 }
 
 function stepBackIfEmpty(): void {
@@ -229,7 +235,7 @@ function resetForm(): void {
 }
 
 async function submit(): Promise<void> {
-  if (!form.title.trim() || busy.value) return
+  if (!form.title.trim() || busy.value || parsing.value) return
   const wasEditing = form.id !== null
   busy.value = true
   try {
@@ -255,9 +261,7 @@ async function submit(): Promise<void> {
 
 async function edit(todo: Todo): Promise<void> {
   if (form.id === todo.id) {
-    composerRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    await nextTick()
-    titleInputRef.value?.focus()
+    focusComposer()
     return
   }
   if (form.title.trim()) {
@@ -275,8 +279,7 @@ async function edit(todo: Todo): Promise<void> {
   // ISO(UTC) → datetime-local 需要本地时间字符串
   form.dueLocal = todo.due_at ? toLocalInput(todo.due_at) : ''
   await nextTick()
-  composerRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  titleInputRef.value?.focus()
+  focusComposer()
 }
 
 function toLocalInput(iso: string): string {
@@ -327,7 +330,12 @@ async function mutateStatus(todo: Todo, next: number): Promise<void> {
   const request = loadRequestId
   applyStatusLocally({ ...todo, status: next })
   try {
-    await setTodoStatus(todo.id, next)
+    const saved = await setTodoStatus(todo.id, next)
+    if (request !== loadRequestId) {
+      await load({ silent: true })
+    } else {
+      applyStatusLocally(saved)
+    }
     stepBackIfEmpty()
   } catch (err) {
     // 其他行可能已完成更新，不用旧的整页快照覆盖它们。
@@ -436,12 +444,15 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  loadRequestId++
+  pending?.abort()
   if (searchTimer !== undefined) window.clearTimeout(searchTimer)
 })
 
 watch(
   () => route.query,
   () => {
+    window.clearTimeout(searchTimer)
     exitBatch()
     searchInput.value = keywordQuery.value
     void load()
@@ -451,16 +462,20 @@ watch(
 
 <template>
   <ContentPage area="admin" :data-list-ready="!loading">
-    <AdminNav />
 
-    <PageHeader title="待办" />
+    <PageHeader title="待办" class="todo-head">
+      <span class="total" role="status">{{ error ? '—' : loading && !todos.length ? '加载中…' : total + ' 项' }}</span>
+      <button type="button" class="button batch-trigger" :aria-pressed="selecting"
+        :disabled="busy || loading || !!error || !todos.length || !!mutatingIds.size"
+        @click="selecting ? exitBatch() : selecting = true">
+        <ListChecks :size="17" aria-hidden="true" />{{ selecting ? '退出批量' : '批量操作' }}
+      </button>
+    </PageHeader>
 
-    <!-- 添加区收进一张卡片：AI 解析与手动填写是同一件事的两种入口，
-         改版前它们分成两块、各自带边框，视觉上像两个无关的控件。 -->
     <section ref="composerRef" class="composer">
       <!-- 自然语言解析（仅 AI 启用时出现） -->
       <button v-if="statusFailed" class="button button--sm" type="button" @click="ensureStatus">AI 状态获取失败，重试</button>
-  <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
+      <form v-if="aiEnabled" class="nl" @submit.prevent="parseNaturalLanguage">
         <input
           v-model="nlText"
           class="input nl__input"
@@ -468,7 +483,7 @@ watch(
           maxlength="500"
           placeholder="用一句话描述，如「明天下午三点前交周报，高优先级」"
         />
-        <button class="button" type="submit" :disabled="parsing || !nlText.trim()">
+        <button class="button" type="submit" :disabled="busy || parsing || !nlText.trim()">
           {{ parsing ? '解析中…' : 'AI 解析' }}
         </button>
         <span class="nl__hint">解析后填入下方表单，确认无误再添加</span>
@@ -483,93 +498,63 @@ watch(
           type="text"
           maxlength="255"
           placeholder="要做点什么？"
-          @keydown.esc="editing && resetForm()"
+          :readonly="busy || parsing"
+          @keydown.esc="!busy && editing && resetForm()"
         />
         <SelectField
           v-model.number="form.priority"
-          class="composer__field"
+          class="composer__field priority-input"
+          :disabled="busy || parsing"
           :options="PRIORITY_OPTIONS"
         />
-        <DateTimeField v-model="form.dueLocal" class="composer__field" placeholder="截止时间（可选）" />
-        <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
-          {{ busy ? '保存中…' : editing ? '保存' : '添加' }}
+        <DateTimeField v-model="form.dueLocal" :disabled="busy || parsing" class="composer__field due-input" placeholder="截止时间" />
+        <button class="button button--primary add" type="submit" :disabled="busy || parsing || !form.title.trim()">
+          <Plus v-if="!editing && !busy" :size="17" aria-hidden="true" />{{ busy ? '保存中…' : editing ? '保存' : '添加' }}
         </button>
-        <button v-if="editing" class="button" type="button" @click="resetForm">取消</button>
+        <button v-if="editing" class="button cancel" type="button" :disabled="busy" @click="resetForm">取消</button>
       </form>
     </section>
     <p v-if="parseError" class="hint hint--error">{{ parseError }}</p>
 
-    <!-- 过滤 -->
     <div class="filters">
-      <button
-        v-for="option in [
+      <div class="status" role="group" aria-label="待办状态">
+        <button v-for="option in [
           { label: '全部', value: null },
           { label: '待办中', value: 0 },
           { label: '已完成', value: 1 },
           { label: '已归档', value: 2 },
-        ]"
-        :key="option.label"
-        class="chip"
-        :class="{ 'is-active': statusFilter === option.value }"
-        type="button"
-        @click="setFilter({ status: option.value ?? undefined, due: dueFilter || undefined })"
-      >
-        {{ option.label }}
-      </button>
-
-      <span class="filters__gap" />
-
-      <button
-        class="chip"
-        :class="{ 'is-active': dueFilter === 'today' }"
-        type="button"
-        @click="setFilter({ status: statusFilter ?? undefined, due: dueFilter === 'today' ? undefined : 'today' })"
-      >
-        今日到期
-      </button>
-      <button
-        class="chip chip--danger"
-        :class="{ 'is-active': dueFilter === 'overdue' }"
-        type="button"
-        @click="setFilter({ status: statusFilter ?? undefined, due: dueFilter === 'overdue' ? undefined : 'overdue' })"
-      >
-        已逾期
-      </button>
-
-      <span class="filters__gap" />
-
-      <form class="search" @submit.prevent="applySearch">
-        <input
-          v-model="searchInput"
-          class="input search__input"
-          type="search"
-          maxlength="100"
-          placeholder="搜索待办…"
-          aria-label="搜索待办"
-          @input="onSearchInput"
-          @search="applySearch"
-        />
-        <button v-if="searchInput" class="link" type="button" @click="clearSearch">清除</button>
+        ]" :key="option.label" type="button" :aria-pressed="statusFilter === option.value"
+          @click="setFilter({ status: option.value ?? undefined })">{{ option.label }}</button>
+      </div>
+      <div class="deadlines" role="group" aria-label="截止时间">
+        <button type="button" :aria-pressed="dueFilter === 'today'"
+          @click="setFilter({ due: dueFilter === 'today' ? undefined : 'today' })">
+          <CalendarDays aria-hidden="true" />今日到期
+        </button>
+        <button class="late" type="button" :aria-pressed="dueFilter === 'overdue'"
+          @click="setFilter({ due: dueFilter === 'overdue' ? undefined : 'overdue' })">
+          <AlarmClock aria-hidden="true" />已逾期
+        </button>
+      </div>
+      <form class="search" role="search" @submit.prevent="applySearch">
+        <Search :size="16" aria-hidden="true" />
+        <input v-model="searchInput" class="input" type="search" maxlength="100"
+          placeholder="搜索待办" aria-label="搜索待办" aria-keyshortcuts="/" @search="applySearch" />
       </form>
     </div>
 
-    <div v-if="todos.length && !loading" class="batch">
-      <button type="button" class="link" :disabled="busy || !!mutatingIds.size" @click="selecting ? exitBatch() : selecting = true">
-        {{ selecting ? '退出批量' : '批量操作' }}
-      </button>
-      <template v-if="selecting">
-        <label><input type="checkbox" :disabled="busy" :checked="selected.length === todos.length"
-          :indeterminate="selected.length > 0 && selected.length < todos.length"
-          @change="batchStatus = null; selected = selected.length === todos.length ? [] : todos.map(t => t.id)" />
-          本页全选 · 已选 {{ selected.length }}</label>
-        <button v-for="(label, status) in ['设为待办', '批量完成', '批量归档']" :key="label"
-          class="button button--sm" type="button" :disabled="busy || !selected.length" @click="applyBatch(status)">{{ label }}</button>
-        <button v-if="batchStatus !== null" type="button" class="link" :disabled="busy" @click="applyBatch(batchStatus)">重试失败项</button>
-      </template>
+    <div v-if="selecting" class="batch">
+      <label><input type="checkbox" :disabled="busy" :checked="selected.length === todos.length"
+        :indeterminate="selected.length > 0 && selected.length < todos.length"
+        @change="batchStatus = null; selected = selected.length === todos.length ? [] : todos.map(t => t.id)" />
+        本页全选 · 已选 {{ selected.length }}</label>
+      <button v-for="(label, status) in ['设为待办', '批量完成', '批量归档']" :key="label"
+        class="button button--sm" type="button" :disabled="busy || !selected.length" @click="applyBatch(status)">{{ label }}</button>
+      <button v-if="batchStatus !== null" type="button" class="link" :disabled="busy" @click="applyBatch(batchStatus)">重试失败项</button>
     </div>
-    <PageState v-if="loading" kind="loading" title="正在加载待办" />
+    <PageState v-if="loading && !todos.length" kind="loading" title="正在加载待办" />
     <PageState
-      v-else-if="error && !todos.length"
+      v-else-if="error"
       kind="error"
       title="待办加载失败"
       :description="error"
@@ -583,7 +568,7 @@ watch(
       :description="keywordQuery ? '换个关键词试试，或清除搜索条件。' : '可以在上方快速创建新待办，或切换筛选状态。'"
     />
 
-    <ul v-else class="list">
+    <ul v-else class="list" :aria-busy="loading" :inert="loading">
       <li
         v-for="todo in todos"
         :key="todo.id"
@@ -593,41 +578,51 @@ watch(
           'is-editing': form.id === todo.id || Number(route.query.selected) === todo.id,
         }"
       >
-        <input v-if="selecting" v-model="selected" type="checkbox" :value="todo.id" class="item__check"
-          :aria-label="'选择 ' + todo.title" :disabled="busy" @change="batchStatus = null" />
-        <input v-else
-          class="item__check"
-          type="checkbox"
-          :checked="todo.status === TODO_STATUS.DONE"
-          :disabled="busy || mutatingIds.has(todo.id)"
-          :aria-label="
-            todo.status === TODO_STATUS.DONE
-              ? `把「${todo.title}」标记为未完成`
-              : `把「${todo.title}」标记为已完成`
-          "
-          @change="toggleDone(todo)"
-        />
+        <label class="check-target">
+          <input v-if="selecting" v-model="selected" type="checkbox" :value="todo.id" class="item__check"
+            :aria-label="'选择 ' + todo.title" :disabled="busy" @change="batchStatus = null" />
+          <input v-else
+            class="item__check"
+            type="checkbox"
+            :checked="todo.status === TODO_STATUS.DONE"
+            :disabled="busy || mutatingIds.has(todo.id)"
+            :aria-label="
+              todo.status === TODO_STATUS.DONE
+                ? `把「${todo.title}」标记为未完成`
+                : `把「${todo.title}」标记为已完成`
+            "
+            @change="toggleDone(todo)"
+          />
+        </label>
         <div class="item__main">
           <span class="item__title">{{ todo.title }}</span>
-          <span class="item__meta">
-            <span class="priority" :class="`priority--${todo.priority}`">
-              {{ PRIORITY_LABELS[todo.priority] }}
+          <span v-if="todo.priority || todo.due_at || todo.status === TODO_STATUS.ARCHIVED" class="item__meta">
+            <span v-if="todo.priority" class="priority" :class="'p' + todo.priority">
+              <Flag aria-hidden="true" />{{ PRIORITY_LABELS[todo.priority] }}优先级
             </span>
-            <span v-if="todo.due_at" :class="{ 'is-overdue': todo.overdue }">
-              截止 {{ formatDateTime(todo.due_at) }}
-              <template v-if="todo.overdue">（已逾期）</template>
-            </span>
+            <time v-if="todo.due_at" :datetime="todo.due_at" :class="{ 'is-overdue': todo.overdue }">
+              <Clock3 aria-hidden="true" />{{ formatDateTime(todo.due_at) }}{{ todo.overdue ? ' · 已逾期' : '' }}
+            </time>
             <span v-if="todo.status === TODO_STATUS.ARCHIVED">已归档</span>
           </span>
         </div>
         <div v-if="!selecting" class="item__actions">
-          <button class="link" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="edit(todo)">编辑</button>
-          <button class="link" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="archive(todo)">
-            {{ todo.status === TODO_STATUS.ARCHIVED ? '取消归档' : '归档' }}
+          <button class="edit" type="button" :aria-label="'编辑 ' + todo.title"
+            :disabled="busy || mutatingIds.has(todo.id)" @click="edit(todo)">
+            <Pencil :size="15" aria-hidden="true" />编辑
           </button>
-          <button class="link link--danger" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="remove(todo)">
-            删除
-          </button>
+          <AdminDisclosure :label="'更多操作 · ' + todo.title" actions compact>
+            <button class="mobile-edit" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="edit(todo)">
+              <Pencil aria-hidden="true" />编辑
+            </button>
+            <button type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="archive(todo)">
+              <component :is="todo.status === TODO_STATUS.ARCHIVED ? ArchiveRestore : Archive" aria-hidden="true" />
+              {{ todo.status === TODO_STATUS.ARCHIVED ? '取消归档' : '归档' }}
+            </button>
+            <button class="is-danger" type="button" :disabled="busy || mutatingIds.has(todo.id)" @click="remove(todo)">
+              <Trash2 aria-hidden="true" />删除
+            </button>
+          </AdminDisclosure>
         </div>
       </li>
     </ul>
@@ -641,203 +636,109 @@ watch(
 </template>
 
 <style scoped>
-.batch { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; margin-block: .75rem; font-size: .8125rem; }
-
-/* ---------- 添加区 ---------- */
+.todo-head { justify-content:flex-start; gap:.8rem; }
+.total { color:var(--color-text-muted); font-size:var(--text-sm); font-variant-numeric:tabular-nums; }
+.batch-trigger { margin-left:auto; }
+.batch-trigger[aria-pressed=true] { color:var(--color-accent); border-color:var(--color-accent-border); }
 .composer {
-  margin-bottom: 1.25rem;
-  padding: 1.1rem 1.25rem 1.25rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
+  padding:1rem; border:1px solid var(--color-border); border-radius:var(--radius-lg);
+  background:linear-gradient(112deg,#fff3cd06,transparent 66%),var(--color-surface);
+  box-shadow:var(--shadow-card); scroll-margin-top:var(--admin-scroll-top);
 }
-
-/* AI 解析与手动填写同属「新增」，用虚线与主表单分开，不再各套一个边框 */
-.nl {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-  margin-bottom: 0.9rem;
-  padding-bottom: 0.9rem;
-  border-bottom: 1px dashed var(--color-border);
+.composer__form, .nl, .filters, .batch, .item, .item__meta, .item__actions, .status, .deadlines {
+  display:flex; align-items:center; gap:.65rem;
 }
-
-/* 视觉来自全局 `.input`，这里只放布局（自带 border/padding 会与其它输入框不一致） */
-.nl__input {
-  flex: 1 1 18rem;
-  min-width: 0;
+.composer__title, .nl__input { flex:1; min-width:0; }
+.priority-input { flex:0 0 9rem; }
+.due-input { flex:0 0 12.75rem; }
+.nl { padding-bottom:.9rem; margin-bottom:.9rem; border-bottom:1px dashed var(--color-border); flex-wrap:wrap; }
+.nl__hint { font-size:var(--text-xs); color:var(--color-text-muted); }
+.hint--error { color:var(--color-danger); }
+.filters { margin:1.5rem 0 .9rem; flex-wrap:wrap; }
+.status {
+  border:1px solid var(--color-border-soft); padding:.2rem; gap:.1rem;
+  background:var(--color-surface); border-radius:var(--radius-md);
 }
-
-.nl__hint {
-  font-size: var(--text-xs);
-  color: var(--color-text-dim);
+.filters button, .edit {
+  display:inline-flex; align-items:center; justify-content:center; gap:.4rem; padding:.35rem .8rem;
+  min-height:var(--tap-size); white-space:nowrap; color:var(--color-text-muted); background:transparent;
+  font:inherit; font-size:var(--text-sm); cursor:pointer; border:0; border-radius:var(--radius-sm);
 }
-
-.composer__form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
-
-/* 输入框的**视觉**来自全局基础组件层的 `.input`（边框/底色/圆角/聚焦光晕/字号
-   与 SelectField、DateTimeField 的 trigger 完全一致），这里只放布局。
-   此前这里自带 `border` + `padding`，与组件 trigger 的边框叠成了「双框」——
-   组件根元素（`.select` / `.dt`）是无边框 wrapper，外框会完整地套在 trigger 外面。 */
-.composer__title {
-  flex: 1 1 16rem;
-  min-width: 0;
-}
-
-/* SelectField / DateTimeField 是**自带完整视觉**的原子控件（trigger 自带边框、
-   内边距、聚焦光晕）。调用方只约束布局，**不要再加 border / padding / background**，
-   否则会与组件内部的 trigger 形成同心双框。 */
-.composer__field {
-  flex: 0 0 11rem;
-}
-
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
-}
-
-.filters__gap {
-  flex: 1;
-}
-
-.search {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.search__input {
-  width: 13rem;
-}
-
-.chip {
-  padding: 0.28rem 0.75rem;
-  font-size: var(--text-sm);
-}
-
-.chip--danger.is-active {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
-}
-
-/* ---------- 清单 ---------- */
-/* 待办是**清单**不是卡片：每条之间靠分隔线区分，靠 hover 反馈定位当前行。
-   改成卡片会把一屏的条目数从 12 条压到 7 条，勾选效率反而下降。 */
+.filters button:hover, .edit:hover { background:var(--color-hover); color:var(--color-text); }
+.filters button[aria-pressed=true] { color:var(--color-accent); background:var(--color-accent-soft); font-weight:600; }
+.filters button.late[aria-pressed=true] { color:var(--color-danger); background:var(--color-danger-bg); }
+.deadlines { gap:0; }
+.deadlines svg { width:1rem; height:1rem; }
+.search { position:relative; flex:1; min-width:8rem; margin-left:auto; max-width:16rem; }
+.search svg { position:absolute; top:50%; left:.8rem; transform:translateY(-50%); pointer-events:none; color:var(--color-text-muted); }
+.search .input { width:100%; padding-left:2.3rem; }
+.batch { flex-wrap:wrap; margin-bottom:1rem; font-size:var(--text-sm); }
+.batch label { display:flex; align-items:center; gap:.6rem; margin-right:auto; cursor:pointer; min-height:var(--tap-size); }
 .list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  margin:0; padding:0; list-style:none; background:var(--color-surface);
+  box-shadow:var(--shadow-card); border-radius:var(--radius-lg); border:1px solid var(--color-border-soft);
 }
-
-.item {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.85rem;
-  padding: 0.8rem 0.6rem;
-  border-bottom: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-sm);
-  transition: background 0.16s ease;
+.list[aria-busy=true] { opacity:.64; }
+.item { padding:1.05rem 1.25rem; gap:1rem; min-height:4.5rem; }
+.item + .item { border-top:1px solid var(--color-border-soft); }
+.item:first-child { border-radius:var(--radius-lg) var(--radius-lg) 0 0; }
+.item:last-child { border-bottom-left-radius:var(--radius-lg); border-bottom-right-radius:var(--radius-lg); }
+.item:is(:hover,:focus-within) { background:var(--color-hover); }
+.item.is-editing { background:var(--color-accent-soft); }
+.item__main { flex:1; min-width:0; }
+.item__title { font-weight:500; line-height:1.55; overflow-wrap:anywhere; }
+.item--done .item__title { color:var(--color-text-dim); text-decoration:line-through; }
+.item__meta { flex-wrap:wrap; gap:.3rem 1rem; margin-top:.32rem; font-size:var(--text-xs); color:var(--color-text-muted); }
+.item__meta > * { display:inline-flex; align-items:center; gap:.35rem; }
+.item__meta svg { width:.85rem; height:.85rem; }
+.priority svg { fill:currentColor; fill-opacity:.18; }
+.p1 { color:#98c8bc; }
+.p2 { color:var(--color-warn); }
+.p3, .is-overdue { color:var(--color-danger); }
+.item__actions { gap:.15rem; }
+.check-target { display:grid; place-items:center; width:2.75rem; min-height:2.75rem; margin-inline:-.75rem; cursor:pointer; }
+.item__check { cursor:pointer; }
+.item__actions :deep(.options button.mobile-edit) { display:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .list { transition:opacity .14s .12s; }
+  .item, .filters button, .edit { transition:background-color .15s, color .15s; }
 }
-
-.item:hover {
-  background: rgba(255, 255, 255, 0.025);
+@media(max-width:72rem) {
+  .composer__form { display:grid; grid-template-columns:9rem minmax(0,1fr) auto auto; }
+  .composer__title { grid-area:1 / 1 / 2 / -1; }
+  .composer__form:has(.cancel) .due-input { grid-column:2 / 3; }
+  .due-input { grid-column:2 / 4; }
+  .filters { gap:.5rem; }
+  .status button, .deadlines button { padding-inline:.63rem; }
 }
-
-.item.is-editing {
-  background: var(--color-accent-soft);
+@media(max-width:60rem) and (min-width:48rem) {
+  .composer__form { display:flex; }
 }
-
-.item:last-child {
-  border-bottom: none;
+@media(max-width:47.99rem) {
+  .composer { padding:.75rem; }
+  .composer__form { display:grid; gap:.6rem; grid-template-columns:minmax(0, 2fr) minmax(0,1fr) auto; }
+  .composer__title { grid-column:1 / 3; }
+  .composer__form .add { grid-area:1 / 3; padding-inline:.8rem; }
+  .priority-input { grid-area:2 / 1; }
+  .composer__form .due-input { grid-area:2 / 2 / 3 / -1; }
+  .composer__form:has(.cancel) .due-input { grid-column:2 / -1; }
+  .composer__form .cancel { grid-column:1 / -1; }
+  .composer__field :deep(button) { padding-inline:.65rem; font-size:var(--text-sm); }
+  .filters { margin:1rem 0 .6rem; gap:.45rem .5rem; }
+  .status { width:100%; }
+  .status button { flex:1; padding-inline:.25rem; }
+  .deadlines button { padding-inline:.4rem; gap:.25rem; }
+  .search { min-width:6rem; max-width:none; }
+  .item { padding:.9rem .6rem .9rem .9rem; gap:.7rem; }
+  .item__meta { gap:.17rem .7rem; font-size:.76rem; }
+  .item__actions .edit { display:none; }
+  .item__actions :deep(.options button.mobile-edit) { display:flex; }
 }
-
-.item--done .item__title {
-  color: var(--color-text-muted);
-  text-decoration: line-through;
+@media(max-width:23rem) {
+  .composer__form { grid-template-columns:7.5rem minmax(0,1fr) auto; }
+  .composer__form .add svg, .deadlines svg { display:none; }
+  .composer__field :deep(button) { padding-inline:.5rem; font-size:.81rem; }
+  .search .input { padding-left:.6rem; }
+  .search svg { display:none; }
 }
-
-.item__check {
-  margin-top: 0.25rem;
-  flex-shrink: 0;
-}
-
-.item__main {
-  flex: 1;
-  min-width: 0;
-}
-
-.item__title {
-  display: block;
-  font-size: var(--text-base);
-  font-weight: 500;
-  line-height: 1.55;
-  word-break: break-word;
-}
-
-.item__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-  margin-top: 0.3rem;
-  font-size: var(--text-xs);
-  color: var(--color-text-dim);
-}
-
-@media (max-width: 48rem) {
-  .composer {
-    padding: 1rem;
-  }
-
-  .composer__field {
-    flex: 1 1 9rem;
-  }
-
-  .item {
-    flex-wrap: wrap;
-  }
-
-  .item__actions {
-    width: 100%;
-    padding-left: 1.85rem;
-  }
-}
-
-.is-overdue {
-  color: var(--color-danger);
-}
-
-.priority {
-  padding: 0.05rem 0.45rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-}
-
-.priority--3 {
-  border-color: var(--color-danger-soft);
-  color: var(--color-danger);
-}
-
-.priority--2 {
-  border-color: var(--color-warn-soft);
-  color: var(--color-warn);
-}
-
-.item__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.1rem;
-  white-space: nowrap;
-}
-
 </style>

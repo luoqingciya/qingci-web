@@ -18,6 +18,10 @@ pub struct GatewayConfig {
     pub webssh_max_sessions: usize,
     pub webssh_idle_timeout_secs: u64,
     pub cors_origins: Vec<String>,
+    pub upload_dir: PathBuf,
+    pub session_expire_days: i64,
+    pub session_max_age_days: i64,
+    pub setup_requires_token: bool,
     pub cert_dir: PathBuf,
     pub sites_dir: PathBuf,
     pub drops_dir: PathBuf,
@@ -47,6 +51,17 @@ fn parse_bool(raw: &str) -> Option<bool> {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),
         _ => None,
+    }
+}
+
+fn session_days(key: &str, default: i64) -> i64 {
+    match non_empty_env(key) {
+        None => default,
+        Some(value) => value
+            .parse()
+            .ok()
+            .filter(|n| (1..=36500).contains(n))
+            .unwrap_or_else(|| panic!("{key} must be a positive number of days (up to 36500)")),
     }
 }
 
@@ -127,6 +142,12 @@ impl GatewayConfig {
             webssh_max_sessions,
             webssh_idle_timeout_secs,
             cors_origins,
+            upload_dir: PathBuf::from(
+                non_empty_env("UPLOAD_DIR").unwrap_or_else(|| "./uploads".into()),
+            ),
+            session_expire_days: session_days("SESSION_EXPIRE_DAYS", 7),
+            session_max_age_days: session_days("SESSION_MAX_AGE_DAYS", 30),
+            setup_requires_token: non_empty_env("SETUP_TOKEN").is_some(),
             cert_dir,
             sites_dir,
             drops_dir,

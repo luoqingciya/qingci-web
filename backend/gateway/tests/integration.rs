@@ -46,6 +46,10 @@ fn test_config(db_url: String) -> GatewayConfig {
         cert_dir: PathBuf::from("/tmp/qingci-gw-test-certs"),
         sites_dir: PathBuf::from("/tmp/qingci-gw-test-sites"),
         drops_dir: PathBuf::from("/tmp/qingci-gw-test-drops"),
+        upload_dir: std::env::temp_dir().join("qingci-test-uploads"),
+        session_expire_days: 7,
+        session_max_age_days: 30,
+        setup_requires_token: false,
         cert_reload_cmd: String::new(),
     }
 }
@@ -341,6 +345,29 @@ async fn test_public_read_only_gateway_endpoints() {
     assert!(body.contains("Rust &amp; &lt;Axum&gt; 入门"));
     assert!(!body.contains("草稿文章"));
 
+    let (status, headers, card) =
+        send(&app, "/social-card/post-old", Some("other.example.org")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    assert!(card.contains(r#"rel="canonical" href="http://localhost:5173/blog/post-old""#));
+    assert!(card.contains(r#"property="og:site_name" content="测试站点""#));
+    assert!(card.contains(r#"property="og:title" content="Rust &amp; &lt;Axum&gt; 入门""#));
+    assert!(card.contains(r#"name="twitter:description" content="旧文摘要""#));
+    assert!(card.contains("http://localhost:5173/lake-card.jpg"));
+    assert!(!card.contains("old body"));
+    let views: i64 = sqlx::query_scalar("SELECT views FROM posts WHERE slug = 'post-old'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(views, 0);
+    for slug in ["post-draft", "post-future", "missing"] {
+        let (status, headers, body) = send(&app, &format!("/social-card/{slug}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(body.is_empty());
+    }
+
     let (status, _, body) = send(&app, "/robots.txt", Some("www.example.com")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("Allow: /"));
@@ -363,12 +390,14 @@ async fn test_public_read_only_gateway_endpoints() {
     .unwrap();
     let (_, _, hidden) = send(&app, "/sitemap.xml", None).await;
     let (feed_status, _, _) = send(&app, "/feed.xml", None).await;
+    let (card_status, _, _) = send(&app, "/social-card/post-old", None).await;
     sqlx::query("DELETE FROM ops_kv_state WHERE `key` = 'platform_modules'")
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(hidden.matches("<url>").count(), 2);
     assert_eq!(feed_status, StatusCode::NOT_FOUND);
+    assert_eq!(card_status, StatusCode::NOT_FOUND);
 
     // 5. Share endpoints
     sqlx::query(

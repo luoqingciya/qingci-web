@@ -31,6 +31,9 @@ services:
       # 内置 MySQL 缓冲池。已有部署沿用 .env.allinone 中的显式值
       MYSQL_BUFFER_POOL_SIZE: ${MYSQL_BUFFER_POOL_SIZE:-128M}
       MEILI_ENABLED: ${MEILI_ENABLED:-true}
+      MEILI_TIMEOUT: ${MEILI_TIMEOUT:-5}
+      SESSION_EXPIRE_DAYS: ${SESSION_EXPIRE_DAYS:-7}
+      SESSION_MAX_AGE_DAYS: ${SESSION_MAX_AGE_DAYS:-30}
       MEILI_URL: ${MEILI_URL:-http://127.0.0.1:7700}
       MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-}
       MEILI_MAX_INDEXING_MEMORY: ${MEILI_MAX_INDEXING_MEMORY:-128MiB}
@@ -50,7 +53,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -fsS http://127.0.0.1/nginx-health >/dev/null && curl -fsS http://127.0.0.1:8000/api/health >/dev/null",
+          "curl -fsS http://127.0.0.1/nginx-health >/dev/null && curl -fsS http://127.0.0.1:8001/health >/dev/null && curl -fsS http://127.0.0.1:8000/api/health >/dev/null",
         ]
       interval: 30s
       timeout: 5s

@@ -28,9 +28,9 @@ server {
 # 只需替换 server_name 与证书路径）。
 #
 # 注意：1Panel 的 OpenResty 是 **host 网络**，故 proxy_pass 的 127.0.0.1 就是宿主机。
-# 前提是后端容器做了端口映射 `127.0.0.1:8000 → 8000`（见 docs/deploy-guide.md 第 9 步）。
+# 后端容器需将 8000 和 8001 分别映射到宿主机 127.0.0.1 的同名端口。
 # 若 OpenResty 不是 host 网络而是 bridge，则 127.0.0.1 指向它自己，需改用容器名
-# （qingci-web:8000，要求两容器同网络）。
+# （api:8000 和 api:8001，要求两容器同网络）。
 server {
     listen 80;
     listen 443 ssl http2;

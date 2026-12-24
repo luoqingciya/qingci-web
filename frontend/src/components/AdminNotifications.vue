@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { Bell } from '@lucide/vue'
 import { useAdminPreference } from '../composables/useAdminPreference'
 import { useAdminHealth } from '../stores/adminHealth'
@@ -25,7 +26,11 @@ function open() {
   modal.value?.showModal()
   void health.refresh(true)
 }
-onMounted(() => void health.refresh())
+const route = useRoute()
+watch(() => route.path, () => {
+  modal.value?.close()
+  void health.refresh()
+}, { immediate: true })
 </script>
 
 <template>

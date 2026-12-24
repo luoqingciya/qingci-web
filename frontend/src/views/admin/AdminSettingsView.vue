@@ -28,7 +28,6 @@ import {
   runMaintenanceNow,
   type MaintenanceStatus,
 } from '../../api/workspace'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
@@ -547,7 +546,6 @@ onUnmounted(() => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
     <ConfigReview ref="review" />
 
     <PageHeader class="admin-sticky settings-head" title="站点设置">

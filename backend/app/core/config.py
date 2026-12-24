@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     )
 
     # ---------- 通用 ----------
+    # 官方镜像由网关独占已迁移的路由。直接启动 FastAPI 时保留兼容接口。
+    QINGCI_RUST_ROUTES: bool = False
     APP_ENV: Literal["development", "production"] = "development"
     APP_NAME: str = "清辞"
     SECRET_KEY: str = Field(..., min_length=16, description="会话签名密钥")

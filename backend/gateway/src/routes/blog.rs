@@ -24,10 +24,10 @@ pub struct BlogListQuery {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
-struct TaxonomyRow {
-    id: i64,
-    name: String,
-    slug: String,
+pub(super) struct TaxonomyRow {
+    pub(super) id: i64,
+    pub(super) name: String,
+    pub(super) slug: String,
 }
 
 #[derive(Debug, FromRow)]
@@ -39,8 +39,8 @@ struct PostTagJoinRow {
 }
 
 #[derive(Debug, FromRow)]
-struct PostBriefRow {
-    id: i64,
+pub(super) struct PostBriefRow {
+    pub(super) id: i64,
     title: String,
     slug: String,
     summary: Option<String>,
@@ -94,7 +94,7 @@ struct ArchiveYearGroup {
     posts: Vec<ArchivePostOut>,
 }
 
-fn serialize_brief(
+pub(super) fn serialize_brief(
     post: &PostBriefRow,
     categories: &HashMap<i64, TaxonomyRow>,
     tags_by_post: &HashMap<i64, Vec<TaxonomyRow>>,

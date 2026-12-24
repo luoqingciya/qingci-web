@@ -1,3 +1,13 @@
+#[path = "cases/account.rs"]
+mod account;
+#[path = "cases/dashboard.rs"]
+mod dashboard;
+#[path = "cases/revisions.rs"]
+mod revisions;
+#[path = "cases/share.rs"]
+mod share_cases;
+#[path = "cases/workspace.rs"]
+mod workspace;
 use std::io::{Cursor, Write};
 use std::sync::Arc;
 
@@ -181,6 +191,7 @@ async fn test_platform_modules_end_to_end() {
     let cookie = seed_session(&pool).await;
     let base_tmp =
         std::env::temp_dir().join(format!("qingci-gw-plat-{}", Utc::now().timestamp_millis()));
+    let upload_dir = base_tmp.join("uploads");
     let cert_dir = base_tmp.join("certs");
     let sites_dir = base_tmp.join("sites");
     let drops_dir = base_tmp.join("drops");
@@ -199,6 +210,10 @@ async fn test_platform_modules_end_to_end() {
         cert_dir,
         sites_dir,
         drops_dir,
+        upload_dir: upload_dir.clone(),
+        session_expire_days: 7,
+        session_max_age_days: 30,
+        setup_requires_token: false,
         cert_reload_cmd: String::new(),
     };
     let webssh = Arc::new(WebSshState::new(
@@ -214,6 +229,33 @@ async fn test_platform_modules_end_to_end() {
         http_client: reqwest::Client::new(),
         traffic: Arc::new(TrafficTracker::new()),
     }));
+
+    // 与 Python 兼容路由共用请求样本，避免两份参数校验用例逐渐分歧。
+    let invalid: Value =
+        serde_json::from_str(include_str!("fixtures/invalid_public_content.json")).unwrap();
+    for (group, method, path) in [
+        ("home", Method::PUT, "/api/home/config"),
+        ("share", Method::POST, "/api/share/admin/shares"),
+    ] {
+        for (case, input) in invalid[group].as_object().unwrap() {
+            let (status, body) = req_json(
+                &app,
+                method.clone(),
+                path,
+                Some(&cookie),
+                Some(input.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{case}");
+            assert_eq!(body["code"], 10001, "{case}");
+        }
+    }
+
+    account::verify(&app, &cookie, &pool).await;
+    dashboard::verify(&app, &cookie, &pool).await;
+    workspace::verify(&app, &cookie, &pool).await;
+    revisions::verify(&app, &cookie, &pool).await;
+    share_cases::verify(&app, &cookie, &upload_dir).await;
 
     // 1. Nginx auth_request verify endpoint
     let (st, _, _) = req_raw(
@@ -575,5 +617,6 @@ async fn test_platform_modules_end_to_end() {
     assert_eq!(st, StatusCode::OK);
     assert!(tr["data"]["total_requests"].as_u64().unwrap() > 0);
 
+    account::close(&app, &cookie, &pool).await;
     let _ = std::fs::remove_dir_all(&base_tmp);
 }

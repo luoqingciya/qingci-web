@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
 
+from app.core.config import settings
 from app.core.response import ok
 from app.modules.auth import ip_guard, service
 from app.modules.auth.cookies import clear_session_cookie, set_session_cookie
@@ -41,9 +42,11 @@ async def _limit_login(db: DbSession, request: Request) -> None:
 # ---------------- 初始化 ----------------
 
 
-@router.get("/setup/status", summary="查询初始化状态")
-async def setup_status(db: DbSession) -> dict[str, Any]:
-    return ok(await service.get_setup_status(db))
+if not settings.QINGCI_RUST_ROUTES:
+
+    @router.get("/setup/status", summary="查询初始化状态")
+    async def setup_status(db: DbSession) -> dict[str, Any]:
+        return ok(await service.get_setup_status(db))
 
 
 @router.post(
@@ -371,14 +374,17 @@ async def revoke_other_devices(
     return ok({"revoked": revoked})
 
 
-@router.get("/me", summary="当前账号状态")
-async def me(user: CurrentUser, db: DbSession) -> dict[str, Any]:
-    return ok(await service.get_account_state(db, user))
+if not settings.QINGCI_RUST_ROUTES:
 
+    @router.get("/me", summary="当前账号状态")
+    async def me(user: CurrentUser, db: DbSession) -> dict[str, Any]:
+        return ok(await service.get_account_state(db, user))
 
-@router.post("/logout", summary="登出")
-async def logout(response: Response, db: DbSession, token: SessionToken = None) -> dict[str, Any]:
-    # 幂等：未登录时也返回成功，仅清理 Cookie
-    await service.revoke_session(db, token or "")
-    clear_session_cookie(response)
-    return ok(None)
+    @router.post("/logout", summary="登出")
+    async def logout(
+        response: Response, db: DbSession, token: SessionToken = None
+    ) -> dict[str, Any]:
+        # 幂等：未登录时也返回成功，仅清理 Cookie
+        await service.revoke_session(db, token or "")
+        clear_session_cookie(response)
+        return ok(None)

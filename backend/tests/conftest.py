@@ -9,11 +9,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
-import shutil
-from collections.abc import Generator
+import tempfile
+from collections.abc import AsyncIterator, Generator
+from functools import cache
 from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import event
+from sqlalchemy.engine import Engine, make_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 TEST_DB_NAME = "qingci_web_test"
@@ -42,7 +47,6 @@ def _resolve_test_url() -> str:
         return os.environ["TEST_DATABASE_URL"]
 
     from dotenv import dotenv_values
-    from sqlalchemy.engine import make_url
 
     env_file = BACKEND_DIR / ".env"
     raw = dotenv_values(env_file) if env_file.exists() else {}
@@ -53,20 +57,29 @@ def _resolve_test_url() -> str:
     return make_url(base).set(database=TEST_DB_NAME).render_as_string(hide_password=False)
 
 
-os.environ["DATABASE_URL"] = _resolve_test_url()
+def _worker_url(url: str, worker: str | None) -> str:
+    if not worker:
+        return url
+    base = make_url(url)
+    if not base.database or not worker.startswith("gw") or not worker[2:].isdigit():
+        raise pytest.UsageError("并行测试需要独立的测试库和有效的 xdist worker ID")
+    return base.set(database=f"{base.database}_{worker}").render_as_string(hide_password=False)
 
-# 上传目录也指向测试专用目录，避免把测试图片写进真实的 backend/uploads。
-# 与 DATABASE_URL 同理：os.environ 优先级高于 .env，因此这里必须显式覆盖。
-TEST_UPLOAD_DIR = BACKEND_DIR / ".pytest_uploads"
-os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
-TEST_CERT_DIR = BACKEND_DIR / ".pytest_certs"
-os.environ["CERT_DIR"] = str(TEST_CERT_DIR)
 
-import pytest  # noqa: E402
-import pytest_asyncio  # noqa: E402
+WORKER = os.environ.get("PYTEST_XDIST_WORKER")
+TEST_URL = _worker_url(_resolve_test_url(), WORKER)
+os.environ["DATABASE_URL"] = TEST_URL
+
+# 在导入 settings 前隔离每个进程的文件及日志。上传目录的父目录也必须独立。
+_workdir = tempfile.TemporaryDirectory(prefix=f"qingci-pytest-{WORKER or 'local'}-")
+for key, name in (("UPLOAD_DIR", "uploads"), ("CERT_DIR", "certs"), ("LOG_DIR", "logs")):
+    path = Path(_workdir.name) / name
+    path.mkdir()
+    os.environ[key] = str(path)
+
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import (  # noqa: E402
+    AsyncConnection,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -77,9 +90,8 @@ from app.core.cache import clear_all_caches  # noqa: E402
 from app.core.database import Base  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.modules.search.provider import set_provider_override  # noqa: E402
+from tests.bcrypt_helpers import fast_bcrypt as fast_bcrypt  # noqa: E402
 from tests.search_helpers import FakeSearchProvider  # noqa: E402
-
-TEST_URL = os.environ["DATABASE_URL"]
 
 
 def new_test_engine():
@@ -91,31 +103,64 @@ def new_test_engine():
     return create_async_engine(TEST_URL, poolclass=NullPool)
 
 
-def _create_schema_sync() -> None:
-    async def _job() -> None:
-        engine = new_test_engine()
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-            await conn.run_sync(Base.metadata.create_all)
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """基于完整夹具依赖树分类，支持 pytest -m no_db 和间接使用 client 的夹具。"""
+    for item in items:
+        if "_schema" not in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.no_db)
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def _schema() -> AsyncIterator[AsyncConnection]:
+    """仅 MySQL 用例初始化表结构。每个 worker 的清理连接只在自己的会话循环内使用。"""
+    engine = new_test_engine()
+    try:
+        async with engine.connect() as conn:
+            async with conn.begin():
+                await conn.run_sync(Base.metadata.drop_all)
+                await conn.run_sync(Base.metadata.create_all)
+            yield conn
+    finally:
         await engine.dispose()
 
-    asyncio.run(_job())
+
+@cache
+def _cleanup_plan() -> tuple[list[str], str]:
+    tables = [table.name for table in reversed(Base.metadata.sorted_tables)]
+    probe = "SELECT " + ", ".join(f"EXISTS (SELECT 1 FROM `{name}`)" for name in tables)
+    return tables, probe
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _schema() -> None:
-    """会话开始时重建测试库表结构与测试上传目录。
+@pytest_asyncio.fixture(loop_scope="session")
+async def _clean_tables(_schema: AsyncConnection) -> None:
+    """测试会通过多个连接自行 commit。一次查询检查所有表，按外键反序只清有数据的表。"""
+    tables, probe = _cleanup_plan()
+    async with _schema.begin():
+        occupied = (await _schema.exec_driver_sql(probe)).one()
+        for name, has_rows in zip(tables, occupied, strict=True):
+            if has_rows:
+                await _schema.exec_driver_sql(f"DELETE FROM `{name}`")
 
-    用 ``create_all`` 而非 alembic：迁移链路由 ``alembic upgrade/downgrade``
-    单独验证，这里只关心模型与业务行为。
-    """
-    _create_schema_sync()
-    if TEST_UPLOAD_DIR.exists():
-        shutil.rmtree(TEST_UPLOAD_DIR)
-    TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    if TEST_CERT_DIR.exists():
-        shutil.rmtree(TEST_CERT_DIR)
-    TEST_CERT_DIR.mkdir(parents=True, exist_ok=True)
+
+def _reject_sql(*_args: object) -> None:
+    pytest.fail("此测试缺少 MySQL 夹具，请显式依赖 db、client 或 _schema")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_test(request: pytest.FixtureRequest) -> Generator[None]:
+    clear_all_caches()
+    if request.node.get_closest_marker("no_db") is not None:
+        event.listen(Engine, "before_cursor_execute", _reject_sql)
+        try:
+            yield
+        finally:
+            event.remove(Engine, "before_cursor_execute", _reject_sql)
+        return
+    request.getfixturevalue("_clean_tables")
+    if "client" in request.fixturenames:
+        request.getfixturevalue("client").cookies.clear()
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -136,21 +181,8 @@ def search() -> Generator[FakeSearchProvider, None, None]:
     set_provider_override(None)
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def _clean_tables() -> None:
-    """每个测试前清空全部表与进程内缓存，保证用例相互独立。"""
-    engine = new_test_engine()
-    async with engine.begin() as conn:
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
-        for table in reversed(Base.metadata.sorted_tables):
-            await conn.execute(text(f"TRUNCATE TABLE `{table.name}`"))
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
-    await engine.dispose()
-    clear_all_caches()
-
-
 @pytest.fixture(scope="session")
-def client() -> TestClient:
+def client(_schema: AsyncConnection) -> Generator[TestClient]:
     """真实应用的测试客户端（触发 lifespan）。
 
     会话级复用：TestClient 只有一个事件循环，应用引擎的连接池不会跨循环漂移。
@@ -160,7 +192,7 @@ def client() -> TestClient:
 
 
 @pytest_asyncio.fixture
-async def db() -> AsyncSession:
+async def db(_schema: AsyncConnection) -> AsyncIterator[AsyncSession]:
     """独立异步会话，供直接调用 service / repository 的测试使用。"""
     engine = new_test_engine()
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)

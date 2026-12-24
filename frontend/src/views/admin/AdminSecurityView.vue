@@ -29,7 +29,6 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import { useAuthStore } from '../../stores/auth'
 import { areaPath } from '../../utils/nav'
 import ContentPage from '../../components/ContentPage.vue'
-import AdminNav from '../../components/AdminNav.vue'
 import TotpBindPanel from '../../components/TotpBindPanel.vue'
 import type { LoginSession, PasskeyCredential } from '../../api/types'
 import { formatDateTime } from '../../utils/format'
@@ -377,7 +376,6 @@ onBeforeRouteLeave(async () => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageHeader title="安全设置" />
 

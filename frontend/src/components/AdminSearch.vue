@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { fetchAdminPosts } from '../api/blog'
 import { fetchShares } from '../api/share'
 import { fetchNotes, fetchTodos } from '../api/workspace'
@@ -31,24 +32,24 @@ watch(term, (keyword, _, onCleanup) => {
   counts.value = {}
   hits.value = {}
   if (!keyword) return
-  let active = true
+  const request = new AbortController()
   const timer = window.setTimeout(() => {
     for (const source of sources) {
-      source.load({ keyword, page_size: 3 }).then(
+      source.load({ keyword, page_size: 3 }, request.signal).then(
         result => {
-          if (!active) return
+          if (request.signal.aborted) return
           counts.value[source.path] = result.total + ' 条'
           hits.value[source.path] = result.items.map(row => ({
             id: row.id,
             label: (('title' in row ? row.title : row.content) || '图片动态').slice(0, 90),
           }))
         },
-        () => { if (active) counts.value[source.path] = '暂不可用' },
+        () => { if (!request.signal.aborted) counts.value[source.path] = '暂不可用' },
       )
     }
   }, 320)
   onCleanup(() => {
-    active = false
+    request.abort()
     window.clearTimeout(timer)
   })
 })
@@ -60,7 +61,7 @@ function open() {
 
 function shortcut(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.altKey ||
-      event.key !== '/' || document.querySelector('dialog[open], [aria-modal="true"]')) return
+      event.key !== '/' || document.querySelector('.shell--admin.writing, dialog[open], [aria-modal="true"]')) return
   if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], .xterm') &&
       !(event.target.matches('input[type="search"]') && (event.ctrlKey || event.metaKey))) return
   event.preventDefault()
@@ -86,9 +87,12 @@ function move(event: KeyboardEvent, step: number) {
 function choose(event: KeyboardEvent) {
   if (event.isComposing) return
   event.preventDefault()
-  dialog.value?.querySelector('a')?.click()
+  // 每个内容分组都有跳转链接。回车应进入匹配项，避免还在搜索时跳到文章页。
+  dialog.value?.querySelector<HTMLAnchorElement>('a.shortcut, a.hit')?.click()
 }
 
+const route = useRoute()
+watch(() => route.fullPath, () => dialog.value?.close())
 onMounted(() => window.addEventListener('keydown', shortcut))
 onUnmounted(() => window.removeEventListener('keydown', shortcut))
 </script>
@@ -112,20 +116,21 @@ onUnmounted(() => window.removeEventListener('keydown', shortcut))
         </header>
         <div class="results">
           <p v-if="links.length">功能与操作</p>
-          <RouterLink v-for="link in links" :key="link.path" :to="areaPath('admin', link.path)"
+          <RouterLink v-for="link in links" class="shortcut" :key="link.path" :to="areaPath('admin', link.path)"
             @click="dialog?.close()">{{ link.label }}<small>{{ link.group }}</small></RouterLink>
           <template v-if="term">
-            <p>搜索内容</p>
+            <p role="status">{{ Object.keys(counts).length < sources.length ? '正在搜索内容…'
+              : sources.some(source => hits[source.path]?.length) ? '搜索内容' : '未找到匹配内容' }}</p>
             <template v-for="source in sources" :key="source.path">
-            <RouterLink
-              :to="{ path: areaPath('admin', source.path), query: { keyword: term } }" @click="dialog?.close()">
-              {{ source.label }}<small>{{ counts[source.path] ?? '检索中…' }}</small>
-            </RouterLink>
-            <RouterLink v-for="hit in hits[source.path]" :key="hit.id" class="hit"
-              :to="['/posts', '/shares'].includes(source.path)
-                ? areaPath('admin', source.path + '/' + hit.id)
-                : { path: areaPath('admin', source.path), query: { keyword: term, selected: hit.id } }"
-              @click="dialog?.close()">{{ hit.label }}</RouterLink>
+              <RouterLink
+                :to="{ path: areaPath('admin', source.path), query: { keyword: term } }" @click="dialog?.close()">
+                {{ source.label }}<small>{{ counts[source.path] ?? '检索中…' }}</small>
+              </RouterLink>
+              <RouterLink v-for="hit in hits[source.path]" :key="hit.id" class="hit"
+                :to="['/posts', '/shares'].includes(source.path)
+                  ? areaPath('admin', source.path + '/' + hit.id)
+                  : { path: areaPath('admin', source.path), query: { keyword: term, selected: hit.id } }"
+                @click="dialog?.close()">{{ hit.label }}</RouterLink>
             </template>
           </template>
         </div>

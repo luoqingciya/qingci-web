@@ -33,6 +33,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(routes::router())
         .merge(modules::router())
         .route("/api/shell/ws", get(webssh::ws_handler))
+        .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             traffic_middleware,

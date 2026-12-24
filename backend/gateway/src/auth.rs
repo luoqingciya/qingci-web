@@ -42,28 +42,162 @@ pub fn sha256_hex(value: &str) -> String {
     hex::encode(digest)
 }
 
-pub async fn resolve_session_user(state: &AppState, headers: &HeaderMap) -> Option<AuthUser> {
-    let token = extract_cookie(headers, SESSION_COOKIE_NAME)?;
-    let token_hash = sha256_hex(&token);
+/// 仅由需要认证的处理器写入，响应返回时再刷新浏览器 Cookie。
+#[derive(Clone, Default)]
+struct Renewal(Arc<std::sync::OnceLock<HeaderValue>>);
 
-    let row: Option<(i64, String, String)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name \
-         FROM sessions s \
-         INNER JOIN users u ON u.id = s.user_id \
-         WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP() \
-         LIMIT 1",
+fn trusted_write(state: &AppState, headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::ORIGIN) else {
+        return headers.get("sec-fetch-site").is_none_or(|value| {
+            value.to_str().is_ok_and(|s| {
+                !matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "same-site" | "cross-site"
+                )
+            })
+        });
+    };
+    let Ok(raw) = raw.to_str() else { return false };
+    let origin = raw.trim_end_matches('/').to_ascii_lowercase();
+    if state.config.cors_origins.contains(&origin) {
+        return true;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .unwrap_or("http")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(scheme.as_str(), "http" | "https")
+        && origin == format!("{scheme}://{}", host.to_ascii_lowercase())
+}
+
+pub async fn guard(
+    State(state): State<Arc<AppState>>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, ApiError> {
+    if matches!(
+        request.method().as_str(),
+        "PUT" | "POST" | "DELETE" | "PATCH"
+    ) && !trusted_write(&state, request.headers())
+    {
+        return Err(ApiError::forbidden("跨站请求已被拒绝"));
+    }
+    if !request.headers().contains_key(header::COOKIE) {
+        return Ok(next.run(request).await);
+    }
+    let renewal = Renewal::default();
+    request.extensions_mut().insert(renewal.clone());
+    let mut response = next.run(request).await;
+    if let Some(cookie) = renewal.0.get() {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie.clone());
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    Ok(response)
+}
+
+pub fn session_cookie(state: &AppState, token: &str, age: i64) -> Result<HeaderValue, ApiError> {
+    let secure = if state.config.is_production() {
+        "; Secure"
+    } else {
+        ""
+    };
+    let mut value = HeaderValue::from_str(&format!(
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
+    ))
+    .map_err(|_| ApiError::internal("invalid session cookie"))?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+#[derive(sqlx::FromRow)]
+struct Session {
+    id: i64,
+    username: String,
+    display_name: String,
+    created_at: chrono::NaiveDateTime,
+    expires_at: chrono::NaiveDateTime,
+    last_seen_at: Option<chrono::NaiveDateTime>,
+}
+
+async fn session_user(
+    state: &AppState,
+    headers: &HeaderMap,
+    renewal: Option<&Renewal>,
+) -> Result<Option<AuthUser>, ApiError> {
+    let Some(token) = extract_cookie(headers, SESSION_COOKIE_NAME) else {
+        return Ok(None);
+    };
+    let hash = sha256_hex(&token);
+    let row: Option<Session> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, s.created_at, s.expires_at, s.last_seen_at
+         FROM sessions s INNER JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? LIMIT 1",
     )
-    .bind(token_hash)
+    .bind(&hash)
     .fetch_optional(&state.db)
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| ApiError::internal(format!("session lookup failed: {e}")))?;
+    let Some(s) = row else { return Ok(None) };
+    let now = chrono::Utc::now().naive_utc();
+    let absolute = s.created_at + chrono::Duration::days(state.config.session_max_age_days);
+    if s.expires_at <= now || now >= absolute {
+        return Ok(None);
+    }
 
-    row.map(|(id, username, display_name)| AuthUser {
-        id,
-        username,
-        display_name,
-    })
+    // SSO 子请求不能回写浏览器 Cookie，因此只校验，不单独延长数据库有效期。
+    if let Some(refresh) = renewal {
+        let window = chrono::Duration::days(state.config.session_expire_days);
+        let limit = (now + window).min(absolute);
+        let renew = s.expires_at - now < window / 2 && limit > s.expires_at;
+        if renew
+            || s.last_seen_at
+                .is_none_or(|t| now - t > chrono::Duration::minutes(5))
+        {
+            let expiry = if renew { limit } else { s.expires_at };
+            let result = sqlx::query(
+                "UPDATE sessions SET last_seen_at = ?, expires_at = GREATEST(expires_at, ?)
+                 WHERE token_hash = ? AND user_id = ? AND expires_at > ?",
+            )
+            .bind(now)
+            .bind(expiry)
+            .bind(hash)
+            .bind(s.id)
+            .bind(now)
+            .execute(&state.db)
+            .await
+            .map_err(|e| ApiError::internal(format!("refresh session: {e}")))?;
+            if result.rows_affected() == 0 {
+                return Ok(None);
+            }
+            if renew {
+                let _ = refresh.0.set(session_cookie(
+                    state,
+                    &token,
+                    (expiry - now).num_seconds().max(1),
+                )?);
+            }
+        }
+    }
+    Ok(Some(AuthUser {
+        id: s.id,
+        username: s.username,
+        display_name: s.display_name,
+    }))
+}
+
+pub async fn resolve_session_user(state: &AppState, headers: &HeaderMap) -> Option<AuthUser> {
+    session_user(state, headers, None).await.unwrap_or_default()
 }
 
 impl<S> FromRequestParts<S> for AuthUser
@@ -75,8 +209,8 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let app = Arc::<AppState>::from_ref(state);
-        resolve_session_user(&app, &parts.headers)
-            .await
+        session_user(&app, &parts.headers, parts.extensions.get::<Renewal>())
+            .await?
             .ok_or_else(ApiError::unauthenticated)
     }
 }

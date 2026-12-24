@@ -16,7 +16,6 @@ import { useRoute } from 'vue-router'
 
 import { fetchStudentReport, snapshotFileUrl } from '../../api/exam'
 import type { StudentReport } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -143,7 +142,6 @@ onMounted(() => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <div class="head">
       <div>

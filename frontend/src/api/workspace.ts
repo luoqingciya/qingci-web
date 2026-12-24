@@ -20,17 +20,18 @@ export function clientTzOffsetMinutes(): number {
 
 // ---------------- 仪表盘 ----------------
 
-export function fetchDashboard(): Promise<Dashboard> {
+export function fetchDashboard(signal?: AbortSignal): Promise<Dashboard> {
   return http.get<Dashboard>('/ws/dashboard', {
+    signal,
     params: { tz_offset_minutes: clientTzOffsetMinutes() },
   })
 }
 
 // ---------------- 待办 ----------------
 
-export function fetchTodos(query: TodoListQuery = {}): Promise<Paged<Todo>> {
+export function fetchTodos(query: TodoListQuery = {}, signal?: AbortSignal): Promise<Paged<Todo>> {
   return http.get<Paged<Todo>>('/ws/todos', {
-    params: toParams({ tz_offset_minutes: clientTzOffsetMinutes(), ...query }),
+    signal, params: toParams({ tz_offset_minutes: clientTzOffsetMinutes(), ...query }),
   })
 }
 
@@ -56,8 +57,8 @@ export function deleteTodo(id: number): Promise<null> {
 
 // ---------------- 笔记 ----------------
 
-export function fetchNotes(query: ListQuery = {}): Promise<Paged<Note>> {
-  return http.get<Paged<Note>>('/ws/notes', { params: toParams(query) })
+export function fetchNotes(query: ListQuery = {}, signal?: AbortSignal): Promise<Paged<Note>> {
+  return http.get<Paged<Note>>('/ws/notes', { signal, params: toParams(query) })
 }
 
 export function fetchNote(id: number): Promise<Note> {

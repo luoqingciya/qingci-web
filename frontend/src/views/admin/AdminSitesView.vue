@@ -30,7 +30,6 @@ import {
   type StaticSite,
   type StaticSitePayload,
 } from '../../api/platform'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
@@ -293,7 +292,6 @@ function batchAction(id: number, action: string) {
 
 <template>
   <ContentPage area="admin" :data-list-ready="!loading" title="静态网站托管">
-    <AdminNav />
     <ConfigReview ref="review" />
     <div class="sites-page">
       <header class="page-head">

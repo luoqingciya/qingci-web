@@ -354,6 +354,7 @@ export interface Dashboard {
   recent_shares: Share[]
   todos: DashboardTodoStats
   notes_count: number
+  drafts_count: number
   /** 待评判答卷数（规划书 10.4 的红点）。实时统计，不是缓存值。 */
   pending_reviews: number
   review_groups: { exam_id: number; title: string; count: number }[]

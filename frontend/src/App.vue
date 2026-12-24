@@ -11,13 +11,14 @@ import DialogHost from './components/DialogHost.vue'
 import ToastHost from './components/ToastHost.vue'
 import { useSiteStore } from './stores/site'
 
+const AdminNav = defineAsyncComponent(() => import('./components/AdminNav.vue'))
 const QuickNoteDialog = defineAsyncComponent(() => import('./components/QuickNoteDialog.vue'))
 
 // 站点配置全站共用，在应用挂载时拉取一次
 // （拿到后会顺便把外观变量写进根元素，见 stores/site.ts 的 applyTheme）
 const site = useSiteStore()
 const route = useRoute()
-const showQuickNote = computed(() => Boolean(route.meta.requiresAuth))
+const adminArea = computed(() => Boolean(route.meta.requiresAuth))
 
 // 公开页挂载前确认模块状态，深链接与导航使用同一份配置。
 const publicModule = computed(() => {
@@ -63,15 +64,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <AppBackground v-if="!showQuickNote && route.name !== 'exam-take' && route.name !== 'exam-wrongbook'" />
-  <!--
-    页面切换加淡入淡出。
-    `mode="out-in"`：旧页面先淡出、新页面再淡入，否则两个页面会叠在一起。
-    `:key="route.path"` 强制换页时重新挂载，避免复用组件留下上一页的视觉残留。
-    （同源整页导航由 index.html 的 CSS 过渡负责。）
-  -->
+  <AppBackground v-if="!adminArea && route.name !== 'exam-take' && route.name !== 'exam-wrongbook'" />
+  <!-- 导航独立于工作区，切换管理页面时保留侧栏滚动位置和快捷键。 -->
+  <div v-if="adminArea" class="admin-rail-host"><AdminNav /></div>
   <RouterView v-slot="{ Component, route }">
-    <Transition name="page" mode="out-in">
+    <component v-if="adminArea" :is="Component" :key="route.path" />
+    <Transition v-else name="page" mode="out-in">
       <PageState v-if="publicModule && !site.modulesReady" kind="loading" title="正在加载页面" />
       <section v-else-if="moduleClosed" class="disabled-page">
         <h1>该板块暂未开放</h1>
@@ -86,10 +84,17 @@ onMounted(() => {
   <ToastHost />
   <aside v-if="offline" role="status" class="network-note">当前离线，联网后请重试未完成的操作。</aside>
   <!-- 后台全局随手记弹层：放在 App 根部避免切换后台路由时卸载丢草稿 -->
-  <QuickNoteDialog v-if="showQuickNote" />
+  <QuickNoteDialog v-if="adminArea" />
 </template>
 
 <style scoped>
+.admin-rail-host {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-nav);
+  min-height: 3.5rem;
+  background: var(--color-canvas-admin);
+}
 .disabled-page {
   display: grid;
   min-height: 100dvh;

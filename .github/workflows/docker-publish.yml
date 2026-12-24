@@ -110,6 +110,7 @@ jobs:
           for part in allinone api web; do
             docker pull --platform linux/amd64 "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qingci-web-$part:$GITHUB_REF_NAME"
           done
+          bash deploy/allinone/test-rust-routes.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qingci-web-allinone:$GITHUB_REF_NAME"
           docker pull --platform linux/amd64 mysql:8.4
           docker pull --platform linux/amd64 getmeili/meilisearch:v1.12.8
           bash deploy/package-offline.sh "$GITHUB_REF_NAME" release/offline

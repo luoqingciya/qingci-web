@@ -26,7 +26,6 @@ import {
   type ExamQuestion,
   type QuestionWritePayload,
 } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
@@ -628,7 +627,6 @@ onBeforeRouteLeave(async () => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageState v-if="loading" kind="loading" title="正在加载考试详情" />
     <PageState

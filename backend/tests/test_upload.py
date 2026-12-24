@@ -1,6 +1,6 @@
 """统一上传（规划书 3.4）。
 
-测试写入 ``backend/.pytest_uploads``（conftest 已把 ``UPLOAD_DIR`` 指向该目录），
+测试写入每个进程独立的临时目录（conftest 已覆盖 ``UPLOAD_DIR``），
 不会污染真实上传目录。
 """
 

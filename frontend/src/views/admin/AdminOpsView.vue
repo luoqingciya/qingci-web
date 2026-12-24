@@ -39,7 +39,6 @@ import {
   resetTrafficSummary,
   type TrafficSummary,
 } from '../../api/platform'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
@@ -456,7 +455,6 @@ onMounted(() => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
     <ConfigReview ref="review" />
 
     <PageHeader class="ops-head" title="运维中心">

@@ -20,7 +20,6 @@ import {
 } from '../../api/exam'
 import type { Exam, SubmissionAnswer, SubmissionDetail, SubmissionRow } from '../../api/types'
 import { SUBMISSION_STATUS } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
@@ -318,7 +317,6 @@ watch(() => [route.query, examId.value], () => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageHeader :title="exam ? `成绩与评判 · ${exam.title}` : '成绩与评判'">
       <div class="head__actions">

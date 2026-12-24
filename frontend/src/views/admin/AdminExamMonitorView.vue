@@ -24,7 +24,6 @@ import {
 } from '../../api/exam'
 import type { Exam, MonitorOverview, MonitorRow, SubmissionSnapshot } from '../../api/types'
 import { SCREEN_SHARE_LABELS } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -228,7 +227,6 @@ onUnmounted(() => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <div class="head">
       <div>

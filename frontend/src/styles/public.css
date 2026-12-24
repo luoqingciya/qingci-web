@@ -10,7 +10,7 @@
   border-color:var(--color-border-soft);
   box-shadow:var(--shadow-card);
 }
-.public-site .shell__main:has(.list .item__body) { background:none; border:0; box-shadow:none; padding:1rem 0 2rem; }
+.public-site.blog-list .shell__main { background:none; border:0; box-shadow:none; padding:1rem 0 2rem; }
 .public-site :is(.head > h1, .about__title, .directory-head h1, .latest__title) {
   font-size:clamp(1.6rem,2.5vw,2.1rem);
   letter-spacing:.02em;
@@ -29,7 +29,7 @@
 .public-site .hero__actions a:focus-visible { outline-color:var(--color-accent-2); }
 .public-site .footer { border-top-color:var(--color-border-soft); }
 @media(max-width:48rem) {
-  .public-site .shell__main:has(.list .item__body) { width:calc(100% - 2rem); }
+  .public-site.blog-list .shell__main { width:calc(100% - 2rem); }
   .public-site :is(.mood,.categories button,.portal-search,.about__back,.pager__button,.post__back,.filter-actions button) { min-height:2.75rem; }
   .public-site .about__back { display:inline-flex; align-items:center; }
 }

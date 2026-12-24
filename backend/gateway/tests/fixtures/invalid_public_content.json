@@ -1,0 +1,25 @@
+{
+  "home": {
+    "invalid_hero": {"hero_images": ["not-a-url"]},
+    "invalid_favicon": {"favicon": "not-a-url"},
+    "missing_social_url": {"social_links": [{"name": "GitHub"}]},
+    "icp_javascript": {"icp_link": "javascript:alert(1)"},
+    "police_mixed_case": {"police_link": "JavaScript:alert(1)"},
+    "social_javascript": {"social_links": [{"name": "x", "url": "javascript:alert(1)"}]},
+    "protocol_relative": {"hero_images": ["//evil.example.com/x.webp"]},
+    "css_escape": {"favicon": "/uploads/a.webp\");background:url(//evil.example.com/x"}
+  },
+  "share": {
+    "empty_content": {"content": "   ", "images": []},
+    "invalid_image": {"content": "x", "images": ["not-a-url"]},
+    "too_many_images": {
+      "content": "x",
+      "images": [
+        "/uploads/share/a0.webp", "/uploads/share/a1.webp", "/uploads/share/a2.webp",
+        "/uploads/share/a3.webp", "/uploads/share/a4.webp", "/uploads/share/a5.webp",
+        "/uploads/share/a6.webp", "/uploads/share/a7.webp", "/uploads/share/a8.webp",
+        "/uploads/share/a9.webp"
+      ]
+    }
+  }
+}

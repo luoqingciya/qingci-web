@@ -28,7 +28,6 @@ import {
   type PasteMeta,
   type ShortLink,
 } from '../../api/platform'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useRoute, useRouter } from 'vue-router'
@@ -226,7 +225,6 @@ onMounted(loadAll)
 
 <template>
   <ContentPage area="admin" title="个人工具箱">
-    <AdminNav />
     <div class="tools-page">
       <header class="page-head">
         <h1 class="page-title">个人工具箱</h1>

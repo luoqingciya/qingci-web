@@ -8,7 +8,7 @@ import { useAdminHealth } from '../stores/adminHealth'
 import { areaPath } from '../utils/nav'
 import { formatDateTime } from '../utils/format'
 
-const props = defineProps<{ data: Dashboard }>()
+const props = defineProps<{ data: Dashboard; version: number }>()
 const health = useAdminHealth()
 const traffic = ref<TrafficSummary>()
 const buckets = computed(() => traffic.value?.hourly ?? [])
@@ -29,7 +29,7 @@ const recent = computed(() => [
   ...(health.history ?? []).map(h => ({ text: '告警 · ' + h.subject, time: h.created_at, path: '/ops' })),
 ].filter(e => e.time).sort((a,b) => Date.parse(b.time!) - Date.parse(a.time!)).slice(0,5))
 
-watch(() => props.data, async (_, __, cleanup) => {
+watch(() => props.version, async (_, __, cleanup) => {
   let stale = false
   cleanup(() => { stale = true })
   const [summary, sites, sessions] = await Promise.allSettled([fetchTrafficSummary(), fetchStaticSites(), fetchSessions()])

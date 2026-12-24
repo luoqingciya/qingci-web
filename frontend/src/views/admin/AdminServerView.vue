@@ -15,7 +15,6 @@ import {
   type ServerHistoryPoint,
   type ServerStatus,
 } from '../../api/system'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
@@ -325,7 +324,6 @@ onUnmounted(() => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageHeader title="服务器状态">
       <div class="header-actions">

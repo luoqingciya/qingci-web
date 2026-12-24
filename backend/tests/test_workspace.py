@@ -425,6 +425,7 @@ def test_dashboard_recent_posts_limited_to_five(client: TestClient) -> None:
     data = client.get(DASHBOARD).json()["data"]
 
     assert len(data["recent_posts"]) == 5
+    assert data["drafts_count"] == 7
 
 
 def test_dashboard_and_todos_reject_out_of_range_tz_offset(client: TestClient) -> None:

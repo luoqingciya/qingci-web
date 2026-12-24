@@ -141,9 +141,15 @@ jobs:
         env:
           TEST_DATABASE_URL: mysql://test:test@127.0.0.1:3306/qingci_web_test
         run: cargo test --manifest-path gateway/Cargo.toml
+      - name: Prepare independent databases for pytest workers
+        run: |
+          docker exec -i "${{ job.services.mysql.id }}" sh -ec 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot' <tests/worker_databases.sql
       - name: Pytest suite
         env:
           MEILI_TEST_URL: http://127.0.0.1:7700
           MEILI_TEST_KEY: ci-only-meilisearch-key
           TEST_DATABASE_URL: mysql+asyncmy://test:test@127.0.0.1:3306/qingci_web_test
-        run: .venv/bin/pytest
+        run: |
+          IP2REGION_XDB=$(bash tests/prepare_xdb.sh)
+          export IP2REGION_XDB
+          .venv/bin/pytest -n 4 --dist=worksteal -ra

@@ -13,7 +13,6 @@ import {
 } from '../../api/exam'
 import type { Exam, Participant } from '../../api/types'
 import { SUBMISSION_STATUS } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import FileUploader from '../../components/FileUploader.vue'
@@ -151,7 +150,6 @@ watch(() => route.query, load)
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageHeader :title="exam ? `考生名单 · ${exam.title}` : '考生名单'">
       <RouterLink class="button button--sm" :to="areaPath('admin', `/exams/${examId}`)">

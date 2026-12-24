@@ -902,26 +902,15 @@ def test_resolve_client_ip_prefers_real_ip_over_forgeable_forwarded() -> None:
 
 
 @pytest.mark.skipif(
-    not ip_region.xdb_path().exists(),
+    not ip_region.xdb_path().is_file(),
     reason="ip2region 的 ip2region_v4.xdb（约 11MB）不入库，按 ip_region.py 说明自行下载后才会跑",
 )
-def test_client_info_resolves_ip_region(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_client_info_resolves_ip_region(client: TestClient) -> None:
     """ip_region 由本地 ip2region 离线库解析（功能：归属地省份）。
 
-    数据文件在 backend/data/（不入库不入发布包）；本机/内网地址
+    通过 IP2REGION_XDB 指定测试文件，默认从 backend/data/ 读取。本机/内网地址
     （127.0.0.1 等）解析不出来时 ip_region 为空，属预期行为。
     """
-    from pathlib import Path
-
-    from app.core.config import settings
-
-    monkeypatch.setattr(
-        settings,
-        "IP2REGION_XDB",
-        str(Path(__file__).parent.parent / "data" / "ip2region_v4.xdb"),
-    )
     setup_account(client)
     exam = _setup_exam(client)
     started = _started(client, exam)

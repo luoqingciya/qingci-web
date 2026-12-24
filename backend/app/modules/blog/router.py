@@ -17,6 +17,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Query
 
+from app.core.config import settings
 from app.core.pagination import PageDep, page_response
 from app.core.response import ok
 from app.modules.auth.dependencies import CurrentUser, DbSession
@@ -41,55 +42,51 @@ router = APIRouter(prefix="/blog", tags=["blog"])
 # ---------------- 公开读取 ----------------
 
 
-@router.get("/posts", summary="文章列表（仅已发布且已到发布时间）")
-async def list_posts(
-    params: PageDep,
-    db: DbSession,
-    category: Annotated[str | None, Query(description="分类 slug")] = None,
-    tag: Annotated[str | None, Query(description="标签 slug")] = None,
-) -> dict[str, Any]:
-    items, total = await service.list_posts(
-        db,
-        params,
-        category_slug=category,
-        tag_slug=tag,
-        statuses=[PostStatus.PUBLISHED],
-        # 定时发布的文章到点才出现，这一条是「到点自动可见」的实现
-        visible_only=True,
-    )
-    return page_response(items, total, params)
+if not settings.QINGCI_RUST_ROUTES:
 
+    @router.get("/posts", summary="文章列表（仅已发布且已到发布时间）")
+    async def list_posts(
+        params: PageDep,
+        db: DbSession,
+        category: Annotated[str | None, Query(description="分类 slug")] = None,
+        tag: Annotated[str | None, Query(description="标签 slug")] = None,
+    ) -> dict[str, Any]:
+        items, total = await service.list_posts(
+            db,
+            params,
+            category_slug=category,
+            tag_slug=tag,
+            statuses=[PostStatus.PUBLISHED],
+            # 定时发布的文章到点才出现，这一条是「到点自动可见」的实现
+            visible_only=True,
+        )
+        return page_response(items, total, params)
 
-@router.get("/posts/{slug}", summary="文章详情（草稿对外不可见）")
-async def get_post(slug: str, db: DbSession) -> dict[str, Any]:
-    return ok(await service.get_post_detail(db, slug))
+    @router.get("/posts/{slug}", summary="文章详情（草稿对外不可见）")
+    async def get_post(slug: str, db: DbSession) -> dict[str, Any]:
+        return ok(await service.get_post_detail(db, slug))
 
+    @router.get("/categories", summary="分类列表")
+    async def list_categories(db: DbSession) -> dict[str, Any]:
+        return ok(await service.list_categories(db))
 
-@router.get("/categories", summary="分类列表")
-async def list_categories(db: DbSession) -> dict[str, Any]:
-    return ok(await service.list_categories(db))
+    @router.get("/tags", summary="标签列表")
+    async def list_tags(db: DbSession) -> dict[str, Any]:
+        return ok(await service.list_tags(db))
 
+    @router.get("/archive", summary="归档（按年份统计）")
+    async def list_archive(db: DbSession) -> dict[str, Any]:
+        return ok(await service.list_archive(db))
 
-@router.get("/tags", summary="标签列表")
-async def list_tags(db: DbSession) -> dict[str, Any]:
-    return ok(await service.list_tags(db))
+    # ⚠️ 必须注册在 `/archive/{year}` **之前**：FastAPI 按注册顺序匹配，反过来的话
+    # `/archive/all` 会先被 `/archive/{year}` 捕获，`"all"` 解析成 int 失败 → 422。
+    @router.get("/archive/all", summary="归档（按年份分组，一次给出全部文章）")
+    async def list_archive_grouped(db: DbSession) -> dict[str, Any]:
+        return ok(await service.list_archive_grouped(db))
 
-
-@router.get("/archive", summary="归档（按年份统计）")
-async def list_archive(db: DbSession) -> dict[str, Any]:
-    return ok(await service.list_archive(db))
-
-
-# ⚠️ 必须注册在 `/archive/{year}` **之前**：FastAPI 按注册顺序匹配，反过来的话
-# `/archive/all` 会先被 `/archive/{year}` 捕获，`"all"` 解析成 int 失败 → 422。
-@router.get("/archive/all", summary="归档（按年份分组，一次给出全部文章）")
-async def list_archive_grouped(db: DbSession) -> dict[str, Any]:
-    return ok(await service.list_archive_grouped(db))
-
-
-@router.get("/archive/{year}", summary="某年份的文章")
-async def list_archive_year(year: int, db: DbSession) -> dict[str, Any]:
-    return ok(await service.list_posts_in_year(db, year))
+    @router.get("/archive/{year}", summary="某年份的文章")
+    async def list_archive_year(year: int, db: DbSession) -> dict[str, Any]:
+        return ok(await service.list_posts_in_year(db, year))
 
 
 # ---------------- 后台（需登录） ----------------
@@ -298,13 +295,14 @@ async def admin_merge_tag(
     return ok(merged)
 
 
-@router.get("/admin/posts/{post_id}/revisions", summary="最近 30 个文章版本")
-async def admin_revisions(post_id: int, user: CurrentUser, db: DbSession) -> dict[str, Any]:
-    return ok(await service.list_revisions(db, post_id))
+if not settings.QINGCI_RUST_ROUTES:
 
+    @router.get("/admin/posts/{post_id}/revisions", summary="最近 30 个文章版本")
+    async def admin_revisions(post_id: int, user: CurrentUser, db: DbSession) -> dict[str, Any]:
+        return ok(await service.list_revisions(db, post_id))
 
-@router.get("/admin/posts/{post_id}/revisions/{revision_id}", summary="读取文章历史版本")
-async def admin_revision(
-    post_id: int, revision_id: int, user: CurrentUser, db: DbSession
-) -> dict[str, Any]:
-    return ok(await service.get_revision(db, post_id, revision_id))
+    @router.get("/admin/posts/{post_id}/revisions/{revision_id}", summary="读取文章历史版本")
+    async def admin_revision(
+        post_id: int, revision_id: int, user: CurrentUser, db: DbSession
+    ) -> dict[str, Any]:
+        return ok(await service.get_revision(db, post_id, revision_id))

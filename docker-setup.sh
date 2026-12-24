@@ -240,7 +240,7 @@ if [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   info "检测到本机已导入的镜像标签：${LOCAL_TAGS[*]}"
 fi
 
-release_tag=v1.3.6
+release_tag=v1.3.7
 if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
 DEFAULT_TAG="${QINGCI_RELEASE_TAG:-$(old_val IMAGE_TAG "$release_tag")}"
 if [[ "${QINGCI_OFFLINE:-0}" = 1 ]]; then

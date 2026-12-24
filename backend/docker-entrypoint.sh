@@ -13,27 +13,38 @@ if [ "${MEILI_ENABLED:-false}" = true ] && [ "${MEILI_URL:-}" = http://meilisear
   python -m app.cli rebuild-search --if-missing || echo "[qingci-api] search initialization failed; check the engine and run rebuild-search" >&2
 fi
 
-# 自动探测容器内核是否启用 IPv6：启用时监听 ::（Linux 双栈同时承接 IPv4 + IPv6），
-# 纯 IPv4 宿主机自动降级回 0.0.0.0。
+# 与 Web 容器和健康检查统一使用内网 IPv4。单进程 Uvicorn 绑定 :: 时可能只接受 IPv6。
+# 客户端 IPv6 仍由 Nginx 接收并通过请求头转交。
+API_HOST="${API_HOST:-0.0.0.0}"
 if [ -r /proc/net/if_inet6 ]; then
-  DEFAULT_API_HOST="::"
   DEFAULT_WEBSSH_BIND="[::]:8001"
 else
-  DEFAULT_API_HOST="0.0.0.0"
   DEFAULT_WEBSSH_BIND="0.0.0.0:8001"
 fi
-
-API_HOST="${API_HOST:-$DEFAULT_API_HOST}"
 GATEWAY_BIND="${GATEWAY_BIND:-${WEBSSH_BIND:-$DEFAULT_WEBSSH_BIND}}"
 
-if [ -x /usr/local/bin/qingci-gateway ]; then
-  echo "[qingci-api] starting rust gateway (public read + webssh) on ${GATEWAY_BIND}..."
-  GATEWAY_BIND="${GATEWAY_BIND}" /usr/local/bin/qingci-gateway &
-fi
+# Nginx 直接调用两个服务，任一进程退出时让容器重启，避免半数接口一直返回 502。
+export QINGCI_RUST_ROUTES=1
+echo "[qingci-api] starting Rust gateway on ${GATEWAY_BIND}..."
+GATEWAY_BIND="${GATEWAY_BIND}" /usr/local/bin/qingci-gateway &
+gateway_pid=$!
 
-exec uvicorn app.main:app \
+uvicorn app.main:app \
   --host "${API_HOST}" \
   --port 8000 \
   --workers "${UVICORN_WORKERS:-2}" \
   --proxy-headers \
-  --forwarded-allow-ips="${FORWARDED_ALLOW_IPS:-*}"
+  --forwarded-allow-ips="${FORWARDED_ALLOW_IPS:-*}" &
+api_pid=$!
+
+shutdown() {
+  kill -TERM "$gateway_pid" "$api_pid" 2>/dev/null || true
+  wait "$gateway_pid" 2>/dev/null || true
+  wait "$api_pid" 2>/dev/null || true
+}
+trap 'shutdown; exit 0' TERM INT
+while kill -0 "$gateway_pid" 2>/dev/null && kill -0 "$api_pid" 2>/dev/null; do
+  sleep 2
+done
+shutdown
+exit 1

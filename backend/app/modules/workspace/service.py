@@ -17,7 +17,9 @@ from app.core.crud import apply_patch, extract_patch
 from app.core.errors import BizError, ErrorCode
 from app.core.pagination import PageParams, paginate
 from app.core.utils import client_day_bounds, to_iso8601, utc_now, utc_now_naive
+from app.modules.blog import repository as blog_repo
 from app.modules.blog import service as blog_service
+from app.modules.blog.models import PostStatus
 from app.modules.exam import submission_repository as submission_repo
 from app.modules.share import service as share_service
 from app.modules.workspace import repository as repo
@@ -248,6 +250,7 @@ async def get_dashboard(db: AsyncSession, *, tz_offset_minutes: int = 0) -> dict
         # 三个数字合并成一条条件聚合（原来三次独立 count，各扫一遍同样的行）
         "todos": await repo.todo_dashboard_stats(db, now=now, day_start=day_start, day_end=day_end),
         "notes_count": await repo.count_notes(db),
+        "drafts_count": await blog_repo.count_posts(db, statuses=[PostStatus.DRAFT]),
         # 待评判答卷数（规划书 10.4 的红点）
         "pending_reviews": sum(group["count"] for group in review_groups),
         "review_groups": review_groups[:DASHBOARD_PREVIEW],

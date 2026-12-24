@@ -15,7 +15,6 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { createShare, fetchShare, updateShare } from '../../api/share'
 import { uploadFile } from '../../api/upload'
 import ContentPage from '../../components/ContentPage.vue'
-import AdminNav from '../../components/AdminNav.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import PageState from '../../components/PageState.vue'
 import { useDialog } from '../../composables/useDialog'
@@ -287,7 +286,6 @@ function returnToList() {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageHeader class="admin-sticky" :title="heading">
       <div class="head__actions">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ArrowLeft, Copy, Plus, Search, Trash2, X } from '@lucide/vue'
 import SaveStatus from '../../components/SaveStatus.vue'
 import MarkdownTools from '../../components/MarkdownTools.vue'
 const tools = ref<InstanceType<typeof MarkdownTools> | null>(null)
@@ -14,7 +15,6 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 
 import { createNote, deleteNote, fetchNotes, updateNote } from '../../api/workspace'
 import type { Note } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import AiTextAssist from '../../components/AiTextAssist.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
@@ -61,6 +61,9 @@ const activeKeyword = computed(() => {
   return typeof raw === 'string' ? raw.trim() : ''
 })
 
+const searchEl = ref<HTMLInputElement | null>(null)
+const listEl = ref<HTMLElement | null>(null)
+const backEl = ref<HTMLButtonElement | null>(null)
 const searchInput = ref(activeKeyword.value)
 let searchTimer: number | undefined
 
@@ -79,16 +82,23 @@ const availableTags = computed(() => {
     .map(([tag, count]) => ({ tag, count }))
 })
 
-const listItems = computed(() =>
-  notes.value.map((note) => ({
-    note,
-    preview: extractNotePreview(note.content),
-  })),
-)
+// 标题末尾的标签已经在摘要下方展示，不重复占用标题宽度。
+const listItems = computed(() => notes.value.map((note) => {
+  const preview = extractNotePreview(note.content)
+  const title = preview.title.split(' ')
+  while (title.length > 1) {
+    const last = title[title.length - 1]
+    if (!last.startsWith('#') || !note.tags.includes(last.slice(1))) break
+    title.pop()
+  }
+  return { note, title: title.join(' '), excerpt: preview.excerpt }
+}))
 
 // ---------------- 工作区与编辑状态 ----------------
 
-const activeId = ref<number | null>(null)
+// 搜索、换页或保存后，当前笔记可能不在结果中，保留独立引用以免丢失正在输入的草稿。
+const activeNote = ref<Note | null>(null)
+const activeId = computed(() => activeNote.value?.id ?? null)
 const isCreating = ref(false)
 const draft = ref('')
 const savedDraft = ref('')
@@ -108,11 +118,8 @@ let cachedRenderer: ((src: string | null | undefined) => string) | null = null
 let autosaveTimer: number | undefined
 let previewTimer: number | undefined
 let activeSavePromise: Promise<boolean> | null = null
-let listRequest = 0
-
-const activeNote = computed(() =>
-  activeId.value === null ? null : (notes.value.find((n) => n.id === activeId.value) ?? null),
-)
+let listRequest: AbortController | undefined
+let compactLayout: MediaQueryList | undefined
 
 const hasSelection = computed(() => isCreating.value || activeNote.value !== null)
 const dirty = computed(() => hasSelection.value && draft.value !== savedDraft.value)
@@ -195,7 +202,7 @@ function schedulePreview(): void {
 // ---------------- 路由与列表加载 ----------------
 
 function isDesktopViewport(): boolean {
-  return typeof window !== 'undefined' && window.innerWidth > 928
+  return typeof window !== 'undefined' && !window.matchMedia('(max-width: 58rem)').matches
 }
 
 function buildQuery(overrides: { page?: number | null; tag?: string | null; keyword?: string | null }) {
@@ -211,15 +218,11 @@ function buildQuery(overrides: { page?: number | null; tag?: string | null; keyw
 }
 
 async function load(options: { silent?: boolean; autoSelect?: boolean } = {}): Promise<void> {
-  const request = ++listRequest
+  listRequest?.abort()
+  const request = new AbortController()
+  listRequest = request
   const { silent = false, autoSelect = false } = options
-  if (silent) {
-    refreshing.value = true
-  } else if (notes.value.length === 0) {
-    initialLoading.value = true
-  } else {
-    refreshing.value = true
-  }
+  refreshing.value = !initialLoading.value
   listError.value = null
 
   try {
@@ -228,41 +231,37 @@ async function load(options: { silent?: boolean; autoSelect?: boolean } = {}): P
       page_size: PAGE_SIZE,
       tag: activeTag.value || undefined,
       keyword: activeKeyword.value || undefined,
-    })
-    if (request !== listRequest) return
+    }, request.signal)
+    if (request.signal.aborted) return
     notes.value = data.items
     total.value = data.total
+    if (!silent && listEl.value) listEl.value.scrollTop = 0
+    if (isCreating.value || dirty.value || saving.value) return
 
-    if (!isCreating.value) {
-      const requested = data.items.find(n => n.id === Number(route.query.selected))
-      if (autoSelect && requested && !dirty.value) {
-        applyNoteToWorkspace(requested, { mode:'read', openMobile:true })
-        return
+    const requested = data.items.find(n => n.id === Number(route.query.selected))
+    if (autoSelect && requested) {
+      applyNoteToWorkspace(requested, { mode: 'read' })
+      return
+    }
+    const matched = data.items.find(n => n.id === activeId.value)
+    if (matched) {
+      activeNote.value = matched
+      if (draft.value !== matched.content) {
+        draft.value = savedDraft.value = matched.content
       }
-      if (activeId.value !== null) {
-        const matched = data.items.find((n) => n.id === activeId.value)
-        if (matched) {
-          if (!dirty.value) {
-            draft.value = matched.content
-            savedDraft.value = matched.content
-            void refreshPreview()
-          }
-        } else if (!dirty.value) {
-          activeId.value = null
-          draft.value = ''
-          savedDraft.value = ''
-        }
-      }
-
-      if (autoSelect && activeId.value === null && data.items.length > 0 && isDesktopViewport()) {
-        applyNoteToWorkspace(data.items[0], { mode: 'read', openMobile: false })
-      }
+    } else if (autoSelect && data.items.length > 0 && isDesktopViewport()) {
+      applyNoteToWorkspace(data.items[0], { mode: 'read', openMobile: false })
+    } else if (!silent) {
+      activeNote.value = null
+      draft.value = savedDraft.value = ''
+      mobilePane.value = 'list'
     }
   } catch (err) {
-    if (request !== listRequest) return
+    if (request.signal.aborted) return
     listError.value = err instanceof Error ? err.message : '加载笔记失败'
   } finally {
     if (request === listRequest) {
+      listRequest = undefined
       initialLoading.value = false
       refreshing.value = false
     }
@@ -275,7 +274,8 @@ function applyNoteToWorkspace(
 ): void {
   clearAutosaveTimer()
   isCreating.value = false
-  activeId.value = note.id
+  activeNote.value = note
+  if (previewEl.value) previewEl.value.scrollTop = 0
   draft.value = note.content
   savedDraft.value = note.content
   selectedText.value = ''
@@ -328,14 +328,15 @@ function upsertLocalNote(saved: Note, isNewRecord: boolean): void {
     return
   }
 
-  if (isNewRecord) {
-    total.value += 1
-    if (page.value === 1) {
-      notes.value.unshift(saved)
-      if (notes.value.length > PAGE_SIZE) {
-        notes.value.pop()
-      }
-    }
+  // 编辑区中的笔记也可能从不匹配变为匹配。重新对齐服务端的排序与分页。
+  if (!isNewRecord) {
+    void load({ silent: true })
+    return
+  }
+  total.value += 1
+  if (page.value === 1) {
+    notes.value.unshift(saved)
+    if (notes.value.length > PAGE_SIZE) notes.value.pop()
   }
 }
 
@@ -362,15 +363,16 @@ async function performSave(options: { manual: boolean }): Promise<boolean> {
     if (creatingNow || targetId === null) {
       saved = await createNote({ content: trimmed })
       isCreating.value = false
-      activeId.value = saved.id
     } else {
       saved = await updateNote(targetId, { content: trimmed })
     }
 
     // 只标记 snapshot 为已保存，避免请求过程中用户继续输入被静默吞掉
+    activeNote.value = saved
     savedDraft.value = snapshot
     lastSavedLabel.value = new Date().toLocaleTimeString()
-    upsertLocalNote(saved, creatingNow)
+    if (listRequest) void load({ silent: true })
+    else upsertLocalNote(saved, creatingNow)
 
     if (options.manual) {
       toast.success(creatingNow ? '已创建笔记' : '已保存笔记')
@@ -459,15 +461,13 @@ async function ensureSavedBeforeLeave(): Promise<boolean> {
 // ---------------- 交互动作 ----------------
 
 async function selectNote(note: Note): Promise<void> {
-  if (!isCreating.value && activeId.value === note.id) {
-    mobilePane.value = 'detail'
-    return
+  if (activeId.value !== note.id) {
+    if (!(await ensureSavedBeforeLeave())) return
+    applyNoteToWorkspace(note, { mode: viewMode.value === 'split' ? 'split' : 'read' })
   }
-  if (!(await ensureSavedBeforeLeave())) return
-  applyNoteToWorkspace(note, {
-    mode: viewMode.value === 'split' ? 'split' : 'read',
-    openMobile: true,
-  })
+  mobilePane.value = 'detail'
+  await nextTick()
+  if (!isDesktopViewport()) backEl.value?.focus({ preventScroll: true })
 }
 
 async function startNewNote(): Promise<void> {
@@ -481,7 +481,7 @@ async function startNewNote(): Promise<void> {
 
   clearAutosaveTimer()
   isCreating.value = true
-  activeId.value = null
+  activeNote.value = null
   draft.value = ''
   savedDraft.value = ''
   selectedText.value = ''
@@ -498,6 +498,7 @@ async function setMode(next: ViewMode): Promise<void> {
   if (viewMode.value === next) return
   viewMode.value = next
   if (next === 'edit' || next === 'split') {
+    mobilePane.value = 'detail'
     await nextTick()
     draftEl.value?.focus()
   }
@@ -517,31 +518,53 @@ async function navigateWithQuery(overrides: {
   })
 }
 
-function filterByTag(tag: string): void {
+async function filterByTag(tag: string): Promise<void> {
+  window.clearTimeout(searchTimer)
   const next = tag === activeTag.value ? '' : tag
-  void navigateWithQuery({ tag: next || null, page: 1 })
+  await navigateWithQuery({ tag: next || null, keyword: searchInput.value.trim(), page: 1 })
+  if (!isDesktopViewport() && activeTag.value === next) mobilePane.value = 'list'
 }
 
 function clearAllFilters(): void {
+  window.clearTimeout(searchTimer)
   searchInput.value = ''
   void navigateWithQuery({ tag: null, keyword: null, page: 1 })
 }
 
 function clearSearch(): void {
-  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
   searchInput.value = ''
-  if (activeKeyword.value) {
-    void navigateWithQuery({ keyword: null, page: 1 })
-  }
+  searchEl.value?.focus()
+  submitSearch()
 }
 
-function onSearchInput(): void {
-  if (searchTimer !== undefined) window.clearTimeout(searchTimer)
-  searchTimer = window.setTimeout(() => {
-    const trimmed = searchInput.value.trim()
-    if (trimmed === activeKeyword.value) return
-    void navigateWithQuery({ keyword: trimmed || null, page: 1 })
-  }, SEARCH_DEBOUNCE_MS)
+function submitSearch(): void {
+  window.clearTimeout(searchTimer)
+  const keyword = searchInput.value.trim()
+  if (keyword === activeKeyword.value) return
+  // 防抖搜索只替换当前历史记录，返回键不逐字回放。
+  void router.replace({ path: areaPath('admin', '/notes'), query: buildQuery({ keyword, page: 1 }) })
+}
+
+function onSearchInput(event: Event): void {
+  window.clearTimeout(searchTimer)
+  if ((event as InputEvent).isComposing) return
+  searchTimer = window.setTimeout(submitSearch, SEARCH_DEBOUNCE_MS)
+}
+
+function moveFocus(event: KeyboardEvent): void {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+  const rows = Array.from(listEl.value?.querySelectorAll<HTMLButtonElement>('.note-item') ?? [])
+  if (!rows.length) return
+  const index = rows.findIndex(row => row === event.target)
+  if (index < 0 && event.target !== searchEl.value) return
+  event.preventDefault()
+  if (event.key === 'ArrowUp' && index === 0) {
+    searchEl.value?.focus()
+    return
+  }
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+    : index + (event.key === 'ArrowDown' ? 1 : -1)
+  rows[next]?.focus()
 }
 
 function goPage(nextPage: number): void {
@@ -549,10 +572,10 @@ function goPage(nextPage: number): void {
 }
 
 async function backToListMobile(): Promise<void> {
-  if (dirty.value && draft.value.trim()) {
-    await save({ manual: false })
-  }
+  if (!(await ensureSavedBeforeLeave())) return
   mobilePane.value = 'list'
+  await nextTick()
+  listEl.value?.querySelector<HTMLButtonElement>('.note-item.is-active')?.focus()
 }
 
 async function removeCurrent(): Promise<void> {
@@ -591,15 +614,15 @@ async function removeCurrent(): Promise<void> {
   try {
     await deleteNote(target.id)
     notes.value = notes.value.filter((n) => n.id !== target.id)
-    total.value = Math.max(0, total.value - 1)
-    activeId.value = null
+    if (currentIdx !== -1) total.value = Math.max(0, total.value - 1)
+    activeNote.value = null
     draft.value = ''
     savedDraft.value = ''
     saveError.value = null
     lastSavedLabel.value = null
 
     if (notes.value.length > 0 && isDesktopViewport()) {
-      const nextNote = notes.value[Math.min(currentIdx, notes.value.length - 1)]
+      const nextNote = notes.value[Math.max(0, Math.min(currentIdx, notes.value.length - 1))]
       applyNoteToWorkspace(nextNote, { mode: 'read', openMobile: false })
     } else {
       mobilePane.value = 'list'
@@ -627,7 +650,7 @@ async function restoreNote(content: string): Promise<void> {
   try {
     const restored = await createNote({ content })
     upsertLocalNote(restored, true)
-    applyNoteToWorkspace(restored, { mode: 'read', openMobile: true })
+    if (!dirty.value && !saving.value) applyNoteToWorkspace(restored, { mode: 'read', openMobile: true })
     toast.success('笔记已恢复')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '恢复失败')
@@ -659,7 +682,12 @@ function syncSelection(): void {
 }
 
 function onEditorKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Tab' && !event.shiftKey) {
+  if (event.isComposing) return
+  if (event.key === 'Escape') {
+    void setMode('read')
+    void nextTick(() => previewEl.value?.focus())
+  }
+  if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
     const el = draftEl.value
     if (!el) return
     event.preventDefault()
@@ -692,11 +720,26 @@ function applyAI(payload: { text: string; mode: 'summary' | 'rewrite' }): void {
 }
 
 function onWindowKeydown(event: KeyboardEvent): void {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+  const searchKey = event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey
+  const saveKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's'
+  if ((!searchKey && !saveKey) || event.defaultPrevented || event.isComposing) return
+  if (document.querySelector('dialog[open], [aria-modal="true"]')) return
+  if (searchKey && searchEl.value?.offsetWidth) {
+    if (event.target instanceof HTMLElement &&
+        (event.target.isContentEditable || event.target.matches('input, textarea, select'))) return
+    event.preventDefault()
+    searchEl.value.focus()
+    searchEl.value.select()
+  }
+  if (saveKey) {
     if (!hasSelection.value) return
     event.preventDefault()
     void save({ manual: true })
   }
+}
+
+function syncLayout(): void {
+  if (compactLayout?.matches && viewMode.value === 'split') viewMode.value = 'edit'
 }
 
 function onQuickNoteSaved(): void {
@@ -733,6 +776,8 @@ watch(
 
 onMounted(async () => {
   setPageMeta({ title: '笔记' })
+  compactLayout = window.matchMedia('(max-width: 72rem)')
+  compactLayout.addEventListener('change', syncLayout)
   window.addEventListener('keydown', onWindowKeydown)
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('qingci:note-saved', onQuickNoteSaved)
@@ -740,6 +785,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  listRequest?.abort()
+  compactLayout?.removeEventListener('change', syncLayout)
   clearAutosaveTimer()
   if (previewTimer !== undefined) window.clearTimeout(previewTimer)
   if (searchTimer !== undefined) window.clearTimeout(searchTimer)
@@ -757,18 +804,19 @@ onBeforeRouteUpdate(async () => {
 </script>
 
 <template>
-  <ContentPage area="admin" :data-list-ready="!initialLoading">
-    <AdminNav />
+  <ContentPage area="admin" :data-list-ready="!initialLoading && !refreshing">
 
     <header class="head">
       <div class="head__title">
         <h1 class="title">笔记</h1>
-        <span class="head__count">共 {{ total }} 条</span>
+        <span class="head__count" role="status">
+          {{ initialLoading ? '正在加载…' : refreshing ? '正在更新…' : (activeTag || activeKeyword ? '找到 ' : '共 ') + total + ' 条' }}
+        </span>
       </div>
       <div class="head__actions">
         <span class="head__hint">Ctrl/⌘ + K 随手记</span>
         <button class="button button--primary" type="button" @click="startNewNote">
-          新建笔记
+          <Plus :size="17" aria-hidden="true" /> 新建笔记
         </button>
       </div>
     </header>
@@ -781,14 +829,21 @@ onBeforeRouteUpdate(async () => {
     <section class="workbench" :data-mobile-pane="mobilePane">
       <!-- 左栏：搜索、标签筛选、笔记清单 -->
       <aside class="sidebar" aria-label="笔记列表">
-        <div class="sidebar__search">
+        <form class="sidebar__search" role="search" @submit.prevent="submitSearch">
+          <Search class="search-icon" :size="17" aria-hidden="true" />
           <input
+            ref="searchEl"
             v-model="searchInput"
             class="search-input"
             type="search"
-            placeholder="搜索笔记内容或 #标签…"
+            maxlength="100"
+            enterkeyhint="search"
+            placeholder="搜索笔记内容"
             aria-label="搜索笔记"
+            aria-keyshortcuts="/"
             @input="onSearchInput"
+            @keydown.down="moveFocus"
+            @keydown.esc="!$event.isComposing && clearSearch()"
           />
           <button
             v-if="searchInput"
@@ -797,14 +852,16 @@ onBeforeRouteUpdate(async () => {
             aria-label="清除搜索"
             @click="clearSearch"
           >
-            ×
+            <X :size="16" aria-hidden="true" />
           </button>
-        </div>
+          <kbd v-else class="search-key" aria-hidden="true">/</kbd>
+        </form>
 
         <div v-if="availableTags.length || activeTag" class="sidebar__tags" role="group" aria-label="按标签筛选">
           <button
             class="tag-chip"
             :class="{ 'is-active': !activeTag }"
+            :aria-pressed="!activeTag"
             type="button"
             @click="filterByTag('')"
           >
@@ -815,6 +872,8 @@ onBeforeRouteUpdate(async () => {
             :key="item.tag"
             class="tag-chip"
             :class="{ 'is-active': item.tag === activeTag }"
+            :aria-pressed="item.tag === activeTag"
+            :title="item.tag + ' · 本页 ' + item.count + ' 条'"
             type="button"
             @click="filterByTag(item.tag)"
           >
@@ -831,10 +890,18 @@ onBeforeRouteUpdate(async () => {
           <button class="link" type="button" @click="clearAllFilters">清除</button>
         </div>
 
-        <div class="sidebar__scroll scroller">
-          <p v-if="listError" class="sidebar__error">
+        <div
+          ref="listEl"
+          class="sidebar__scroll scroller"
+          :aria-busy="initialLoading || refreshing"
+          @keydown.down="moveFocus"
+          @keydown.up="moveFocus"
+          @keydown.home="moveFocus"
+          @keydown.end="moveFocus"
+        >
+          <p v-if="listError" class="sidebar__error" role="alert">
             <span>{{ listError }}</span>
-            <button class="link" type="button" @click="load()">重试</button>
+            <button class="link" type="button" @click="load({ autoSelect: true })">重试</button>
           </p>
 
           <PageState v-if="initialLoading" kind="loading" title="正在加载笔记" />
@@ -854,7 +921,7 @@ onBeforeRouteUpdate(async () => {
             </button>
 
             <PageState
-              v-if="!listItems.length && !isCreating"
+              v-if="!listItems.length && !isCreating && !listError"
               kind="empty"
               :title="activeTag || activeKeyword ? '没有匹配的笔记' : '还没有笔记'"
               :description="
@@ -865,34 +932,35 @@ onBeforeRouteUpdate(async () => {
             />
 
             <ul v-else-if="listItems.length" class="note-list">
-              <li v-for="{ note, preview } in listItems" :key="note.id">
+              <li v-for="{ note, title, excerpt } in listItems" :key="note.id">
                 <button
                   class="note-item"
-                  :class="{ 'is-active': !isCreating && activeId === note.id }"
+                  :class="{ 'is-active': activeId === note.id }"
+                  :aria-current="activeId === note.id ? 'true' : undefined"
                   type="button"
                   @click="selectNote(note)"
                 >
-                  <div class="note-item__top">
-                    <span class="note-item__title">{{ preview.title }}</span>
-                  </div>
-                  <p v-if="preview.excerpt" class="note-item__excerpt">{{ preview.excerpt }}</p>
-                  <div class="note-item__foot">
-                    <span class="note-item__time">{{ formatDateTime(note.updated_at) }}</span>
-                    <span v-if="note.tags.length" class="note-item__tags">
-                      <span
-                        v-for="tag in note.tags.slice(0, 3)"
-                        :key="tag"
-                        class="note-item__tag"
-                        @click.stop="filterByTag(tag)"
-                      >
-                        #{{ tag }}
-                      </span>
-                      <span v-if="note.tags.length > 3" class="note-item__tag-more">
-                        +{{ note.tags.length - 3 }}
-                      </span>
-                    </span>
-                  </div>
+                  <span class="note-item__title">{{ title }}</span>
+                  <span v-if="excerpt" class="note-item__excerpt">{{ excerpt }}</span>
+                  <time class="note-item__time" :datetime="note.updated_at ?? undefined" :title="formatDateTime(note.updated_at)">
+                    {{ formatDateTime(note.updated_at).slice(5) }}
+                  </time>
                 </button>
+                <div v-if="note.tags.length" class="note-item__tags">
+                  <button
+                    v-for="tag in note.tags.slice(0, 2)"
+                    :key="tag"
+                    class="note-item__tag"
+                    type="button"
+                    :aria-pressed="tag === activeTag"
+                    :aria-label="'按标签筛选 ' + tag"
+                    :title="'#' + tag"
+                    @click="filterByTag(tag)"
+                  >#{{ tag }}</button>
+                  <span v-if="note.tags.length > 2" class="note-item__tag-more">
+                    +{{ note.tags.length - 2 }}
+                  </span>
+                </div>
               </li>
             </ul>
           </template>
@@ -920,8 +988,8 @@ onBeforeRouteUpdate(async () => {
         <template v-else>
           <header class="workspace__head">
             <div class="workspace__meta">
-              <button class="link back-btn" type="button" @click="backToListMobile">
-                ← 返回列表
+              <button ref="backEl" class="link back-btn" type="button" @click="backToListMobile">
+                <ArrowLeft :size="16" aria-hidden="true" /> 返回列表
               </button>
               <span class="workspace__time">
                 {{
@@ -942,6 +1010,7 @@ onBeforeRouteUpdate(async () => {
                 <button
                   class="segmented__btn"
                   :class="{ 'is-active': viewMode === 'read' }"
+                  :aria-pressed="viewMode === 'read'"
                   type="button"
                   @click="setMode('read')"
                 >
@@ -950,6 +1019,7 @@ onBeforeRouteUpdate(async () => {
                 <button
                   class="segmented__btn segmented__btn--split"
                   :class="{ 'is-active': viewMode === 'split' }"
+                  :aria-pressed="viewMode === 'split'"
                   type="button"
                   @click="setMode('split')"
                 >
@@ -958,6 +1028,7 @@ onBeforeRouteUpdate(async () => {
                 <button
                   class="segmented__btn"
                   :class="{ 'is-active': viewMode === 'edit' }"
+                  :aria-pressed="viewMode === 'edit'"
                   type="button"
                   @click="setMode('edit')"
                 >
@@ -967,23 +1038,34 @@ onBeforeRouteUpdate(async () => {
 
               <div class="workspace__actions">
                 <button
+                  v-if="viewMode !== 'read' || dirty || saving"
                   class="button button--sm button--primary"
                   type="button"
+                  aria-keyshortcuts="Control+s Meta+s"
                   :disabled="saving || !dirty || !draft.trim()"
                   @click="save({ manual: true })"
                 >
                   保存
                 </button>
                 <button
-                  class="button button--sm"
+                  class="icon-action"
                   type="button"
                   :disabled="!draft"
+                  aria-label="复制"
+                  title="复制 Markdown 内容"
                   @click="copyCurrent"
                 >
-                  复制
+                  <Copy :size="17" aria-hidden="true" />
                 </button>
-                <button class="button button--sm button--danger" type="button" @click="removeCurrent">
-                  {{ isCreating ? '丢弃' : '删除' }}
+                <button
+                  class="icon-action icon-action--danger"
+                  type="button"
+                  :aria-label="isCreating ? '丢弃' : '删除'"
+                  :title="isCreating ? '丢弃草稿' : '删除笔记'"
+                  :disabled="saving"
+                  @click="removeCurrent"
+                >
+                  <Trash2 :size="17" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -995,6 +1077,8 @@ onBeforeRouteUpdate(async () => {
               :key="tag"
               class="tag"
               :class="{ 'is-active': tag === activeTag }"
+              :aria-pressed="tag === activeTag"
+              :title="'#' + tag"
               type="button"
               @click="filterByTag(tag)"
             >
@@ -1010,6 +1094,7 @@ onBeforeRouteUpdate(async () => {
                 ref="draftEl"
                 v-model="draft"
                 class="editor-textarea scroller"
+                aria-label="笔记正文"
                 placeholder="写点什么… 支持 Markdown 语法与 #标签自动归类"
                 @keydown="onEditorKeydown"
                 @select="syncSelection"
@@ -1021,6 +1106,8 @@ onBeforeRouteUpdate(async () => {
             <div
               v-if="viewMode === 'read' || viewMode === 'split'"
               ref="previewEl" class="pane pane--reader scroller"
+              tabindex="0"
+              aria-label="笔记预览"
               :title="viewMode === 'read' ? '双击进入编辑' : undefined"
               @dblclick="viewMode === 'read' && setMode('edit')"
             >
@@ -1039,8 +1126,16 @@ onBeforeRouteUpdate(async () => {
               :apply-labels="aiApplyLabels"
               @apply="applyAI"
             />
-            <p class="workspace__hint">
-              Ctrl/⌘ + S 立即保存 · 停笔 2 秒自动保存 · 编辑区 Tab 缩进 · 阅读态双击可编辑
+            <p v-if="viewMode === 'read'" class="workspace__hint reader-hint">
+              <span><kbd>↑</kbd> <kbd>↓</kbd> 浏览列表</span>
+              <span><kbd>Enter</kbd> 打开笔记</span>
+              <span>双击正文编辑</span>
+            </p>
+            <p v-else class="workspace__hint">
+              停笔 2 秒自动保存
+              <span><kbd>Ctrl/⌘ S</kbd> 保存</span>
+              <span><kbd>Tab</kbd> 缩进</span>
+              <span><kbd>Esc</kbd> 阅读</span>
             </p>
           </footer>
         </template>
@@ -1137,14 +1232,20 @@ onBeforeRouteUpdate(async () => {
   background: rgba(15, 17, 23, 0.45);
 }
 
+
 .sidebar__search {
   position: relative;
-  padding: 0.75rem 0.75rem 0.5rem;
+  display: flex;
+  align-items: center;
+  margin: .85rem .85rem .55rem;
+  color: var(--color-text-dim);
 }
 
 .search-input {
   width: 100%;
-  padding: 0.48rem 2rem 0.48rem 0.75rem;
+  min-width: 0;
+  min-height: var(--tap-size);
+  padding: .5rem 2.6rem .5rem 2.25rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-input);
@@ -1152,31 +1253,40 @@ onBeforeRouteUpdate(async () => {
   font-size: var(--text-sm);
 }
 
-.search-input:focus {
-  outline: none;
-  border-color: var(--color-accent-border);
+.search-input::-webkit-search-cancel-button { appearance: none; }
+.search-input:focus { border-color: var(--color-accent-border); }
+.search-icon { position: absolute; left: .75rem; pointer-events: none; }
+.sidebar__search:focus-within .search-icon { color: var(--color-accent); }
+
+kbd {
+  border: 1px solid var(--color-border);
+  padding: .08rem .33rem;
+  border-radius: .3rem;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: .75rem;
 }
 
-.search-clear {
-  position: absolute;
-  top: 50%;
-  right: 1.1rem;
-  transform: translateY(-28%);
-  width: 1.35rem;
-  height: 1.35rem;
+.search-key { position: absolute; right: .7rem; pointer-events: none; }
+
+.search-clear,
+.icon-action {
+  display: inline-grid;
+  place-items: center;
+  width: var(--tap-size);
+  height: var(--tap-size);
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--color-text-dim);
-  font-size: 1rem;
-  line-height: 1;
+  color: var(--color-text-muted);
   cursor: pointer;
 }
 
-.search-clear:hover {
-  color: var(--color-text);
-  background: var(--color-hover);
-}
+.search-clear { position: absolute; right: 0; }
+.search-clear:hover,
+.icon-action:enabled:hover { color: var(--color-text); background: var(--color-hover); }
+.icon-action--danger:enabled:hover { color: var(--color-danger); background: var(--color-danger-bg); }
+.icon-action:disabled { opacity: .45; cursor: not-allowed; }
 
 .sidebar__tags {
   display: flex;
@@ -1191,7 +1301,17 @@ onBeforeRouteUpdate(async () => {
   display: none;
 }
 
+.tag-chip,
+.workspace__tags .tag {
+  max-width: 82%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+
 .tag-chip {
+  min-height: 2rem;
   flex-shrink: 0;
   padding: 0.16rem 0.55rem;
   border: 1px solid var(--color-border-soft);
@@ -1231,6 +1351,14 @@ onBeforeRouteUpdate(async () => {
   color: var(--color-text-secondary);
 }
 
+.sidebar__active-filter span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar__active-filter button { flex: none; }
+
 .sidebar__active-filter strong {
   color: var(--color-accent);
   font-weight: 500;
@@ -1241,6 +1369,7 @@ onBeforeRouteUpdate(async () => {
   min-height: 0;
   padding: 0.35rem 0.5rem;
   overflow-y: auto;
+  border-top: 1px solid var(--color-border-soft);
 }
 
 .sidebar__error {
@@ -1265,10 +1394,13 @@ onBeforeRouteUpdate(async () => {
   gap: 0.25rem;
 }
 
+.note-list li { position: relative; min-width: 0; }
+
 .note-item {
+  position: relative;
   display: block;
   width: 100%;
-  padding: 0.65rem 0.75rem;
+  padding: .8rem .95rem .65rem;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1285,9 +1417,19 @@ onBeforeRouteUpdate(async () => {
 }
 
 .note-item.is-active {
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-soft);
+  background: linear-gradient(100deg, var(--color-accent-soft), var(--color-hover));
 }
+
+.note-item.is-active::before {
+  content: '';
+  position: absolute;
+  inset: .85rem auto .85rem 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--color-accent);
+}
+
+.note-item.is-active .note-item__title { color: var(--color-accent); }
 
 .note-item--draft {
   margin-bottom: 0.25rem;
@@ -1301,6 +1443,7 @@ onBeforeRouteUpdate(async () => {
 }
 
 .note-item__title {
+  display: block;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1321,6 +1464,7 @@ onBeforeRouteUpdate(async () => {
 }
 
 .note-item__excerpt {
+  overflow-wrap: anywhere;
   display: -webkit-box;
   margin: 0.25rem 0 0;
   overflow: hidden;
@@ -1337,35 +1481,39 @@ onBeforeRouteUpdate(async () => {
   color: var(--color-text-dim);
 }
 
-.note-item__foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  margin-top: 0.4rem;
-  font-size: 0.7rem;
+
+.note-item__time {
+  display: block;
+  margin-top: .45rem;
+  font-variant-numeric: tabular-nums;
+  font-size: .75rem;
+  line-height: 1.25rem;
   color: var(--color-text-dim);
 }
 
-.note-item__time {
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-
 .note-item__tags {
+  position: absolute;
+  right: .75rem;
+  bottom: .25rem;
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  max-width: calc(100% - 7.75rem);
   min-width: 0;
-  overflow: hidden;
+  gap: .35rem;
+  font-size: .75rem;
 }
 
 .note-item__tag {
+  padding: 0 .15rem;
+  min-width: 0;
+  min-height: 2.1rem;
+  border: 0;
+  background: transparent;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-accent);
-  opacity: 0.85;
+  cursor: pointer;
 }
 
 .note-item__tag:hover {
@@ -1482,13 +1630,15 @@ onBeforeRouteUpdate(async () => {
 
 .workspace__tags {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: 0.4rem;
   padding: 0.55rem 1.1rem 0;
 }
 
 .workspace__tags .tag {
-  font: inherit;
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
@@ -1558,7 +1708,10 @@ onBeforeRouteUpdate(async () => {
 }
 
 .workspace__hint {
-  margin: 0.4rem 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1rem;
+  margin: .2rem 0;
   font-size: var(--text-xs);
   color: var(--color-text-dim);
 }
@@ -1566,6 +1719,15 @@ onBeforeRouteUpdate(async () => {
 .workspace__footer :deep(.ai) {
   margin-top: 0;
 }
+
+.reader-markdown { overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .note-item.is-active::before { animation: note-accent .18s var(--ease-out); }
+  .icon-action, .search-clear { transition: color .15s, background-color .15s; }
+}
+
+@keyframes note-accent { from { opacity: 0; transform: scaleY(.4); } }
 
 /* 低于 72rem 时隐藏分屏按钮，避免半栏过窄 */
 @media (max-width: 72rem) {
@@ -1576,6 +1738,12 @@ onBeforeRouteUpdate(async () => {
 
 /* 窄屏单栏主从切换 */
 @media (max-width: 58rem) {
+  .head__hint,
+  .search-key,
+  .workspace__hint span,
+  .workspace__hint.reader-hint,
+  .workspace__footer:has(.reader-hint):not(:has(.ai)) { display: none; }
+
   .workbench {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
@@ -1596,16 +1764,43 @@ onBeforeRouteUpdate(async () => {
     max-height: 75dvh;
   }
 
-  .workspace {
-    min-height: 72dvh;
+  .workspace { height: max(32rem, calc(100dvh - 10rem)); overflow-y: auto; }
+  .workspace__head { padding: .4rem .75rem .6rem; gap: .2rem; }
+  .workspace__body { min-height: 14rem; }
+  .workspace__meta, .workspace__controls { width: 100%; gap: .35rem; }
+  .workspace__controls { justify-content: space-between; }
+  .workspace__actions { gap: .15rem; }
+  .workspace__actions .button { padding-inline: .6rem; }
+  .workspace :deep(.md-tools) {
+    flex: none;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+    gap: 0;
+    padding: .2rem .15rem;
+    scrollbar-width: thin;
   }
+  .workspace :deep(.md-tools > *) { flex-shrink: 0; }
+  .workspace :deep(.md-tools .link) { flex: 1 0 44px; padding-inline: 0; }
+  .workspace__tags { padding-inline: .75rem; }
+  .workspace__tags .tag, .tag-chip, .note-item__tag { min-height: var(--tap-size); }
+  .note-item__tags { bottom: 0; }
+  .segmented__btn { min-width: 2.75rem; min-height: 2.75rem; padding-inline: .55rem; }
+  .search-input { font-size: 1rem; }
+  .back-btn { display: inline-flex; gap: .3rem; align-items: center; margin-right: auto; }
+  .pane--reader, .editor-textarea { padding: .9rem; }
 
-  .back-btn {
-    display: inline-flex;
-  }
+  .editor-textarea { min-height: 12rem; font-size: 1rem; }
+}
 
-  .editor-textarea {
-    min-height: 18rem;
-  }
+@media (max-width: 35rem) {
+  .workspace__time { display: none; }
+  .workspace__meta:has(.save-badge:not(:empty)) .workspace__chars { display: none; }
+}
+
+@media (max-width: 22rem) {
+  .workspace__head { padding-inline: .45rem; }
+  .workspace__controls { gap: .25rem; }
+  .workspace__actions .button { padding-inline: .4rem; }
 }
 </style>

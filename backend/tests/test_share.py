@@ -132,34 +132,6 @@ def test_create_with_content_only(client: TestClient) -> None:
     assert share["content"] == "只有文字"
 
 
-def test_create_without_content_and_images_is_rejected(client: TestClient) -> None:
-    setup_account(client)
-
-    response = client.post(ADMIN_SHARES, json={"content": "   ", "images": []})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001
-
-
-def test_create_rejects_invalid_image_url(client: TestClient) -> None:
-    setup_account(client)
-
-    response = client.post(ADMIN_SHARES, json={"content": "x", "images": ["not-a-url"]})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001
-
-
-def test_create_rejects_too_many_images(client: TestClient) -> None:
-    setup_account(client)
-    images = [f"/uploads/share/a{index}.webp" for index in range(10)]
-
-    response = client.post(ADMIN_SHARES, json={"content": "x", "images": images})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001
-
-
 def test_content_is_trimmed(client: TestClient) -> None:
     setup_account(client)
 

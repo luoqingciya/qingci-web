@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AdminDisclosure from '../../components/AdminDisclosure.vue'
 import {
-  ArrowUp, ArrowDown, ArrowUpRight, Settings, Globe, RefreshCw, ListChecks, CalendarClock, AlarmClock, Notebook,
+  ArrowUp, ArrowDown, ArrowUpRight, Check, Settings, Globe, RefreshCw, ListChecks, CalendarClock, AlarmClock, Notebook,
   Files, ClipboardCheck, Activity, DatabaseBackup, SquarePen, Send, ListPlus, NotebookPen,
   CloudUpload, Link2, Terminal, Cpu, MemoryStick, HardDrive, Database, ShieldCheck,
 } from '@lucide/vue'
@@ -18,12 +18,10 @@ import AdminHorizon from '../../components/AdminHorizon.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import { fetchDashboard, setTodoStatus } from '../../api/workspace'
-import { fetchAdminPosts } from '../../api/blog'
 import AdminInsights from '../../components/AdminInsights.vue'
 import { useAdminHealth } from '../../stores/adminHealth'
 import { useAdminPreference } from '../../composables/useAdminPreference'
 import type { Dashboard, PostBrief } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -33,17 +31,17 @@ import { serverAlerts } from '../../utils/serverAlerts'
 import { areaPath } from '../../utils/nav'
 
 const management = [
-  { path: '/portal', label: '管理服务导航' },
-  { path: '/sites', label: '静态站点' },
-  { path: '/shell', label: '远程终端' },
-  { path: '/backup', label: '备份与恢复' },
+  { path: '/portal', label: '管理服务导航', icon: Link2 },
+  { path: '/sites', label: '静态站点', icon: Globe },
+  { path: '/shell', label: '远程终端', icon: Terminal },
+  { path: '/backup', label: '备份与恢复', icon: DatabaseBackup },
 ]
 const toast = useToast()
 const data = ref<Dashboard | null>(null)
 const health = useAdminHealth()
 const serverStatus = computed(() => health.server)
 const overviewFailed = computed(() => !health.loading && !health.server)
-const drafts = ref<number>()
+const insightsVersion = ref(0)
 const shortcuts = [
   { name:'写文章', icon:SquarePen, path:'/posts/new' },
   { name:'发动态', icon:Send, path:'/shares/new' },
@@ -59,7 +57,7 @@ const shortcuts = [
 const defaults = shortcuts.slice(0,4).map(s => s.name)
 const selected = useAdminPreference<string[]>('shortcuts', defaults.slice())
 const pinned = computed(() => shortcuts.filter(s => selected.value.includes(s.name)))
-const panels = ['工作概览', '服务器与证书', '流量与活动', '内容与待办']
+const panels = ['工作概览', '内容与待办', '服务器与证书', '流量与活动']
 const order = useAdminPreference('dashboard-order', panels.slice())
 const hidden = useAdminPreference<string[]>('dashboard-hidden', [])
 const layout = computed(() => [...new Set([...order.value, ...panels])].filter(k => panels.includes(k)))
@@ -76,6 +74,8 @@ const refreshing = ref(false)
 const error = ref<string | null>(null)
 
 let revision = 0
+let pending: AbortController | undefined
+let lastInsightsRefresh = 0
 const stale = ref(false)
 const completing = ref(new Set<number>())
 
@@ -95,7 +95,7 @@ async function completeTask(id: number) {
 
 function refreshVisible() {
   if (document.visibilityState === 'visible' && !refreshing.value && !loading.value) {
-    void load({ silent: true })
+    void load({ silent: true, refreshInsights: Date.now() - lastInsightsRefresh >= 60000 })
   }
 }
 
@@ -109,7 +109,7 @@ const stats = computed(() => {
     { label: '今日到期', value: due_today, path: '/todos?due=today', icon: CalendarClock, warn: due_today },
     { label: '已逾期', value: overdue, path: '/todos?due=overdue', icon: AlarmClock, danger: overdue },
     { label: '笔记', value: data.value?.notes_count, path: '/notes', icon: Notebook },
-    { label: '草稿', value: drafts.value, path: '/posts?status=0', icon: Files },
+    { label: '草稿', value: data.value?.drafts_count, path: '/posts?status=0', icon: Files },
     { label: '待评判', value: data.value?.pending_reviews, path: '/exams', icon: ClipboardCheck, warn: data.value?.pending_reviews },
     { label: '异常服务', value: down.value, path: '/portal', icon: Activity, danger: down.value },
     {
@@ -144,7 +144,9 @@ const rootDisk = computed(() => {
   return list.find((d) => d.mount_point === '/') ?? list[0] ?? null
 })
 
-async function load(options: { silent?: boolean } = {}): Promise<void> {
+async function load(options: { silent?: boolean; refreshInsights?: boolean } = {}): Promise<void> {
+  pending?.abort()
+  pending = new AbortController()
   const request = ++revision
   const silent = options.silent ?? false
   if (silent && data.value) {
@@ -154,14 +156,16 @@ async function load(options: { silent?: boolean } = {}): Promise<void> {
   }
   error.value = null
   try {
-    const result = await fetchDashboard()
+    const result = await fetchDashboard(pending.signal)
     if (request !== revision) return
     data.value = result
     stale.value = false
-    void health.refresh(true)
-    void fetchAdminPosts({ status: 0, page_size: 1 }).then(page => {
-      if (request === revision) drafts.value = page.total
-    }).catch(() => { if (request === revision) drafts.value = undefined })
+    // 勾选待办、保存笔记只更新工作台，不重复请求服务器、流量和登录记录。
+    if (!lastInsightsRefresh || options.refreshInsights) {
+      lastInsightsRefresh = Date.now()
+      insightsVersion.value++
+      void health.refresh(Boolean(options.refreshInsights))
+    }
   } catch (err) {
     if (request !== revision) return
     stale.value = true
@@ -194,6 +198,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   revision++
+  pending?.abort()
   document.removeEventListener('visibilitychange', refreshVisible)
   window.removeEventListener('online', refreshVisible)
   window.removeEventListener('qingci:note-saved', onQuickNoteSaved)
@@ -202,7 +207,6 @@ onUnmounted(() => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <header class="dashboard-head">
       <div class="sky"><AdminHorizon /></div>
@@ -211,7 +215,7 @@ onUnmounted(() => {
            它修饰的是整页数字，放在最底部会被当成页脚信息忽略。 -->
       <div v-if="data" class="head__meta">
         <span><span class="as-of">统计截至 </span>{{ formatDateTime(data.generated_at) }}</span>
-        <button class="link refresh" aria-label="刷新" type="button" :aria-busy="refreshing" :disabled="refreshing" @click="load({ silent: true })">
+        <button class="link refresh" aria-label="刷新" type="button" :aria-busy="refreshing" :disabled="refreshing" @click="load({ silent: true, refreshInsights: true })">
           <RefreshCw :size="15" aria-hidden="true" /> 刷新
         </button>
         <AdminDisclosure class="layout" label="自定义布局">
@@ -254,8 +258,8 @@ onUnmounted(() => {
           :to="areaPath('admin', alert.path)">{{ alert.message }} →</RouterLink>
       </div>
       <template v-for="panel in layout.filter(k => !hidden.includes(k))" :key="panel">
-      <section v-if="panel === panels[0]" class="stats card" aria-label="工作概览">
-        <RouterLink v-for="(item, i) in stats" :key="item.path" class="stat" :style="{ '--index': i }"
+      <section v-if="panel === '工作概览'" class="stats card" aria-label="工作概览">
+        <RouterLink v-for="item in stats" :key="item.path" class="stat"
           :class="{ 'stat--warn': item.warn, 'stat--danger': item.danger }" :to="areaPath('admin', item.path)">
           <span class="stat__icon"><component :is="item.icon" :size="20" aria-hidden="true" /></span>
           <span class="stat__label">{{ item.label }} <small v-if="item.date">{{ item.date }}</small></span>
@@ -265,7 +269,7 @@ onUnmounted(() => {
       </section>
 
       <!-- 服务器与证书实时概览 -->
-      <details v-else-if="panel === panels[1] && serverStatus" class="card server-strip" :open="alerts.length > 0">
+      <details v-else-if="panel === '服务器与证书' && serverStatus" class="card server-strip" :open="alerts.length > 0">
         <summary>
           服务器与证书
           <span class="muted">CPU {{ serverStatus.cpu.usage_percent.toFixed(0) }}% · 内存 {{ serverStatus.memory.usage_percent.toFixed(0) }}%</span>
@@ -343,30 +347,31 @@ onUnmounted(() => {
           <span class="muted">统计已启用项，未检测项不计入在线</span>
         </div>
       </details>
-      <AdminInsights v-else-if="panel === panels[2]" :data="data" />
+      <AdminInsights v-else-if="panel === '流量与活动'" :data="data" :version="insightsVersion" />
 
       <!-- 两栏：左侧是「读」，右侧是「做」。
            改版前全部单列堆叠，1440px 屏上右侧空掉一半，且待评判入口
            被挤到页面最底部——它恰恰是最需要被立刻看到的。 -->
-      <div v-else-if="panel === panels[3]" class="grid">
+      <div v-else-if="panel === '内容与待办'" class="grid">
         <div class="grid__main">
           <section v-if="data.due_tasks?.length" class="block">
-            <h2 class="block__title">今日到期与逾期
+            <h2 class="block__title">
+              <span class="block__label"><CalendarClock :size="18" aria-hidden="true" />今日到期与逾期</span>
               <RouterLink class="block__more" :to="{ path: areaPath('admin', '/todos'), query: { status: 0 } }">全部待办 →</RouterLink>
             </h2>
             <ul class="list">
-              <li v-for="task in data.due_tasks" :key="task.id" class="row">
-                <span class="row__title">{{ task.title }}</span>
+              <li v-for="task in data.due_tasks" :key="task.id" class="row task">
+                <span class="row__title" :title="task.title">{{ task.title }}</span>
                 <span class="row__meta" :class="{ late: task.overdue }">{{ task.overdue ? '逾期 · ' : '' }}{{ formatDateTime(task.due_at) }}</span>
-                <button class="link" type="button" :aria-label="'完成待办 ' + task.title"
-                  :disabled="stale || completing.has(task.id)" @click="completeTask(task.id)">完成</button>
+                <button class="finish" type="button" :aria-label="'完成待办 ' + task.title"
+                  :disabled="stale || completing.has(task.id)" @click="completeTask(task.id)"><Check :size="15" aria-hidden="true" />完成</button>
               </li>
             </ul>
           </section>
           <!-- 最近文章 -->
           <section class="block">
             <h2 class="block__title">
-              最近文章
+              <span class="block__label"><Files :size="18" aria-hidden="true" />最近文章</span>
               <RouterLink class="block__more" :to="areaPath('admin', '/posts')">全部 →</RouterLink>
             </h2>
             <p v-if="!data.recent_posts.length" class="muted">还没有文章。</p>
@@ -386,7 +391,7 @@ onUnmounted(() => {
           <!-- 最近动态 -->
           <section class="block">
             <h2 class="block__title">
-              最近动态
+              <span class="block__label"><Send :size="18" aria-hidden="true" />最近动态</span>
               <RouterLink class="block__more" :to="areaPath('admin', '/shares')">全部 →</RouterLink>
             </h2>
             <p v-if="!data.recent_shares.length" class="muted">还没有动态。</p>
@@ -416,11 +421,11 @@ onUnmounted(() => {
             <p class="muted">主观题尚未计分，统计结果为暂定值。</p>
           </section>
           <section class="block">
-            <h2 class="block__title">快捷入口</h2>
+            <h2 class="block__title"><span class="block__label"><Link2 :size="18" aria-hidden="true" />快捷入口</span></h2>
             <ul class="quick">
               <li v-for="link in management" :key="link.path">
                 <RouterLink class="quick__link" :to="areaPath('admin', link.path)">
-                  {{ link.label }} <span class="quick__arrow" aria-hidden="true">→</span>
+                  <span class="block__label"><component :is="link.icon" :size="16" aria-hidden="true" />{{ link.label }}</span> <span class="quick__arrow" aria-hidden="true">→</span>
                 </RouterLink>
               </li>
             </ul>
@@ -488,7 +493,7 @@ onUnmounted(() => {
   .stats .stat__value { font-size:1.4rem; overflow-wrap:anywhere; }
   .alerts { flex-direction: column; align-items: start; }
 }
-.late { color: var(--color-danger); }
+.row__meta.late { color: var(--color-danger); }
 
 .server-strip {
   padding: var(--space-4) var(--space-5);
@@ -677,9 +682,6 @@ onUnmounted(() => {
   .actions .button { font-size:.76rem; }
 }
 @media(prefers-reduced-motion:no-preference) {
-  .stat, .server-strip, .actions { animation:admin-rise 360ms var(--ease-out) backwards; }
-  .stat { animation-delay:calc(40ms + 24ms * var(--index)); }
-  .server-strip { animation-delay:130ms; }
   .stat__icon, .stat__arrow { transition:transform .25s var(--ease-out), opacity .18s; }
   .stat__arrow { transform:translate(-4px,4px); }
   .stat:is(:hover,:focus-visible) .stat__arrow { transform:none; }
@@ -920,4 +922,24 @@ onUnmounted(() => {
 .shortcuts legend { font-size:.78rem; color:var(--color-text-muted); padding:.25rem .45rem; }
 .layout :deep(.options) { overscroll-behavior:contain; }
 @media(max-width:25rem) { .layout :deep(.options) { max-width:calc(100vw - 3rem); } }
+.block__label, .finish { display:inline-flex; gap:.55rem; align-items:center; }
+.block__label svg { color:var(--color-accent); }
+.quick__link svg { color:var(--color-text-muted); }
+.block__title { align-items:center; }
+.finish {
+  color:var(--color-accent); font:inherit; font-size:var(--text-xs); background:var(--color-accent-soft);
+  border:1px solid transparent; padding:.4rem .75rem; border-radius:var(--radius-sm); min-height:var(--tap-size); cursor:pointer;
+}
+.finish:enabled:hover { border-color:var(--color-accent-border); }
+.finish:disabled { opacity:.65; cursor:wait; }
+.task .row__title { min-width:0; }
+.task .row__title:hover { color:inherit; }
+@media(max-width:42rem) {
+  .task { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.25rem .75rem; }
+  .task .row__meta { grid-area:2 / 1; }
+  .task .finish { grid-area:1 / 2 / 3 / 3; }
+  .row:not(.task) .row__title { min-width:0; }
+  .row:not(.task) .row__meta { flex-basis:100%; }
+  .block__title { flex-wrap:wrap; }
+}
 </style>

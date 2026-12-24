@@ -30,7 +30,6 @@ import {
   updateTag,
 } from '../../api/blog'
 import type { TaxonomyRow } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import SelectField from '../../components/SelectField.vue'
@@ -309,7 +308,6 @@ onMounted(() => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageHeader title="标签与分类" />
 

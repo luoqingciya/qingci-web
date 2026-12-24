@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import AsyncIterator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
@@ -29,7 +30,8 @@ from app.modules.search.provider import MeilisearchProvider
 class _Recorder:
     """记录请求并生成 Meilisearch 风格响应。"""
 
-    def __init__(self) -> None:
+    def __init__(self, url: str) -> None:
+        self.url = url
         self.requests: list[dict[str, Any]] = []
         self.indexes: set[str] = set()
         self.task_uid = 0
@@ -170,24 +172,40 @@ class _Handler(BaseHTTPRequestHandler):
         """静音，避免污染测试输出。"""
 
 
-@pytest.fixture
-def recorder() -> Any:
-    state = _Recorder()
-    handler = type("Handler", (_Handler,), {"recorder": state})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state.url = f"http://127.0.0.1:{server.server_address[1]}"
-    yield state
-    server.shutdown()
-    server.server_close()
+@pytest.fixture(scope="module")
+def recording_server() -> Iterator[ThreadingHTTPServer]:
+    """每个 worker 复用本地监听端口，避免每例关闭时等待默认的 0.5 秒轮询。"""
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Handler) as server:
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 @pytest.fixture
-async def provider(recorder: Any) -> Any:
+def recorder(recording_server: ThreadingHTTPServer) -> _Recorder:
+    """请求记录、模拟索引和任务序号只属于本用例。"""
+    state = _Recorder(f"http://127.0.0.1:{recording_server.server_port}")
+
+    class Handler(_Handler):
+        recorder = state
+
+    recording_server.RequestHandlerClass = Handler
+    return state
+
+
+@pytest.fixture
+async def provider(recorder: _Recorder) -> AsyncIterator[MeilisearchProvider]:
     client = MeilisearchProvider(recorder.url, "test-key", timeout=5)
-    yield client
-    await client.aclose()
+    try:
+        yield client
+    finally:
+        await client.aclose()
 
 
 def _find(recorder: Any, *, method: str, needle: str) -> dict[str, Any] | None:

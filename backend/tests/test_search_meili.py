@@ -19,7 +19,11 @@ MEILI_TEST_URL=http://127.0.0.1:7700 MEILI_TEST_KEY=test-only-index-key \\
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from uuid import uuid4
 
 import pytest
 
@@ -35,18 +39,28 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-async def provider() -> MeilisearchProvider:
+async def provider(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[MeilisearchProvider]:
+    """每例使用随机索引名，允许多个 worker 或多次测试共享同一临时引擎。"""
+    from meilisearch_python_sdk import AsyncClient
+
     assert URL is not None
+    prefix = f"qc_test_{uuid4().hex}_"
+    isolated = {
+        prefix + uid: replace(spec, uid=prefix + uid)
+        for uid, spec in indexes.INDEX_SETTINGS.items()
+    }
+    monkeypatch.setattr(indexes, "INDEX_SETTINGS", isolated)
+    for name in ("POSTS_INDEX", "QUESTIONS_INDEX", "SHARES_INDEX"):
+        monkeypatch.setattr(indexes, name, prefix + getattr(indexes, name))
+
     client = MeilisearchProvider(URL, KEY)
-    yield client  # type: ignore[misc]
-    await client.aclose()
-
-
-@pytest.fixture(autouse=True)
-async def _clean(provider: MeilisearchProvider) -> None:
-    """每个用例前清空三个索引，避免用例间互相污染。"""
-    for uid in indexes.INDEX_SETTINGS:
-        await provider.clear(uid)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+        # 没有创建索引的健康检查以及部分失败的用例也能安全清理。
+        async with AsyncClient(URL, KEY) as sdk:
+            await asyncio.gather(*(sdk.delete_index_if_exists(uid) for uid in isolated))
 
 
 async def _completed(provider: MeilisearchProvider, task: int | None) -> None:

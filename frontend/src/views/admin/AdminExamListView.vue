@@ -22,7 +22,6 @@ import {
   updateExam,
 } from '../../api/exam'
 import { EXAM_MODE, EXAM_STATUS, type Exam, type PurgePreview } from '../../api/types'
-import AdminNav from '../../components/AdminNav.vue'
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
@@ -380,7 +379,6 @@ watch(() => route.query, load)
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <PageHeader title="考试" />
 

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { ChevronDown } from '@lucide/vue'
+import { ChevronDown, Ellipsis } from '@lucide/vue'
 import { positionFixedPanel } from '../utils/floatingPanel'
 
-const props = defineProps<{ label: string; actions?: boolean }>()
+const props = defineProps<{ label: string; actions?: boolean; compact?: boolean }>()
 const root = ref<HTMLDetailsElement>()
 const panel = ref<HTMLDivElement>()
 
@@ -56,7 +56,8 @@ onBeforeUnmount(close)
 
 <template>
   <details ref="root" class="disclosure" :class="{ 'disclosure--actions': actions }" @toggle.self="toggle" @keydown.esc="escape">
-    <summary>{{ label }} <ChevronDown :size="15" aria-hidden="true" /></summary>
+    <summary v-if="compact" class="compact" :aria-label="label" :title="label"><Ellipsis :size="19" aria-hidden="true" /></summary>
+    <summary v-else>{{ label }} <ChevronDown :size="15" aria-hidden="true" /></summary>
     <div ref="panel" class="options" popover="manual" @click.capture="onAction"><slot /></div>
   </details>
 </template>
@@ -66,9 +67,11 @@ onBeforeUnmount(close)
 summary { display:flex; align-items:center; gap:.45rem; list-style:none; color:var(--color-text-secondary);
   min-height:2.35rem; padding:.4rem .7rem; border:1px solid var(--color-border); border-radius:var(--radius-sm);
   cursor:pointer; background:var(--color-surface); }
+summary.compact { justify-content:center; min-width:var(--tap-size); padding:.45rem; border-color:transparent; background:transparent; }
+summary.compact:hover, details[open] summary.compact { background:var(--color-hover); }
 summary::-webkit-details-marker { display:none; }
 summary:hover, details[open] summary { color:var(--color-accent); border-color:var(--color-accent-border); }
-details[open] summary svg { transform:rotate(180deg); }
+details[open] summary:not(.compact) svg { transform:rotate(180deg); }
 .options {
   position:fixed; inset:auto; margin:0; z-index:var(--z-dropdown,40);
   background:var(--color-surface-elevated); color:var(--color-text);

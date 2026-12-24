@@ -58,6 +58,7 @@ if [ -z "${MYSQL_ROOT_PASSWORD:-}" ]; then
 fi
 
 # Safe production defaults
+export QINGCI_RUST_ROUTES=1
 export APP_ENV="${APP_ENV:-production}"
 export APP_NAME="${APP_NAME:-qingci-web}"
 export SITE_DOMAIN="${SITE_DOMAIN:-localhost}"

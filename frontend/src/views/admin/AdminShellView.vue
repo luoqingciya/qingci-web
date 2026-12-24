@@ -32,7 +32,6 @@ import {
   type SshAuthType,
   type SshHost,
 } from '../../api/shell'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import SelectField, { type SelectOption } from '../../components/SelectField.vue'
 import ShellSftpPanel, {
@@ -1815,7 +1814,6 @@ onBeforeRouteLeave(async () => {
 
 <template>
   <ContentPage area="admin">
-    <AdminNav />
 
     <div class="head">
       <h1 class="title">远程终端</h1>

@@ -1,7 +1,9 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-// 规划书 13.3：本地 5173，/api 代理到后端 8000。
+const gateway = { target: 'http://127.0.0.1:8001', changeOrigin: false }
+
+// 开发环境与线上保持同一分流规则，保留原始 Host 供 Rust 同源校验。
 // /uploads 一并代理，便于本地直接预览封面图与抓拍图。
 export default defineConfig({
   plugins: [vue()],
@@ -12,12 +14,13 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      '^/(sitemap\\.xml|feed\\.xml|robots\\.txt|social-card/)': 'http://127.0.0.1:8000',
-      '/api/shell/ws': { target: 'http://127.0.0.1:8001', changeOrigin: true, ws: true },
-      '/api/platform': { target: 'http://127.0.0.1:8001', changeOrigin: true },
-      '/api/gateway': { target: 'http://127.0.0.1:8001', changeOrigin: true },
-      '/s/': { target: 'http://127.0.0.1:8001', changeOrigin: true },
-      '/go/': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+      '^/(sitemap\\.xml|feed\\.xml|robots\\.txt|social-card/)': gateway,
+      '^/api/(auth/(setup/status|me|logout)|ws/(dashboard|todos(/[^/?]+(/status)?)?|notes(/[^/?]+)?)|home/config|search(/status)?|blog/admin/posts/[^/?]+/revisions(/[^/?]+)?|share/admin/shares(/[^/?]+)?|home/about|blog/tags|blog/categories|health(/db)?|blog/posts(/.*)?|blog/archive(/.*)?|share/shares(/.*)?)(?:[?]|$)': gateway,
+      '/api/shell/ws': { ...gateway, ws: true },
+      '/api/platform': gateway,
+      '/api/gateway': gateway,
+      '/s/': gateway,
+      '/go/': gateway,
       '/api': { target: 'http://localhost:8000', changeOrigin: true },
       '/uploads': { target: 'http://localhost:8000', changeOrigin: true },
     },

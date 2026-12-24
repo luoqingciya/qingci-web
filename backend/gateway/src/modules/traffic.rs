@@ -174,7 +174,11 @@ pub async fn traffic_middleware(
     let path = req.uri().path().to_string();
     let skip = path == "/health" || path == "/api/gateway/auth/verify" || path == "/api/health";
     let start = Instant::now();
-    let resp = next.run(req).await;
+    let mut resp = next.run(req).await;
+    resp.headers_mut().insert(
+        "x-qingci-runtime",
+        axum::http::HeaderValue::from_static("rust"),
+    );
     if !skip {
         let elapsed_ms = start.elapsed().as_millis() as u64;
         state

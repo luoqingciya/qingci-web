@@ -15,8 +15,8 @@ import type {
 
 // ---------------- 公开 ----------------
 
-export function fetchPosts(query: ListQuery = {}): Promise<Paged<PostBrief>> {
-  return http.get<Paged<PostBrief>>('/blog/posts', { params: toParams(query) })
+export function fetchPosts(query: ListQuery = {}, signal?: AbortSignal): Promise<Paged<PostBrief>> {
+  return http.get<Paged<PostBrief>>('/blog/posts', { params: toParams(query), signal })
 }
 
 export function fetchPost(slug: string): Promise<PostDetail> {
@@ -46,8 +46,8 @@ export function fetchArchiveYear(year: number): Promise<PostBrief[]> {
 
 // ---------------- 后台 ----------------
 
-export function fetchAdminPosts(query: ListQuery = {}): Promise<Paged<PostBrief>> {
-  return http.get<Paged<PostBrief>>('/blog/admin/posts', { params: toParams(query) })
+export function fetchAdminPosts(query: ListQuery = {}, signal?: AbortSignal): Promise<Paged<PostBrief>> {
+  return http.get<Paged<PostBrief>>('/blog/admin/posts', { signal, params: toParams(query) })
 }
 
 export function fetchAdminPost(id: number): Promise<PostDetail> {

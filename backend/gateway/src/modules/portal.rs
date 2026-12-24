@@ -481,21 +481,23 @@ async fn sync_services(
     Ok(ok(json!({ "added": added })))
 }
 
-async fn get_modules(State(state): State<Arc<AppState>>) -> Json<Value> {
-    ok(read_modules(&state).await)
+async fn get_modules(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    Ok(ok(try_read_modules(&state).await?))
 }
 
-pub(crate) async fn read_modules(state: &AppState) -> PlatformModules {
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT value_json FROM ops_kv_state WHERE `key` = ? LIMIT 1")
+pub(crate) async fn try_read_modules(state: &AppState) -> Result<PlatformModules, ApiError> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT value_json FROM ops_kv_state WHERE `key` = ? LIMIT 1")
             .bind(MODULES_KV_KEY)
             .fetch_optional(&state.db)
             .await
-            .ok()
-            .flatten();
+            .map_err(|e| ApiError::internal(format!("load module settings: {e}")))?;
 
-    row.and_then(|(s,)| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    // Only a missing row means the site has never configured these switches.
+    raw.map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|e| ApiError::internal(format!("invalid module settings: {e}")))
 }
 
 async fn update_modules(

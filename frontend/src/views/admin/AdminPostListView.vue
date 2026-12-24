@@ -14,7 +14,6 @@ import { POST_STATUS, type PostBrief } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import Pagination from '../../components/Pagination.vue'
-import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -260,7 +259,6 @@ function batchAction(id: number, action: string) {
 
 <template>
   <ContentPage area="admin" :data-list-ready="!loading">
-    <AdminNav />
 
     <PageHeader title="文章管理">
       <RouterLink class="button button--primary" :to="areaPath('admin', '/posts/new')">

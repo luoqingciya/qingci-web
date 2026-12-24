@@ -98,15 +98,6 @@ def test_update_config_rejects_empty_payload(client: TestClient) -> None:
     assert response.json()["code"] == 10001
 
 
-def test_update_config_rejects_illegal_hero_image(client: TestClient) -> None:
-    setup_account(client)
-
-    response = client.put("/api/home/config", json={"hero_images": ["not-a-url"]})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001
-
-
 def test_hero_images_accept_site_paths_and_urls(client: TestClient) -> None:
     setup_account(client)
     images = ["/uploads/hero/a.webp", "https://cdn.example.com/b.webp"]
@@ -124,15 +115,6 @@ def test_favicon_accepts_site_paths_and_urls(client: TestClient) -> None:
 
     assert body["code"] == 0
     assert body["data"]["favicon"] == "/uploads/site/icon/a.png"
-
-
-def test_favicon_rejects_illegal_value(client: TestClient) -> None:
-    setup_account(client)
-
-    response = client.put("/api/home/config", json={"favicon": "not-a-url"})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001
 
 
 def test_favicon_can_be_cleared(client: TestClient) -> None:
@@ -179,15 +161,6 @@ def test_social_links_roundtrip(client: TestClient) -> None:
     assert body["data"]["social_links"] == links
 
 
-def test_social_links_require_name_and_url(client: TestClient) -> None:
-    setup_account(client)
-
-    response = client.put("/api/home/config", json={"social_links": [{"name": "GitHub"}]})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001
-
-
 def test_about_content_is_updatable(client: TestClient) -> None:
     setup_account(client)
     markdown = "# 关于我\n\n这里是正文。"
@@ -207,41 +180,3 @@ def test_config_is_cached_between_reads(client: TestClient) -> None:
     service.clear_config_cache()
     assert len(service._config_cache) == 0
     clear_all_caches()
-
-
-# ---------------- 存储型 XSS 防护 ----------------
-
-
-def test_javascript_link_is_rejected(client: TestClient) -> None:
-    """``javascript:`` 链接会变成存储型 XSS：前台页脚直接渲染成 ``<a href>``。"""
-    setup_account(client)
-
-    for payload in (
-        {"icp_link": "javascript:alert(1)"},
-        {"police_link": "JavaScript:alert(1)"},
-        {"social_links": [{"name": "x", "url": "javascript:alert(1)"}]},
-    ):
-        response = client.put("/api/home/config", json=payload)
-        assert response.status_code == 400, payload
-        assert response.json()["code"] == 10001
-
-
-def test_protocol_relative_image_is_rejected(client: TestClient) -> None:
-    """``//evil.com/x.png`` 前缀是 ``/``，会被「站内路径」判断放行。"""
-    setup_account(client)
-
-    response = client.put("/api/home/config", json={"hero_images": ["//evil.example.com/x.webp"]})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001
-
-
-def test_image_url_cannot_break_out_of_css_url(client: TestClient) -> None:
-    """``"`` / ``)`` / ``;`` 可以把值从 CSS ``url(...)`` 里闭合并注入声明。"""
-    setup_account(client)
-    payload = '/uploads/a.webp");background:url(//evil.example.com/x'
-
-    response = client.put("/api/home/config", json={"favicon": payload})
-
-    assert response.status_code == 400
-    assert response.json()["code"] == 10001

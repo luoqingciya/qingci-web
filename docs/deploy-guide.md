@@ -9,6 +9,21 @@
 
 正式镜像和离线包面向 **Linux amd64**。宿主机需预装 Docker Engine、Docker Compose v2.20.2 或更高版本、Bash、tar、gzip、sha256sum。配置向导使用 Python 3 或 OpenSSL 生成随机值。为镜像导入、MySQL、搜索索引及备份留出磁盘空间。两种方式择一，固定部署目录和 Compose 项目名，以免升级时挂到新的空卷。
 
+### 网关与后端健康检查
+
+两种部署都需要 Rust 网关和 FastAPI。容器分别检查 `127.0.0.1:8001/health` 和 `127.0.0.1:8000/api/health`。公开的 `/api/health` 由 Rust 响应，单独检查它无法判断密码登录或后台编辑是否可用。分体部署请同时更新同一版本的 `api` 和 `web`，避免旧代理把请求转发到已移除的 Python 接口。Web 容器对外支持双栈，访问 API 容器时使用内部 IPv4。
+
+使用自建 OpenResty 直接代理 API 容器时，参考 [location 配置](../deploy/openresty/qingci-locations.conf)。宿主机网络模式下需将 8000 和 8001 分别绑定到宿主机回环地址。若外层代理直接指向内置 Nginx，继续转发到原有 HTTP 或 HTTPS 入口即可，无需对外开放这两个端口。保留原始 Host、端口和协议，避免后台写入触发来源校验。
+
+使用自定义代理规则时，将 `/api/ws/dashboard`、`/api/ws/todos`、`/api/ws/notes` 及待办和笔记的子路径转到 8001。工作台 AI 和数据库规整接口仍由 8000 处理。具体分工见[开发指南](dev-guide.md#rust-routes)。
+
+升级后将以下域名换成自己的后台域名，检查两次响应是否都包含 `X-Qingci-Runtime: rust`。不携带 Cookie 时，初始化状态应返回 200，工作台仪表盘应返回 401。若仪表盘返回 404，请核对代理配置与容器版本。
+
+```bash
+curl -sS -D - -o /dev/null https://admin.example.com/api/auth/setup/status | grep -Ei '^(HTTP/|x-qingci-runtime:)'
+curl -sS -D - -o /dev/null https://admin.example.com/api/ws/dashboard | grep -Ei '^(HTTP/|x-qingci-runtime:)'
+```
+
 ## 二、联网安装
 
 获取正式版本代码或解开同版本部署包。在专用目录内执行以下任一命令。
@@ -27,20 +42,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.6 为例。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.7 为例。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.6-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.6-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.6-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.7-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.7-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.7-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.6
+version=v1.3.7
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -153,10 +168,10 @@ docker compose exec -T api python -m app.cli rebuild-search
 
 ```bash
 # 一体化。也可通过 QINGCI_RELEASE_TAG 指定目标版本
-QINGCI_RELEASE_TAG=v1.3.6 bash allinone-manage.sh upgrade
+QINGCI_RELEASE_TAG=v1.3.7 bash allinone-manage.sh upgrade
 bash allinone-manage.sh status
 
-# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.6
+# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.7
 docker compose pull
 docker compose up -d --no-build --wait --wait-timeout 240
 docker compose ps
@@ -170,7 +185,7 @@ docker compose ps
 
 | 现象 | 排查方式 |
 | --- | --- |
-| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.6。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
+| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.7。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
 | 容器启动失败 | 一体化运行 `bash allinone-manage.sh logs`，分容器运行 `docker compose logs --tail 100 api web`。核对密钥、数据库和迁移 |
 | 容器 healthy，后台提示 ERR_CONNECTION_CLOSED | 参考[首次配置 HTTPS](#首次配置-https) 检查证书。内置 HTTPS 验证通过后仍无法访问时，核对 DNS、映射端口、防火墙与外部反代 |
 | 搜索无结果 | 检查一体化 `/data/logs/meili.log` 或 `docker compose logs meilisearch`。确认已发布、分词命中和索引文档数 |

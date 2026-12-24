@@ -21,7 +21,6 @@ import {
   type PortalItem,
   type PortalItemPayload,
 } from '../../api/platform'
-import AdminNav from '../../components/AdminNav.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
@@ -179,7 +178,6 @@ function batchAction(id: number, action: string) {
 
 <template>
   <ContentPage area="admin" :data-list-ready="!loading" title="导航门户管理">
-    <AdminNav />
     <ConfigReview ref="review" />
     <div class="portal-admin">
       <header class="page-head">

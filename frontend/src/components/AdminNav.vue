@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import '../styles/admin.css'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
@@ -78,7 +78,13 @@ function resize() {
   mobile.value = small.matches
 }
 function reveal() {
-  panel.value?.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+  const nav = panel.value
+  const active = nav?.querySelector('.nav-group:not(.collapsed) .active')
+  if (!nav || !active) return
+  const frame = nav.getBoundingClientRect()
+  const row = active.getBoundingClientRect()
+  if (row.top < frame.top) nav.scrollTop += row.top - frame.top - 6
+  else if (row.bottom > frame.bottom) nav.scrollTop += row.bottom - frame.bottom + 6
 }
 function openMenu() {
   drawer.value?.showModal()
@@ -95,10 +101,14 @@ async function logout() {
     await router.replace(areaPath('admin', '/login'))
   } catch { toast.error('退出失败，请重试') }
 }
-if (parent.value) {
-  const path = parent.value.path
-  recent.value = [path, ...recent.value.filter(p => p !== path)].slice(0, 5)
-}
+watch(parent, link => {
+  if (!link) return
+  recent.value = [link.path, ...recent.value.filter(p => p !== link.path)].slice(0, 5)
+}, { immediate: true })
+watch(() => route.path, () => {
+  if (mobile.value) drawer.value?.close()
+  else reveal()
+}, { flush: 'post' })
 onMounted(() => {
   small.addEventListener('change', resize)
   if (!mobile.value) reveal()
@@ -107,7 +117,7 @@ onUnmounted(() => small.removeEventListener('change', resize))
 </script>
 
 <template>
-  <div class="admin-chrome" :class="{ slim: compact }">
+  <div class="admin-chrome shell--admin" :class="{ slim: compact }">
     <div class="admin-top">
       <button v-if="mobile" type="button" aria-label="展开导航" @click="openMenu"><Menu /></button>
       <div class="crumb">
@@ -168,7 +178,9 @@ onUnmounted(() => small.removeEventListener('change', resize))
 </template>
 
 <style scoped>
-.admin-chrome { display: contents; font-size: var(--text-sm); color: var(--color-text-muted); }
+.admin-chrome.shell--admin {
+  min-height: 0; padding-inline: calc(var(--admin-nav-w) + var(--space-6)) var(--space-6);
+  background:var(--color-canvas-admin); font-size: var(--text-sm); color: var(--color-text-muted); }
 .admin-chrome :deep(svg) { flex: none; width: 1.12rem; height: 1.12rem; stroke-width: 1.7; }
 button, a, summary, strong, header, .entry, .account, .admin-top { display: flex; align-items: center; gap: .55rem; }
 button, a, summary {
@@ -177,7 +189,7 @@ button, a, summary {
 }
 button:hover, a:hover, summary:hover { color: var(--color-text); background: var(--color-hover); }
 .admin-top {
-  position: sticky; top: 0; z-index: var(--z-nav); padding: .45rem 0; margin: 0 0 1.35rem;
+  width: 100%; max-width: var(--content-admin-max); padding: .45rem var(--space-4); margin: 0 auto;
   border-bottom: 1px solid var(--color-border-soft); background: var(--color-canvas-admin);
 }
 .crumb { display: flex; align-items: center; margin-right:auto; min-width:0; gap:.6rem; font-size:var(--text-xs); }
@@ -197,7 +209,6 @@ strong { padding-left: .55rem; color: var(--color-text); font-size: 1rem; }
 header strong svg { width:1.55rem; height:1.55rem; color:var(--color-accent); }
 header strong { letter-spacing:.04em; }
 .rail { background:radial-gradient(circle,#e6eaff06 .6px,transparent .85px) 0 0/5px 5px,radial-gradient(ellipse 110% 12rem at 0 0,#25283780,transparent),linear-gradient(#121520,#0f111a); }
-.admin-top { background:color-mix(in srgb, var(--color-canvas-admin) 90%,transparent); backdrop-filter:blur(18px); }
 .admin-top .quick-note {
   color:var(--color-accent); background:var(--color-accent-soft); justify-content:center;
   min-width:2.1rem; border:1px solid transparent;
@@ -258,7 +269,8 @@ footer { border-top: 1px solid var(--color-border-soft); }
 .slim .account { flex-direction: column; gap: 0; }
 .slim section + section { border-top: 1px solid var(--color-border-soft); padding-top: .25rem; }
 @media (max-width: 60rem) {
-  .admin-top { padding: .4rem .75rem; margin: -1rem -1rem 1rem; gap: .25rem; background: var(--color-glass-nav-strong); }
+  .admin-chrome.shell--admin { padding-inline: 0; }
+  .admin-top { padding: .4rem .75rem; gap: .25rem; background: var(--color-glass-nav-strong); }
   button, a, summary { min-height: 2.6rem; }
   .admin-top :deep(.trigger) { padding: .45rem; margin: 0; box-shadow: none; min-height: 2.4rem; }
   .admin-top :deep(.trigger span), .admin-top :deep(kbd) { display: none; }

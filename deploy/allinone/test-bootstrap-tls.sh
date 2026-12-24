@@ -8,7 +8,8 @@ docker image inspect "$image" >/dev/null
 work=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="qingci-tls-$(openssl rand -hex 6)"
 export COMPOSE_FILE=docker-compose.allinone.yml ENV_FILE=.env.allinone QINGCI_OFFLINE=1
-unset QINGCI_CERT_FILE QINGCI_KEY_FILE
+# 防止本地开发环境变量覆盖临时部署的域名、认证源和服务配置。
+unset QINGCI_CERT_FILE QINGCI_KEY_FILE SITE_DOMAIN RP_ID RP_ORIGIN APP_ENV SETUP_TOKEN MEILI_ENABLED
 compose() { docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
 cleanup() {
   if [[ -f "$work/.env.allinone" ]]; then compose down -v; fi

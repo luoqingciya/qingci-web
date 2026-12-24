@@ -16,6 +16,17 @@ pub fn ok<T: Serialize>(data: T) -> Json<Value> {
     }))
 }
 
+pub fn private_response(data: Value) -> Response {
+    // 大文章的快照直接移入响应，避免再次复制整个 JSON 对象。
+    let mut envelope = ok(Value::Null);
+    envelope.0["data"] = data;
+    (
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        envelope,
+    )
+        .into_response()
+}
+
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
@@ -39,11 +50,11 @@ impl ApiError {
     }
 
     pub fn unauthenticated() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, 20001, "未登录或登录已过期")
+        Self::new(StatusCode::UNAUTHORIZED, 20000, "未登录或登录已过期")
     }
 
     pub fn forbidden(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::FORBIDDEN, 20003, message)
+        Self::new(StatusCode::FORBIDDEN, 20005, message)
     }
 
     pub fn not_found(message: impl Into<String>) -> Self {

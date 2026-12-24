@@ -61,6 +61,6 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 EXPOSE 8000 8001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2); urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
 
 ENTRYPOINT ["./docker-entrypoint.sh"]

@@ -11,7 +11,6 @@ import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import Pagination from '../../components/Pagination.vue'
-import AdminNav from '../../components/AdminNav.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { useToast } from '../../composables/useToast'
@@ -188,7 +187,6 @@ watch(
 
 <template>
   <ContentPage area="admin" :data-list-ready="!loading">
-    <AdminNav />
 
     <PageHeader title="动态管理">
       <RouterLink class="button button--primary" :to="areaPath('admin', '/shares/new')">发动态</RouterLink>
