@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { ArrowDownToLine, Copy, Pause, Play, RefreshCw, WrapText } from '@lucide/vue'
 import { fetchRuntimeLogs, logDownloadUrl, type RuntimeLogsResult, type LogSource } from '../../api/ops'
+import { parseAccess } from '../../utils/accessLog'
 import { downloadLog } from '../../utils/download'
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
@@ -23,12 +24,6 @@ const loading = ref(false)
 const last = ref('')
 const error = ref('')
 const output = ref<HTMLElement>()
-function parseAccess(line: string) {
-  const match = /^(\S+) .*?\[([^\]]+)\] "(\S+) (.*?) HTTP\/[\d.]+" (\d{3}) /.exec(line)
-  if (!match) return null
-  const [,ip,stamp,method,path,status] = match
-  return { ip, stamp, time:stamp?.match(/\d\d:\d\d:\d\d/)?.[0], method, path, status }
-}
 const entries = computed(() => (result.value?.lines ?? []).map((line, index) => ({
   line, index, access: source.value === 'nginx_access' ? parseAccess(line) : null, severity: result.value?.levels?.[index] ?? 'OTHER',
 })).filter(e => e.line.toLowerCase().includes(query.value.trim().toLowerCase())))
