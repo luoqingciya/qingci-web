@@ -82,6 +82,13 @@ class SocialLink(BaseModel):
         return _clean_link(value, allowed=_SOCIAL_SCHEMES, field="社交链接")
 
 
+HomeWidget = Literal["clock", "quote", "random"]
+
+
+def _default_home_widgets() -> list[HomeWidget]:
+    return ["clock", "quote", "random"]
+
+
 class ThemeSettings(BaseModel):
     """外观设置。
 
@@ -98,9 +105,7 @@ class ThemeSettings(BaseModel):
     background_dim: int = Field(default=58, ge=0, le=100)
     #: 背景是否固定（滚动时不动）
     background_fixed: bool = True
-    home_widgets: list[Literal["clock", "quote", "random"]] = Field(
-        default_factory=lambda: ["clock", "quote", "random"], max_length=3
-    )
+    home_widgets: list[HomeWidget] = Field(default_factory=_default_home_widgets, max_length=3)
     #: 主色，用于按钮、链接、高亮
     accent: str | None = Field(default=None, max_length=7)
     #: 副色，用于渐变
@@ -108,7 +113,7 @@ class ThemeSettings(BaseModel):
 
     @field_validator("home_widgets")
     @classmethod
-    def _validate_widgets(cls, value: list[str]) -> list[str]:
+    def _validate_widgets(cls, value: list[HomeWidget]) -> list[HomeWidget]:
         if len(set(value)) != len(value):
             raise ValueError("首页挂件不能重复")
         return value
