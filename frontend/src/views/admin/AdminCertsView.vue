@@ -11,7 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 /**
  * 后台域名 SSL 证书、DNS 账户（含华为云 / 自定义 Webhook / Cloudflare / 阿里云 / DNSPod）与 ACME 账户管理页。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 
 import {
   certificateDownloadUrl,
@@ -47,13 +47,8 @@ import {
   type SslOverview,
   type SslRuntimeConfig,
 } from '../../api/ssl'
-import {
-  createRedirect,
-  deleteRedirect,
-  fetchRedirects,
-  runHealthProbes,
-  type RedirectRule,
-} from '../../api/platform'
+import { runHealthProbes } from '../../api/platform'
+import RedirectRules from '../../components/RedirectRules.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
@@ -832,46 +827,6 @@ const proxyForm = reactive({
   remark: '',
 })
 
-const redirects = ref<RedirectRule[]>([])
-const redirectDialogRef = ref<HTMLDialogElement | null>(null)
-const redirectForm = reactive({
-  name: '',
-  domain: '',
-  source_path: '/',
-  target_url: '',
-  status_code: 302,
-  enabled: true,
-  remark: '',
-})
-
-async function loadRedirects(): Promise<void> {
-  try {
-    redirects.value = await fetchRedirects()
-  } catch {
-    // non-blocking
-  }
-}
-
-async function submitRedirect(): Promise<void> {
-  try {
-    await createRedirect({ ...redirectForm })
-    toast.success('重定向规则已创建')
-    redirectDialogRef.value?.close()
-    await loadRedirects()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '创建重定向失败')
-  }
-}
-
-async function removeRedirect(id: number): Promise<void> {
-  if (!await dialog.confirm({ title:'删除重定向规则', message:'删除后原地址将不再跳转，无法撤销。', tone:'danger', confirmText:'确认删除' })) return
-  try {
-    await deleteRedirect(id)
-    toast.success('已删除重定向规则')
-    await loadRedirects()
-  } catch (e) { toast.error(e instanceof Error ? e.message : '删除失败') }
-}
-
 async function triggerProbesNow(): Promise<void> {
   try {
     const res = await runHealthProbes()
@@ -888,7 +843,6 @@ async function loadProxyRules(): Promise<void> {
   } catch {
     // non-blocking
   }
-  void loadRedirects()
 }
 
 function openCreateProxy(): void {
@@ -986,20 +940,33 @@ async function handleDeleteProxy(rule: ProxyRule): Promise<void> {
   }
 }
 
-onMounted(() => {
-  setPageMeta({ title: '域名证书与 DNS 账户' })
+const isRedirects = computed(() => activeTab.value === 'redirects')
+const redirectPanel = ref<InstanceType<typeof RedirectRules>>()
+
+// 重定向由网关独立管理，直接访问时无需等待证书服务。
+watch(isRedirects, (active) => {
+  setPageMeta({ title: active ? '重定向规则' : '域名证书与 DNS 账户' })
+  if (active || overview.value) return
   void load()
   void loadRuntimeConfig()
   void loadProxyRules()
-})
+}, { immediate: true })
 </script>
 
 <template>
   <ContentPage area="admin">
     <ConfigReview ref="review" />
 
-    <PageHeader title="域名证书">
-      <div class="header-actions">
+    <PageHeader :title="isRedirects ? '重定向规则' : '域名证书'">
+      <div v-if="isRedirects" class="header-actions">
+        <button class="button button--sm" type="button" :disabled="redirectPanel?.busy" @click="redirectPanel?.load()">
+          {{ redirectPanel?.loading ? '刷新中…' : '刷新' }}
+        </button>
+        <button class="button button--sm button--primary" type="button" :disabled="redirectPanel?.busy || !!redirectPanel?.error" @click="redirectPanel?.open()">
+          新增重定向
+        </button>
+      </div>
+      <div v-else class="header-actions">
         <button class="button button--sm" type="button" :disabled="refreshing" @click="load(true)">
           {{ refreshing ? '刷新中…' : '刷新' }}
         </button>
@@ -1009,9 +976,9 @@ onMounted(() => {
     </PageHeader>
     <p v-if="domain">{{ domain }} · <RouterLink class="link" :to="{ query:{ tab:activeTab } }">清除域名筛选</RouterLink></p>
 
-    <PageState v-if="loading && !overview" kind="loading" title="正在加载证书与账户" />
+    <PageState v-if="!isRedirects && loading && !overview" kind="loading" title="正在加载证书与账户" />
     <PageState
-      v-else-if="error && !overview"
+      v-else-if="!isRedirects && error && !overview"
       kind="error"
       title="加载失败"
       :description="error"
@@ -1019,9 +986,9 @@ onMounted(() => {
       @action="load(false)"
     />
 
-    <template v-else-if="overview">
+    <template v-else-if="isRedirects || overview">
       <!-- 顶部统计与部署目录 -->
-      <section class="card summary-strip">
+      <section v-if="!isRedirects && overview" class="card summary-strip">
         <div class="stat-mini">
           <span class="stat-mini__val">{{ overview.summary.total }}</span>
           <span class="stat-mini__label">证书总数</span>
@@ -1040,7 +1007,7 @@ onMounted(() => {
         </div>
       </section>
 
-      <details v-if="runtimeCfg" class="card runtime-bar">
+      <details v-if="!isRedirects && overview && runtimeCfg" class="card runtime-bar">
         <summary>
           <SlidersHorizontal :size="17" aria-hidden="true" /> HTTPS 与 Nginx 设置
           <span class="muted">{{ runtimeCfg.site_domain ? runtimeCfg.site_domain + ' · ' : '' }}{{ runtimeCfg.force_https ? '已强制 HTTPS' : '未强制 HTTPS' }}</span>
@@ -1118,7 +1085,7 @@ onMounted(() => {
           :tabindex="activeTab === 'certs' ? 0 : -1"
           @click="activeTab = 'certs'"
         >
-          <ShieldCheck aria-hidden="true" /><span class="full-label">证书列表 <small>{{ overview.certificates.length }}</small></span><span class="short-label">证书</span>
+          <ShieldCheck aria-hidden="true" /><span class="full-label">证书列表 <small v-if="overview">{{ overview.certificates.length }}</small></span><span class="short-label">证书</span>
         </button>
         <button
           class="form-tab"
@@ -1128,7 +1095,7 @@ onMounted(() => {
           :tabindex="activeTab === 'dns' ? 0 : -1"
           @click="activeTab = 'dns'"
         >
-          <Globe2 aria-hidden="true" /><span class="full-label">DNS 账户 <small>{{ overview.dns_accounts.length }}</small></span><span class="short-label">DNS</span>
+          <Globe2 aria-hidden="true" /><span class="full-label">DNS 账户 <small v-if="overview">{{ overview.dns_accounts.length }}</small></span><span class="short-label">DNS</span>
         </button>
         <button
           class="form-tab"
@@ -1138,7 +1105,7 @@ onMounted(() => {
           :tabindex="activeTab === 'acme' ? 0 : -1"
           @click="activeTab = 'acme'"
         >
-          <KeyRound aria-hidden="true" /><span class="full-label">ACME 账户 <small>{{ overview.acme_accounts.length }}</small></span><span class="short-label">ACME</span>
+          <KeyRound aria-hidden="true" /><span class="full-label">ACME 账户 <small v-if="overview">{{ overview.acme_accounts.length }}</small></span><span class="short-label">ACME</span>
         </button>
         <button
           class="form-tab"
@@ -1148,7 +1115,7 @@ onMounted(() => {
           :tabindex="activeTab === 'proxy' ? 0 : -1"
           @click="activeTab = 'proxy'"
         >
-          <Network aria-hidden="true" /><span class="full-label">反向代理规则 <small>{{ proxyRules.length }}</small></span><span class="short-label">反代</span>
+          <Network aria-hidden="true" /><span class="full-label">反向代理规则 <small v-if="overview">{{ proxyRules.length }}</small></span><span class="short-label">反代</span>
         </button>
         <button
           class="form-tab"
@@ -1158,12 +1125,12 @@ onMounted(() => {
           :tabindex="activeTab === 'redirects' ? 0 : -1"
           @click="activeTab = 'redirects'"
         >
-          <Route aria-hidden="true" /><span class="full-label">重定向规则 <small>{{ redirects.length }}</small></span><span class="short-label">重定向</span>
+          <Route aria-hidden="true" /><span class="full-label">重定向规则</span><span class="short-label">重定向</span>
         </button>
       </AdminTabBar>
 
       <!-- Tab 1: 证书列表 -->
-      <section v-show="activeTab === 'certs'" class="card panel-block">
+      <section v-if="overview && activeTab === 'certs'" class="card panel-block">
         <div class="toolbar">
           <input
             v-model="certFilter"
@@ -1223,7 +1190,7 @@ onMounted(() => {
       </section>
 
       <!-- Tab 2: DNS 账户 -->
-      <section v-show="activeTab === 'dns'" class="card panel-block">
+      <section v-if="overview && activeTab === 'dns'" class="card panel-block">
         <div class="toolbar">
           <p class="muted" style="margin: 0">
             凭据经 <code>FERNET_KEY</code> 加密存储，接口永不回显明文。支持华为云 DNS、自定义 Webhook、Cloudflare、阿里云 DNS、腾讯云 DNSPod。
@@ -1286,7 +1253,7 @@ onMounted(() => {
       </section>
 
       <!-- Tab 3: ACME 账户 -->
-      <section v-show="activeTab === 'acme'" class="card panel-block">
+      <section v-if="overview && activeTab === 'acme'" class="card panel-block">
         <div class="toolbar">
           <p class="muted" style="margin: 0">
             创建时自动通过 Rust <code>ring</code> 生成 ECDSA P-256 账户私钥并加密入库。ZeroSSL 与 Google Trust Services 需填写 EAB 凭据。
@@ -1331,7 +1298,7 @@ onMounted(() => {
       </section>
 
       <!-- Tab 4: 自定义反向代理规则 -->
-      <section v-show="activeTab === 'proxy'" class="card panel-block">
+      <section v-if="overview && activeTab === 'proxy'" class="card panel-block">
         <div class="toolbar">
           <span class="muted">将同机其他服务（如 Alist / Uptime Kuma）绑定到独立域名，自动复用匹配的 SSL 证书并重载 Nginx。</span>
           <button class="button button--sm button--primary" type="button" @click="openCreateProxy">
@@ -1391,47 +1358,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Tab 5: 重定向规则 -->
-      <section v-show="activeTab === 'redirects'" class="card panel-block">
-        <div class="toolbar">
-          <p class="muted" style="margin: 0">域名路径级 301 / 302 重定向规则，变更后由 Rust 网关同步 <code>.redirects.tsv</code> 并热重载 Nginx。</p>
-          <button class="button button--primary button--sm" type="button" @click="redirectDialogRef?.showModal()">新增重定向</button>
-        </div>
-        <PageState v-if="!redirects.length" kind="empty" title="暂无重定向规则" />
-        <div v-else class="table-wrapper">
-          <table class="data-table">
-            <thead><tr><th>名称</th><th>域名 / 源路径</th><th>目标 URL</th><th>状态码</th><th>操作</th></tr></thead>
-            <tbody>
-              <tr v-for="rd in redirects" :key="rd.id">
-                <td>{{ rd.name }}</td>
-                <td><code>{{ rd.domain || '*' }}{{ rd.source_path }}</code></td>
-                <td><code>{{ rd.target_url }}</code></td>
-                <td>{{ rd.status_code }}</td>
-                <td><button class="link-btn link-btn--danger" type="button" @click="removeRedirect(rd.id)">删除</button></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <RedirectRules v-if="isRedirects" ref="redirectPanel" :domain="domain" />
     </template>
-
-    <dialog ref="redirectDialogRef" class="modal" aria-labelledby="rd-dialog-title">
-      <form class="modal__form" @submit.prevent="submitRedirect">
-        <h2 id="rd-dialog-title" class="modal__title"><Route aria-hidden="true" />新增重定向规则</h2>
-        <label class="field"><span>名称</span><input v-model="redirectForm.name" class="input" required placeholder="例如：旧博客跳转" /></label>
-        <div class="form-row">
-          <label class="field"><span>域名</span><input v-model="redirectForm.domain" class="input" required placeholder="old.example.com" /></label>
-          <div class="field"><span>状态码</span><SelectField v-model="redirectForm.status_code" aria-label="状态码"
-                :options="[{ value:301, label:'301 永久重定向' }, { value:302, label:'302 临时重定向' }]" /></div>
-        </div>
-        <label class="field"><span>源路径</span><input v-model="redirectForm.source_path" class="input" required placeholder="/" /></label>
-        <label class="field"><span>目标地址</span><input v-model="redirectForm.target_url" class="input" required placeholder="https://new.example.com" /></label>
-        <div class="modal__actions">
-          <button class="button" type="button" @click="redirectDialogRef?.close()">取消</button>
-          <button class="button button--primary" type="submit">保存</button>
-        </div>
-      </form>
-    </dialog>
 
     <!-- Dialog: 新增 / 编辑反向代理规则 -->
     <dialog ref="proxyDialogRef" class="modal" aria-labelledby="proxy-dialog-title">

@@ -5,6 +5,7 @@ umask 077
 image=${1:-qingci-web-allinone:local}
 for dep in docker curl openssl jq; do command -v "$dep" >/dev/null; done
 docker image inspect "$image" >/dev/null
+bash "$(dirname "$0")/test-redirects.sh" "$image"
 work=$(mktemp -d)
 cid=
 signal_python() {
@@ -122,9 +123,32 @@ done
 rust_api GET /api/ws/dashboard
 jq -e '.data.notes_count == 0 and .data.todos.pending == 0 and .data.due_tasks == []' "$work/body" >/dev/null
 
+# 从管理接口保存到 Nginx 实际响应，检查热重载后精确路径确实优先。
+check_redirect() {
+  local path=$1 code=$2 target=$3
+  for _ in {1..30}; do
+    if [[ $(curl -sS --noproxy '*' --max-time 3 -o /dev/null -w '%{http_code} %{redirect_url}' \
+      -H 'Host: legacy.test' "http://$address$path") == "$code $target" ]]; then return 0; fi
+    sleep .1
+  done
+  echo "重定向未生效 $path" >&2
+  return 1
+}
+rust_api POST /api/platform/redirects -d '{"name":"whole","domain":"legacy.test","source_path":"/*","target_url":"https://new.test/"}'
+whole=$(jq -er '.data | select(.reload_ok) | .id' "$work/body")
+rust_api POST /api/platform/redirects -d '{"name":"exact","domain":"legacy.test","source_path":"/old","target_url":"https://new.test/post?from=old","status_code":301}'
+exact=$(jq -er '.data | select(.reload_ok) | .id' "$work/body")
+check_redirect '/old?unused=yes' 301 'https://new.test/post?from=old'
+check_redirect /other 302 'https://new.test/'
+rust_api PUT "/api/platform/redirects/$exact" -d '{"enabled":false}'
+check_redirect /old 302 'https://new.test/'
+rust_api DELETE "/api/platform/redirects/$exact"
+rust_api DELETE "/api/platform/redirects/$whole"
+
+rust_api PUT /api/home/config -d '{"theme":{"home_widgets":[]}}'
 rust_api PUT /api/home/config -d '{"theme":{"accent":"#1234AB"},"about_content":"Rust test"}'
 rust_api GET /api/home/config
-jq -e '.data.theme.accent == "#1234ab"' "$work/body" >/dev/null
+jq -e '.data.theme.accent == "#1234ab" and .data.theme.home_widgets == []' "$work/body" >/dev/null
 rust_api GET "/api/blog/admin/posts/$post/revisions"
 revision=$(jq -er '.data[0].id' "$work/body")
 rust_api GET "/api/blog/admin/posts/$post/revisions/$revision"

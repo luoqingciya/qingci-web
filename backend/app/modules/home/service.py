@@ -72,6 +72,7 @@ def _defaults() -> dict[str, Any]:
             "background_blur": 6,
             "background_dim": 58,
             "background_fixed": True,
+            "home_widgets": ["clock", "quote", "random"],
             "accent": None,
             "accent_secondary": None,
         },

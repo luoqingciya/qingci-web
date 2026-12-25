@@ -1,7 +1,17 @@
 <script setup lang="ts">
+import { Clock3, Quote, Shuffle } from '@lucide/vue'
+import type { HomeWidget } from '../../api/types'
+import { WIDGET_LABELS, WIDGETS } from '../../utils/homeWidgets'
 import FileUploader from '../FileUploader.vue'
 
-defineProps<{
+const options = {
+  clock: { icon: Clock3, hint: '显示访客当地的时间和日期' },
+  quote: { icon: Quote, hint: '每天一句短句，访客可手动换一句' },
+  random: { icon: Shuffle, hint: '从已发布文章中随机打开一篇' },
+}
+
+const props = defineProps<{
+  widgets: HomeWidget[]
   homeMode: 'classic' | 'portal'
   heroImages: string[]
   heroUploading: boolean
@@ -9,6 +19,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  updateWidgets: [keys: HomeWidget[]]
   updateHomeMode: [mode: 'classic' | 'portal']
   uploadHero: [files: File[]]
   moveHero: [index: number, delta: number]
@@ -17,6 +28,13 @@ const emit = defineEmits<{
   removeSocial: [index: number]
   socialChange: []
 }>()
+
+function toggleWidget(key: HomeWidget) {
+  const selected = new Set(props.widgets)
+  if (selected.has(key)) selected.delete(key)
+  else selected.add(key)
+  emit('updateWidgets', WIDGETS.filter(item => selected.has(item)))
+}
 </script>
 
 <template>
@@ -83,12 +101,34 @@ const emit = defineEmits<{
       </div>
     </section>
 
+    <section class="st-card" aria-labelledby="widgets-label">
+      <div class="st-card__head">
+        <div class="st-card__head-info">
+          <h2 id="widgets-label" class="st-card__title">首页挂件</h2>
+          <p class="st-card__desc">显示在首页按钮下方，访客可自行收起。没有公开文章时，随机文章入口会自动隐藏。</p>
+        </div>
+        <span class="st-card__badge">{{ widgets.length }} / {{ WIDGETS.length }}</span>
+      </div>
+      <div class="widget-list">
+        <label v-for="key in WIDGETS" :key="key" class="st-switch widget-choice">
+          <component :is="options[key].icon" :size="19" aria-hidden="true" />
+          <span class="widget-label">
+            <span class="st-label">{{ WIDGET_LABELS[key] }}</span>
+            <span class="st-hint">{{ options[key].hint }}</span>
+          </span>
+          <input type="checkbox" class="st-switch__input" :aria-label="WIDGET_LABELS[key]"
+            :checked="widgets.includes(key)" @change="toggleWidget(key)" />
+          <span class="st-switch__track"><span class="st-switch__thumb" /></span>
+        </label>
+      </div>
+    </section>
+
     <!-- 首页轮播图 -->
     <section class="st-card">
       <div class="st-card__head">
         <div class="st-card__head-info">
           <h2 class="st-card__title">首页轮播图</h2>
-          <p class="st-card__desc">按顺序播放，支持上/下位调整与移除，留空时首页自动展示柔光底色。</p>
+          <p class="st-card__desc">按顺序播放，支持上/下位调整与移除，留空时显示全局背景或默认夜景。</p>
         </div>
         <span class="st-card__badge">{{ heroImages.length }} / 10</span>
       </div>
@@ -187,6 +227,16 @@ const emit = defineEmits<{
 
 <style scoped src="./settings-shared.css"></style>
 <style scoped>
+.widget-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem 1.8rem;
+}
+.widget-choice { gap: .8rem; min-height: 3rem; }
+.widget-choice > svg { color: var(--color-accent); flex: none; }
+.widget-label { display: grid; flex: 1; gap: .2rem; }
+.widget-choice .st-switch__track { flex: none; }
+
 .mode-card {
   display: flex;
   flex-direction: column;

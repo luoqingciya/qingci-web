@@ -3,7 +3,7 @@ import { onBeforeUnmount, ref } from 'vue'
 
 const labels: Record<string,string> = {
   site_name:'站点名称', tagline:'站点简介', favicon:'站点图标', footer_text:'页脚', about_content:'关于页',
-  hero_images:'首页图片', social_links:'社交链接', icp:'ICP备案', police:'公安备案', theme:'主题',
+  home_widgets:'首页挂件', hero_images:'首页图片', social_links:'社交链接', icp:'ICP备案', police:'公安备案', theme:'主题',
   modules:'功能模块', home_mode:'首页模式', enabled:'是否启用', domain:'域名', name:'名称', visibility:'可见性', require_auth:'登录保护',
   index_file:'首页文件', mount_mode:'挂载模式', upstream_url:'上游地址', url:'服务地址', websocket:'WebSocket',
   spa_fallback:'SPA 回退', autoindex:'目录浏览', cache_assets:'静态资源缓存', remark:'备注', category:'分类',

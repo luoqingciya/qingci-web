@@ -2,6 +2,8 @@
 mod account;
 #[path = "cases/dashboard.rs"]
 mod dashboard;
+#[path = "cases/redirects.rs"]
+mod redirects;
 #[path = "cases/revisions.rs"]
 mod revisions;
 #[path = "cases/share.rs"]
@@ -222,13 +224,18 @@ async fn test_platform_modules_end_to_end() {
         cfg.webssh_max_sessions,
         cfg.webssh_idle_timeout_secs,
     ));
-    let app = build_router(Arc::new(AppState {
-        config: cfg,
-        db: pool.clone(),
-        webssh,
-        http_client: reqwest::Client::new(),
-        traffic: Arc::new(TrafficTracker::new()),
-    }));
+    let build = |cmd: &str| {
+        let mut config = cfg.clone();
+        config.cert_reload_cmd = cmd.into();
+        build_router(Arc::new(AppState {
+            config,
+            db: pool.clone(),
+            webssh: webssh.clone(),
+            http_client: reqwest::Client::new(),
+            traffic: Arc::new(TrafficTracker::new()),
+        }))
+    };
+    let app = build("");
 
     // 与 Python 兼容路由共用请求样本，避免两份参数校验用例逐渐分歧。
     let invalid: Value =
@@ -596,15 +603,7 @@ async fn test_platform_modules_end_to_end() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 
     // 7. Redirects CRUD & Traffic summary
-    let (st, rd) = req_json(
-        &app,
-        Method::POST,
-        "/api/platform/redirects",
-        Some(&cookie),
-        Some(json!({ "name": "Old Docs", "source_path": "/old", "target_url": "/s/demo-docs/", "status_code": 301 })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{rd}");
+    redirects::verify(&app, &cookie, &cfg.cert_dir, &build, &pool).await;
 
     let (st, tr) = req_json(
         &app,

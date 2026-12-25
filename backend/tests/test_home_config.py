@@ -180,3 +180,19 @@ def test_config_is_cached_between_reads(client: TestClient) -> None:
     service.clear_config_cache()
     assert len(service._config_cache) == 0
     clear_all_caches()
+
+
+def test_widgets_merge_independently_and_can_be_disabled(client: TestClient) -> None:
+    setup_account(client)
+    url = "/api/home/config"
+    defaults = client.get(url).json()["data"]["theme"]["home_widgets"]
+    assert defaults == ["clock", "quote", "random"]
+    client.put(url, json={"theme": {"background_dim": 39}})
+    for selected in (["quote"], []):
+        response = client.put(url, json={"theme": {"home_widgets": selected}})
+        assert response.status_code == 200
+        theme = client.get(url).json()["data"]["theme"]
+        assert theme["home_widgets"] == selected
+        assert theme["background_dim"] == 39
+    for invalid in (["unknown"], ["clock", "clock"], None):
+        assert client.put(url, json={"theme": {"home_widgets": invalid}}).status_code >= 400

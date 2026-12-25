@@ -4,7 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
-  Wrench, Globe, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, Settings, LockKeyhole,
+  Wrench, Globe, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, Settings, LockKeyhole,
   Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, History, Plus, ArrowUpRight, LogOut,
 } from '@lucide/vue'
 import AdminSearch from './AdminSearch.vue'
@@ -32,6 +32,7 @@ const groups = [
   { title: '服务托管', links: [
     { path: '/sites', label: '静态站点', icon: Globe },
     { path: '/certs', label: '证书与反代', icon: ShieldCheck },
+    { path: '/certs?tab=redirects', label: '重定向', icon: Route },
   ] },
   { title: '基础设施', links: [
     { path: '/server', label: '服务器', icon: Server },
@@ -58,11 +59,14 @@ const recent = useAdminPreference<string[]>('recent', [])
 const compact = computed(() => slim.value && !mobile.value)
 const all = groups.flatMap(g => g.links)
 const parent = computed(() => all.find(link => {
+  if (route.name === 'admin-certs' && route.query.tab === 'redirects') {
+    return link.path === '/certs?tab=redirects'
+  }
   const path = areaPath('admin', link.path)
   return route.path === path || route.path.startsWith(path + '/')
 }))
 const section = computed(() => groups.find(g => g.links.some(l => l.path === parent.value?.path)))
-const subpage = computed(() => route.path !== areaPath('admin', parent.value?.path ?? '/'))
+const subpage = computed(() => route.path !== areaPath('admin', parent.value?.path.split('?')[0] ?? '/'))
 const menu = computed(() => {
   const favorites = all.filter(item => stars.value.includes(item.path))
   return favorites.length && !compact.value ? [{ title: '收藏', links: favorites }, ...groups] : groups
@@ -105,15 +109,19 @@ watch(parent, link => {
   if (!link) return
   recent.value = [link.path, ...recent.value.filter(p => p !== link.path)].slice(0, 5)
 }, { immediate: true })
-watch(() => route.path, () => {
+watch(() => route.fullPath, () => {
   if (mobile.value) drawer.value?.close()
   else reveal()
 }, { flush: 'post' })
 onMounted(() => {
+  window.addEventListener('resize', reveal)
   small.addEventListener('change', resize)
   if (!mobile.value) reveal()
 })
-onUnmounted(() => small.removeEventListener('change', resize))
+onUnmounted(() => {
+  window.removeEventListener('resize', reveal)
+  small.removeEventListener('change', resize)
+})
 </script>
 
 <template>
@@ -148,6 +156,7 @@ onUnmounted(() => small.removeEventListener('change', resize))
               <div class="nav-links">
                 <div v-for="link in group.links" :key="link.path" class="entry" :class="{ active: link === parent }">
                   <RouterLink :to="areaPath('admin', link.path)" :title="link.label" :aria-label="link.label"
+                    :aria-current-value="link === parent ? 'page' : 'false'"
                     @click="mobile && drawer?.close()">
                     <component :is="link.icon" /><span v-if="!compact">{{ link.label }}</span>
                   </RouterLink>

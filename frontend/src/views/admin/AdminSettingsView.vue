@@ -21,6 +21,7 @@ import {
   updatePlatformModules,
   type PlatformModules,
 } from '../../api/platform'
+import { homeWidgets, WIDGET_LABELS } from '../../utils/homeWidgets'
 import type { SiteConfig, SiteTheme } from '../../api/types'
 import { uploadFile } from '../../api/upload'
 import {
@@ -62,7 +63,7 @@ type ModuleBoolKey =
 const TABS: { key: SettingsTab; label: string; short: string; fields: string[] }[] = [
   { key: 'general', label: '基础与品牌', short: '品牌', fields: ['site_name', 'tagline', 'favicon', 'footer_text', 'about_content'] },
   { key: 'appearance', label: '外观与主题', short: '主题', fields: ['theme'] },
-  { key: 'home', label: '首页与页脚', short: '首页', fields: ['home_mode', 'hero_images', 'social_links'] },
+  { key: 'home', label: '首页与页脚', short: '首页', fields: ['home_mode', 'home_widgets', 'hero_images', 'social_links'] },
   { key: 'modules', label: '平台模块', short: '模块', fields: ['modules'] },
   { key: 'compliance', label: '备案与维护', short: '维护', fields: ['icp', 'police'] },
 ]
@@ -133,6 +134,7 @@ const theme = reactive<SiteTheme>({
   accent_secondary: null,
 })
 
+const widgets = ref(homeWidgets())
 const heroImages = ref<string[]>([])
 const socialLinks = ref<{ name: string; url: string }[]>([])
 const icp = reactive({ enabled: false, number: '', link: '' })
@@ -366,7 +368,9 @@ function fill(config: SiteConfig): void {
     name: link.name,
     url: link.url,
   }))
-  Object.assign(theme, config.theme)
+  const { home_widgets, ...appearance } = config.theme
+  widgets.value = homeWidgets(home_widgets)
+  Object.assign(theme, appearance)
   icp.enabled = config.icp_enabled
   icp.number = config.icp_number ?? ''
   icp.link = config.icp_link ?? ''
@@ -379,7 +383,10 @@ function fill(config: SiteConfig): void {
 }
 
 function snapshot() {
-  return JSON.parse(JSON.stringify({ ...form, theme, hero_images:heroImages.value, social_links:socialLinks.value, icp, police })) as Record<string,unknown>
+  const selected = widgets.value.map(key => WIDGET_LABELS[key]).join('、') || '全部关闭'
+  return JSON.parse(JSON.stringify({
+    ...form, theme, home_widgets: selected, hero_images: heroImages.value, social_links: socialLinks.value, icp, police,
+  })) as Record<string, unknown>
 }
 let savedSite: Record<string,unknown> = {}
 
@@ -453,6 +460,10 @@ async function save(): Promise<void> {
       return
     }
     payload.theme = result.patch
+  }
+
+  if (fields.has('home_widgets')) {
+    payload.theme = { ...(payload.theme as Partial<SiteTheme>), home_widgets: [...widgets.value] }
   }
 
   const needModulesSave = fields.has('modules') || fields.has('home_mode')
@@ -642,6 +653,8 @@ onUnmounted(() => {
         <SettingsHomeFooterTab
           v-show="activeTab === 'home'"
           :home-mode="platformMods.home_mode"
+          :widgets="widgets"
+          @update-widgets="widgets = $event; mark('home_widgets')"
           :hero-images="heroImages"
           :hero-uploading="heroUploading"
           :social-links="socialLinks"

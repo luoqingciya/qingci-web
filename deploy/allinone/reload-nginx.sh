@@ -10,6 +10,7 @@ fi
 CERT_DIR="${CERT_DIR:-/data/certs}"
 SITES_DIR="${SITES_DIR:-/data/sites}"
 SITE_DOMAIN="${SITE_DOMAIN:-localhost}"
+SITE_DOMAINS="$SITE_DOMAIN"
 FORCE_HTTPS="${FORCE_HTTPS:-false}"
 BLOCK_IP_DIRECT="${BLOCK_IP_DIRECT:-false}"
 ENABLE_HSTS="${ENABLE_HSTS:-false}"
@@ -23,6 +24,7 @@ if [ -r "$OVERRIDE_ENV" ]; then
       SITE_DOMAIN)
         if printf '%s' "$raw_v" | grep -Eq '^[a-zA-Z0-9._:-]{1,255}$'; then
           SITE_DOMAIN="$raw_v"
+          SITE_DOMAINS="$SITE_DOMAINS $raw_v"
         fi
         ;;
       FORCE_HTTPS)
@@ -218,6 +220,8 @@ fi
 
 # 2. SSL auto server blocks
 ALLOWED_HOSTS="$SITE_HOST"
+CERT_DOMAINS=""
+MANAGED_HOSTS="$SITE_HOST www.$SITE_HOST admin.$SITE_HOST blog.$SITE_HOST share.$SITE_HOST exam.$SITE_HOST"
 if [ -n "$VALID_ENTRIES" ]; then
   CERT_COUNT="$(printf '%s' "$VALID_ENTRIES" | grep -c '|' || true)"
   # Collect cert domains into ALLOWED_HOSTS
@@ -226,12 +230,22 @@ if [ -n "$VALID_ENTRIES" ]; then
 fi
 
 # 3. HTTP -> HTTPS redirect & HSTS
-if [ "$CERT_COUNT" -gt 0 ] && [ "$FORCE_HTTPS" = "true" ]; then
-  printf 'return 301 https://$host$request_uri;\n' > "$TMP_REDIRECT"
-fi
 if [ "$CERT_COUNT" -gt 0 ] && [ "$ENABLE_HSTS" = "true" ]; then
   printf 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n' > "$TMP_HSTS"
 fi
+
+# Reuse the same lookup on the existing HTTP, TLS, proxy and static-site
+# listeners. An explicit return target does not inherit the request query.
+emit_redirects() {
+  printf '    if ($qc_redirect = 404) { return 404; }\n'
+  if [ "${1:-}" = http ] && [ "$CERT_COUNT" -gt 0 ] && [ "$FORCE_HTTPS" = "true" ]; then
+    printf '    if ($qc_force_https) { return 301 https://$host$request_uri; }\n'
+  fi
+  printf '%s\n' \
+    '    if ($qc_redirect ~ "^301:(.+)$") { return 301 $1; }' \
+    '    if ($qc_redirect ~ "^302:(.+)$") { return 302 $1; }'
+}
+emit_redirects http > "$TMP_REDIRECT"
 
 DEDICATED_TLS=""
 # 4. Custom reverse proxy rules (optional 5th column: require_auth=0|1)
@@ -247,9 +261,11 @@ if [ -r "$PROXY_SRC" ]; then
     p_auth="${p_auth:-0}"
 
     ALLOWED_HOSTS="${ALLOWED_HOSTS} ${p_domain}"
+    MANAGED_HOSTS="$MANAGED_HOSTS $p_domain"
     match_cert="$(find_matching_cert_dir "$p_domain" || true)"
 
     emit_proxy_loc() {
+      emit_redirects
       printf '    include /etc/nginx/snippets/ip-blacklist.conf;\n'
       printf '    client_max_body_size %sm;\n' "$p_mb"
       if [ "$p_auth" = "1" ]; then
@@ -330,9 +346,11 @@ if [ -r "$SITES_SRC" ]; then
     printf '%s' "$s_index" | grep -Eq '^[a-zA-Z0-9._-]{1,64}$' || s_index="index.html"
 
     ALLOWED_HOSTS="${ALLOWED_HOSTS} ${s_domain}"
+    MANAGED_HOSTS="$MANAGED_HOSTS $s_domain"
     match_cert="$(find_matching_cert_dir "$s_domain" || true)"
 
     emit_site_loc() {
+      emit_redirects
       printf '    include /etc/nginx/snippets/ip-blacklist.conf;\n'
       printf '    root %s/%s;\n' "$SITES_DIR" "$s_slug"
       printf '    index %s;\n' "$s_index"
@@ -453,6 +471,7 @@ if [ -n "$VALID_ENTRIES" ]; then
       printf '    ssl_session_cache   shared:SSL:10m;\n'
       printf '    ssl_session_timeout 10m;\n\n'
       printf '    include /etc/nginx/snippets/block-ip-direct.conf;\n'
+      emit_redirects
       printf '    include /etc/nginx/snippets/qingci-locations.conf;\n'
       printf '}\n\n'
     } >> "$TMP_SSL"
@@ -461,30 +480,64 @@ fi
 
 # 4c. Custom domain redirect rules (domain|source_path|target_url|status_code)
 RD_SRC="${CERT_DIR}/.redirects.tsv"
-if [ -r "$RD_SRC" ]; then
-  while IFS='|' read -r r_domain r_src r_target r_code || [ -n "$r_src" ]; do
-    [ -n "$r_domain" ] && [ -n "$r_src" ] && [ -n "$r_target" ] || continue
-    printf '%s' "$r_domain" | grep -Eq '^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$' || continue
-    printf '%s' "$r_src" | grep -Eq '^/[a-zA-Z0-9._~:/?#\[\]@!$&()*+,;=%-]*$' || continue
-    printf '%s' "$r_target" | grep -Eq '^(https?://|/)[a-zA-Z0-9._~:/?#\[\]@!$&()*+,;=%-]*$' || continue
-    [ "$r_code" = "301" ] || r_code="302"
-
-    ALLOWED_HOSTS="${ALLOWED_HOSTS} ${r_domain}"
-    {
-      printf 'server {\n'
-      if [ -r /proc/net/if_inet6 ]; then
-        printf '    listen 80;\n    listen [::]:80;\n'
-      else
-        printf '    listen 80;\n'
-      fi
-      printf '    server_name %s;\n' "$r_domain"
-      printf '    location = %s {\n' "$r_src"
-      printf '        return %s %s;\n' "$r_code" "$r_target"
-      printf '    }\n'
-      printf '}\n\n'
-    } >> "$TMP_RD_AUTO"
-  done < "$RD_SRC"
-fi
+[ -r "$RD_SRC" ] || RD_SRC=/dev/null
+# Nginx map string keys ignore case. Quote every domain/path as a PCRE literal
+# instead, using the normalized $uri (no query) and lower-case $host (no port).
+# The TSV belongs to appuser; validate it independently before emitting config.
+LC_ALL=C awk -F'|' -v managed="$MANAGED_HOSTS" -v sites="$SITE_DOMAINS" -v certs="$CERT_DOMAINS" '
+  BEGIN {
+    n=split(tolower(managed), words, " ")
+    for(i=1;i<=n;i++) app[words[i]]=1
+    # Protect both the startup and live admin entry points, even for old TSVs.
+    n=split(tolower(sites), words, " ")
+    for(i=1;i<=n;i++) {
+      base=words[i]
+      sub(/:.*/, "", base)
+      sub(/\.+$/, "", base)
+      sub(/^(admin|www|blog|share|exam)\./, "", base)
+      admin["admin." base]=app["admin." base]=1
+    }
+    n=split(certs, words, " ")
+    for(i=1;i<=n;i++) tls[words[i]]=1
+    print "map \"$host$uri\" $qc_redirect {"
+    print "    default \"\";"
+  }
+  NF != 4 || $0 ~ /[[:cntrl:][:space:];"\047{}\\$\140<>]/ {next}
+  {
+    host=tolower($1)
+    path=$2
+    target=$3
+    if(length(host)>253 || host !~ /^[a-z0-9.-]+$/ || host ~ /(^|\.)-|-(\.|$)|^\.|\.$|\.\./) next
+    if(length(path)>255 || path !~ /^\// || path ~ /[?#%]|\/\/|\/\.\.?($|\/)/) next
+    if(path!="/*" && index(path, "*")) next
+    if(tolower(path) ~ /^\/(api|_qingci_auth|nginx-health|\.well-known)(\/|$)/) next
+    if((host in admin) && tolower(path) ~ /^\/(\*|login|certs|setup|dashboard)?\/?$/) next
+    if(length(target)>1000 || target !~ /^(\/([^/]|$)|https?:\/\/[^/?#]+)/) next
+    if(target ~ /^https?:\/\/[^/?#]*@/ || $4 !~ /^30[12]$/) next
+    value="\"" $4 ":" target "\";"
+    if(path=="/*") wildcard[host]=value
+    else print "    ~^\\Q" host path "\\E\\z " value
+    if(!(host in app)) redirects_only[host]=1
+  }
+  END {
+    for(host in wildcard)
+      print "    ~^\\Q" host "\\E/(?!(?i:api|_qingci_auth|nginx-health|\\.well-known)(/|\\z)) " wildcard[host]
+    # Only the main site, its application aliases and managed static/proxy
+    # hosts may fall through to their original routes.
+    for(host in redirects_only) print "    ~^\\Q" host "\\E/ 404;"
+    print "}"
+    print "map \"$host$uri\" $qc_force_https {"
+    print "    default 1;"
+    print "    ~^[^/]+/nginx-health\\z 0;"
+    # A redirect-only host without its own certificate is HTTP-only.
+    for(host in redirects_only) {
+      wildcard_name=host
+      sub(/^[^.]+\./,"*.",wildcard_name)
+      if(!(host in tls) && !(wildcard_name in tls)) print "    ~^\\Q" host "\\E/ 0;"
+    }
+    print "}"
+  }
+' "$RD_SRC" > "$TMP_RD_AUTO"
 
 # 5. Block direct IP / unknown domain access snippet
 is_ip_host=0
@@ -509,6 +562,7 @@ if [ "$BLOCK_IP_DIRECT" = "true" ] && [ "$is_ip_host" -eq 0 ]; then
     {
       printf 'set $qc_block_host 0;\n'
       printf 'if ($host !~* "^(%s)$") { set $qc_block_host 1; }\n' "$REGEX_PARTS"
+      printf 'if ($qc_redirect) { set $qc_block_host 0; }\n'
       printf 'if ($request_uri = "/nginx-health") { set $qc_block_host 0; }\n'
       printf 'if ($qc_block_host = 1) { return 444; }\n'
     } > "$TMP_BLOCK_IP"
@@ -560,9 +614,7 @@ if [ ! -f "$LISTEN_HTTP" ]; then
   fi
 fi
 
-if ! nginx -t >/dev/null 2>&1; then
-  echo "[qingci-reload-nginx] nginx -t failed, rolling back generated configs" >&2
-  nginx -t >&2 || true
+rollback_configs() {
   restore_file "$BAK_SSL" "$SSL_CONF"
   restore_file "$BAK_PROXY" "$PROXY_CONF"
   restore_file "$BAK_SITES" "$SITES_CONF"
@@ -572,11 +624,21 @@ if ! nginx -t >/dev/null 2>&1; then
   restore_file "$BAK_BLOCK_IP" "$BLOCK_IP_CONF"
   restore_file "$BAK_HSTS" "$HSTS_CONF"
   restore_file "$BAK_MAX_BODY" "$MAX_BODY_CONF"
+}
+
+if ! nginx -t >/dev/null 2>&1; then
+  echo "[qingci-reload-nginx] nginx -t failed, rolling back generated configs" >&2
+  nginx -t >&2 || true
+  rollback_configs
   exit 1
 fi
 
 if [ -f /run/nginx.pid ] && kill -0 "$(cat /run/nginx.pid 2>/dev/null)" 2>/dev/null; then
-  nginx -s reload
+  if ! nginx -s reload; then
+    echo "[qingci-reload-nginx] reload failed, rolling back generated configs" >&2
+    rollback_configs
+    exit 1
+  fi
   echo "[qingci-reload-nginx] reloaded nginx (certs=${CERT_COUNT}, force_https=${FORCE_HTTPS}, block_ip=${BLOCK_IP_DIRECT}, hsts=${ENABLE_HSTS}, max_body=${CLIENT_MAX_BODY_MB}m)"
 else
   echo "[qingci-reload-nginx] validated nginx config (certs=${CERT_COUNT}, force_https=${FORCE_HTTPS}, block_ip=${BLOCK_IP_DIRECT}, hsts=${ENABLE_HSTS}, max_body=${CLIENT_MAX_BODY_MB}m)"

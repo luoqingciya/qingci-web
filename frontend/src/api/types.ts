@@ -5,7 +5,8 @@ export interface SocialLink {
   url: string
 }
 
-/** 站点配置公开视图（对应 GET /api/home/config 的 data）。 */
+export type HomeWidget = 'clock' | 'quote' | 'random'
+
 /** 外观设置（规划书未定义，属视觉改版新增）。 */
 export interface SiteTheme {
   /** 背景图；留空则用内置的夜空渐变 */
@@ -16,6 +17,8 @@ export interface SiteTheme {
   background_dim: number
   /** 背景是否固定（滚动时不动） */
   background_fixed: boolean
+  /** 旧配置无此键时显示全部，空数组表示全部关闭。 */
+  home_widgets?: HomeWidget[]
   /** 主色 #RRGGBB；留空用默认樱粉 */
   accent: string | null
   /** 副色 #RRGGBB，用于渐变 */

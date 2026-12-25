@@ -4,7 +4,9 @@ import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef
 
 import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Compass, MessagesSquare } from '@lucide/vue'
 import CoverImage from '../../components/CoverImage.vue'
+import HomeWidgets from '../../components/HomeWidgets.vue'
 import LakeNight from '../../components/LakeNight.vue'
+import { homeWidgets } from '../../utils/homeWidgets'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { fetchPosts } from '../../api/blog'
 import type { PostBrief } from '../../api/types'
@@ -128,6 +130,10 @@ onMounted(() => {
 })
 
 const latest = shallowRef<PostBrief[]>([])
+const totalPosts = ref(0)
+const widgets = computed(() => site.config
+  ? homeWidgets(site.config.theme?.home_widgets, blogEnabled.value && totalPosts.value > 0)
+  : [])
 const latestLoading = ref(false)
 const latestFailed = ref(false)
 let latestRequest: AbortController | undefined
@@ -136,6 +142,7 @@ async function loadLatest() {
   latestFailed.value = false
   latestLoading.value = blogEnabled.value
   if (!blogEnabled.value) {
+    totalPosts.value = 0
     latest.value = []
     return
   }
@@ -143,7 +150,10 @@ async function loadLatest() {
   const { signal } = latestRequest
   try {
     const data = await fetchPosts({ page: 1, page_size: LATEST_COUNT }, signal)
-    if (!signal.aborted) latest.value = data.items
+    if (!signal.aborted) {
+      latest.value = data.items
+      totalPosts.value = data.total
+    }
   } catch {
     if (!signal.aborted) latestFailed.value = true
   } finally {
@@ -173,7 +183,7 @@ onUnmounted(() => {
 <template>
   <div class="home public-site">
     <section ref="hero" class="hero" @pointermove="followPointer" @pointerleave="followPointer"
-      :class="{ 'hero--plain': !heroImages.length, 'hero--portal': portalMode, 'hero--night': defaultNight }">
+      :class="{ 'hero--plain': !heroImages.length, 'hero--portal': portalMode, 'hero--night': defaultNight, 'hero--widgets': widgets.length }">
       <!-- 背景：多张图交叉淡入；无图时用渐变兜底 -->
       <div
         v-for="(_, index) in heroImages"
@@ -233,6 +243,7 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+      <HomeWidgets v-if="widgets.length" :widgets="widgets" :posts="latest" :total="totalPosts" :in-view="inView" />
       <a v-if="!portalMode && blogEnabled && latest.length" class="hero__more" href="#latest">向下阅读 <ArrowDown :size="15" aria-hidden="true" /></a>
     </section>
 
@@ -734,6 +745,17 @@ onUnmounted(() => {
   .post-row__cover { width: 23%; }
 }
 
+.hero.hero--widgets .hero__content { padding-bottom: 2.4rem; }
+.hero--portal :deep(.widgets) { margin-bottom: 1rem; }
+@media (max-width: 48rem) {
+  /* 短屏挂件占用额外高度时，给标题上方的月亮留出独立空间。 */
+  .hero--widgets.hero--night :deep(.moon) {
+    top: 6.2rem;
+    left: 80%;
+    width: 5.6rem;
+  }
+  .hero--widgets.hero--night .hero__content { padding-top: 8rem; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .hero__secondary svg, .latest__more svg, .post-row__arrow { transition: transform .2s var(--ease-out); }
   .hero__secondary:hover svg, .latest__more:hover svg { transform: translateX(4px); }

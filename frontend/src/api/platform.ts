@@ -128,7 +128,12 @@ export function deleteSiteFile(
 }
 
 // ---------------- 重定向规则与健康探针 ----------------
-export interface RedirectRule {
+export interface RedirectReload {
+  reload_ok?: boolean
+  reload_message?: string
+}
+
+export interface RedirectRule extends RedirectReload {
   id: number
   name: string
   domain: string
@@ -140,7 +145,6 @@ export interface RedirectRule {
   remark: string
   created_at: string
   updated_at: string
-  reload_message?: string
 }
 
 export interface RedirectRulePayload {
@@ -168,7 +172,7 @@ export function updateRedirect(
   return http.put<RedirectRule>(`/platform/redirects/${id}`, payload)
 }
 
-export function deleteRedirect(id: number): Promise<{ deleted_id: number }> {
+export function deleteRedirect(id: number): Promise<{ deleted_id: number } & RedirectReload> {
   return http.delete(`/platform/redirects/${id}`)
 }
 

@@ -47,6 +47,10 @@ fn default_theme() -> Map<String, Value> {
     map.insert("background_blur".to_string(), json!(6));
     map.insert("background_dim".to_string(), json!(58));
     map.insert("background_fixed".to_string(), json!(true));
+    map.insert(
+        "home_widgets".to_string(),
+        json!(["clock", "quote", "random"]),
+    );
     map.insert("accent".to_string(), Value::Null);
     map.insert("accent_secondary".to_string(), Value::Null);
     map
@@ -218,6 +222,17 @@ fn validate_theme(value: &Value) -> Result<Map<String, Value>, ApiError> {
             }
             "background_image" => image(string(val, 255)?)?,
             "background_fixed" => json!(val.as_bool().ok_or_else(invalid)?),
+            "home_widgets" => {
+                let widgets = val.as_array().ok_or_else(invalid)?;
+                let mut seen = std::collections::HashSet::new();
+                for widget in widgets {
+                    let key = widget.as_str().ok_or_else(invalid)?;
+                    if !matches!(key, "clock" | "quote" | "random") || !seen.insert(key) {
+                        return Err(ApiError::param_invalid("首页挂件无效或重复"));
+                    }
+                }
+                val.clone()
+            }
             "background_blur" | "background_dim" => {
                 let max = if key == "background_blur" { 40 } else { 100 };
                 json!(val.as_u64().filter(|x| *x <= max).ok_or_else(invalid)?)
@@ -363,12 +378,29 @@ mod tests {
             json!({"favicon":"//host/image.png"}),
             json!({"theme":{"accent":"#000;xx"}}),
             json!({"theme":{"background_dim":101}}),
+            json!({"theme":{"home_widgets":["clock","clock"]}}),
+            json!({"theme":{"home_widgets":["unknown"]}}),
+            json!({"theme":{"home_widgets":null}}),
             json!({"theme":{"background_image":"/x);color:red"}}),
             json!({"social_links":[{"name":"link","url":"javascript:alert(1)"}]}),
             json!({"icp_link":"http:/foo"}),
             json!({"hero_images":vec!["/image";11]}),
         ] {
             assert!(validate_patch(input).is_err());
+        }
+    }
+    #[test]
+    fn home_widgets_distinguish_legacy_settings_from_an_explicit_empty_list() {
+        let legacy = merge_theme(Some(SqlxJson(json!({"background_fixed":false}))));
+        assert_eq!(legacy["home_widgets"], json!(["clock", "quote", "random"]));
+        for widgets in [json!([]), json!(["random", "clock"])] {
+            let patch = validate_theme(&json!({"home_widgets":widgets})).unwrap();
+            assert_eq!(patch["home_widgets"], widgets);
+            assert_eq!(patch.len(), 1);
+            assert_eq!(
+                merge_theme(Some(SqlxJson(json!(patch))))["home_widgets"],
+                widgets
+            );
         }
     }
     #[test]
