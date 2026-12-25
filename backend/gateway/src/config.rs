@@ -65,12 +65,55 @@ fn session_days(key: &str, default: i64) -> i64 {
     }
 }
 
+// 生产环境拒绝仓库曾公开的示例密钥。仅保留摘要，报错中不输出配置值。
+fn validate_secrets(
+    production: bool,
+    secret: &str,
+    fernet_key: Option<&str>,
+    search: bool,
+    search_key: Option<&str>,
+) -> Result<(), &'static str> {
+    if secret.chars().count() < 16 {
+        return Err("SECRET_KEY 至少需要 16 个字符");
+    }
+    if search && search_key.is_none_or(|k| k.trim().is_empty()) {
+        return Err("启用 Meilisearch 时必须配置 MEILI_MASTER_KEY");
+    }
+    if !production {
+        return Ok(());
+    }
+    let fernet = fernet_key
+        .filter(|k| fernet::Fernet::new(k).is_some())
+        .ok_or("生产环境必须设置有效的 FERNET_KEY")?;
+    if crate::auth::sha256_hex(secret)
+        == "583bc25f26b1cd8b0840cc297b920ba589f75d88a266cf45af2b8fedd9bdd7cb"
+    {
+        return Err("生产环境禁止使用示例 SECRET_KEY");
+    }
+    if crate::auth::sha256_hex(fernet)
+        == "b20d6eaa08c2d7666881dcc4606bb456a4eb9e2b30e4f7528f2450a4018059d9"
+    {
+        return Err("生产环境禁止使用示例 FERNET_KEY");
+    }
+    if search_key.is_some_and(|key| {
+        crate::auth::sha256_hex(key)
+            == "490d35b242e378618fbd8966fa03915a4e12075e474e6923fd248ce216966cc0"
+    }) {
+        return Err("生产环境禁止使用示例 MEILI_MASTER_KEY");
+    }
+    Ok(())
+}
+
 impl GatewayConfig {
     pub fn from_env() -> Self {
         let _ = dotenvy::from_filename(".env");
         let _ = dotenvy::from_filename("../.env");
 
         let app_env = non_empty_env("APP_ENV").unwrap_or_else(|| "development".to_string());
+        assert!(
+            matches!(app_env.as_str(), "development" | "production"),
+            "APP_ENV 必须是 development 或 production"
+        );
         let is_prod = app_env == "production";
         let app_name = non_empty_env("APP_NAME").unwrap_or_else(|| "清辞".to_string());
         let site_domain =
@@ -93,6 +136,23 @@ impl GatewayConfig {
         );
         let secret_key = non_empty_env("SECRET_KEY")
             .expect("SECRET_KEY environment variable is required for qingci-gateway");
+        // 首次导入证书的独立进程不连接搜索服务，也不读取其运行时口令。
+        let search = non_empty_env("MEILI_ENABLED").and_then(|v| parse_bool(&v)) == Some(true)
+            && std::env::args().nth(1).as_deref() != Some("bootstrap-tls");
+        validate_secrets(
+            is_prod,
+            &secret_key,
+            non_empty_env("FERNET_KEY").as_deref(),
+            search,
+            non_empty_env("MEILI_MASTER_KEY").as_deref(),
+        )
+        .expect("无效的应用配置");
+        if is_prod {
+            assert!(
+                non_empty_env("RP_ID").is_some() && non_empty_env("RP_ORIGIN").is_some(),
+                "生产环境必须配置 RP_ID 与 RP_ORIGIN"
+            );
+        }
 
         let bind_addr: SocketAddr = non_empty_env("GATEWAY_BIND")
             .or_else(|| non_empty_env("WEBSSH_BIND"))
@@ -181,4 +241,14 @@ impl GatewayConfig {
     pub fn post_url(&self, slug: &str) -> String {
         format!("{}/{slug}", self.blog_base_url())
     }
+}
+
+#[test]
+fn production_rejects_invalid_keys() {
+    let secret = "example-test-secret";
+    let fernet = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+    assert!(validate_secrets(true, secret, Some(fernet), false, None).is_ok());
+    assert!(validate_secrets(true, "short", Some(fernet), false, None).is_err());
+    assert!(validate_secrets(true, secret, Some("invalid"), false, None).is_err());
+    assert!(validate_secrets(true, secret, Some(fernet), true, None).is_err());
 }

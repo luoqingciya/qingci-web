@@ -1,7 +1,7 @@
 //! WebSSH 网关模块（`GET /api/shell/ws`）。
 //!
 //! 1. 校验 Origin 与并发会话上限；
-//! 2. 校验并单次消费由 FastAPI 签发的 AES-256-GCM 加密票据；
+//! 2. 校验登录会话并单次消费绑定该会话的 AES-256-GCM 票据；
 //! 3. 使用纯 Rust `russh` 建立异步 SSH2 连接（支持 TOFU 主机指纹校验）；
 //! 4. 二进制帧直通终端 I/O，JSON 文本帧传输控制消息。
 
@@ -27,6 +27,10 @@ use tracing::{info, warn};
 
 use crate::sftp::{spawn_sftp_worker, SftpCommand, SftpEntry};
 use crate::AppState;
+use crate::{
+    auth::{session_active, AuthUser},
+    identity::Client,
+};
 
 const TICKET_KEY_PURPOSE: &str = ":webssh-ticket-v1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -36,7 +40,7 @@ pub struct WebSshState {
     ticket_key: [u8; 32],
     allowed_origins: Vec<String>,
     session_semaphore: Arc<Semaphore>,
-    used_jtis: Arc<Mutex<HashMap<String, i64>>>,
+    pending_jtis: Mutex<HashMap<String, i64>>,
     idle_timeout: Duration,
 }
 
@@ -51,17 +55,18 @@ impl WebSshState {
             ticket_key: derive_ticket_key(secret_key),
             allowed_origins,
             session_semaphore: Arc::new(Semaphore::new(max_sessions)),
-            used_jtis: Arc::new(Mutex::new(HashMap::new())),
+            pending_jtis: Mutex::new(HashMap::new()),
             idle_timeout: Duration::from_secs(idle_timeout_secs),
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TicketPayload {
     jti: String,
     exp: i64,
+    session_hash: String,
     host: String,
     port: u16,
     username: String,
@@ -257,21 +262,22 @@ fn decrypt_ticket(key: &[u8; 32], token: &str) -> Result<TicketPayload, String> 
         .map_err(|_| "连接票据校验失败".to_string())?;
     let payload: TicketPayload =
         serde_json::from_slice(&plaintext).map_err(|_| "连接票据解析失败".to_string())?;
-    if payload.exp < now_unix() {
+    if payload.exp <= now_unix() {
         return Err("连接票据已过期，请重新点击连接".to_string());
     }
     Ok(payload)
 }
 
-fn consume_jti(state: &WebSshState, jti: &str, exp: i64) -> bool {
-    let now = now_unix();
-    let mut map = state.used_jtis.lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, &mut v| v >= now);
-    if map.contains_key(jti) {
-        return false;
-    }
-    map.insert(jti.to_string(), exp);
-    true
+// 只接收本进程签发、未消费且仍属于当前会话的票据。重启后待用票据自动失效。
+fn consume_ticket(state: &WebSshState, ticket: &TicketPayload, hash: &str) -> bool {
+    ticket.session_hash == hash
+        && ticket.exp > now_unix()
+        && state
+            .pending_jtis
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&ticket.jti)
+            == Some(ticket.exp)
 }
 
 fn is_origin_allowed(headers: &HeaderMap, allowed_origins: &[String]) -> bool {
@@ -376,19 +382,26 @@ async fn authenticate_ssh(
     }
 }
 
-pub async fn ws_handler(
+pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    client: Client,
 ) -> impl IntoResponse {
     if !is_origin_allowed(&headers, &state.webssh.allowed_origins) {
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
-    let ssh_state = Arc::clone(&state.webssh);
-    ws.on_upgrade(move |socket| handle_socket(socket, ssh_state))
+    let Ok(hash) = client.current_hash() else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let hash = hash.to_owned();
+    ws.max_message_size(4 * 1024 * 1024)
+        .on_upgrade(move |socket| handle_socket(socket, state, user.id, hash))
 }
 
-async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
+async fn handle_socket(socket: WebSocket, app: Arc<AppState>, user_id: i64, hash: String) {
+    let state = &app.webssh;
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(128);
 
@@ -463,11 +476,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
         }
     };
 
-    if !consume_jti(&state, &params.jti, params.exp) {
+    if !consume_ticket(state, &params, &hash) || !session_active(&app, user_id, &hash).await {
         send_control(
             &out_tx,
             ServerControlMsg::Error {
-                message: "连接票据已被使用，请重新发起连接".to_string(),
+                message: "登录状态或连接票据已失效，请重新发起连接".to_string(),
             },
         )
         .await;
@@ -618,7 +631,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
     let sftp_task = spawn_sftp_worker(Arc::clone(&handle), sftp_rx, out_tx.clone());
 
     let mut last_activity = Instant::now();
-    let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
+    let mut idle_tick = tokio::time::interval(Duration::from_secs(15));
     idle_tick.tick().await;
     let _chan_id: ChannelId = channel.id();
 
@@ -776,6 +789,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
                 }
             }
             _ = idle_tick.tick() => {
+                if !session_active(&app, user_id, &hash).await {
+                    send_control(&out_tx, ServerControlMsg::Closed {
+                        reason: "登录会话已失效，终端已断开".to_string(),
+                    }).await;
+                    break;
+                }
                 if last_activity.elapsed() >= state.idle_timeout {
                     info!("WebSSH idle timeout: {}", target);
                     send_control(
@@ -801,4 +820,56 @@ async fn handle_socket(socket: WebSocket, state: Arc<WebSshState>) {
     drop(out_tx);
     let _ = writer_task.await;
     info!("WebSSH disconnected: {}", target);
+}
+
+pub(crate) fn issue(
+    state: &WebSshState,
+    session_hash: &str,
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value, crate::response::ApiError> {
+    use rand::RngCore;
+    let mut nonce = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let jti = crate::crypto::random_code(32);
+    let now = now_unix();
+    let exp = now + 60;
+    payload["jti"] = serde_json::json!(jti);
+    payload["exp"] = serde_json::json!(exp);
+    payload["session_hash"] = serde_json::json!(session_hash);
+    let cipher = Aes256Gcm::new_from_slice(&state.ticket_key)
+        .map_err(|_| crate::response::ApiError::internal("ticket key"))?;
+    let encrypted = cipher
+        .encrypt(Nonce::from_slice(&nonce), payload.to_string().as_bytes())
+        .map_err(|_| crate::response::ApiError::internal("ticket encryption"))?;
+    let mut token = nonce.to_vec();
+    token.extend(encrypted);
+    let mut pending = state.pending_jtis.lock().unwrap_or_else(|e| e.into_inner());
+    pending.retain(|_, expires| *expires > now);
+    if pending.len() >= 1024 {
+        return Err(crate::response::ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            10004,
+            "待用终端票据过多，请稍后重试",
+        ));
+    }
+    pending.insert(jti, exp);
+    Ok(
+        serde_json::json!({"ticket":URL_SAFE_NO_PAD.encode(token),"expires_in":60,"ws_path":"/api/shell/ws"}),
+    )
+}
+
+#[test]
+fn ticket_is_single_use_and_bound_to_active_process_and_session() {
+    let state = WebSshState::new("example-test-secret", vec![], 1, 600);
+    let payload = serde_json::json!({
+        "host": "localhost", "port": 22, "username": "local",
+        "auth_type": "password", "cols": 100, "rows": 30
+    });
+    let ticket = issue(&state, "session-1", payload).unwrap();
+    let ticket = decrypt_ticket(&state.ticket_key, ticket["ticket"].as_str().unwrap()).unwrap();
+    assert!(!consume_ticket(&state, &ticket, "session-2"));
+    assert!(consume_ticket(&state, &ticket, "session-1"));
+    assert!(!consume_ticket(&state, &ticket, "session-1"));
+    let restarted = WebSshState::new("example-test-secret", vec![], 1, 600);
+    assert!(!consume_ticket(&restarted, &ticket, "session-1"));
 }

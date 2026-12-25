@@ -120,7 +120,7 @@ pub(super) fn serialize_brief(
     })
 }
 
-async fn load_taxonomy(
+pub(super) async fn load_taxonomy(
     pool: &sqlx::MySqlPool,
     posts: &[PostBriefRow],
 ) -> Result<(HashMap<i64, TaxonomyRow>, HashMap<i64, Vec<TaxonomyRow>>), ApiError> {
@@ -187,7 +187,7 @@ async fn load_taxonomy(
     Ok((categories, tags_by_post))
 }
 
-fn resolve_post_sort_col(sort_by: Option<&str>) -> &'static str {
+pub(super) fn resolve_post_sort_col(sort_by: Option<&str>) -> &'static str {
     match sort_by {
         Some("created_at") => "p.created_at",
         Some("updated_at") => "p.updated_at",

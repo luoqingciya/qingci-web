@@ -1,0 +1,10 @@
+# 宿主机只读目录，可选。请仅挂载需要浏览的普通文件目录。
+services:
+  qingci:
+    volumes:
+      - type: bind
+        source: ${FILE_BROWSER_SOURCE:?请指定宿主机只读目录的绝对路径}
+        target: /mnt/host-files
+        read_only: true
+        bind:
+          create_host_path: false

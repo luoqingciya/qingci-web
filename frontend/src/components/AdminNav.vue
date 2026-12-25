@@ -4,7 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
-  Wrench, Globe, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, Settings, LockKeyhole,
+  Wrench, Globe, FolderOpen, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, Settings, LockKeyhole,
   Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, History, Plus, ArrowUpRight, LogOut,
 } from '@lucide/vue'
 import AdminSearch from './AdminSearch.vue'
@@ -37,6 +37,7 @@ const groups = [
   { title: '基础设施', links: [
     { path: '/server', label: '服务器', icon: Server },
     { path: '/ops', label: '运维', icon: Activity },
+    { path: '/files', label: '文件浏览', icon: FolderOpen },
     { path: '/shell', label: '终端', icon: Terminal },
     { path: '/backup', label: '备份', icon: DatabaseBackup },
     { path: '/settings', label: '站点设置', icon: Settings },

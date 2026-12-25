@@ -1,5 +1,3 @@
-use pyo3::prelude::*;
-
 fn strip_markdown_images(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -81,7 +79,7 @@ fn strip_html_tags(input: &str) -> String {
     out
 }
 
-pub(crate) fn derive_summary_core(content: &str, limit: usize) -> String {
+pub fn derive_summary_core(content: &str, limit: usize) -> String {
     let step1 = strip_markdown_images(content);
     let step2 = replace_markdown_links(&step1);
     let step3 = strip_fenced_code(&step2);
@@ -120,19 +118,14 @@ pub(crate) fn derive_summary_core(content: &str, limit: usize) -> String {
 
 include!("search_text.rs");
 
-#[pyfunction]
-#[pyo3(signature = (content, limit=160))]
 pub fn derive_summary(content: &str, limit: usize) -> String {
     derive_summary_core(content, limit)
 }
 
-#[pyfunction]
 pub fn highlight_html(text: &str, keyword: &str) -> String {
     highlight_html_core(text, keyword)
 }
 
-#[pyfunction]
-#[pyo3(signature = (content, keyword, width=160))]
 pub fn extract_snippet(content: &str, keyword: &str, width: usize) -> String {
     extract_snippet_core(content, keyword, width)
 }

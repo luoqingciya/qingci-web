@@ -1,235 +1,160 @@
 # 开发约定
 
-本手册记录现行代码遵循的架构约束、安全边界、模块实现约定与已踩坑规则。表结构详见 [`database.md`](database.md)，部署与发版见 [`deploy-guide.md`](deploy-guide.md)。
+代码入口为 [`backend/gateway`](../backend/gateway)，业务服务与运维命令均由同一个 Rust 二进制 `qingci-gateway` 执行。[`backend/rust`](../backend/rust) 是直接链接的 Rust 库 `qingci_accel`。前端在 `frontend`。表结构和旧数据库的升级条件见[数据库说明](database.md)，镜像部署和反向代理见[部署指南](deploy-guide.md)。
 
----
+## 一、开发环境和后端约定
 
-## 一、后端通用约定
+### 1. 本地启动
 
-### 1. 分层与模块边界
-
-```text
-router  →  service  →  repository  →  model
-（HTTP）    （业务）      （数据访问）    （ORM）
-```
-
-| 层 | 职责 | 禁止 |
-| --- | --- | --- |
-| `router.py` | 参数声明、依赖注入、调 service、返回 `ok()` | 写业务逻辑、写 `try/except`、直接操作 ORM |
-| `service.py` | 业务规则、事务边界、抛 `BizError` | 接触 `Request` / `Response` |
-| `repository.py` | SQL / ORM 查询构造 | 写业务判断 |
-| `models.py` | SQLAlchemy ORM 模型 | 写业务方法 |
-| `schemas.py` | Pydantic 请求 / 响应模型 | 访问数据库 |
-
-- **跨模块调用只走 `service` 层**，禁止直接引用其他模块的 `repository` 或 `model`。
-- **不使用 ORM `relationship`**：全异步下隐式懒加载会触发 `MissingGreenlet`，关联数据由 `repository` 显式批量加载。
-- 新增模块步骤：建 `app/modules/<name>/` → 在 `router.py` 声明 `APIRouter` → 注册到 `app/modules/__init__.py` 的 `ROUTERS` → 若含模型则导入到 `alembic/env.py` 并生成迁移 → 补测试。
-
-### 2. 统一响应、错误码与 PATCH 语义
-
-- 正常接口统一返回 `ok(data)`（信封 `{code: 0, message, data}`）；业务失败一律 `raise BizError(ErrorCode.XXX)`，由全局异常处理器转换。
-- 新增错误码需同步维护 `app/core/errors.py` 的 `ErrorCode`、`DEFAULT_MESSAGES` 及必要的 `_HTTP_STATUS_OVERRIDES`。
-- 部分更新优先复用 `core/crud.py` 的 `extract_patch` / `apply_patch`（基于 `model_dump(exclude_unset=True)` 区分「未传」与「显式传 `null`」）：
-  - **两处例外**：`workspace.update_note` 的 `tags` 为派生字段，只用 `extract_patch`；`Exam` / `Share` 无 `updated_at` 列，调 `apply_patch` 需传 `touch_updated_at=False`。
-
-### 3. 分页、时间与配置
-
-- 分页统一用 `PageDep` + `paginate` + `page_response`；排序字段必须经 `params.resolve_sort(WHITELIST, default)` 白名单校验，禁止拼接用户输入。
-- **业务时间一律存 naive UTC**：当前时间统一调 `core/utils.py` 的 `utc_now()` / `utc_now_naive()`，**禁用 `datetime.now()`**；响应序列化用 `to_iso8601()` 输出 `Z` 后缀，前端按浏览器本地时区渲染。
-- **配置唯一入口**：所有环境变量在 `app/core/config.py` 声明，业务代码通过 `settings` 读取，**禁止在其他模块直接用 `os.getenv`**；新增配置同步更新根目录 `.env.example`（Docker 生产唯一模板）、`backend/.env.example` 与 `backend/.env.dev`。
-  - `_drop_blank_env` 会丢弃 `.env` 中的留空键（如 `API_DOCS_ENABLED=`），使其安全回落到默认值，避免空串触发 `bool_parsing`。
-  - `APP_ENV=production` 下强制拒绝 `.env.dev` 默认密钥（`SECRET_KEY`、`FERNET_KEY`，以及 `MEILI_ENABLED=true` 时的 `MEILI_MASTER_KEY`），且 `EXPOSE_ERROR_DETAIL`、`API_DOCS_ENABLED`、`CORS_ORIGINS`、`LOG_TO_FILE` 默认关闭或留空。
-- **日志显示时区与落盘**：`core/logging.py` 按 `LOG_TIMEZONE`（默认 `Asia/Shanghai`）格式化时间，不依赖容器 `TZ`。`LOG_TO_FILE` 留空时生产关闭——`--workers 2` 下两个进程写同一文件无跨进程轮转锁，生产统一走 stderr 由 Docker 日志驱动收集。
-
-<a id="backend-tests"></a>
-### 4. 数据库会话、测试与环境注意点
-
-#### 快速运行后端测试
-
-在仓库根目录运行。先按 [README](../README.md) 安装 `backend/requirements-dev.txt` 中的依赖并编译 `qingci_accel`。并行脚本需要 Bash、Docker、curl、OpenSSL 和 sha256sum。
+安装 Rust 稳定版、C/C++ 构建工具、CMake、pkg-config、OpenSSL 开发库和 MySQL 8.4。先创建独立的开发数据库，设置能在该库建表和读写的账号。每条命令都在仓库根目录开始执行。
 
 ```bash
-# 默认 6 个进程，独立启动临时 MySQL 与 Meilisearch，执行全部 pytest 用例
-bash backend/test-parallel.sh --durations=10
-
-# 资源受限时按需减少进程，也可以指定测试文件（相对 backend）
-TEST_WORKERS=2 bash backend/test-parallel.sh tests/test_auth_totp.py
-
-# 不启动 MySQL。未指定真实搜索服务时会跳过相关集成测试
-(cd backend && .venv/bin/pytest -m no_db -ra)
+cd backend
+test -e .env || cp .env.example .env
+chmod 600 .env
 ```
 
-并行脚本仅发布本机随机端口，退出时清理本次容器和临时数据。首次运行会拉取缺少的镜像并下载固定版本的 ip2region 测试库，校验 SHA-256 后存入 `backend/.pytest_cache/ip2region/`。离线运行时可提前准备 `mysql:8.4.11`、`getmeili/meilisearch:v1.12.8`，通过 `IP2REGION_XDB` 指定本地文件的绝对路径。pytest 的耗时不包含容器启动和数据下载。
+编辑 `backend/.env`。配置加载见 `gateway/src/config.rs`。网关从进程环境和 `.env` 读取配置，支持在 `backend/gateway` 运行时加载上一级的 `backend/.env`。不要将本地配置文件加入版本控制。
 
-直接运行 `.venv/bin/pytest` 仍为串行，使用独立测试库 `qingci_web_test`。也可用 `TEST_DATABASE_URL` 指定可清空的测试库。自行运行 `.venv/bin/pytest -n 4 --dist=worksteal` 时，需预先建立同名加 `_gw0` 至 `_gw3` 后缀的独立库并向测试账号授权。CI 在临时 MySQL 中执行 `tests/worker_databases.sql`，脚本按官方镜像的 `test` 账号准备 6 个库。不要让多个测试任务共用同一组库。
-
-#### 隔离和覆盖范围
-
-- pytest 根据夹具依赖自动标记 `no_db`。访问 MySQL 的测试要显式依赖 `client`、`db` 或 `_schema`，间接依赖也可以。无数据库用例跳过建表和清表，意外执行 SQL 会使测试失败。
-- 每个测试进程单独创建表和临时上传、证书、日志目录。清理连接只在会话事件循环内复用。每个数据库用例前用一次查询检查全部表，按外键依赖倒序删除有数据的表中的记录。自增值不会重置，请使用接口返回的 ID。跨连接提交的变更也会被清理。
-- 普通测试只降低测试进程中生成新盐的 bcrypt 成本，保留真实哈希和校验。`test_auth_bcrypt.py` 直接验证生产参数。站点配置与动态的无效输入样本位于 `gateway/tests/fixtures/invalid_public_content.json`，Rust 和 Python 共同校验 HTTP 状态与业务错误码。Python 逐项校验模型，兼容接口复用一次账号初始化。
-
-
-- `get_db` 只管会话生命周期与异常回滚，**不隐式提交**；写操作由 `service` 层显式 `await db.commit()`。
-- **MySQL 跨会话读取**：InnoDB 默认 `REPEATABLE READ`，测试夹具 `db` 读取 HTTP 请求刚提交的变更前需先 `await db.rollback()` 刷新快照。
-- **Alembic 注意点**：
-  - `alembic.ini` 注释必须保持**纯 ASCII**（避免 GBK locale 下 `configparser` 报 `UnicodeDecodeError`）。
-  - `requirements.txt` 中的 `cryptography` 不可移除（`asyncmy` 连接 MySQL 8 `caching_sha2_password` 必需）。
-  - `autogenerate` 生成的 `downgrade()` 会先 `drop_index` 再 `drop_table`，在 MySQL 上会因外键依赖索引报 `1553`。`downgrade()` 一律按外键依赖倒序直接写 `op.drop_table()`，写完必须实测 `alembic downgrade base && alembic upgrade head`。
-- **提交前门禁**：Rust 扩展需通过 `cargo fmt --check`、`cargo test` 与 `cargo clippy --all-targets -- -D warnings`；后端需通过 `ruff check app tests alembic`、`black --check app tests`、`mypy app` 与 `pytest`；前端通过 `npm run type-check && npm test -- --run && npm run build`；遵循 Conventional Commits（`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`）。
-- **Rust 原生加速扩展（`backend/rust` → `qingci_accel` + `app/core/accel.py`）**：
-  - `qingci_accel` 是 FastAPI 的必需依赖，使用 PyO3 和 maturin（`abi3-py311`）构建。首次启动 FastAPI 前先将扩展安装到所用的虚拟环境。独立的 Rust 网关不经过 PyO3。
-  - `app/core/accel.py` 封装图片缩放与压缩、SVG 消毒、Markdown 摘要、检索高亮、IP 归属地查询、考试判分与统计、题目导入和表格导出等功能。
-  - 直连 FastAPI 的 `http://127.0.0.1:8000/api/health` 查看 `data.accel.backend` 和 `data.accel.version`。经 Nginx 或 Vite 访问同一路径时，请求由网关处理，`data.server` 为 `rust`，此时无法判断 Python 扩展是否已加载。
-  - 本机执行 `cargo test` / `cargo clippy` 时需显式指定 `PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python"`，避免绑定到系统无开发库的 Python 解释器；修改 `backend/rust/` 代码后需执行 `VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml` 刷新 `.venv` 内的扩展。
-
----
-
-## 二、认证与安全
-
-### 1. 登录路径与规则
-
-| 场景 | 流程 |
+| 配置项 | 本地示例或生成方式 |
 | --- | --- |
-| 首次初始化 | 用户名 + 密码（≥ 10 位）→ 注册首枚 Passkey（**必需**）→ 可选绑定 TOTP（绑定时生成 8 组一次性恢复码）。设 `SETUP_TOKEN` 时请求需携带引导口令 |
-| 日常登录 A（Passkey） | WebAuthn 断言通过 → 直接签发会话（Passkey 已含设备持有 + 用户验证，免除 TOTP，由 `test_passkey_login_skips_totp_even_when_bound` 固化） |
-| 日常登录 B（密码） | 校验密码 → 已绑 TOTP 则返回 `pending_token`，需再过 TOTP 或恢复码；未绑 TOTP 则直接签发会话 |
+| `APP_ENV`、`GATEWAY_BIND` | `development`、`127.0.0.1:8001` |
+| `DATABASE_URL` | `mysql://用户名:密码@127.0.0.1:3306/qingci_web`，对账号与密码中的特殊字符进行 URL 编码 |
+| `SITE_DOMAIN`、`SITE_URL` | `localhost:5173`、`http://localhost:5173` |
+| `RP_ID`、`RP_ORIGIN` | `localhost`、`http://localhost:5173`。浏览器也使用此地址，以匹配 Passkey 来源 |
+| `SECRET_KEY` | 新环境用 `openssl rand -hex 48`。升级保留原值 |
+| `FERNET_KEY` | 新环境生成 32 字节随机值并做 URL 安全 Base64 编码，保留末尾填充。升级保留原值 |
+| `MEILI_ENABLED` | 无搜索服务时设为 `false` |
+| `UPLOAD_DIR`、`SITES_DIR` | 本地使用独立目录。若沿用开发数据，确认绝对路径正确 |
 
-### 2. Passkey（`fastapi-passkeys` Layer B）
+```bash
+# 仅新建环境时生成 FERNET_KEY，妥善保存
+openssl rand -base64 32 | tr '+/' '-_'
 
-- 不使用库自带 `Passkeys` 门面（响应结构不符合 `{code, message, data}` 规范），而是直接装配 `RegistrationService` / `AuthenticationService`。
-- `SqlCredentialRepository` 对接 `passkey_credentials` 表；协议中的字符串 `user_id` 转 BIGINT 失败时按空操作处理。
-- **`SqlChallengeStore`（HMAC 令牌 + DB 一次性消费）**：先由 `StatelessChallengeStore` 签发令牌（兼容 `--workers 2` 无共享内存），再将 `challenge_hash` 写入 `passkey_challenges`；`consume` 时用条件 `UPDATE ... WHERE used IS FALSE` 原子消费（`affected_rows == 0` 视为重放），验证失败路径同样调用 `mark_challenge_used` 作废并提交，顺手清理过期行。
-- 策略：`UserVerification.REQUIRED`（禁止降级为 `PREFERRED`，否则丢失本地验证前提）；`SignCountPolicy.STRICT_REJECT`（若同步型 Passkey 误报克隆，可在 `app/modules/auth/passkey_store.py` 调整或用恢复码登录）。
+cd backend/gateway
+cargo run --locked -- migrate
+cargo run --locked -- serve
+```
 
-### 3. 密码、第二因子、Step-Up 与会话
+另开终端运行 `curl -fsS http://127.0.0.1:8001/api/health/db`。随后按 [README](../README.md) 启动 Vite，在 `http://localhost:5173/admin/setup` 初始化账号。
 
-- **密码强度**（`auth/password.py` `validate_password_strength`）：采用 NIST 长度优先规则（≥ 10 位、非用户名、不在内置常见弱口令集、非纯重复/纯连续字符、首尾无空白；未接入 HaveIBeenPwned）；同时前置拦截超过 72 字节 UTF-8 上限的密码与恢复码（`bcrypt` 截断上限）。
-- **防爆破计数落库**：`users.failed_login_count` 与 `locked_until` 存库（避免 `--workers 2` 计数翻倍），连续失败 5 次起锁定 30 秒并翻倍封顶 15 分钟；锁定期间正确密码、`2FA` 校验与 `require_step_up` 密码核验同样拒绝；Passkey 登录成功或 CLI 解锁时清零。
-- **第二因子单次消费**（`pending_2fa_tokens`）：密码验证通过后签发高熵随机令牌并落库其 SHA-256 哈希，5 分钟有效；最多允许 **5 次** TOTP/恢复码失败尝试，超限或验证成功立即标记 `used` 作废；`claim_totp_timestep` 与 `claim_recovery_code` 以条件 `UPDATE` 原子抢占，阻止并发重放同一动态码或恢复码。
-- **Step-Up 二次核验**：关闭 2FA、重发恢复码、增删 Passkey 必须调用 `require_step_up` 校验当前密码或动态码（**首枚 Passkey 注册除外**，注册第 2 枚及以上需完整二次核验；不能删除最后一枚 Passkey）。
-- **会话与设备列表**：
-  - Cookie 令牌落库 SHA-256 哈希；7 天滑动续期时同步更新数据库 `expires_at` 并回写响应 `Set-Cookie`（带新 `Expires` / `Max-Age`），同时受 `SESSION_MAX_AGE_DAYS = 30` 绝对生命周期约束。
-  - `change_password` 成功后轮换当前设备会话令牌，并作废其余全部会话。
-  - 已登录设备列表展示 `user_agent` / `ip_address` / `last_seen_at`（写入做 5 分钟节流），禁止在列表中撤销当前会话；注意区分按 token 登出的 `revoke_session` 与按 id 踢设备的 `revoke_session_by_id`。
-- **密钥落库形态**：会话 / 挑战 / `pending_token` 均存 SHA-256 哈希；TOTP secret 用 `FERNET_KEY` 加密（生产变更密钥会作废已绑定 TOTP）；密码与恢复码存 bcrypt 哈希。
+<a id="rust-routes"></a>
+### 2. 请求如何分配
 
-### 4. 运维 CLI（`app/cli.py`）
+网站对外只有一套后端服务。Nginx 或 Vite 将 API 和 WebSocket 统一代理至 8001。`src/main.rs` 创建连接池、HTTP 客户端和后台任务，`src/lib.rs` 的 `build_router` 合并各模块并安装中间件。新增请求应明确是否要求管理员会话，核对生产反代和本地代理均能到达同一处理函数。
 
-`python -m app.cli <子命令>` 支持注入 `session_factory`（供测试传 `NullPool`），密码重置默认走 `getpass` 交互输入（脚本化传 `--stdin`，不提供明文参数以防进 shell 历史）：
-
-| 子命令 | 用途 |
+| 路径或功能 | `backend/gateway/src` 下的入口 |
 | --- | --- |
-| `status` / `unlock` / `reset-password` | 查看单账号状态 / 解除锁定 / 重置密码并全量踢下线 |
-| `purge-snapshots [--days 30]` | 按保留期清理过期考试抓拍文件及记录 |
-| `purge-sessions` | 清理过期 `sessions`、过期 `passkey_challenges` 与过期 `pending_2fa_tokens` |
-| `rebuild-search` | 全量重建 Meilisearch 索引。加 `--if-missing` 在三个索引都存在时跳过 |
-| `purge-orphans [--force]` | 巡检 `uploads/` 下未被引用的孤儿文件（不加 `--force` 只列出不删除；刻意不碰 `proctor/`） |
-| `notify-todo-due [--tz-offset -480]` | 发送今日到期 / 已逾期待办邮件摘要（未配完整 SMTP 时静默跳过） |
+| 首页、文章、动态、SEO、工作台、搜索查询 | `routes/` |
+| 初始化、登录、Passkey、TOTP、会话管理 | `identity.rs`、`identity/`、`auth.rs` |
+| 考试、阅卷、统计、抓拍与导出 | `exams/` |
+| 上传与只读文件浏览 | `files.rs` |
+| 工作台扩展、提醒与规整 | `workspace_extra.rs`、`workspace_extra/` |
+| 备份、恢复与 WebDAV | `backup/` |
+| 证书、运维和通知 | `operations.rs`、`operations/` |
+| SSH 和 SFTP | `shell.rs`、`webssh.rs`、`sftp.rs` |
+| 个人服务平台 | `modules/` |
+| 搜索重建与同步 | `indexer.rs` |
 
----
+### 3. 接口与数据边界
+
+- 普通成功响应使用 `response::ok` 的 `{code, message, data}` 格式，失败返回 `ApiError`，文件下载单独设置类型、缓存策略和下载头。管理接口用 `AuthUser`。更新接口需区分未传字段与显式 `null`。
+- SQLx 查询绑定所有外部值，动态排序列必须来自固定白名单。业务时间以 UTC 入库，向浏览器返回带时区的时间。列表至少有一个稳定的次排序键。
+- 多表变更显式提交事务，在提交成功后安排搜索刷新和通知。跨请求并发修改使用条件更新、唯一约束或行锁保证一致性。图片编码、表格解析等耗时计算避免阻塞 Tokio 运行时。
+- 扩展环境配置时同步更新本地和生产模板、编排与部署说明。日志不要输出 Cookie、认证凭据、私钥或完整的数据库连接字符串。
+
+<a id="backend-tests"></a>
+### 4. 检查与测试
+
+推荐在仓库根目录运行以下脚本。需要 Cargo、Docker 和 OpenSSL。脚本创建仅监听本机随机端口的临时 MySQL 8.4.11 容器，使用临时密钥和独立数据目录。迁移后分别运行两个 Rust 项目的测试，退出时清理测试实例。首次使用请确保 Docker 能拉取 `mysql:8.4.11`，或预先导入镜像。
+
+```bash
+bash backend/test-parallel.sh
+# 只筛选网关的考试测试，库测试仍会执行
+bash backend/test-parallel.sh --test exams
+```
+
+若需手动运行，注意集成测试会清空部分业务表。请准备单独的、可随时销毁的 MySQL 8.4 实例，创建数据库 `qingci_web_test` 和仅有该库权限的用户。将 `TEST_DATABASE_URL` 指向这个测试库，并为测试进程显式设置相同的 `DATABASE_URL`。不要指向开发库、生产库或业务搜索实例。
+
+```bash
+# 仓库根目录，已配置独立测试库、测试密钥及 TEST_DATABASE_URL
+set -eu
+: "${TEST_DATABASE_URL:?请设置测试库连接}"
+export DATABASE_URL="$TEST_DATABASE_URL" MEILI_ENABLED=false
+(
+  cd backend/rust
+  cargo fmt --check
+  cargo clippy --locked --all-targets -- -D warnings
+  cargo test --locked
+)
+cd backend/gateway
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo run --locked -- migrate
+cargo test --locked -- --test-threads=1
+```
+
+快速定位可执行 `cargo test --locked --lib` 或只运行 `cargo test --locked --test exams`。数据库用例需要真实的测试库，缺少测试连接时部分用例会跳过。前端端到端测试另用独立的空库和本机浏览器。
+
+## 二、认证、安全与运维命令
+
+首次创建管理员后按页面提示绑定 Passkey，可继续绑定 TOTP 并离线保存恢复码。密码登录启用第二因子时需完成后续挑战，Passkey 登录通过 WebAuthn 用户验证。更换域名、恢复备份和更新反代前核对 RP ID、Origin、转发协议、原密钥与 HTTPS 证书。会话保存在 HttpOnly Cookie 中，数据库只保存会话令牌摘要。
+
+<a id="cli"></a>
+### 运维 CLI
+
+在 `backend/gateway` 运行 `cargo run --locked -- --help`。将 `--help` 换成下表中的子命令即可使用。分容器在原部署目录执行 `docker compose exec -T api qingci-gateway status`。交互式重置密码时去掉 `-T`，切勿将密码直接放进命令行。涉及写入和清理时先备份并确认目标库。
+
+| 命令 | 功能 |
+| --- | --- |
+| `serve` | 启动网关，省略子命令时默认执行 |
+| `check-db`、`migrate` | 查看数据库版本，或初始化并检查数据库 |
+| `dump` | 调用本地 `mysqldump`，将数据库快照写入标准输出 |
+| `status` | 查看初始化、密码锁定、TOTP 和设备绑定状态 |
+| `reset-password` | 在终端输入新密码，重置后撤销原会话。自动化支持用 `--password-stdin` 从标准输入读取一行 |
+| `unlock` | 解除后台账号锁定。账号恢复命令可用 `--username` 核对目标 |
+| `purge-sessions` | 清理失效会话和已消费或过期的登录挑战 |
+| `purge-snapshots --days 30` | 清理超过保留天数的监考抓拍 |
+| `purge-orphans`、`maintain` | 预览孤立文件清理或数据规整，确认后加 `--apply` 执行 |
+| `notify-todo-due --tz-offset-minutes -480` | 按东八区本地日期检查到期待办 |
+| `rebuild-search` | 重建搜索索引。`--if-missing` 用于缺失时初始化 |
+| `bootstrap-tls` | 供一体化部署脚本导入 HTTPS 证书，详见[首次配置 HTTPS](deploy-guide.md#首次配置-https) |
 
 ## 三、内容、上传与工作台
 
-### 1. 博客（`blog`）
+### 1. 博客与动态
 
-- 分类与标签由 `repository.load_taxonomy()` 两条查询批量装载（公开详情复用 `_detail_payload_with_tags` 避免二次查询）。
-- **列表列裁剪**：`repository._defer_content`（`defer(Post.content)`）让列表 / 归档 / 相邻文章 / sitemap / RSS 不拉取 `LONGTEXT` 正文；`list_published_entries` 默认带正文以供搜索全量重建。
-- **状态与部分更新**：新建一律为草稿（`status=0`），草稿对未登录访客返回 404 防存在性枚举；转草稿不清空 `published_at`。`PostUpdate` 显式传 `title=null` / `content=null` 报错，`slug=null` 按标题重新生成。`_slugify()` 使用 `pypinyin.lazy_pinyin` 将中文转拼音并折叠非 ASCII 字符，纯符号标题退化为 `post` / `category` / `tag` 后接 6 位随机十六进制后缀。后台接口统一 `/admin` 前缀（公开按 `slug`，后台按 `id`），分类/标签改名或合并同步触发相关已发布文章搜索索引更新。
+访客只应看到已发布文章，管理端按 ID 修改草稿，公开详情按 slug 读取。公开列表优先选择展示字段，正文、分类和标签按需查询。生活分享使用独立的 `shares` 表，按文本渲染，时间线支持按心情筛选。内容发布、撤回、标签变化或删除后需要更新搜索结果。
 
-### 2. 统一上传（`upload`）
+### 2. 上传与文件浏览
 
-- **校验流水线**：`scene` 存在性 → 扩展名白名单 → `read_limited` 流式读与大小校验（取 scene 上限与 `UPLOAD_MAX_SIZE_MB` 较小值，`UPLOAD_MAX_SIZE_MB` 默认 `12`）→ 真实内容校验（Pillow 打开位图，或 `defusedxml` 解析 SVG）。
-- **WebP 转换与两处有意例外**：
-  1. 常规位图统一按 `IMAGE_MAX_EDGE` / `IMAGE_QUALITY` 转 WebP，并按 scene 决定是否生成 400px 缩略图；
-  2. **动图 GIF 例外**：优先尝试转动态 WebP（保留帧与循环），失败时回退原样保存 GIF，以免丢失动画；
-  3. **`RAW` 类型例外**：`beian_icon`（png/svg）与 `site_icon`（png/svg/ico）保持原格式，避免官方标识或浏览器 favicon 失效。
-- **SVG 双层 XSS 防护与静态边界**：
-  1. 落盘前经 `upload/service.py` 的 `_sanitize_svg`：使用 `defusedxml` 解析（禁 DTD/外部实体）并按白名单元素/属性重建，剥离所有 `on*` 事件属性，拒绝 `data:image/svg+xml` 载荷，阻止 `style` 中出现 `url(`，解析失败直接拒收；
-  2. 下载/直服 `/uploads` 响应携带 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`（应用层中间件 + OpenResty 模板各一层）。
-  3. `UploadsStaticHeadersMiddleware` 在响应前规范化路径分段，阻断 `/uploads//proctor/...`、`/uploads/x/../proctor/...` 与含 `..` 的路径穿越；`cleanup.remove_unreferenced` 同步校验路径位于上传根且排除 `proctor/`，并流式扫描 `Post.content`、`Note.content` 与 `Share.content` 引用。
-- 带占位符的目录模板（如 `proctor_snapshot` 的 `context`）由 `_resolve_directory` 校验路径 `is_relative_to` 上传根目录，防目录穿越。
+`POST /api/upload` 按用途校验上传文件，位图转换、SVG 处理由 `qingci_accel` 完成。`/uploads/` 只提供允许公开的资源，监考抓拍必须通过专用鉴权接口访问。
 
-### 3. 生活分享（`share`）
+管理员通过 `GET /api/platform/files` 列出目录，`GET /api/platform/files/content` 读取预览或下载。路径按所选根目录逐段校验，拒绝隐藏路径、上级目录、符号链接和特殊文件。宿主机目录通过可选只读挂载提供，详见[部署说明](deploy-guide.md#host-files)。其他服务器使用「终端」内的 SFTP。
 
-- 与 `posts` 分离建表；无草稿态，发布即公开；正文按纯文本渲染（`white-space: pre-wrap`，无 `v-html`）。
-- 公开时间线 `GET /api/share/shares` 支持按 `mood` 精确筛选；前端时间线心情标签支持点击切换筛选。
-- 500 字边界仅为前端引导提示，后端 `MAX_CONTENT_LENGTH = 5000`；超出时经 `sessionStorage`（`qingci:handoff:post`）交接至博客编辑器。
-- **单向依赖桥接**：分享转博客草稿（`POST /api/blog/admin/posts/from-share`）与文章首次发布自动发动态（仅 `published_at is None` 时触发）均落在 `blog/service.py`，保持 `blog → share` 单向调用。
-- `shares` 与 `posts` 列表均以 `id` 为次级排序键（MySQL `DATETIME` 无微秒精度）。
-
-### 4. 工作台与 AI（`workspace` / `notify`）
+### 3. 工作台与 AI
 
 - 后台导航由 `App.vue` 在登录后的工作区统一挂载，新增管理页直接使用 `ContentPage area="admin"`。按 `/` 聚焦当前列表搜索，按 `Ctrl/⌘ + /` 打开全局搜索。笔记列表可用上下方向键选中、回车打开，编辑时按 `Ctrl/⌘ + S` 保存。
 - 仪表盘、待办和笔记都要求登录。Rust 网关的 `src/routes/dashboard.rs` 在同一事务中用 5 次查询读取最近文章、动态、待办和笔记统计、草稿总数（`drafts_count`）、到期任务及待评卷分组。文章预览先取最近 5 篇，再关联分类与标签，避免标签多的文章挤占名额。
-- 「今日到期」按客户端本地日历日判定。前端传入 `Date.getTimezoneOffset()` 对应的 `tz_offset_minutes`（范围 `[-840, 840]`，东八区为 `-480`）。仪表盘与待办列表共用 Rust 的 `workspace/todos.rs` 中的 `day_bounds()`，提醒邮件沿用 Python 的 `core/utils.py` 中的 `client_day_bounds()`。两端都按 UTC 换算本地零点到次日零点的左闭右开区间。已完成的待办不算逾期。
+- 「今日到期」按客户端本地日历日判定。前端传入 `Date.getTimezoneOffset()` 对应的 `tz_offset_minutes`（范围 `[-840, 840]`，东八区为 `-480`）。仪表盘与待办列表共用 Rust 的 `workspace/todos.rs` 中的 `day_bounds()`，提醒邮件也按 UTC 换算本地零点到次日零点的左闭右开区间。已完成的待办不算逾期。
 - 笔记正文变更且未显式传 `tags` 时，自动从正文 `#标签` 重新提取并覆盖 `notes.tags`。
-- **AI 骨架与连接复用**：`AIProvider` 协议默认使用 `OpenAICompatibleProvider`（惰性复用单个 `httpx.AsyncClient` 连接池并在 `app.main` lifespan 退出时 `close_provider()`）；所有上游异常在 `AIService._call` 统一转为 `AI_UPSTREAM_ERROR`；JSON 解析依次尝试直接解析、提取代码块、提取首个 `{...}`。
 - 前端 `useAI` 模块级缓存 + 并发去重，未启用或不可用时隐藏全部 AI 入口；待办解析只预填表单不自动创建；摘要/改写支持 `AbortController` 中途取消并先预览再应用（笔记插入正文开头引用块，博客填入 `summary`）。
-- 交卷通知 `notify_service.exam_submitted_task` 为 `async def` 后台任务直接 `await send_exam_submitted(...)`（内部经 `asyncio.to_thread` 跑带 `ssl.create_default_context()` 的 SMTP）。
-
----
 
 ## 四、考试、监考与搜索
 
-### 1. 模式隔离、入场与防泄题
+### 1. 考试和练习
 
-- `GET /take/{token}/questions`、`POST /take/{token}/check` 与 `GET /search?type=question` 仅限 `ExamMode.PRACTICE`（正式考试调取返回 `EXAM_STATE_CONFLICT (33006)`），且响应及索引永不含 `answer` / `analysis`。
-- 考试 `token` 默认 20 位去混淆随机字符（防枚举）；已结束考试入口返回 `ended: true` 供查分，查分要求同时校验 `name + student_no`，未命中返回统一防枚举提示。
+- `src/exams/mod.rs` 注册 `/api/exam` 路由，`admin.rs` 管理考试和名单，`questions.rs` 处理题目和批量导入。练习模式允许题库浏览、答案核对和错题本。正式考试在服务端检查开放状态、名单和答题期限，不能通过练习接口或公开搜索读取题库。
+- `submission.rs` 处理开考、续答、保存、交卷和人工阅卷。签名答卷令牌与考试和答卷绑定，设备限制使用会话随机值。服务端以数据库状态和截止时间为准，并发交卷以答卷行锁和唯一约束防止重复写入。若启用 `NOTIFY_EXAM_SUBMIT`，提交后异步通知。
+- 题库导入、客观题判分、统计和表格导出调用 `backend/rust/src/` 中的 `importers.rs`、`grading.rs`、`stats.rs` 和 `exporter.rs`。`report.rs` 组织统计、个人报告和导出，`pdf.rs` 生成 PDF。CSV 和 Excel 处理公式前缀，前端按下载响应头区分附件和 JSON 报错。
 
-### 2. 答卷会话、判分与导入
+### 2. 监考
 
-- **双凭证绑定**：`start` 下发签名 `submission_token`（同时绑定 `sid`、`eid` 与随机 `session_nonce`，密钥由 `derive_subkey(SECRET_KEY, "exam-submission")` 派生）并将 `session_nonce` 写入 `exam_submissions.session_nonce` 与 7 天 HttpOnly Cookie。保存、交卷与续考均以行锁校验 Cookie 及 `session_nonce`；未提交重复 `start` 仅在 Cookie 匹配时幂等回填作答（受 `UNIQUE(exam_id, participant_id)` 约束）；换设备或清 Cookie 需管理员调 `POST /api/exam/submissions/{submission_id}/reset-session` 解绑。
-- **惰性超时与批处理**：截止时间为 `min(started_at + duration_min, exam.end_at)`；保存/提交/查分时由 `_ensure_active` 检查超时并加行锁幂等触发 `_finalize_submission`（`get_result` 对 `UNPUBLISHED` 考试拒绝访问，对已超时仍为 `IN_PROGRESS` 的答卷自动结算后放行；`settle_expired_submissions` 在 `RUNNING` / `FINISHED` 考试下按顺序结算且避免惰性加载关系；`score_answer` 拒绝 `IN_PROGRESS` 答卷，允许对已交卷答卷重改分并重算总分）。
-- **判分状态机**（`exam/grading.py` 纯函数，无库依赖）：
-  - 空作答优先判 0 且 `needs_manual_review=False`（避免未答题淹没待评判队列）；
-  - 单选 / 多选 / 判断：精确比对，对给满分、错给 0；
-  - 填空 / 代码：一致给满分，**不一致转人工评判（不直接判 0）**；
-  - 简答：非空一律转人工评判；
-  - 错题本客观题复习采用不依 `needs_manual_review` 的客观题专属判分（空白主观测评通过时允许自评生效）。
-  - 分数汇总使用 `Decimal`，调用 `sum()` 必须传初始值 `Decimal("0")`。
-- **防交卷丢分顺序**：`ExamPanel.doSubmit` 必须严格按序执行 `cancelPendingSave() → await flushSave() → await waitForSaves() → await stopProctor() → submit`，并在保存触发 `33004`（已被交卷）时先 `await stopProctor()`，既防止 800ms 防抖与切题保存丢失末题，也避免最后一批监控事件在交卷后撞上 409。
-- **批量导入**：`read_limited` 限流 10MB；`importers.py` 强制限制 `.xlsx` 解压体积（64MB）、题目行数（`MAX_QUESTION_ROWS = 500`）与名单行数（`MAX_PARTICIPANT_ROWS = 5000`）并校验 64 字符学号上限、拒绝 `.xlsm`，通过 `asyncio.to_thread` 解析并显式 `workbook.close()`；替换导入（`replace=True`）及改题干/改题型/删题前校验是否已有答卷；新增题目自动取 `max_order_no + 1` 避免并发序号冲突。
+`proctor.rs` 负责事件、心跳、抓拍和监控面板。抓拍压缩为 WebP 后保存至 `uploads/proctor/`，管理员使用 `/api/exam/proctor/snapshots/{id}/file` 访问。反代需阻止通过静态上传路径直接访问抓拍目录。登录设备及监考的来源 IP 依赖入口代理正确重写来源头，部署时应防止外部绕过反代直连网关。可选 `IP2REGION_XDB` 指定本地 IPv4 区域数据文件。
 
-### 3. 抓拍访问
+### 3. 搜索
 
-抓拍图片属于考生敏感屏幕数据，生产与开发依赖**三层拦截**同时生效，缺一不可：
-
-1. **应用层中间件与路由拦截**（`app/main.py`）：`UploadsStaticHeadersMiddleware` 规范化路径分段阻断 `/uploads//proctor/...` 等变体，并在 `app.mount("/uploads", ...)` 之前注册 `GET|HEAD /uploads/proctor/{rest:path}` 直接返回 404；
-2. **后台鉴权接口**：`GET /api/exam/proctor/snapshots/{id}/file`（需管理端登录，路径经 `is_relative_to` 防穿越校验），前端以同源 `<img src="/api/exam/proctor/snapshots/{id}/file">` 取图；
-3. **OpenResty 静态拦截**：`location ^~ /uploads/proctor/ { return 404; }` 必须排在 `location /uploads/` 之前。
-
-- **抓拍压缩与并发控制**（`scenes.py` `proctor_snapshot`）：上传上限 200KB、长边 640、质量阶梯 `(50, 40, 35)`、`webp_method=4`、压缩目标 30KB（全阶梯仍超限时取末位照常保存，不拒收监考证据）。`save_snapshot` 使用 `lock_submission` 与 `FOR UPDATE` 行锁串行计数，防并发突破每卷配额。
-- **事件上报与监控面板**：`ProctorEventIn.payload` 序列化上限 4KB、ClientInfo 的 `user_agent` 截断至 512 字符；切屏/失焦/拒权用 `navigator.sendBeacon`，心跳与积压补送用普通 POST（按每批最多 50 条分片上报，队列上限 200，仅 `NETWORK_ERROR_CODE` 回队）；`useProctor` 复用视频流前先 `detachVideo` 清理旧绑定，上报失败只记 `lastError` 不阻断答题。服务端 `get_monitor_overview` 先按 `submission_id` 预分组事件计数避免 `O(S * E)` 扫描；心跳间隔 15 秒，按 `OFFLINE_AFTER_SECONDS = 45` 判离线；面板显示「已交卷」优先于离线状态。
-
-### 4. IP
-
-监考使用 `core/utils.py` 的 `resolve_client_ip`，仅作展示与异常分组。登录会话、密码审计和按 IP 临时限制使用 `auth/ip_guard.py` 的 ASGI 对端地址。容器入口统一重写来源头，API 服务只应接受受控反向代理请求，参见[部署手册](deploy-guide.md)。
-
-- `ip_region` 由 `exam/ip_region.py`（vendored `vendor/ip2region`）读取本地 `ip2region_v4.xdb`（默认 `backend/data/ip2region_v4.xdb`，可通过 `IP2REGION_XDB` 覆盖）经 `asyncio.to_thread` 查询；数据文件不入库不入发布包，文件缺失或为内网/保留地址时静默返回 `None`。
-- 设备指纹仅使用 canvas + 字体探测，不写 Cookie / localStorage。
-
-### 5. 统计、导出与删除
-
-- **统计口径与缓存**（`exam/statistics.py` 纯计算 + `exam/stats_service.py` 装配）：
-  - 仅统计已提交答卷（含待评判并输出 `pending_review_count`）；参考率分母为名单总人数；正确率分母为已提交人数；总体标准差除以 $n$，单样本标准差与百分位返回 `None`；区分度取高低各 `ceil(n * 27%)`，小班退化为各取一半，$n < 2$ 返回 `None`；得分率固定 5 档（`<60 / 60-69 / 70-79 / 80-89 / >=90`），不随 `pass_score`（默认 60%）漂移；同 IP / 指纹按三级标记不直接作弊定性；对外数字一律经 `_opt_float` 转换防 `Decimal` 序列化成字符串。
-  - `_STATS_CACHE`（`SimpleCache` 60 秒 TTL）：写入与命中均做深拷贝隔离内存变更，写路径 9 处主动调用 `invalidate_exam_stats` 失效缓存，命中时跳过快照 upsert。
-- **同步流式导出**（`exam/export.py`）：
-  - 成功返回文件字节流（RFC 5987 `filename*=UTF-8''`），失败返回统一 JSON；前端共用 `utils/download.ts` 以 `fetch` 检查 `content-type` 与 `Content-Disposition` 附件头（同时兼容带 attachment 头的 `.json` 下载），禁止 `<a href>` 直链；
-  - CSV 带 UTF-8 BOM 并对公式前缀（`=` / `+` / `-` / `@` / `\t` / `\r`）做中和；Excel 筛选范围在写入末尾摘要前截断并同样中和公式注入；百分比统一保留两位小数；PDF 使用 ReportLab 内置 `UnicodeCIDFont("STSong-Light")`、转义 XML 特殊字符（`& < >`）并按每 20 项分页绘制知识点柱状图防长列表 `LayoutError`。
-- **软删除与彻底删除**：进行中考试禁止归档或软删；含待评判答卷软删需传 `?confirm=true`（否则 33007）；回收站内考试允许导出留底（`allow_deleted=True`），统计与单人报告返回 404；彻底删除需「已在回收站 + 逐字输入考试标题」，并按「先 `to_thread` 删 `uploads/proctor/{exam_id}/` 再删 `exams` 行（靠 `ON DELETE CASCADE` 级联清库）」顺序执行。
-
-### 6. 搜索（`search`）
-
-- 一体化镜像和分容器向导默认启用 Meilisearch 1.12.8。独立开发配置按环境变量启用。首次启动自带引擎时，入口脚本在迁移后调用 `rebuild-search --if-missing`。外部引擎需要手动初始化。使用独立实例，重建会清空并重写同名索引。
-- 管理员可在“站点设置 → 备案与维护 → 全文搜索”查询 `GET /api/search/status` 并确认执行 `POST /api/search/rebuild`。批量写入每批最多 500 条，等待清空和写入任务成功。单条增量同步沿用后台任务。
-- 真机测试变量 `MEILI_TEST_URL` 和 `MEILI_TEST_KEY` 只能指向可丢弃的测试实例。每个用例创建带随机前缀的临时索引，结束时仅删除本用例的索引。CI 使用单独的 MySQL 和 Meilisearch 服务，覆盖中文分词、题目过滤和异步写入可见性。
-
-
-- Meilisearch 为可选依赖：`MEILI_ENABLED=false` 或引擎不可用时，写入侧在 `BackgroundTasks` 内记录日志并静默跳过，读取侧先校验参数与 `exam_token` 再在仅 `all`/`post` 口径下自动降级 SQL 匹配已发布文章（转义 LIKE `%` / `_` 通配符并标 `degraded: true`；题目与动态在降级时不返回）。
-- 只索引已发布文章（`filter=status = 1`）；题目索引不含答案，检索强制传 `exam_token` 并校验开放状态；改考试标题、整场重推题目与重建索引保持同步（`delete_by_filter` 清旧文档后再 upsert）；`ensure_indexes` 修改设置后逐一 `wait_for_task`。
-- 支持 `offset` 分页与真实总命中数（Meilisearch 读取 `estimated_total_hits`，SQL 降级先执行 `COUNT(*)`）；前端搜索页接入 `Pagination` 并将命中高亮经 `DOMPurify.sanitize(val, { ALLOWED_TAGS: ['em'], ALLOWED_ATTR: [] })` 消毒。
-- 验证分三层：`test_search.py`（内存假引擎）、`test_search_meili_contract.py`（HTTP 契约录制）、`test_search_meili.py`（真机集成，含中文分词验证）。
+内置 Meilisearch 的入口脚本按需要初始化索引。外部实例需在「站点设置 → 备案与维护 → 全文搜索」手动重建，或调用 `rebuild-search`。重建会改写项目索引，务必使用专用实例。只有公开内容可进入公开搜索，动态由 `SEARCH_INDEX_SHARES` 控制，题库查询校验考试令牌和开放状态。关闭搜索引擎或引擎不可用时，文章查询降级至 SQL。
 
 ---
 
@@ -246,7 +171,7 @@ TEST_WORKERS=2 bash backend/test-parallel.sh tests/test_auth_totp.py
 - **TypeScript 锁定 `~5.9.x`**：`vue-tsc` 依赖 `typescript/lib/tsc` 内部路径，升级至 TS 7 会触发 `ERR_PACKAGE_PATH_NOT_EXPORTED`。
 - **`vite.config.ts`**：显式配置 `server.host = '127.0.0.1'`；`manualChunks` 保持**函数形式**将 `vendor-vue`、`vendor-markdown`、`vendor-echarts`、`vendor-http` 拆块。
 - **按需引入与懒加载**：`HomeView` 走动态 import；代码高亮仅引入 `highlight.js/lib/common`；`composables/useEcharts.ts` 按需注册柱状图与雷达图，用 `watch(container)` 处理 `v-if` 延迟挂载与重新计算重载（知识点少于 3 维不画雷达图；统计页柱状图按条数动态算高并启用 `containLabel: true`）；hero 轮播仅挂载当前与相邻张图片 URL。
-- **静态资源**：`public/favicon.svg` + `index.html` 静态 meta；**禁止在 `public/` 放 `robots.txt`**（会遮蔽后端 `seo.py` 按 Host 动态生成规则）。下载逻辑统一走 `utils/download.ts`。
+- **静态资源**：`public/favicon.svg` + `index.html` 静态 meta；**禁止在 `public/` 放 `robots.txt`**（会遮蔽后端 `src/routes/seo.rs` 按 Host 动态生成规则）。下载逻辑统一走 `utils/download.ts`。
 
 ### 3. 视觉主题与样式规范
 
@@ -271,19 +196,18 @@ TEST_WORKERS=2 bash backend/test-parallel.sh tests/test_auth_totp.py
 
 | 产物 / 脚本 | 运行位置 | 职责 | 详情 |
 | --- | --- | --- | --- |
-| `.github/workflows/ci.yml` | GitHub Actions | 对 `main` 与 PR 运行 Rust / 前端 / 后端（含 MySQL 8.4 Alembic `upgrade`/`downgrade`/`check` 与 `pytest`）全量门禁 | [`deploy-guide.md`](deploy-guide.md) |
+| `.github/workflows/ci.yml` | GitHub Actions | 校验两份 Rust crate、隔离 MySQL 8.4 集成测试及前端构建 | [`deploy-guide.md`](deploy-guide.md) |
 | `.github/workflows/docker-publish.yml` | GitHub Actions | 校验两份 Compose，推送 api、web、allinone 到 GHCR，正式版本标签另打包离线镜像并发布到 GitHub Release | [`deploy-guide.md`](deploy-guide.md) |
-| `docker-compose.yml` | 生产宿主 | 编排 `api`（Rust 网关 + FastAPI + `qingci_accel`）与 `web`（Nginx + `dist`），可选 `db` / `search` profile | [`deploy-guide.md`](deploy-guide.md) |
-| `backend/docker-entrypoint.sh` | `api` 容器内 | 按 `RUN_MIGRATIONS` 自动执行 `alembic upgrade head`，按配置初始化搜索并启动 Rust 网关和 `uvicorn` | [`deploy-guide.md`](deploy-guide.md) |
-| `backend/manager.sh` | 仅本地开发 | 本地多 worker 启停、健康轮询、`logs/manager.log` 与 `logs/app.log` 分流 | — |
+| `docker-compose.yml` | 生产宿主 | 编排 `api`（Rust 网关）与 `web`（Nginx + `dist`），可选 `db` / `search` profile | [`deploy-guide.md`](deploy-guide.md) |
+| `backend/docker-entrypoint.sh` | `api` 容器内 | 按 `RUN_MIGRATIONS` 自动执行 `qingci-gateway migrate`，按配置初始化搜索并启动网关 | [`deploy-guide.md`](deploy-guide.md) |
 ---
 
 ## 七、Rust 统一网关与个人 Web 服务平台（`backend/gateway`）
 
-`qingci-gateway`（Axum + SQLx + Tokio）直接处理公开内容、部分后台读写、WebSSH/SFTP 和个人 Web 服务平台请求。
+`qingci-gateway`（Axum + SQLx + Tokio）直接处理公开内容、全部后台读写、WebSSH/SFTP 和个人 Web 服务平台请求。
 
 - **共享基础设施**：
-  - `src/auth.rs`：`AuthUser` / `OptionalAuthUser` 提取器直接校验 `qingci_session` Cookie 的 SHA-256 摘要（与 FastAPI 共用 `sessions` / `users` 表）；`GET /api/gateway/auth/verify` 供 Nginx `auth_request` 子请求完成全站统一 SSO 鉴权并返回 `X-Qingci-User`。
+  - `src/auth.rs`：`AuthUser` / `OptionalAuthUser` 提取器直接校验 `qingci_session` Cookie 的 SHA-256 摘要（查询 `sessions` / `users` 表）；`GET /api/gateway/auth/verify` 供 Nginx `auth_request` 子请求完成全站统一 SSO 鉴权并返回 `X-Qingci-User`。
   - `src/crypto.rs`：基于 `SECRET_KEY` 的用途隔离密钥派生（HMAC-SHA256）、AES-256-GCM 文本加解密（加密剪贴板）及加盐 SHA-256 提取码哈希。
 - **模块化子系统（`src/modules/`）**：
   - `sites.rs`：静态网站 CRUD、`.zip` / `.tar.gz` 原子发布（严格校验 Zip-Slip / 符号链接、限 5000 文件与 200 MB 解压上限、支持 `strip_root` 与 `replace`/`merge`）、单文件管理及 `/s/{slug}/` 子路径直服；变更同步 `.static-sites.tsv` 并触发 `CERT_RELOAD_CMD`。
@@ -294,39 +218,3 @@ TEST_WORKERS=2 bash backend/test-parallel.sh tests/test_auth_totp.py
   - `fileshare.rs`：文件中转站（流式下载、SHA-256、提取码、过期清理与原子最大下载次数）。
   - `cron.rs`：HTTP 定时任务 / Webhook 自动化（15s 调度器，拦截 `169.254.169.254` 等云元数据地址，每任务保留最近 50 条日志）。
   - `traffic.rs`：全网关中间件实时统计总请求、状态码分布、平均延迟、热门路径与 24 小时滚动分桶。
-
-<a id="rust-routes"></a>
-### 请求如何分配
-
-开发环境同时启动 8001 上的 Rust 网关和 8000 上的 FastAPI。浏览器访问 Vite 或 Nginx 提供的统一入口。可通过响应头 `X-Qingci-Runtime: rust` 确认请求由网关处理。
-
-| 功能 | Rust 网关 | FastAPI |
-| --- | --- | --- |
-| 账号 | `GET /api/auth/setup/status`、`GET /api/auth/me`、`POST /api/auth/logout` | 初始化、密码登录、Passkey、TOTP、恢复码及设备管理 |
-| 首页与动态 | 首页配置读写、关于页、动态列表和详情、动态创建、修改及删除 | 附件上传、动态转文章 |
-| 文章 | 公开列表和详情、归档、分类和标签、后台版本列表和快照、RSS、站点地图、robots.txt、分享卡片 | 后台文章编辑、发布与分类标签管理 |
-| 搜索 | `GET /api/search` 和 `GET /api/search/status`，搜索引擎不可用时仅对文章回退到 MySQL 查询 | `POST /api/search/rebuild` 及文章、考试索引写入 |
-| 工作台 | `GET /api/ws/dashboard`、`/api/ws/todos` 和 `/api/ws/notes` 的列表、详情、增删改及 `PATCH /api/ws/todos/{id}/status` | `/api/ws/ai/*`、`/api/ws/maintenance`、`/api/ws/maintenance/run` 及到期提醒任务 |
-| 平台 | `/api/platform/*`、`/api/gateway/*`、`/s/*`、`/go/*`、`/api/shell/ws` | 终端主机管理、考试、证书、运维与备份 |
-
-两个进程共用 MySQL 会话表以及 `SESSION_EXPIRE_DAYS` 和 `SESSION_MAX_AGE_DAYS`。网关对写操作校验请求来源。代理要保留包含端口的 Host 和原始协议。搜索摘要与高亮逻辑共用 `backend/rust/src/search_text.rs`，单独编译网关时也要保留同级 `rust` 目录。
-
-官方容器的启动脚本设置 `QINGCI_RUST_ROUTES=1`，FastAPI 不再注册已迁移的业务接口。单独运行 Uvicorn 时默认保留旧接口，方便兼容测试。要复现部署模式，在启动 Uvicorn 前设置这个变量，保留网关进程。FastAPI 的 OpenAPI 只列出该进程注册的接口。
-
-新增网关路由时同步修改 `frontend/vite.config.ts`、`deploy/allinone/qingci-locations.conf`、`deploy/docker/default.conf` 和 `deploy/openresty/qingci-locations.conf`。检查相邻路径，搜索重建、工作台 AI 和数据库规整仍应走 8000。
-
-### 如何验证
-
-在仓库根目录运行以下命令。主机需要 Bash、Docker、curl、jq 和 OpenSSL。
-
-```bash
-docker build -f Dockerfile.allinone -t qingci-web-allinone:local .
-bash deploy/allinone/test-rust-routes.sh qingci-web-allinone:local
-```
-
-发布流程会在打包离线镜像前对目标标签执行此检查。脚本创建临时容器，仅向本机开放随机端口。它先直连 8000，确认已迁移的工作台等路由返回 404，再用新数据库初始化账号、写入文章、重建索引。
-
-脚本通过 `SIGSTOP` 暂停测试容器内的 Python 服务，经 Nginx 验证 Rust 独立处理会话、内容读写、历史版本、分享卡片和 Meilisearch 查询。工作台检查覆盖待办与笔记的增删改查、到期和标签筛选、状态切换及仪表盘统计。退出后继续用原 Cookie 请求仪表盘、待办和笔记，预期返回 401。脚本结束时销毁临时容器及匿名卷，不读取部署密钥。
-
-- **门禁**：修改 `backend/gateway` 后需通过 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 与 `cargo test`（注意勿与 `pytest` 并发操作 `qingci_web_test`）。
-

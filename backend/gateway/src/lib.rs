@@ -1,11 +1,21 @@
 pub mod auth;
+pub mod backup;
 pub mod config;
 pub mod crypto;
+pub mod exams;
+pub mod files;
+pub mod identity;
+pub mod indexer;
 pub mod modules;
+pub mod operations;
 pub mod response;
 pub mod routes;
+pub mod schema;
+pub mod secrets;
 pub mod sftp;
+pub mod shell;
 pub mod webssh;
+pub mod workspace_extra;
 
 use std::sync::Arc;
 
@@ -31,6 +41,14 @@ pub struct AppState {
 pub fn build_router(state: Arc<AppState>) -> Router {
     let mut app = Router::new()
         .merge(routes::router())
+        .merge(identity::router())
+        .merge(workspace_extra::router())
+        .merge(files::router())
+        .merge(shell::router())
+        .merge(backup::router())
+        .merge(operations::router())
+        .merge(exams::router())
+        .route("/api/search/rebuild", axum::routing::post(indexer::rebuild))
         .merge(modules::router())
         .route("/api/shell/ws", get(webssh::ws_handler))
         .layer(middleware::from_fn_with_state(state.clone(), auth::guard))

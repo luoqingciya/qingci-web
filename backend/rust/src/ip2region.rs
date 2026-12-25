@@ -3,8 +3,6 @@ use std::net::Ipv4Addr;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use pyo3::prelude::*;
-
 const HEADER_INFO_LENGTH: usize = 256;
 const VECTOR_INDEX_COLS: usize = 256;
 const VECTOR_INDEX_SIZE: usize = 8;
@@ -29,7 +27,7 @@ fn read_u32_le(buf: &[u8], offset: usize) -> Option<u32> {
 }
 
 /// 在已加载的 IPv4 XDB content-buffer 中执行二分查找（兼容 v2 / v3 小端索引）。
-pub(crate) fn search_xdb_buffer(buffer: &[u8], ip: &str) -> Option<String> {
+pub fn search_xdb_buffer(buffer: &[u8], ip: &str) -> Option<String> {
     let addr = Ipv4Addr::from_str(ip.trim()).ok()?;
     let octets = addr.octets();
     let ip_u32 = u32::from_be_bytes(octets);
@@ -77,7 +75,7 @@ pub(crate) fn search_xdb_buffer(buffer: &[u8], ip: &str) -> Option<String> {
 }
 
 /// 从 `国家|省份|城市|区县|ISP` 字符串中提取首个有效省份/城市级归属地。
-pub(crate) fn extract_province(raw: &str) -> Option<String> {
+pub fn extract_province(raw: &str) -> Option<String> {
     for candidate in raw.split('|').skip(1).take(3) {
         if !candidate.is_empty() && !NONE_MARKERS.contains(&candidate) {
             return Some(candidate.to_string());
@@ -86,11 +84,11 @@ pub(crate) fn extract_province(raw: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn resolve_region_buffer(buffer: &[u8], ip: &str) -> Option<String> {
+pub fn resolve_region_buffer(buffer: &[u8], ip: &str) -> Option<String> {
     search_xdb_buffer(buffer, ip).and_then(|raw| extract_province(&raw))
 }
 
-pub(crate) fn resolve_region_from_file(path: &str, ip: &str) -> Option<String> {
+pub fn resolve_region_from_file(path: &str, ip: &str) -> Option<String> {
     let cached = {
         let guard = cache().lock().ok()?;
         guard.get(path).cloned()
@@ -108,23 +106,4 @@ pub(crate) fn resolve_region_from_file(path: &str, ip: &str) -> Option<String> {
     }?;
 
     resolve_region_buffer(&buffer, ip)
-}
-
-#[pyfunction]
-pub fn ip2region_resolve_buffer(buffer: &[u8], ip: &str) -> Option<String> {
-    resolve_region_buffer(buffer, ip)
-}
-
-#[pyfunction]
-pub fn ip2region_resolve_file(py: Python<'_>, path: &str, ip: &str) -> Option<String> {
-    let path_owned = path.to_string();
-    let ip_owned = ip.to_string();
-    py.detach(|| resolve_region_from_file(&path_owned, &ip_owned))
-}
-
-#[pyfunction]
-pub fn ip2region_clear_cache() {
-    if let Ok(mut guard) = cache().lock() {
-        guard.clear();
-    }
 }

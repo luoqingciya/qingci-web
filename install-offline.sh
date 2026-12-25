@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 在解开的部署包目录内运行，全程不从网络获取镜像。
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")"
 mode=${1:-allinone}
 action=${2:-init}
@@ -18,7 +19,7 @@ read -r tag < VERSION
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 archive="qingci-web-$tag-linux-amd64-$mode.tar.gz"
 [[ -f "$archive" ]] || { echo "缺少同目录镜像文件 $archive" >&2; exit 1; }
-awk -v n="$archive" '$2==n {print}' IMAGES.sha256 | sha256sum -c -
+awk -v n="$archive" '$2==n {print; found++} END { exit found!=1 }' IMAGES.sha256 | sha256sum -c -
 docker compose version >/dev/null
 case "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" in
   linux/amd64) ;;
@@ -36,9 +37,11 @@ if [[ "$action" = init ]]; then
 fi
 [[ -f .env ]] || { echo '请在原部署目录下升级，缺少 .env。' >&2; exit 1; }
 export IMAGE_TAG="$tag"
-docker compose config -q
-docker compose up -d --no-build --pull never --wait --wait-timeout 240
+source ./deploy/compose-files.sh
+qingci_compose_files compose .env
+docker compose "${QC_COMPOSE[@]}" config -q
 cp -p .env ".env.before-$tag-$(date +%s)"
+docker compose "${QC_COMPOSE[@]}" up -d --no-build --pull never --wait --wait-timeout 240
 if grep -q '^IMAGE_TAG=' .env; then
   sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$tag/" .env
 else

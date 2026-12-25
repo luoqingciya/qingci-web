@@ -125,7 +125,7 @@ export interface AppRuntimeInfo {
   name: string
   version: string
   env: string
-  python_version: string
+  runtime: string
   process_rss_bytes: number | null
   accel: {
     enabled: boolean

@@ -28,22 +28,6 @@ use sqlx::MySqlPool;
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 
-fn resolve_test_db_url() -> String {
-    if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
-        if !url.trim().is_empty() {
-            return normalize_database_url(&url);
-        }
-    }
-    let _ = dotenvy::from_filename("../.env");
-    if let Ok(url) = std::env::var("DATABASE_URL") {
-        let normalized = normalize_database_url(&url);
-        if let Some((base, _)) = normalized.rsplit_once('/') {
-            return format!("{base}/qingci_web_test");
-        }
-    }
-    "mysql://test:test@127.0.0.1:3306/qingci_web_test".to_string()
-}
-
 fn make_zip(entries: &[(&str, &str)]) -> Vec<u8> {
     let mut buf = Cursor::new(Vec::new());
     {
@@ -166,7 +150,15 @@ async fn seed_session(pool: &MySqlPool) -> String {
 
 #[tokio::test]
 async fn test_platform_modules_end_to_end() {
-    let db_url = resolve_test_db_url();
+    let Ok(raw) = std::env::var("TEST_DATABASE_URL") else {
+        return;
+    };
+    let db_url = normalize_database_url(&raw);
+    let url = reqwest::Url::parse(&db_url).expect("valid test URL");
+    assert!(
+        url.path().ends_with("_test"),
+        "use a disposable _test database"
+    );
     let pool = MySqlPoolOptions::new()
         .max_connections(4)
         .connect(&db_url)
@@ -237,7 +229,7 @@ async fn test_platform_modules_end_to_end() {
     };
     let app = build("");
 
-    // 与 Python 兼容路由共用请求样本，避免两份参数校验用例逐渐分歧。
+    // 使用历史请求样本核对参数校验规则。
     let invalid: Value =
         serde_json::from_str(include_str!("fixtures/invalid_public_content.json")).unwrap();
     for (group, method, path) in [

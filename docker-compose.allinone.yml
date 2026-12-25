@@ -1,10 +1,10 @@
-# qingci-web All-in-One 单容器部署模板（内置 Nginx + MySQL 8.4 + Rust 网关 + FastAPI）
+# qingci-web All-in-One 单容器部署模板（内置 Nginx + MySQL 8.4 + Rust 网关）
 #
 # 一键启动：
 #   docker compose -f docker-compose.allinone.yml up -d
 #
 # 首次启动会自动在 /data/secrets.env 生成并持久化 SECRET_KEY / FERNET_KEY / 数据库密码，
-# 并在 /data/mysql 初始化 MySQL 8.4 与自动执行 Alembic 迁移。
+# 并在 /data/mysql 初始化 MySQL 8.4 与自动运行 Rust 数据库迁移。
 # 在后台「证书」页签发或上传证书后，会自动激活 HTTPS (:443) 并重载内置 Nginx。
 
 services:
@@ -40,8 +40,11 @@ services:
       MEILI_MAX_INDEXING_THREADS: ${MEILI_MAX_INDEXING_THREADS:-1}
       SEARCH_INDEX_SHARES: ${SEARCH_INDEX_SHARES:-false}
       MALLOC_ARENA_MAX: ${MALLOC_ARENA_MAX:-2}
-      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
       LOG_TIMEZONE: ${LOG_TIMEZONE:-Asia/Shanghai}
+      RUST_LOG: ${RUST_LOG:-qingci_gateway=info}
+      UPLOAD_MAX_SIZE_MB: ${UPLOAD_MAX_SIZE_MB:-12}
+      IMAGE_MAX_EDGE: ${IMAGE_MAX_EDGE:-1920}
+      IMAGE_QUALITY: ${IMAGE_QUALITY:-80}
     volumes:
       - qingci_data:/data
     logging:
@@ -53,7 +56,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -fsS http://127.0.0.1/nginx-health >/dev/null && curl -fsS http://127.0.0.1:8001/health >/dev/null && curl -fsS http://127.0.0.1:8000/api/health >/dev/null",
+          "curl -fsS http://127.0.0.1/nginx-health >/dev/null && curl -fsS http://127.0.0.1:8001/api/health/db >/dev/null",
         ]
       interval: 30s
       timeout: 5s

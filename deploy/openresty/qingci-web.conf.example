@@ -2,7 +2,7 @@
 #
 # ⚠️ **本文件只是「完整意图」的参考，不需要照抄进 1Panel。**
 #    1Panel 会自动生成 listen / ssl / server_name / root / include 这些框架行。
-#    实际要做的是：建「反向代理」站点（目标 http://127.0.0.1:8000），
+#    实际要做的是：建「反向代理」站点（目标 http://127.0.0.1:8001），
 #    再把 qingci-locations.conf 的 location 片段补进站点配置。
 #    **逐步操作见 docs/deploy-guide.md 第 11 步**，本文件用于对照理解。
 #
@@ -28,9 +28,9 @@ server {
 # 只需替换 server_name 与证书路径）。
 #
 # 注意：1Panel 的 OpenResty 是 **host 网络**，故 proxy_pass 的 127.0.0.1 就是宿主机。
-# 后端容器需将 8000 和 8001 分别映射到宿主机 127.0.0.1 的同名端口。
+# 后端容器需将 8001 映射到宿主机 127.0.0.1 的同名端口。
 # 若 OpenResty 不是 host 网络而是 bridge，则 127.0.0.1 指向它自己，需改用容器名
-# （api:8000 和 api:8001，要求两容器同网络）。
+# （api:8001，要求两容器同网络）。
 server {
     listen 80;
     listen 443 ssl http2;
@@ -79,7 +79,7 @@ server {
 #     add_header X-Robots-Tag "noindex, nofollow" always;
 #
 # robots.txt 由后端按 Host 区分：www/blog/share 返回 Allow，admin/exam 返回
-# Disallow（见 backend/app/modules/blog/seo.py）。
+# Disallow（见 backend/gateway/src/routes/seo.rs）。
 #
 # ⚠️ 别忘了：OpenResty 是容器，必须把宿主 /opt/qingci-web 挂进容器
 #    （`-v /opt/qingci-web:/opt/qingci-web:ro`），否则 location 里的

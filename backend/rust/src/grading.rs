@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use pyo3::prelude::*;
 use rust_decimal::Decimal;
 
 const QUESTION_SINGLE: i32 = 1;
@@ -15,7 +14,7 @@ const TRUE_TOKENS: &[&str] = &["对", "正确", "是", "true", "t", "yes", "y", 
 const FALSE_TOKENS: &[&str] = &["错", "错误", "否", "false", "f", "no", "n", "0", "×", "x"];
 
 /// `(auto_scored, correct, score_str, needs_manual_review)`
-pub(crate) type JudgeTuple = (bool, Option<bool>, String, bool);
+pub type JudgeTuple = (bool, Option<bool>, String, bool);
 
 fn normalize_single(value: &str) -> String {
     if let Some(ch) = value.to_uppercase().chars().find(char::is_ascii_alphabetic) {
@@ -33,7 +32,7 @@ fn normalize_multiple(value: &str) -> String {
     letters.into_iter().collect()
 }
 
-pub(crate) fn normalize_judge_answer_core(value: &str) -> String {
+pub fn normalize_judge_answer_core(value: &str) -> String {
     let token = value.trim().to_lowercase();
     if TRUE_TOKENS.contains(&token.as_str()) {
         "对".to_string()
@@ -61,7 +60,7 @@ fn normalize(question_type: i32, value: &str) -> String {
     }
 }
 
-pub(crate) fn judge_answer_core(
+pub fn judge_answer_core(
     question_type: i32,
     reference_answer: Option<&str>,
     score: Option<&str>,
@@ -106,20 +105,4 @@ pub(crate) fn judge_answer_core(
     } else {
         (false, None, "0".to_string(), true)
     }
-}
-
-#[pyfunction]
-pub fn normalize_judge_answer(value: &str) -> String {
-    normalize_judge_answer_core(value)
-}
-
-#[pyfunction]
-#[pyo3(signature = (question_type, reference_answer=None, score=None, user_answer=None))]
-pub fn judge_answer(
-    question_type: i32,
-    reference_answer: Option<&str>,
-    score: Option<&str>,
-    user_answer: Option<&str>,
-) -> JudgeTuple {
-    judge_answer_core(question_type, reference_answer, score, user_answer)
 }

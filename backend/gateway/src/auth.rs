@@ -94,7 +94,11 @@ pub async fn guard(
     let renewal = Renewal::default();
     request.extensions_mut().insert(renewal.clone());
     let mut response = next.run(request).await;
-    if let Some(cookie) = renewal.0.get() {
+    if let Some(cookie) = renewal
+        .0
+        .get()
+        .filter(|_| !response.headers().contains_key(header::SET_COOKIE))
+    {
         response
             .headers_mut()
             .append(header::SET_COOKIE, cookie.clone());
@@ -198,6 +202,20 @@ async fn session_user(
 
 pub async fn resolve_session_user(state: &AppState, headers: &HeaderMap) -> Option<AuthUser> {
     session_user(state, headers, None).await.unwrap_or_default()
+}
+
+/// 长连接只核验登录状态，不刷新 Cookie 和过期时间。数据库不可用时不保留终端权限。
+pub(crate) async fn session_active(state: &AppState, user_id: i64, hash: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE user_id=? AND token_hash=?
+         AND expires_at>UTC_TIMESTAMP() AND created_at>TIMESTAMPADD(DAY,?,UTC_TIMESTAMP()))",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .bind(-state.config.session_max_age_days)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(false)
 }
 
 impl<S> FromRequestParts<S> for AuthUser

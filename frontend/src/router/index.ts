@@ -36,6 +36,7 @@ const AdminShareComposeView = () => import('../views/admin/AdminShareComposeView
 const AdminDashboardView = () => import('../views/admin/AdminDashboardView.vue')
 const AdminTodosView = () => import('../views/admin/AdminTodosView.vue')
 const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
+const AdminFilesView = () => import('../views/admin/AdminFilesView.vue')
 const AdminShellView = () => import('../views/admin/AdminShellView.vue')
 const AdminBackupView = () => import('../views/admin/AdminBackupView.vue')
 const AdminServerView = () => import('../views/admin/AdminServerView.vue')
@@ -209,6 +210,12 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/ops',
     name: 'admin-ops',
     component: AdminOpsView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/files',
+    name: 'admin-files',
+    component: AdminFilesView,
     meta: { requiresAuth: true },
   },
   {

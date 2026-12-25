@@ -36,6 +36,10 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    pub fn with_detail(mut self, detail: Value) -> Self {
+        self.detail = Some(detail);
+        self
+    }
     pub fn new(status: StatusCode, code: i32, message: impl Into<String>) -> Self {
         Self {
             status,
@@ -211,4 +215,17 @@ pub fn to_iso8601_opt(dt: Option<NaiveDateTime>) -> Option<String> {
 
 pub fn to_rfc822(dt: NaiveDateTime) -> String {
     DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc).to_rfc2822()
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(err: sqlx::Error) -> Self {
+        match err {
+            sqlx::Error::RowNotFound => Self::not_found("记录不存在"),
+            sqlx::Error::Database(e) if e.is_unique_violation() => Self::conflict("记录已存在"),
+            sqlx::Error::Database(e) if e.is_foreign_key_violation() => {
+                Self::conflict("请先检查关联记录")
+            }
+            other => Self::internal(other.to_string()),
+        }
+    }
 }

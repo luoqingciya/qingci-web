@@ -14,22 +14,6 @@ use sqlx::mysql::MySqlPoolOptions;
 use sqlx::MySqlPool;
 use tower::ServiceExt;
 
-fn resolve_test_db_url() -> String {
-    if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
-        if !url.trim().is_empty() {
-            return normalize_database_url(&url);
-        }
-    }
-    let _ = dotenvy::from_filename("../.env");
-    if let Ok(url) = std::env::var("DATABASE_URL") {
-        let normalized = normalize_database_url(&url);
-        if let Some((base, _)) = normalized.rsplit_once('/') {
-            return format!("{base}/qingci_web_test");
-        }
-    }
-    "mysql://test:test@127.0.0.1:3306/qingci_web_test".to_string()
-}
-
 fn test_config(db_url: String) -> GatewayConfig {
     GatewayConfig {
         app_name: "qingci-web".to_string(),
@@ -116,7 +100,15 @@ async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn test_public_read_only_gateway_endpoints() {
-    let db_url = resolve_test_db_url();
+    let Ok(raw) = std::env::var("TEST_DATABASE_URL") else {
+        return;
+    };
+    let db_url = normalize_database_url(&raw);
+    let url = reqwest::Url::parse(&db_url).expect("valid test URL");
+    assert!(
+        url.path().ends_with("_test"),
+        "use a disposable _test database"
+    );
     let pool = MySqlPoolOptions::new()
         .max_connections(4)
         .connect(&db_url)
@@ -434,4 +426,48 @@ async fn test_public_read_only_gateway_endpoints() {
     assert_eq!(val["code"], 31001);
 
     reset_tables(&pool).await;
+}
+
+/// Preserve all 187 operations in the v1.3.9 API even when no database is available.
+#[tokio::test]
+async fn legacy_methods_still_registered() {
+    let db_url = String::from("mysql://localhost/unused");
+    let pool = MySqlPoolOptions::new().connect_lazy(&db_url).unwrap();
+    let mut config = test_config(db_url);
+    config.cors_origins.clear();
+    let app = build_router(Arc::new(AppState {
+        db: pool,
+        webssh: Arc::new(WebSshState::new(&config.secret_key, vec![], 1, 60)),
+        config,
+        http_client: reqwest::Client::new(),
+        traffic: Arc::new(TrafficTracker::new()),
+    }));
+    let contracts: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("contracts.json")).unwrap();
+    for (template, methods) in contracts {
+        let path = template
+            .split('/')
+            .map(|p| if p.starts_with('{') { "1" } else { p })
+            .collect::<Vec<_>>()
+            .join("/");
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri(&path)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let allow = resp
+            .headers()
+            .get(header::ALLOW)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        for method in methods {
+            assert!(
+                allow
+                    .split(',')
+                    .any(|m| m.trim().eq_ignore_ascii_case(&method)),
+                "missing {method} {template}"
+            );
+        }
+    }
 }

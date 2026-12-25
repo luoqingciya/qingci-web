@@ -491,9 +491,9 @@ onUnmounted(() => {
             <dt>内核 / 架构</dt><dd>{{ status.host.kernel_version || '—' }} · {{ status.host.arch }}</dd>
             <dt>CPU 型号</dt><dd>{{ status.cpu.brand || '—' }}</dd>
             <dt>应用版本</dt><dd>{{ status.app.name }} v{{ status.app.version }}（{{ status.app.env }}）</dd>
-            <dt>Python / RSS</dt>
+            <dt>运行时 / RSS</dt>
             <dd>
-              Python {{ status.app.python_version }}
+              {{ status.app.runtime }}
               <template v-if="status.app.process_rss_bytes"> · {{ formatBytes(status.app.process_rss_bytes) }}</template>
             </dd>
             <dt>Rust 加速层</dt>

@@ -99,49 +99,13 @@ watch(token, () => {
 </template>
 
 <style scoped>
-/* 考生页也是「一块画布」：与博客、关于、后台保持同一套承载语言。
-   改版前标题、搜索框、题目卡片直接散落在渐变背景上，卡片边框与背景
-   几乎没有分界，整页像没做完。 */
 .take {
-  width: calc(100% - 2rem);
-  /* 44rem 而不是 60rem：题目卡片的自然宽度约 34rem，画布再宽就只剩空白。
-     考试页的目标是「专注一题」，宽度本身就是干扰控制的一部分。 */
-  max-width: 44rem;
-  /* 下限用固定值而不是 100vh：题目少时（例如 6 题）画布若撑满整屏，
-     下方会空出近半屏，看起来像加载失败。内容多时画布自然被撑高。 */
-  min-height: 34rem;
-  margin: 1.5rem auto;
-  /* 左右不留 padding：内层面板（ExamPanel / PracticePanel）自己已有 1.25rem，
-     两层相加会在小屏上白吃掉约 76px 的可视宽度。 */
-  padding: 1.5rem 0 2rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-canvas);
-  box-shadow: var(--shadow-card);
+  width: min(68rem, calc(100% - 3rem));
+  margin: auto;
+  padding-block: clamp(1.25rem, 5vh, 4rem);
 }
-
-.state {
-  padding: 5rem 1.25rem;
-  text-align: center;
-  color: var(--color-text-muted);
-}
-
-.state__title {
-  margin: 0 0 0.5rem;
-  font-size: var(--text-lg);
-  color: var(--color-text);
-}
-
-.state__hint {
-  margin: 0;
-  font-size: var(--text-sm);
-}
-
-@media (max-width: 48rem) {
-  .take {
-    width: calc(100% - 1rem);
-    margin: 0.5rem auto;
-    padding: 0.75rem 0 1.5rem;
-  }
+@media (max-width:56rem) {
+  .take { width:min(42rem, calc(100% - 1rem)); padding-block:.5rem 1rem; }
+  .take:has(.question-actions) { padding-bottom:calc(5.3rem + env(safe-area-inset-bottom)); }
 }
 </style>

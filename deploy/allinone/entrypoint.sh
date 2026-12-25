@@ -41,24 +41,23 @@ touch "$SECRETS_FILE"
 chmod 600 "$SECRETS_FILE"
 
 if [ -z "${SECRET_KEY:-}" ]; then
-  SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+  SECRET_KEY="$(openssl rand -hex 48)"
   persist_secret SECRET_KEY "$SECRET_KEY"
 fi
 if [ -z "${FERNET_KEY:-}" ]; then
-  FERNET_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+  FERNET_KEY="$(openssl rand -base64 32 | tr '+/' '-_')"
   persist_secret FERNET_KEY "$FERNET_KEY"
 fi
 if [ -z "${MYSQL_PASSWORD:-}" ]; then
-  MYSQL_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+  MYSQL_PASSWORD="$(openssl rand -hex 16)"
   persist_secret MYSQL_PASSWORD "$MYSQL_PASSWORD"
 fi
 if [ -z "${MYSQL_ROOT_PASSWORD:-}" ]; then
-  MYSQL_ROOT_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+  MYSQL_ROOT_PASSWORD="$(openssl rand -hex 16)"
   persist_secret MYSQL_ROOT_PASSWORD "$MYSQL_ROOT_PASSWORD"
 fi
 
 # Safe production defaults
-export QINGCI_RUST_ROUTES=1
 export APP_ENV="${APP_ENV:-production}"
 export APP_NAME="${APP_NAME:-qingci-web}"
 export SITE_DOMAIN="${SITE_DOMAIN:-localhost}"
@@ -106,7 +105,6 @@ chmod 644 "$RUNTIME_ENV"
 MEILI_PID=""
 MYSQL_PID=""
 GATEWAY_PID=""
-UVICORN_PID=""
 NGINX_PID=""
 
 shutdown() {
@@ -114,10 +112,6 @@ shutdown() {
   if [ -n "$NGINX_PID" ] && kill -0 "$NGINX_PID" 2>/dev/null; then
     nginx -s quit >/dev/null 2>&1 || kill -TERM "$NGINX_PID" 2>/dev/null || true
     wait "$NGINX_PID" 2>/dev/null || true
-  fi
-  if [ -n "$UVICORN_PID" ] && kill -0 "$UVICORN_PID" 2>/dev/null; then
-    kill -TERM "$UVICORN_PID" 2>/dev/null || true
-    wait "$UVICORN_PID" 2>/dev/null || true
   fi
   if [ -n "$GATEWAY_PID" ] && kill -0 "$GATEWAY_PID" 2>/dev/null; then
     kill -TERM "$GATEWAY_PID" 2>/dev/null || true
@@ -206,16 +200,16 @@ SQL
   fi
 
   if [ -z "${DATABASE_URL:-}" ]; then
-    ENC_PASS="$(python -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["MYSQL_PASSWORD"], safe=""))')"
-    export DATABASE_URL="mysql+asyncmy://${MYSQL_USER}:${ENC_PASS}@127.0.0.1:3306/${MYSQL_DATABASE}"
+    ENC_PASS=$(printf '%s' "$MYSQL_PASSWORD" | od -An -t x1 -v | awk '{for(i=1;i<=NF;i++)printf "%%%s",$i}')
+    export DATABASE_URL="mysql://${MYSQL_USER}:${ENC_PASS}@127.0.0.1:3306/${MYSQL_DATABASE}"
   fi
 fi
 
-# ---------------- 2. Alembic Migrations ----------------
+# ---------------- 2. Database schema ----------------
 cd /app
 if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
-  echo "[qingci-allinone] running alembic upgrade head..."
-  gosu appuser alembic upgrade head
+  echo "[qingci-allinone] running qingci-gateway migrate..."
+  gosu appuser qingci-gateway migrate
 fi
 
 # Start the embedded index only on loopback. Never expose a master key in argv.
@@ -238,7 +232,7 @@ if [ "$MEILI_ENABLED" = true ] && [ "$MEILI_URL" = http://127.0.0.1:7700 ]; then
     sleep 1
   done
   if curl -fs --max-time 2 "$MEILI_URL/health" >/dev/null; then
-    gosu appuser python -m app.cli rebuild-search --if-missing ||
+    gosu appuser qingci-gateway rebuild-search --if-missing ||
       echo "[qingci-allinone] search bootstrap failed; run reindex after checking logs" >&2
   else
     echo "[qingci-allinone] search unavailable; article search will use SQL" >&2
@@ -265,17 +259,8 @@ fi
 
 # ---------------- 4. Start Core Services ----------------
 echo "[qingci-allinone] starting Rust gateway on 127.0.0.1:8001..."
-gosu appuser env GATEWAY_BIND="127.0.0.1:8001" CERT_DIR="$CERT_DIR" SITES_DIR="$SITES_DIR" DROPS_DIR="$DROPS_DIR" CERT_RELOAD_CMD="$CERT_RELOAD_CMD" /usr/local/bin/qingci-gateway >> "$LOG_DIR/gateway.log" 2>&1 &
+gosu appuser env GATEWAY_BIND="127.0.0.1:8001" CERT_DIR="$CERT_DIR" SITES_DIR="$SITES_DIR" DROPS_DIR="$DROPS_DIR" CERT_RELOAD_CMD="$CERT_RELOAD_CMD" /usr/local/bin/qingci-gateway >> "$LOG_DIR/gateway.log" 2>> "$LOG_DIR/app.log" &
 GATEWAY_PID=$!
-
-echo "[qingci-allinone] starting FastAPI backend on 127.0.0.1:8000..."
-gosu appuser uvicorn app.main:app \
-  --host 127.0.0.1 \
-  --port 8000 \
-  --workers "${UVICORN_WORKERS:-2}" \
-  --proxy-headers \
-  --forwarded-allow-ips="${FORWARDED_ALLOW_IPS}" &
-UVICORN_PID=$!
 
 echo "[qingci-allinone] starting Nginx on :80 / :443..."
 nginx -g "daemon off;" &
@@ -304,11 +289,6 @@ while true; do
   fi
   if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
     echo "[qingci-allinone] qingci-gateway exited unexpectedly" >&2
-    shutdown
-    exit 1
-  fi
-  if ! kill -0 "$UVICORN_PID" 2>/dev/null; then
-    echo "[qingci-allinone] uvicorn exited unexpectedly" >&2
     shutdown
     exit 1
   fi

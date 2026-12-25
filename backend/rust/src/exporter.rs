@@ -1,5 +1,3 @@
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet};
 use serde_json::Value;
 
@@ -306,7 +304,7 @@ fn write_sheet(
     Ok(())
 }
 
-pub(crate) fn export_exam_csv_core(payload_json: &str) -> Result<Vec<u8>, String> {
+pub fn export_exam_csv_core(payload_json: &str) -> Result<Vec<u8>, String> {
     let payload: Value =
         serde_json::from_str(payload_json).map_err(|e| format!("invalid payload_json: {e}"))?;
     let mut out = Vec::from(UTF8_BOM);
@@ -326,7 +324,7 @@ pub(crate) fn export_exam_csv_core(payload_json: &str) -> Result<Vec<u8>, String
     Ok(out)
 }
 
-pub(crate) fn export_exam_xlsx_core(payload_json: &str, site_url: &str) -> Result<Vec<u8>, String> {
+pub fn export_exam_xlsx_core(payload_json: &str, site_url: &str) -> Result<Vec<u8>, String> {
     let payload: Value =
         serde_json::from_str(payload_json).map_err(|e| format!("invalid payload_json: {e}"))?;
     let summary = payload.get("summary").unwrap_or(&Value::Null);
@@ -471,10 +469,7 @@ pub(crate) fn export_exam_xlsx_core(payload_json: &str, site_url: &str) -> Resul
     workbook.save_to_buffer().map_err(|e| e.to_string())
 }
 
-pub(crate) fn export_simple_xlsx_core(
-    sheet_name: &str,
-    rows_json: &str,
-) -> Result<Vec<u8>, String> {
+pub fn export_simple_xlsx_core(sheet_name: &str, rows_json: &str) -> Result<Vec<u8>, String> {
     let rows: Vec<Vec<Value>> =
         serde_json::from_str(rows_json).map_err(|e| format!("invalid rows_json: {e}"))?;
     let mut workbook = Workbook::new();
@@ -486,27 +481,4 @@ pub(crate) fn export_simple_xlsx_core(
         }
     }
     workbook.save_to_buffer().map_err(|e| e.to_string())
-}
-
-#[pyfunction]
-pub fn export_exam_csv(py: Python<'_>, payload_json: &str) -> PyResult<Vec<u8>> {
-    let owned = payload_json.to_string();
-    py.detach(|| export_exam_csv_core(&owned))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn export_exam_xlsx(py: Python<'_>, payload_json: &str, site_url: &str) -> PyResult<Vec<u8>> {
-    let owned = payload_json.to_string();
-    let url = site_url.to_string();
-    py.detach(|| export_exam_xlsx_core(&owned, &url))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn export_simple_xlsx(py: Python<'_>, sheet_name: &str, rows_json: &str) -> PyResult<Vec<u8>> {
-    let name = sheet_name.to_string();
-    let rows = rows_json.to_string();
-    py.detach(|| export_simple_xlsx_core(&name, &rows))
-        .map_err(PyValueError::new_err)
 }

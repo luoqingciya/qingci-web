@@ -3,7 +3,7 @@
 .github
 docs/*.md
 
-# Python & Node caches / virtualenvs / artifacts
+# Exclude local caches, retired environments and build outputs
 **/__pycache__
 **/*.py[cod]
 **/.venv

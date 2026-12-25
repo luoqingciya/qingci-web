@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, MathematicalOps, RoundingStrategy};
 use serde::{Deserialize, Serialize};
@@ -15,7 +13,7 @@ const SCORE_BANDS: &[(&str, f64, f64)] = &[
     ("≥90%", 90.0, 100.0),
 ];
 
-pub(crate) type ScoreSummaryTuple = (
+pub type ScoreSummaryTuple = (
     usize,
     Option<String>,
     Option<String>,
@@ -624,7 +622,7 @@ fn compute_rankings(submissions: &[ParsedSubmission]) -> BTreeMap<i64, RankingOu
         .collect()
 }
 
-pub(crate) fn neutralize_formula_core(value: &str) -> String {
+pub fn neutralize_formula_core(value: &str) -> String {
     let trimmed = value.trim_start();
     if trimmed.starts_with(['=', '+', '-', '@']) || value.starts_with(['\t', '\r']) {
         format!("'{value}")
@@ -633,7 +631,7 @@ pub(crate) fn neutralize_formula_core(value: &str) -> String {
     }
 }
 
-pub(crate) fn compute_score_summary_core(
+pub fn compute_score_summary_core(
     scores: &[String],
     max_score: &str,
     pass_score: &str,
@@ -670,7 +668,7 @@ pub(crate) fn compute_score_summary_core(
     ))
 }
 
-pub(crate) fn build_exam_statistics_core(
+pub fn build_exam_statistics_core(
     questions_json: &str,
     submissions_json: &str,
     participant_count: usize,
@@ -722,7 +720,7 @@ pub(crate) fn build_exam_statistics_core(
     serde_json::to_string(&payload).map_err(|e| format!("serialize exam stats failed: {e}"))
 }
 
-pub(crate) fn knowledge_mastery_core(
+pub fn knowledge_mastery_core(
     questions_json: &str,
     submissions_json: &str,
 ) -> Result<String, String> {
@@ -733,7 +731,7 @@ pub(crate) fn knowledge_mastery_core(
     serde_json::to_string(&rows).map_err(|e| format!("serialize knowledge mastery failed: {e}"))
 }
 
-pub(crate) fn rank_submissions_core(submissions_json: &str) -> Result<String, String> {
+pub fn rank_submissions_core(submissions_json: &str) -> Result<String, String> {
     let submissions = parse_submissions(submissions_json)?;
     let rankings: BTreeMap<String, RankingOut> = compute_rankings(&submissions)
         .into_iter()
@@ -742,7 +740,7 @@ pub(crate) fn rank_submissions_core(submissions_json: &str) -> Result<String, St
     serde_json::to_string(&rankings).map_err(|e| format!("serialize rankings failed: {e}"))
 }
 
-pub(crate) fn build_student_report_core(
+pub fn build_student_report_core(
     questions_json: &str,
     submissions_json: &str,
     submission_id: i64,
@@ -867,137 +865,4 @@ pub(crate) fn build_student_report_core(
     };
 
     serde_json::to_string(&report).map_err(|e| format!("serialize student report failed: {e}"))
-}
-
-#[pyfunction]
-pub fn neutralize_formula(value: &str) -> String {
-    neutralize_formula_core(value)
-}
-
-#[pyfunction]
-pub fn compute_score_summary(
-    scores: Vec<String>,
-    max_score: String,
-    pass_score: String,
-) -> PyResult<ScoreSummaryTuple> {
-    compute_score_summary_core(&scores, &max_score, &pass_score).map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn stats_mean(values: Vec<String>) -> PyResult<Option<String>> {
-    let parsed: Vec<Decimal> = values
-        .iter()
-        .map(|s| parse_dec(s, "value"))
-        .collect::<Result<_, _>>()
-        .map_err(PyValueError::new_err)?;
-    Ok(mean_dec(&parsed).map(fmt2))
-}
-
-#[pyfunction]
-pub fn stats_median(values: Vec<String>) -> PyResult<Option<String>> {
-    let parsed: Vec<Decimal> = values
-        .iter()
-        .map(|s| parse_dec(s, "value"))
-        .collect::<Result<_, _>>()
-        .map_err(PyValueError::new_err)?;
-    Ok(median_dec(&parsed).map(fmt2))
-}
-
-#[pyfunction]
-pub fn stats_population_std(values: Vec<String>) -> PyResult<Option<String>> {
-    let parsed: Vec<Decimal> = values
-        .iter()
-        .map(|s| parse_dec(s, "value"))
-        .collect::<Result<_, _>>()
-        .map_err(PyValueError::new_err)?;
-    population_std_dec(&parsed)
-        .map(|opt| opt.map(fmt2))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn stats_rate(numerator: String, denominator: String) -> PyResult<Option<String>> {
-    let num = parse_dec(&numerator, "numerator").map_err(PyValueError::new_err)?;
-    let den = parse_dec(&denominator, "denominator").map_err(PyValueError::new_err)?;
-    Ok(rate_dec(num, den).map(fmt2))
-}
-
-#[pyfunction]
-#[pyo3(signature = (exam_pass_score=None, max_score="0".to_string()))]
-pub fn stats_resolve_pass_score(
-    exam_pass_score: Option<String>,
-    max_score: String,
-) -> PyResult<String> {
-    let explicit = exam_pass_score
-        .map(|s| parse_dec(&s, "exam_pass_score"))
-        .transpose()
-        .map_err(PyValueError::new_err)?;
-    let max_d = parse_dec(&max_score, "max_score").map_err(PyValueError::new_err)?;
-    Ok(fmt2(resolve_pass_score_dec(explicit, max_d)))
-}
-
-#[pyfunction]
-pub fn stats_score_distribution_json(scores: Vec<String>, max_score: String) -> PyResult<String> {
-    let max_d = parse_dec(&max_score, "max_score").map_err(PyValueError::new_err)?;
-    let parsed: Vec<Decimal> = scores
-        .iter()
-        .map(|s| parse_dec(s, "score"))
-        .collect::<Result<_, _>>()
-        .map_err(PyValueError::new_err)?;
-    let bands = build_bands(&score_buckets(&parsed, max_d));
-    serde_json::to_string(&bands).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-#[pyfunction]
-#[pyo3(signature = (count, ratio="0.27".to_string()))]
-pub fn stats_discrimination_group_size(count: usize, ratio: String) -> PyResult<usize> {
-    let ratio_d = parse_dec(&ratio, "ratio").map_err(PyValueError::new_err)?;
-    Ok(discrimination_group_size_core(count, ratio_d))
-}
-
-#[pyfunction]
-#[pyo3(signature = (questions_json, submissions_json, participant_count, exam_pass_score=None))]
-pub fn build_exam_statistics_json(
-    py: Python<'_>,
-    questions_json: &str,
-    submissions_json: &str,
-    participant_count: usize,
-    exam_pass_score: Option<String>,
-) -> PyResult<String> {
-    let q = questions_json.to_string();
-    let s = submissions_json.to_string();
-    py.detach(|| build_exam_statistics_core(&q, &s, participant_count, exam_pass_score.as_deref()))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn knowledge_mastery_json(
-    py: Python<'_>,
-    questions_json: &str,
-    submissions_json: &str,
-) -> PyResult<String> {
-    let q = questions_json.to_string();
-    let s = submissions_json.to_string();
-    py.detach(|| knowledge_mastery_core(&q, &s))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn rank_submissions_json(py: Python<'_>, submissions_json: &str) -> PyResult<String> {
-    let s = submissions_json.to_string();
-    py.detach(|| rank_submissions_core(&s))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn build_student_report_json(
-    py: Python<'_>,
-    questions_json: &str,
-    submissions_json: &str,
-    submission_id: i64,
-) -> PyResult<String> {
-    let q = questions_json.to_string();
-    let s = submissions_json.to_string();
-    py.detach(|| build_student_report_core(&q, &s, submission_id))
-        .map_err(PyValueError::new_err)
 }

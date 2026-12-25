@@ -4,18 +4,16 @@
 
 | 方式 | 适用场景 | 配置与数据 |
 | --- | --- | --- |
-| All-in-One | 单机，想用一条命令安装 | `.env.allinone`，一个持久卷 `qingci_data` 挂到 `/data`。内含 Nginx、MySQL 8.4、Meilisearch 1.12.8、Rust 网关和 FastAPI |
+| All-in-One | 单机，想用一条命令安装 | `.env.allinone`，一个持久卷 `qingci_data` 挂到 `/data`。内含 Nginx、MySQL 8.4、Meilisearch 1.12.8、Rust 网关 |
 | 分容器 Compose | 已有数据库、搜索服务、反向代理或外部 Docker 网络 | `.env`，`api` 与 `web`，可选 `db` 和 `search` 两个 profile。数据库服务名是 `mysql` |
 
-正式镜像和离线包面向 **Linux amd64**。宿主机需预装 Docker Engine、Docker Compose v2.20.2 或更高版本、Bash、tar、gzip、sha256sum。配置向导使用 Python 3 或 OpenSSL 生成随机值。为镜像导入、MySQL、搜索索引及备份留出磁盘空间。两种方式择一，固定部署目录和 Compose 项目名，以免升级时挂到新的空卷。
+正式镜像和离线包面向 **Linux amd64**。宿主机需预装 Docker Engine、Docker Compose v2.20.2 或更高版本、Bash、tar、gzip、sha256sum。配置向导从系统随机源生成密钥，建议安装 OpenSSL。为镜像导入、MySQL、搜索索引及备份留出磁盘空间。两种方式择一，固定部署目录和 Compose 项目名，以免升级时挂到新的空卷。
 
 ### 网关与后端健康检查
 
-两种部署都需要 Rust 网关和 FastAPI。容器分别检查 `127.0.0.1:8001/health` 和 `127.0.0.1:8000/api/health`。公开的 `/api/health` 由 Rust 响应，单独检查它无法判断密码登录或后台编辑是否可用。分体部署请同时更新同一版本的 `api` 和 `web`，避免旧代理把请求转发到已移除的 Python 接口。Web 容器对外支持双栈，访问 API 容器时使用内部 IPv4。
+所有 API、WebSocket 和站点元数据请求均由同一 Rust 服务 `qingci-gateway` 处理。容器内用 `127.0.0.1:8001/health` 检查进程，另用 `/api/health/db` 验证数据库。升级分容器部署时同时更新同一版本的 `api` 和 `web`。旧版代理规则也须同步替换。
 
-使用自建 OpenResty 直接代理 API 容器时，参考 [location 配置](../deploy/openresty/qingci-locations.conf)。宿主机网络模式下需将 8000 和 8001 分别绑定到宿主机回环地址。若外层代理直接指向内置 Nginx，继续转发到原有 HTTP 或 HTTPS 入口即可，无需对外开放这两个端口。保留原始 Host、端口和协议，避免后台写入触发来源校验。
-
-使用自定义代理规则时，将 `/api/ws/dashboard`、`/api/ws/todos`、`/api/ws/notes` 及待办和笔记的子路径转到 8001。工作台 AI 和数据库规整接口仍由 8000 处理。具体分工见[开发指南](dev-guide.md#rust-routes)。
+使用自建 OpenResty 直接代理 API 容器时，参考 [location 配置](../deploy/openresty/qingci-locations.conf)。宿主机网络模式下将 8001 绑定到宿主机回环地址。若外层代理指向内置 Nginx，继续转发到原有 HTTP 或 HTTPS 入口，无需对外开放网关端口。保留原始 Host、端口、协议和 WebSocket 升级头。具体路由见[开发指南](dev-guide.md#rust-routes)。
 
 升级后将以下域名换成自己的后台域名，检查两次响应是否都包含 `X-Qingci-Runtime: rust`。不携带 Cookie 时，初始化状态应返回 200，工作台仪表盘应返回 401。若仪表盘返回 404，请核对代理配置与容器版本。
 
@@ -42,20 +40,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。下表以 v1.3.9 为例。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用首个纯 Rust 版本 v1.3.10。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.9-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.9-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.9-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.10-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.10-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.10-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.9
+version=v1.3.10
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -76,7 +74,7 @@ bash install-offline.sh "$mode" init
 
 一体化默认映射 80 和 443。健康检查只验证 HTTP 和 API，内置 Nginx 收到证书后才监听 443。首次安装时，联网和离线向导均可填写服务器上的证书绝对路径。证书须覆盖 `admin.example.com`，可使用包含该域名的多域名证书或 `*.example.com`。仅含 `example.com` 的证书无法用于后台。
 
-如果已启动，可在原部署目录任选一种方式补装，无需重装镜像或删除卷。旧版 v1.3.1 部署包未包含此命令，可从本版源码一起复制 `allinone-manage.sh` 和 `deploy/allinone/bootstrap_tls.py` 并保留相对路径。
+如果已启动，可在原部署目录任选一种方式补装，无需重装镜像或删除卷。请使用与运行镜像同版的工具包。
 
 ```bash
 # ZIP 根目录包含 fullchain.pem 和 privkey.pem
@@ -142,6 +140,29 @@ docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --n
 
 终端仅支持直连。旧中转书签不会自动连接，核对直连地址后更新书签。旧密钥丢失时请重新填写 SSH 密码或私钥。
 
+<a id="host-files"></a>
+### 在后台浏览上传文件、托管站点和宿主机目录
+
+管理员登录后进入「基础设施 → 文件浏览」（后台路径 `/files`）。默认可只读浏览上传目录和托管站点目录，支持预览与下载。后台不会自动取得宿主机文件系统的访问权。若要临时查看远端服务器文件，可通过「终端」的 SFTP 使用已有 SSH 权限。
+
+要显示常用的宿主机目录，请先在宿主机准备一个专用目录，确保容器运行用户有读取权限。只挂载需要共享的普通文件，避免包含私钥、配置、备份或其他机密文件。请勿挂载根目录、用户主目录或 Docker 套接字。以下命令在原部署目录执行，沿用原项目名、镜像标签和数据卷。根据部署方式任选一组，容器可能短暂重建。
+
+```bash
+# 一体化
+FILE_BROWSER_SOURCE=/srv/共享目录 docker compose --env-file .env.allinone \
+  -f docker-compose.allinone.yml -f docker-compose.files.yml \
+  up -d --no-build --pull never qingci
+
+# 分容器
+FILE_BROWSER_SOURCE=/srv/共享目录 docker compose \
+  -f docker-compose.yml -f docker-compose.files-api.yml \
+  up -d --no-build --pull never api
+```
+
+`FILE_BROWSER_SOURCE` 必须是 Docker 主机上已存在的绝对路径。也可将该变量写入对应环境文件。设置 `FILE_BROWSER_SOURCE` 后，安装与升级脚本自动追加只读覆盖文件。手动运行 `docker compose` 时仍须使用对应的 `-f` 参数，自建网络也要显式传入网络覆盖文件，例如 `-f docker-compose.qingci-network.yml`。撤销共享时，先清除该变量，再移除文件浏览覆盖文件并按原网络编排重建对应服务。直接使用 Docker 时，等效的只读挂载为 `-v /srv/共享目录:/mnt/host-files:ro`。
+
+镜像中 `FILE_BROWSER_HOST_DIR` 默认指向 `/mnt/host-files`。在本机直接运行网关时，可将此变量指向专用目录的绝对路径。重启后从「宿主机目录」核对能否列出预期文件。隐藏文件、符号链接等不会显示。宿主机共享目录请独立备份。
+
 ### 内存与备份空间
 
 一体化使用 `.env.allinone`，分容器使用 `.env`。修改后按第五节用原项目和数据卷重建相关容器。使用 `docker stats --no-stream` 在相近负载下对比，结合运维页的 MySQL 缓冲池命中率、慢查询和接口延迟判断。
@@ -149,7 +170,6 @@ docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --n
 | 参数 | 默认值与取舍 |
 | --- | --- |
 | `MYSQL_BUFFER_POOL_SIZE` | 仅内置 MySQL 生效。新装默认 `128M`，旧配置中的 `256M` 会保留。小站可改为 `128M`，持续出现磁盘读取增多或慢查询时可调回。日志缓冲区为 16M，性能统计保持开启，保留的历史记录减少 |
-| `UVICORN_WORKERS` | 默认 2。低流量且内存紧张可改为 1，先评估并发考试、上传和导出时的响应延迟 |
 | `MALLOC_ARENA_MAX` | 默认 2，限制 glibc 分配区数量。高并发时可按实测调整 |
 
 本地导出和 WebDAV 备份把压缩后的表暂存到容器临时目录，再生成归档。请为两者同时存在预留磁盘空间。恢复时还会暂存解压的表。如将临时目录挂载为 tmpfs，这部分会占用内存。
@@ -170,12 +190,14 @@ docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --n
 ```bash
 bash allinone-manage.sh reindex
 # 或分容器
-docker compose exec -T api python -m app.cli rebuild-search
+docker compose exec -T api qingci-gateway rebuild-search
 ```
 
 访问 `/api/search?q=关键词&type=post`。`data.degraded=false` 表示引擎完成查询。若返回 true，检查服务健康、密钥、日志和索引。内置进程异常退出时文章搜索会降级。修复后重启并视情况重建索引。
 
 ## 五、升级和回退
+
+纯 Rust 服务可直接接管已迁移到 v1.3.9 数据库结构的站点。旧库请先在原版本备份，然后用 v1.3.9 升级至 `b92688773307`，核验后再切换服务。保留原 `SECRET_KEY`、`FERNET_KEY`、RP 配置和数据卷。详细步骤见[数据库说明](database.md)。
 
 1. 核对 [上线清单](launch-checklist.md)，保存当前镜像版本和完整数据备份。**沿用原部署目录、配置文件、项目名和卷**。先核对编排差异，保留自定义网络、端口和覆盖文件。勿执行 `down -v`。
 2. 离线升级按第三节校验并解开新版工具包，保留镜像包，执行 `bash install-offline.sh allinone upgrade` 或 `bash install-offline.sh compose upgrade`。一体化原容器须处于运行状态。分容器升级前请自行完成数据库快照。
@@ -183,16 +205,16 @@ docker compose exec -T api python -m app.cli rebuild-search
 
 ```bash
 # 一体化。也可通过 QINGCI_RELEASE_TAG 指定目标版本
-QINGCI_RELEASE_TAG=v1.3.9 bash allinone-manage.sh upgrade
+bash allinone-manage.sh upgrade
 bash allinone-manage.sh status
 
-# 分容器。先在 .env 中设置 IMAGE_TAG=v1.3.9
+# 分容器。先在 .env 中将 IMAGE_TAG 设为目标版本
 docker compose pull
 docker compose up -d --no-build --wait --wait-timeout 240
 docker compose ps
 ```
 
-仅调整配置时，执行 `docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --pull never --no-build` 或 `docker compose up -d --pull never --no-build`。单纯 restart 不会更新环境变量。确认服务健康，检查数据库、文章搜索、上传文件和登录。新装或升级时等待健康检查通过再切流量。
+手动更新使用[文件浏览挂载](#host-files)或自定义网络的站点时，还需带上原有的 `-f` 覆盖文件。默认编排下仅调整配置时，执行 `docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --pull never --no-build` 或 `docker compose up -d --pull never --no-build`。单纯 restart 不会更新环境变量。确认服务健康，检查数据库、文章搜索、上传文件和登录。新装或升级时等待健康检查通过再切流量。
 
 一体化升级会在数据卷创建数据库快照并保留本地回退镜像。如果新容器启动或健康检查失败，脚本尝试回退应用镜像。自动回退不恢复数据或旧编排。分容器手动回退时恢复原配置和镜像标签，确认本地存在旧镜像后执行 `docker compose up -d --pull never --no-build --wait`。如涉及不兼容迁移，请先停止写入，按[备份与恢复](backup-restore.md)恢复匹配版本的数据。
 
@@ -200,8 +222,8 @@ docker compose ps
 
 | 现象 | 排查方式 |
 | --- | --- |
-| 后台能预览背景图，前台仍是黑底或默认夜景 | 升级到 v1.3.9 并刷新前台。在“站点设置 → 外观与主题”确认已保存，检查前台域名下的图片地址能否打开。首页首屏优先显示轮播图，可在关于页核对全局背景 |
-| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 升级至 v1.3.9。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
+| 后台能预览背景图，前台仍是黑底或默认夜景 | 更新到目标版本并刷新前台。在“站点设置 → 外观与主题”确认已保存，检查前台域名下的图片地址能否打开。首页首屏优先显示轮播图，可在关于页核对全局背景 |
+| 保存 Nginx 设置后 Passkey 登录和添加设备报错 500 | 更新配套代理配置。保留原 RP ID，核对 RP_ORIGIN 与后台地址。以新装为例，SITE_DOMAIN 填 `example.com`，RP_ID 填 `admin.example.com`，RP_ORIGIN 填 `https://admin.example.com`。无需删除设备 |
 | 容器启动失败 | 一体化运行 `bash allinone-manage.sh logs`，分容器运行 `docker compose logs --tail 100 api web`。核对密钥、数据库和迁移 |
 | 容器 healthy，后台提示 ERR_CONNECTION_CLOSED | 参考[首次配置 HTTPS](#首次配置-https) 检查证书。内置 HTTPS 验证通过后仍无法访问时，核对 DNS、映射端口、防火墙与外部反代 |
 | 搜索无结果 | 检查一体化 `/data/logs/meili.log` 或 `docker compose logs meilisearch`。确认已发布、分词命中和索引文档数 |
@@ -209,10 +231,10 @@ docker compose ps
 | 离线时要求拉取镜像 | 核对 VERSION、IMAGE_TAG、镜像架构及配置中服务标签。用 `docker image ls` 和 `docker compose config --images` 比较 |
 | 外部代理上传 413 或写入 403 | 核对请求体大小、站点 Origin、Host 与转发协议。WebSSH 还要支持 WebSocket |
 
-分容器可在宿主机用 `docker compose exec -T api python -m app.cli` 调用 `purge-sessions`、`purge-snapshots --days 30`、`notify-todo-due --tz-offset -480`。按需安排定时任务并监控执行结果。
+分容器可在宿主机用 `docker compose exec -T api qingci-gateway` 调用 `purge-sessions`、`purge-snapshots --days 30`、`notify-todo-due --tz-offset-minutes -480`。按需安排定时任务并监控执行结果。
 
 ## 七、维护者发版
 
 统一项目版本、Cargo 和 npm 锁文件、脚本默认版本与 [发行说明](release-notes.md)。先推送 main 并等待 CI 成功，再推送带注释的 `vX.Y.Z` 标签。Docker Publish 校验编排，构建并推送 GHCR 的 `qingci-web-api`、`qingci-web-web` 和 `qingci-web-allinone`。正式标签还会更新 latest，生成两种 Linux amd64 镜像包、部署包和校验清单并附加到 GitHub Release。手动从分支触发构建不会创建正式附件。
 
-安装包由 `deploy/package-offline.sh` 生成。重试失败的发布任务时核对同一标签，上传前检查既有附件。源码构建可在仓库根目录执行 `docker build -f Dockerfile.allinone -t qingci-web-allinone:local .`。传统 `release.sh` 和 `deploy.sh` 仅面向历史宿主机部署，不提供 Docker 离线镜像。
+安装包由 `deploy/package-offline.sh` 生成。重试失败的发布任务时核对同一标签，上传前检查既有附件。源码构建可在仓库根目录执行 `docker build -f Dockerfile.allinone -t qingci-web-allinone:local .`。

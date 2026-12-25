@@ -15,10 +15,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.allinone.yml}"
 ENV_FILE="${ENV_FILE:-.env.allinone}"
+source ./deploy/compose-files.sh
+qingci_compose_files allinone "$ENV_FILE"
 SERVICE_NAME="qingci"
-if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.9; fi
+if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.10; fi
 release_tag="${QINGCI_RELEASE_TAG:-$release_tag}"
 [[ "$release_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "镜像标签格式不正确" >&2; exit 2; }
 umask 077
@@ -30,9 +31,9 @@ err()   { printf '\033[31m[ERR ]\033[0m %s\n' "$*" >&2; }
 
 compose() {
   if [[ -f "$ENV_FILE" ]]; then
-    docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+    docker compose --env-file "$ENV_FILE" "${QC_COMPOSE[@]}" "$@"
   else
-    docker compose -f "$COMPOSE_FILE" "$@"
+    docker compose "${QC_COMPOSE[@]}" "$@"
   fi
 }
 
@@ -94,7 +95,7 @@ snapshot_db() {
     mkdir -p /data/pre-upgrade-backups
     . /data/secrets.env
     MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump --socket=/run/mysqld/mysqld.sock -u root \
-      --single-transaction --routines --triggers --no-tablespaces "${MYSQL_DATABASE:-qingci_web}" | gzip > "$1.tmp"
+      --single-transaction --routines --triggers --hex-blob --no-tablespaces "${MYSQL_DATABASE:-qingci_web}" | gzip > "$1.tmp"
     gzip -t "$1.tmp"
     mv "$1.tmp" "$1"
     ls -1t /data/pre-upgrade-backups/mysql-*.sql.gz | tail -n +6 | xargs -r rm --
@@ -136,26 +137,21 @@ cmd_https() {
     err "用法: $0 https <证书链 PEM> <私钥 PEM> 或 $0 https <证书 ZIP>"
     return 1
   fi
-  local file origin program
+  local file origin
   for file in "$@"; do
     [[ -f "$file" && -r "$file" && -s "$file" ]] || { err "无法读取 $file"; return 1; }
   done
   origin="$(admin_origin)"
   [[ "$origin" == https://* ]] || { err "请先配置 HTTPS 的 RP_ORIGIN 并重建容器"; return 1; }
-  program="$(cat deploy/allinone/bootstrap_tls.py)"
+  compose exec -T "$SERVICE_NAME" grep -q 'bootstrap-tls' /usr/local/bin/qingci-reindex || {
+    err "请先将旧版容器升级到支持证书导入的 Rust 镜像。"
+    return 1
+  }
   # 只通过标准输入传输证书与私钥。容器 exec 需重新加载入口脚本生成的密钥。
   {
     cat -- "$1"
     if (( $# == 2 )); then printf '\0'; cat -- "$2"; fi
-  } | compose exec -T "$SERVICE_NAME" sh -eu -c '
-    cd /app
-    set -a
-    . /data/secrets.env
-    set +a
-    unset MYSQL_ROOT_PASSWORD
-    export MEILI_MASTER_KEY="${MEILI_MASTER_KEY:-${EMBEDDED_SEARCH_KEY:-}}"
-    exec gosu appuser python -c "$1" "$2"
-  ' bootstrap "$program" "$#"
+  } | compose exec -T "$SERVICE_NAME" /usr/local/bin/qingci-reindex bootstrap-tls "$#"
   ok "已验证内置 HTTPS。请确认 DNS 和防火墙后访问 ${origin}/setup"
 }
 
@@ -208,12 +204,12 @@ RP_ORIGIN=$origin
 APP_ENV=production
 APP_NAME=qingci-web
 SITE_DOMAIN=${domain}
+FILE_BROWSER_SOURCE='${QC_SOURCE}'
 HTTP_BIND=${http_port}
 HTTPS_BIND=${https_port}
 FORCE_HTTPS=false
 SETUP_TOKEN=${setup_token}
 MYSQL_BUFFER_POOL_SIZE=${bp}
-UVICORN_WORKERS=2
 LOG_TIMEZONE=Asia/Shanghai
 EOF
   chmod 600 "$ENV_FILE"

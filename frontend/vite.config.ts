@@ -15,14 +15,11 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '^/(sitemap\\.xml|feed\\.xml|robots\\.txt|social-card/)': gateway,
-      '^/api/(auth/(setup/status|me|logout)|ws/(dashboard|todos(/[^/?]+(/status)?)?|notes(/[^/?]+)?)|home/config|search(/status)?|blog/admin/posts/[^/?]+/revisions(/[^/?]+)?|share/admin/shares(/[^/?]+)?|home/about|blog/tags|blog/categories|health(/db)?|blog/posts(/.*)?|blog/archive(/.*)?|share/shares(/.*)?)(?:[?]|$)': gateway,
       '/api/shell/ws': { ...gateway, ws: true },
-      '/api/platform': gateway,
-      '/api/gateway': gateway,
       '/s/': gateway,
       '/go/': gateway,
-      '/api': { target: 'http://localhost:8000', changeOrigin: true },
-      '/uploads': { target: 'http://localhost:8000', changeOrigin: true },
+      '/api': gateway,
+      '/uploads': gateway,
     },
   },
   build: {

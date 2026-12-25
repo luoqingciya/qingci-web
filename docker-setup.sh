@@ -15,6 +15,13 @@ cd "$SCRIPT_DIR"
 
 ENV_FILE="$SCRIPT_DIR/.env"
 OVERRIDE_FILE="$SCRIPT_DIR/docker-compose.override.yml"
+source ./deploy/compose-files.sh
+# 不覆盖用户自建的网络或服务配置。
+if [[ -n "${COMPOSE_FILE:-$(qingci_env_value "$ENV_FILE" COMPOSE_FILE)}" || -f docker-compose.override.yaml ]] ||
+    { [[ -f "$OVERRIDE_FILE" ]] && ! grep -q '^# 由 docker-setup.sh 自动生成' "$OVERRIDE_FILE"; }; then
+  OVERRIDE_FILE="$SCRIPT_DIR/docker-compose.qingci-network.yml"
+fi
+qingci_compose_files compose "$ENV_FILE"
 
 # ---------------- 工具函数 ----------------
 
@@ -35,54 +42,47 @@ has_cmd() {
 }
 
 gen_urlsafe_secret() {
-  local nbytes="${1:-36}"
-  if has_cmd python3; then
-    python3 -c "import secrets; print(secrets.token_urlsafe(${nbytes}))"
-  elif has_cmd openssl; then
-    openssl rand -base64 "$nbytes" | tr -d '\n=' | tr '+/' '-_'
-  else
-    LC_ALL=C tr -dc 'A-Za-z0-9_-' </dev/urandom | head -c "$((nbytes * 4 / 3))"
-  fi
+  head -c "${1:-36}" /dev/urandom | base64 | tr -d '\n=' | tr '+/' '-_'
 }
 
 gen_fernet_key() {
-  if has_cmd python3; then
-    python3 -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())'
-  elif has_cmd openssl; then
-    openssl rand 32 | base64 | tr -d '\n' | tr '+/' '-_'
-  else
-    err "需要 python3 或 openssl 来生成有效 Fernet 密钥。"
-    exit 1
-  fi
+  # Fernet 的 URL-safe Base64 必须保留尾部填充符。
+  head -c 32 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_'
 }
 
 gen_alnum_secret() {
-  local len="${1:-20}"
-  if has_cmd python3; then
-    python3 -c "import secrets, string; alphabet = string.ascii_letters + string.digits; print(''.join(secrets.choice(alphabet) for _ in range(${len})))"
-  elif has_cmd openssl; then
-    openssl rand -base64 "$((len * 2))" | tr -dc 'A-Za-z0-9' | head -c "$len"
-  else
-    LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$len"
-  fi
+  local len="${1:-20}" out=""
+  while (( ${#out} < len )); do
+    out+="$(head -c "$len" /dev/urandom | base64 | LC_ALL=C tr -dc 'A-Za-z0-9')"
+  done
+  printf '%s' "${out:0:len}"
 }
 
 urlencode() {
-  local raw="$1"
-  if has_cmd python3; then
-    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$raw"
-  else
-    local i ch hex out=""
-    LC_ALL=C
-    for ((i = 0; i < ${#raw}; i++)); do
-      ch="${raw:i:1}"
-      case "$ch" in
-        [a-zA-Z0-9._~-]) out+="$ch" ;;
-        *) printf -v hex '%%%02X' "'$ch"; out+="$hex" ;;
-      esac
-    done
-    printf '%s' "$out"
-  fi
+  local raw="$1" i ch hex out="" LC_ALL=C
+  for ((i=0; i<${#raw}; i++)); do
+    ch="${raw:i:1}"
+    case "$ch" in
+      [a-zA-Z0-9._~-]) out+="$ch" ;;
+      *) printf -v hex '%%%02X' "'$ch"; out+="$hex" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+urldecode() {
+  local text="$1" hex ch LC_ALL=C
+  while [[ "$text" =~ ^([^%]*)%([[:xdigit:]]{2})(.*)$ ]]; do
+    printf '%s' "${BASH_REMATCH[1]}"
+    hex="${BASH_REMATCH[2]}"
+    text="${BASH_REMATCH[3]}"
+    # 避免 NUL 或行分隔符在 mapfile 输出中破坏字段边界。
+    case "${hex,,}" in
+      00|0a|0d) printf '%%%s' "$hex" ;;
+      *) printf -v ch '%b' "\\x$hex"; printf '%s' "$ch" ;;
+    esac
+  done
+  printf '%s' "$text"
 }
 
 # 安全读取已有 .env 的键值（不直接 source，避免意外执行内容）
@@ -178,19 +178,21 @@ prompt_yn() {
 }
 
 parse_existing_db_url() {
-  local url="$1"
-  if has_cmd python3 && [[ -n "$url" ]]; then
-    python3 - "$url" <<'PY' 2>/dev/null || true
-import sys
-from urllib.parse import urlparse, unquote
-u = urlparse(sys.argv[1])
-print(u.hostname or "")
-print(u.port or 3306)
-print((u.path or "/qingci_web").lstrip("/") or "qingci_web")
-print(unquote(u.username or ""))
-print(unquote(u.password or ""))
-PY
+  local url="$1" auth host db port user="" pass=""
+  # 旧版 mysql+驱动名 URL 与原生 mysql:// 均可复用。
+  [[ "$url" =~ ^mysql(\+[a-zA-Z0-9_]+)?://([^/?#]+)(/[^?#]*)? ]] || return 0
+  auth="${BASH_REMATCH[2]}"
+  db="${BASH_REMATCH[3]:-}"
+  db="${db#/}"
+  if [[ "$auth" == *@* ]]; then
+    user="${auth%@*}"
+    auth="${auth##*@}"
+    if [[ "$user" == *:* ]]; then pass="${user#*:}"; user="${user%%:*}"; fi
   fi
+  [[ "$auth" =~ ^(\[[^]]+\]|[^:]+)(:([0-9]+))?$ ]] || return 0
+  host="${BASH_REMATCH[1]}"
+  port="${BASH_REMATCH[3]:-3306}"
+  printf '%s\n' "$host" "$port" "$(urldecode "${db:-qingci_web}")" "$(urldecode "$user")" "$(urldecode "$pass")"
 }
 
 strip_url_scheme() {
@@ -240,7 +242,7 @@ if [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   info "检测到本机已导入的镜像标签：${LOCAL_TAGS[*]}"
 fi
 
-release_tag=v1.3.9
+release_tag=v1.3.10
 if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
 DEFAULT_TAG="${QINGCI_RELEASE_TAG:-$(old_val IMAGE_TAG "$release_tag")}"
 if [[ "${QINGCI_OFFLINE:-0}" = 1 ]]; then
@@ -292,7 +294,7 @@ if [[ "$NET_CHOICE" == "2" ]]; then
     EXT_DEFAULT="${EXISTING_EXT_NET:-1panel-network}"
     prompt_input EXTERNAL_NETWORK "请输入要接入的外部 Docker 网络名（例如 1panel-network）" "$EXT_DEFAULT"
   fi
-  ok "将生成 docker-compose.override.yml，使 api/web 接入外部网络: $EXTERNAL_NETWORK"
+  ok "将生成 ${OVERRIDE_FILE##*/}，使 api/web 接入外部网络: $EXTERNAL_NETWORK"
 fi
 
 # ---------------- 第 3 步：数据库配置 ----------------
@@ -342,7 +344,7 @@ if [[ "$DB_MODE" == "1" ]]; then
   fi
   ENC_USER="$(urlencode "$MYSQL_USER")"
   ENC_PASS="$(urlencode "$MYSQL_PASSWORD")"
-  DATABASE_URL="mysql+asyncmy://${ENC_USER}:${ENC_PASS}@mysql:3306/${MYSQL_DATABASE}"
+  DATABASE_URL="mysql://${ENC_USER}:${ENC_PASS}@mysql:3306/$(urlencode "$MYSQL_DATABASE")"
 else
   PARSED_DB=()
   if [[ -n "$OLD_DB_URL" ]]; then
@@ -377,7 +379,8 @@ else
 
   ENC_USER="$(urlencode "$DB_USER")"
   ENC_PASS="$(urlencode "$DB_PASS")"
-  DATABASE_URL="mysql+asyncmy://${ENC_USER}:${ENC_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
+  [[ "$DB_HOST" != *:* || "$DB_HOST" == \[*\] ]] || DB_HOST="[$DB_HOST]"
+  DATABASE_URL="mysql://${ENC_USER}:${ENC_PASS}@${DB_HOST}:${DB_PORT}/$(urlencode "$DB_NAME")"
 fi
 
 # ---------------- 第 4 步：域名与安全密钥 ----------------
@@ -533,12 +536,9 @@ RP_NAME="$(old_val RP_NAME "qingci-web")"
 TOTP_ISSUER="$(old_val TOTP_ISSUER "qingci-web")"
 SITE_URL="$(old_val SITE_URL "")"
 CORS_ORIGINS="$(old_val CORS_ORIGINS "")"
-LOG_LEVEL="$(old_val LOG_LEVEL "INFO")"
+RUST_LOG="$(old_val RUST_LOG "qingci_gateway=info")"
 LOG_TIMEZONE="$(old_val LOG_TIMEZONE "Asia/Shanghai")"
-LOG_TO_FILE="$(old_val LOG_TO_FILE "")"
 EXPOSE_ERROR_DETAIL="$(old_val EXPOSE_ERROR_DETAIL "")"
-API_DOCS_ENABLED="$(old_val API_DOCS_ENABLED "")"
-DB_ECHO="$(old_val DB_ECHO "false")"
 SESSION_EXPIRE_DAYS="$(old_val SESSION_EXPIRE_DAYS "7")"
 SESSION_MAX_AGE_DAYS="$(old_val SESSION_MAX_AGE_DAYS "30")"
 UPLOAD_MAX_SIZE_MB="$(old_val UPLOAD_MAX_SIZE_MB "12")"
@@ -550,7 +550,6 @@ QINGCI_IPV6="$(old_val QINGCI_IPV6 "${QINGCI_IPV6:-false}")"
 TRUSTED_PROXY_CIDRS="$(old_val TRUSTED_PROXY_CIDRS "${TRUSTED_PROXY_CIDRS:-}")"
 MYSQL_BUFFER_POOL_SIZE="$(old_val MYSQL_BUFFER_POOL_SIZE "128M")"
 MALLOC_ARENA_MAX="$(old_val MALLOC_ARENA_MAX "2")"
-UVICORN_WORKERS="$(old_val UVICORN_WORKERS "2")"
 RUN_MIGRATIONS="$(old_val RUN_MIGRATIONS "true")"
 FORWARDED_ALLOW_IPS="$(old_val FORWARDED_ALLOW_IPS "*")"
 MEILI_TIMEOUT="$(old_val MEILI_TIMEOUT "5")"
@@ -579,6 +578,7 @@ DATABASE_URL=${DATABASE_URL}
 SECRET_KEY=${SECRET_KEY}
 FERNET_KEY=${FERNET_KEY}
 SITE_DOMAIN=${SITE_DOMAIN}
+FILE_BROWSER_SOURCE='${QC_SOURCE}'
 RP_ID=${RP_ID}
 RP_ORIGIN=${RP_ORIGIN}
 SETUP_TOKEN=${SETUP_TOKEN}
@@ -591,7 +591,6 @@ DOCKER_NETWORK=${DOCKER_NETWORK}
 COMPOSE_PROFILES=${COMPOSE_PROFILES}
 MYSQL_BUFFER_POOL_SIZE=${MYSQL_BUFFER_POOL_SIZE}
 MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX}
-UVICORN_WORKERS=${UVICORN_WORKERS}
 RUN_MIGRATIONS=${RUN_MIGRATIONS}
 FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS}
 MYSQL_DATABASE=${MYSQL_DATABASE}
@@ -629,12 +628,9 @@ RP_NAME=${RP_NAME}
 TOTP_ISSUER=${TOTP_ISSUER}
 SITE_URL=${SITE_URL}
 CORS_ORIGINS=${CORS_ORIGINS}
-LOG_LEVEL=${LOG_LEVEL}
+RUST_LOG=${RUST_LOG}
 LOG_TIMEZONE=${LOG_TIMEZONE}
-LOG_TO_FILE=${LOG_TO_FILE}
 EXPOSE_ERROR_DETAIL=${EXPOSE_ERROR_DETAIL}
-API_DOCS_ENABLED=${API_DOCS_ENABLED}
-DB_ECHO=${DB_ECHO}
 SESSION_EXPIRE_DAYS=${SESSION_EXPIRE_DAYS}
 SESSION_MAX_AGE_DAYS=${SESSION_MAX_AGE_DAYS}
 UPLOAD_MAX_SIZE_MB=${UPLOAD_MAX_SIZE_MB}
@@ -643,6 +639,9 @@ IMAGE_QUALITY=${IMAGE_QUALITY}
 SNAPSHOT_RETAIN_DAYS=${SNAPSHOT_RETAIN_DAYS}
 IP2REGION_XDB=${IP2REGION_XDB}
 EOF
+if [[ -f "$ENV_FILE" ]]; then
+  awk '/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*=/' "$ENV_FILE" >> "$next_env"
+fi
 chmod 600 "$next_env"
 mv "$next_env" "$ENV_FILE"
 trap - EXIT
@@ -670,15 +669,18 @@ networks:
     external: true
 EOF
   chmod 644 "$OVERRIDE_FILE"
-elif [[ -f "$OVERRIDE_FILE" ]]; then
+elif [[ -f "$OVERRIDE_FILE" ]] && grep -q '^# 由 docker-setup.sh 自动生成' "$OVERRIDE_FILE"; then
   rm -f "$OVERRIDE_FILE"
-  info "已移除不再需要的 docker-compose.override.yml"
+  info "已移除不再需要的 ${OVERRIDE_FILE##*/}"
 fi
 
 mkdir -p "$SCRIPT_DIR/backend/data"
+qingci_compose_files compose "$ENV_FILE"
+printf -v compose_cmd 'docker compose'
+for flag in "${QC_COMPOSE[@]}"; do printf -v compose_cmd '%s %q' "$compose_cmd" "$flag"; done
 
 if has_cmd docker && docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  if docker compose config -q; then
+  if docker compose "${QC_COMPOSE[@]}" config -q; then
     ok "docker compose 配置校验通过！"
   else
     warn "docker compose config 校验未通过，请检查上方输出与网络名称是否存在。"
@@ -704,17 +706,17 @@ echo ""
 warn "请务必离线备份 .env 中的 FERNET_KEY（变更会失效已绑定的 TOTP 两步验证）。"
 echo ""
 if [[ "${1:-}" == --up ]]; then
-  docker compose config -q
-  if [[ "${QINGCI_OFFLINE:-0}" != 1 ]]; then docker compose pull; fi
-  docker compose up -d --no-build --pull never --wait --wait-timeout 240
+  docker compose "${QC_COMPOSE[@]}" config -q
+  if [[ "${QINGCI_OFFLINE:-0}" != 1 ]]; then docker compose "${QC_COMPOSE[@]}" pull; fi
+  docker compose "${QC_COMPOSE[@]}" up -d --no-build --pull never --wait --wait-timeout 240
   ok "服务已启动。请在外部反代配置并验证 HTTPS 后，访问后台域名的 /setup。"
 elif [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   echo "下一步启动服务（使用本机已导入镜像）："
-  echo "  docker compose up -d --no-build --pull never"
+  echo "  $compose_cmd up -d --no-build --pull never"
 else
   echo "下一步启动服务："
   echo "  # 若已通过 docker load 导入离线包："
-  echo "  docker compose up -d --no-build --pull never"
+  echo "  $compose_cmd up -d --no-build --pull never"
   echo "  # 若从 GHCR 在线拉取镜像："
-  echo "  docker compose pull && docker compose up -d"
+  echo "  $compose_cmd pull && $compose_cmd up -d"
 fi

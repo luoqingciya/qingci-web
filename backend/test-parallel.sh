@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
-# 仅使用本次命令创建的临时服务，开发和生产数据库均不参与。
-set -euo pipefail
-cd "$(dirname "$0")"
-workers=${TEST_WORKERS:-6}
-[[ "$workers" =~ ^[1-6]$ ]] || { echo 'TEST_WORKERS 应为 1 到 6' >&2; exit 2; }
-.venv/bin/python -c 'import xdist, qingci_accel'
-IP2REGION_XDB=$(bash tests/prepare_xdb.sh)
-export IP2REGION_XDB
+# 使用一次性 MySQL 运行全部 Rust 测试。额外参数转发给网关 cargo test。
+set -Eeuo pipefail
+umask 077
+cd "$(dirname "${BASH_SOURCE[0]}")"
+for tool in cargo docker openssl; do
+    command -v "$tool" >/dev/null || { echo "缺少 $tool" >&2; exit 1; }
+done
+work=$(mktemp -d)
 mysql_id=
-search_id=
 cleanup() {
-  for id in "$mysql_id" "$search_id"; do
-    if [[ -n "$id" ]]; then docker rm -fv "$id" >/dev/null || true; fi
-  done
+    if [[ -n "$mysql_id" ]]; then docker rm -fv "$mysql_id" >/dev/null || true; fi
+    rm -rf -- "$work"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
+# 连接地址仅来自刚创建的容器，不读取本机数据库配置。
 password=$(openssl rand -hex 24)
-MEILI_TEST_KEY=$(openssl rand -hex 24)
-export MEILI_TEST_KEY
-mysql_id=$(docker run -d -p 127.0.0.1::3306 --tmpfs /var/lib/mysql:rw,size=1200m \
-  -e MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)" -e MYSQL_DATABASE=qingci_web_test \
-  -e MYSQL_USER=test -e MYSQL_PASSWORD="$password" mysql:8.4.11 --innodb-buffer-pool-size=128M)
-search_id=$(docker run -d -p 127.0.0.1::7700 -e MEILI_ENV=production \
-  -e MEILI_MASTER_KEY="$MEILI_TEST_KEY" -e MEILI_NO_ANALYTICS=true \
-  -e MEILI_MAX_INDEXING_MEMORY=128MiB -e MEILI_MAX_INDEXING_THREADS=1 getmeili/meilisearch:v1.12.8)
-mysql_addr=$(docker port "$mysql_id" 3306/tcp)
-search_addr=$(docker port "$search_id" 7700/tcp)
-export TEST_DATABASE_URL="mysql+asyncmy://test:$password@$mysql_addr/qingci_web_test"
-export MEILI_TEST_URL="http://$search_addr"
-for _ in {1..90}; do
-  if docker exec "$mysql_id" sh -ec 'MYSQL_PWD=$MYSQL_PASSWORD mysql -h127.0.0.1 -utest -e "SELECT 1"' >/dev/null 2>&1 &&
-     curl --noproxy '*' -fs "$MEILI_TEST_URL/health" >/dev/null; then
-    docker exec -i "$mysql_id" sh -ec 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot' <tests/worker_databases.sql
-    .venv/bin/python -m pytest -n "$workers" --dist=worksteal -ra "$@"
-    exit 0
-  fi
-  sleep 1
+mysql_id=$(docker run --rm -d -p 127.0.0.1::3306 --tmpfs /var/lib/mysql:rw,size=1200m \
+    -e MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)" -e MYSQL_DATABASE=qingci_web_test \
+    -e MYSQL_USER=test -e MYSQL_PASSWORD="$password" mysql:8.4.11 --innodb-buffer-pool-size=128M)
+addr=$(docker port "$mysql_id" 3306/tcp)
+[[ "$addr" =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo '测试数据库端口解析失败' >&2; exit 1; }
+export TEST_DATABASE_URL="mysql://test:$password@$addr/qingci_web_test"
+export DATABASE_URL="$TEST_DATABASE_URL" APP_ENV=development GATEWAY_BIND=127.0.0.1:8001
+export SECRET_KEY FERNET_KEY
+SECRET_KEY=$(openssl rand -hex 48)
+FERNET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
+export SITE_DOMAIN=localhost RP_ID=localhost RP_ORIGIN=http://localhost:5173 SETUP_TOKEN=''
+export AI_ENABLED=false AI_API_KEY='' MEILI_ENABLED=false SMTP_HOST='' NOTIFY_EMAIL=''
+export UPLOAD_DIR="$work/uploads" LOG_DIR="$work/logs" SITES_DIR="$work/sites" DROPS_DIR="$work/drops" CERT_DIR="$work/certs"
+for ((i=0; ; i++)); do
+    if docker exec "$mysql_id" sh -ec 'MYSQL_PWD=$MYSQL_PASSWORD mysql -h127.0.0.1 -utest qingci_web_test -e "SELECT 1"' >/dev/null 2>&1; then break; fi
+    (( i < 90 )) || { echo '测试数据库启动超时' >&2; exit 1; }
+    sleep 1
 done
-echo "临时 MySQL 或 Meilisearch 在 90 秒内未就绪" >&2
-exit 1
+cargo run --manifest-path gateway/Cargo.toml --locked --bin qingci-gateway -- migrate
+cargo test --manifest-path rust/Cargo.toml --locked
+cargo test --manifest-path gateway/Cargo.toml --locked "$@"
+printf 'Rust 后端测试完成，耗时 %s 秒\n' "$SECONDS"

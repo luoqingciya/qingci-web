@@ -1,0 +1,145 @@
+[
+  {
+    "code": "huawei",
+    "label": "华为云 DNS",
+    "description": "使用 AK/SK（SDK-HMAC-SHA256）管理华为云公网域名解析",
+    "fields": [
+      {
+        "key": "access_key",
+        "label": "Access Key (AK)",
+        "secret": true,
+        "required": true,
+        "placeholder": "输入华为云 IAM Access Key ID"
+      },
+      {
+        "key": "secret_key",
+        "label": "Secret Key (SK)",
+        "secret": true,
+        "required": true,
+        "placeholder": "输入华为云 IAM Secret Access Key"
+      },
+      {
+        "key": "region",
+        "label": "区域（Region）",
+        "secret": false,
+        "required": false,
+        "default": "cn-north-4",
+        "placeholder": "例如 cn-north-4 / ap-southeast-1"
+      },
+      {
+        "key": "endpoint",
+        "label": "自定义 Endpoint（可选）",
+        "secret": false,
+        "required": false,
+        "placeholder": "留空默认 https://dns.{region}.myhuaweicloud.com"
+      }
+    ]
+  },
+  {
+    "code": "webhook",
+    "label": "自定义 Webhook",
+    "description": "向任意 HTTP(S) 服务发送 verify / present / cleanup JSON 回调",
+    "fields": [
+      {
+        "key": "endpoint_url",
+        "label": "回调 URL",
+        "secret": false,
+        "required": true,
+        "placeholder": "https://dns-hook.example.com/acme"
+      },
+      {
+        "key": "auth_header",
+        "label": "鉴权请求头名称",
+        "secret": false,
+        "required": false,
+        "default": "Authorization",
+        "placeholder": "默认 Authorization"
+      },
+      {
+        "key": "auth_token",
+        "label": "鉴权请求头值（可选）",
+        "secret": true,
+        "required": false,
+        "placeholder": "例如 Bearer your-token"
+      },
+      {
+        "key": "hmac_secret",
+        "label": "HMAC 签名密钥（可选）",
+        "secret": true,
+        "required": false,
+        "placeholder": "配置后附带 X-Webhook-Signature: sha256=..."
+      },
+      {
+        "key": "timeout_secs",
+        "label": "超时时间（秒）",
+        "secret": false,
+        "required": false,
+        "default": "30",
+        "placeholder": "5–120，默认 30"
+      }
+    ]
+  },
+  {
+    "code": "cloudflare",
+    "label": "Cloudflare",
+    "description": "使用 API Token（需具备 Zone:DNS:Edit 权限）管理 Cloudflare 解析",
+    "fields": [
+      {
+        "key": "api_token",
+        "label": "API Token",
+        "secret": true,
+        "required": true,
+        "placeholder": "输入具有 DNS 编辑权限的 API Token"
+      },
+      {
+        "key": "zone_id",
+        "label": "Zone ID（可选）",
+        "secret": false,
+        "required": false,
+        "placeholder": "留空将按域名自动查找"
+      }
+    ]
+  },
+  {
+    "code": "aliyun",
+    "label": "阿里云 DNS",
+    "description": "使用 AccessKey ID / Secret（Alidns OpenAPI RPC v1）",
+    "fields": [
+      {
+        "key": "access_key_id",
+        "label": "AccessKey ID",
+        "secret": true,
+        "required": true,
+        "placeholder": "输入阿里云 AccessKey ID"
+      },
+      {
+        "key": "access_key_secret",
+        "label": "AccessKey Secret",
+        "secret": true,
+        "required": true,
+        "placeholder": "输入阿里云 AccessKey Secret"
+      }
+    ]
+  },
+  {
+    "code": "dnspod",
+    "label": "腾讯云 DNSPod",
+    "description": "使用腾讯云 SecretId / SecretKey（TC3-HMAC-SHA256）",
+    "fields": [
+      {
+        "key": "secret_id",
+        "label": "SecretId",
+        "secret": true,
+        "required": true,
+        "placeholder": "输入腾讯云 SecretId"
+      },
+      {
+        "key": "secret_key",
+        "label": "SecretKey",
+        "secret": true,
+        "required": true,
+        "placeholder": "输入腾讯云 SecretKey"
+      }
+    ]
+  }
+]

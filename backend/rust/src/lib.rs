@@ -1,124 +1,15 @@
-mod acme;
-mod backup;
-mod dns_providers;
-mod exporter;
-mod grading;
-mod image_ops;
-mod importers;
-mod ip2region;
-mod stats;
-mod svg;
-mod sysinfo_ops;
-mod text;
-
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
-
-#[pyfunction]
-fn collect_server_status_json() -> PyResult<String> {
-    sysinfo_ops::collect_server_status_json().map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-fn collect_server_history_json(limit: usize) -> PyResult<String> {
-    sysinfo_ops::collect_server_history_json(limit).map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-fn start_server_history_sampler() -> PyResult<bool> {
-    Ok(sysinfo_ops::start_history_sampler())
-}
-
-#[pyfunction]
-fn dns_verify_account_json(provider: &str, credentials_json: &str) -> PyResult<String> {
-    dns_providers::dns_verify_account_json(provider, credentials_json)
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-fn acme_generate_account_key_pem() -> PyResult<String> {
-    acme::acme_generate_account_key_pem().map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-fn cert_parse_pem_json(cert_pem: &str) -> PyResult<String> {
-    acme::cert_parse_pem_json(cert_pem).map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-fn cert_validate_pair_json(cert_pem: &str, key_pem: &str) -> PyResult<String> {
-    acme::cert_validate_pair_json(cert_pem, key_pem).map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-fn acme_issue_certificate_json(request_json: &str) -> PyResult<String> {
-    acme::acme_issue_certificate_json(request_json).map_err(PyValueError::new_err)
-}
-
-#[pymodule]
-fn qingci_accel(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    // Image & SVG
-    m.add_function(wrap_pyfunction!(image_ops::process_static_image, m)?)?;
-    m.add_function(wrap_pyfunction!(svg::sanitize_svg, m)?)?;
-    // Text helpers
-    m.add_function(wrap_pyfunction!(text::derive_summary, m)?)?;
-    m.add_function(wrap_pyfunction!(text::highlight_html, m)?)?;
-    m.add_function(wrap_pyfunction!(text::extract_snippet, m)?)?;
-    // ip2region offline XDB lookup
-    m.add_function(wrap_pyfunction!(ip2region::ip2region_resolve_buffer, m)?)?;
-    m.add_function(wrap_pyfunction!(ip2region::ip2region_resolve_file, m)?)?;
-    m.add_function(wrap_pyfunction!(ip2region::ip2region_clear_cache, m)?)?;
-    // Exam grading
-    m.add_function(wrap_pyfunction!(grading::normalize_judge_answer, m)?)?;
-    m.add_function(wrap_pyfunction!(grading::judge_answer, m)?)?;
-    // Exam statistics & CSV/Excel formula guard
-    m.add_function(wrap_pyfunction!(stats::neutralize_formula, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::compute_score_summary, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::stats_mean, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::stats_median, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::stats_population_std, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::stats_rate, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::stats_resolve_pass_score, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::stats_score_distribution_json, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::stats_discrimination_group_size, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::build_exam_statistics_json, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::knowledge_mastery_json, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::rank_submissions_json, m)?)?;
-    m.add_function(wrap_pyfunction!(stats::build_student_report_json, m)?)?;
-    // Exam importers (JSON / CSV / XLSX)
-    m.add_function(wrap_pyfunction!(importers::parse_questions_from_json, m)?)?;
-    m.add_function(wrap_pyfunction!(importers::parse_questions_from_xlsx, m)?)?;
-    m.add_function(wrap_pyfunction!(importers::parse_participants_from_csv, m)?)?;
-    m.add_function(wrap_pyfunction!(
-        importers::parse_participants_from_xlsx,
-        m
-    )?)?;
-    // Exam exporters & simple template XLSX
-    m.add_function(wrap_pyfunction!(exporter::export_exam_csv, m)?)?;
-    m.add_function(wrap_pyfunction!(exporter::export_exam_xlsx, m)?)?;
-    m.add_function(wrap_pyfunction!(exporter::export_simple_xlsx, m)?)?;
-    // WebDAV PROPFIND XML & backup archive engine
-    m.add_function(wrap_pyfunction!(backup::parse_propfind_xml, m)?)?;
-    m.add_function(wrap_pyfunction!(backup::backup_safe_rel_path, m)?)?;
-    m.add_function(wrap_pyfunction!(backup::backup_scan_uploads_dir, m)?)?;
-    m.add_function(wrap_pyfunction!(backup::backup_create_archive, m)?)?;
-    m.add_function(wrap_pyfunction!(backup::backup_read_manifest, m)?)?;
-    m.add_function(wrap_pyfunction!(backup::backup_stage_tables, m)?)?;
-    m.add_function(wrap_pyfunction!(backup::backup_stage_uploads, m)?)?;
-    m.add_function(wrap_pyfunction!(backup::backup_apply_uploads, m)?)?;
-    // Server telemetry (sysinfo)
-    m.add_function(wrap_pyfunction!(collect_server_status_json, m)?)?;
-    m.add_function(wrap_pyfunction!(collect_server_history_json, m)?)?;
-    m.add_function(wrap_pyfunction!(start_server_history_sampler, m)?)?;
-    // DNS-01 providers & ACME v2 / X.509 certificate engine
-    m.add_function(wrap_pyfunction!(dns_verify_account_json, m)?)?;
-    m.add_function(wrap_pyfunction!(acme_generate_account_key_pem, m)?)?;
-    m.add_function(wrap_pyfunction!(cert_parse_pem_json, m)?)?;
-    m.add_function(wrap_pyfunction!(cert_validate_pair_json, m)?)?;
-    m.add_function(wrap_pyfunction!(acme_issue_certificate_json, m)?)?;
-    Ok(())
-}
+pub mod acme;
+pub mod backup;
+pub mod dns_providers;
+pub mod exporter;
+pub mod grading;
+pub mod image_ops;
+pub mod importers;
+pub mod ip2region;
+pub mod stats;
+pub mod svg;
+pub mod sysinfo_ops;
+pub mod text;
 
 #[cfg(test)]
 mod tests {

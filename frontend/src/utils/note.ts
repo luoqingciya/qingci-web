@@ -1,6 +1,6 @@
 /** 笔记纯函数工具：Markdown 摘要提取、#标签解析与字数统计。 */
 
-/** 最多提取的标签数，与后端 `workspace/service.py` 保持一致。 */
+/** 最多提取的标签数，与后端工作区接口 保持一致。 */
 export const MAX_NOTE_TAGS = 20
 
 const TAG_PATTERN = /#([^\s#，。！？；：、,.;:!?]+)/g

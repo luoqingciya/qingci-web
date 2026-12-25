@@ -1,28 +1,18 @@
 <script setup lang="ts">
-/**
- * 考生端「监考进行中」状态条（纯展示）。
- *
- * 从 `ExamPanel.vue` 抽出来的：它原来夹在 900 多行的答题面板中间，但本身**没有任何
- * 状态**——输入全是监考 composable 的只读值，输出只有两个「重试」动作。
- * 抽出来之后这部分可以独立审阅，也免得答题面板再长下去。
- */
+import { Maximize, ScreenShare, ShieldCheck, TriangleAlert } from '@lucide/vue'
+
 import type { ScreenShareState } from '../../api/types'
 
 defineProps<{
-  /** 屏幕共享状态；null = 还没拿到结果 */
   screenShare: ScreenShareState | null
-  /** 屏幕共享的中文标签（由调用方翻译，本组件只管展示） */
   screenShareLabel: string
   snapshotsUsed: number
   snapshotLimit: number
   tabHiddenCount: number
   windowBlurCount: number
   clientInfoSent: boolean
-  /** 是否检测到同一 token 在别的标签页打开 */
   duplicateTab: boolean
-  /** 是否处于全屏 */
   fullscreen: boolean
-  /** 屏幕共享被拒/停止，可重新授权 */
   canRetryScreenShare: boolean
 }>()
 
@@ -33,93 +23,174 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <p class="proctor" :class="`proctor--${screenShare ?? 'pending'}`">
-    <span class="proctor__dot" aria-hidden="true"></span>
-    <span>监考进行中</span>
-    <span class="proctor__sep">·</span>
-    <span>屏幕共享：{{ screenShareLabel }}</span>
-    <span class="proctor__sep">·</span>
-    <span>抓拍 {{ snapshotsUsed }} / {{ snapshotLimit }}</span>
-    <template v-if="tabHiddenCount > 0">
-      <span class="proctor__sep">·</span>
-      <span class="proctor__warn">切屏 {{ tabHiddenCount }} 次</span>
-    </template>
-    <template v-if="windowBlurCount > 0">
-      <span class="proctor__sep">·</span>
-      <span class="proctor__warn">失焦 {{ windowBlurCount }} 次</span>
-    </template>
-    <template v-if="duplicateTab">
-      <span class="proctor__sep">·</span>
-      <span class="proctor__warn">本场考试在另一个标签页也被打开了</span>
-    </template>
-    <template v-if="!clientInfoSent">
-      <span class="proctor__sep">·</span>
-      <span>环境信息上报中…</span>
-    </template>
-    <!-- 全屏是「尽量争取」的约束：自动请求多半不在用户手势里会被浏览器拒掉，
-         所以给考生一个自己点的入口 -->
-    <button
-      v-if="!fullscreen"
-      class="link proctor__retry"
-      type="button"
-      @click="emit('requestFullscreen')"
-    >
-      进入全屏
-    </button>
-    <button
-      v-if="canRetryScreenShare"
-      class="link proctor__retry"
-      type="button"
-      @click="emit('retryScreenShare')"
-    >
-      重新授权屏幕共享
-    </button>
-  </p>
+  <section class="proctor" :class="`proctor--${screenShare ?? 'pending'}`" aria-label="监考状态">
+    <div class="proctor__row">
+      <div class="proctor__status">
+        <span class="proctor__title">
+          <ShieldCheck :size="16" aria-hidden="true" />监考进行中
+        </span>
+        <span class="proctor__share" role="status" aria-atomic="true">
+          {{ screenShare === 'granted' ? '屏幕共享中' : '屏幕共享' + screenShareLabel }}
+        </span>
+        <span>抓拍 {{ snapshotsUsed }} / {{ snapshotLimit }}</span>
+      </div>
+      <div v-if="tabHiddenCount || windowBlurCount" class="proctor__events" role="status" aria-atomic="true">
+        <span v-if="tabHiddenCount > 0">切屏 {{ tabHiddenCount }} 次</span>
+        <span v-if="windowBlurCount > 0">失焦 {{ windowBlurCount }} 次</span>
+      </div>
+      <div v-if="canRetryScreenShare || !fullscreen" class="proctor__actions">
+        <button
+          v-if="canRetryScreenShare"
+          class="proctor__retry"
+          type="button"
+          aria-label="重新授权屏幕共享"
+          @click="emit('retryScreenShare')"
+        >
+          <ScreenShare :size="16" aria-hidden="true" />重新授权
+        </button>
+        <button
+          v-if="!fullscreen"
+          type="button"
+          title="进入全屏"
+          aria-label="进入全屏"
+          @click="emit('requestFullscreen')"
+        >
+          <Maximize :size="15" aria-hidden="true" /><span>进入全屏</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="proctor__notes" role="status" aria-atomic="true">
+      <span v-if="!clientInfoSent">环境信息上报中…</span>
+      <span v-if="duplicateTab" class="proctor__warn proctor__duplicate">
+        <TriangleAlert :size="15" aria-hidden="true" />
+        其他标签页也打开了本场考试，请只保留一个答题页。
+      </span>
+    </div>
+  </section>
 </template>
 
 <style scoped>
 .proctor {
+  container-type: inline-size;
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  border-block: 1px solid var(--color-border-soft);
+}
+
+.proctor__row,
+.proctor__status,
+.proctor__actions,
+.proctor__events,
+.proctor__notes {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+}
+
+.proctor__row {
+  min-height: 44px;
+  gap: 0 1rem;
+}
+
+.proctor__status {
+  padding-block: 0.55rem;
+}
+
+.proctor__title,
+.proctor__share,
+.proctor button,
+.proctor__duplicate {
+  display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  margin: 0 0 0.9rem;
-  padding: 0.4rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
 }
 
-.proctor__dot {
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: var(--color-text-muted);
+.proctor__title {
+  color: var(--color-text);
+  font-weight: 500;
 }
 
-.proctor--granted .proctor__dot {
-  background: var(--color-ok);
+.proctor__title svg,
+.proctor--granted .proctor__share {
+  color: var(--color-ok);
 }
 
-.proctor--denied .proctor__dot,
-.proctor--stopped .proctor__dot {
-  background: var(--color-danger);
-}
-
-.proctor--unsupported .proctor__dot {
-  background: var(--color-warn);
-}
-
-.proctor__sep {
-  opacity: 0.5;
-}
-
-.proctor__warn {
+.proctor__warn,
+.proctor__events,
+.proctor--unsupported .proctor__share,
+.proctor--denied .proctor__share,
+.proctor--stopped .proctor__share {
   color: var(--color-warn);
 }
 
-.proctor__retry {
-  margin-left: auto;
+.proctor__notes:not(:empty) {
+  padding-block: 0.15rem 0.55rem;
+}
+
+.proctor__duplicate svg {
+  flex: none;
+}
+
+.proctor__actions {
+  margin-inline-start: auto;
+  gap: 0.5rem;
+}
+
+.proctor button {
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: background-color 160ms ease;
+}
+
+.proctor .proctor__retry {
+  color: var(--color-accent);
+}
+
+.proctor button:is(:hover, :focus-visible) {
+  background: var(--color-surface-soft);
+}
+
+.proctor button:active {
+  background: var(--color-surface-strong);
+}
+
+@container (max-width: 28rem) {
+  .proctor__row,
+  .proctor__status,
+  .proctor__events {
+    gap: 0 0.55rem;
+    font-size: 0.765rem;
+  }
+
+  .proctor__events {
+    min-height: 2rem;
+  }
+
+  .proctor button {
+    padding-inline: 0.25rem;
+  }
+}
+
+@container (max-width: 20rem) {
+  .proctor__retry svg,
+  .proctor button span {
+    display: none;
+  }
+
+  .proctor__title svg {
+    display: none;
+  }
 }
 </style>

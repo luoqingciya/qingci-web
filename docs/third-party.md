@@ -9,4 +9,4 @@
 | MySQL Community Server 8.4 | [Oracle 社区版下载及源代码](https://dev.mysql.com/downloads/mysql/8.4.html)、[官方容器构建文件](https://github.com/docker-library/mysql) |
 | Nginx | [Nginx 许可文本](https://nginx.org/LICENSE)、[发行源代码](https://nginx.org/en/download.html) |
 
-完整依赖版本见源码的 `frontend/package-lock.json`、`backend/requirements.lock` 和两个 Rust 工程的 `Cargo.lock`。镜像内的操作系统组件还提供各自的软件包记录和版权说明。分发修改版时请同步更新页脚的源码地址和部署包中的许可文件。
+完整依赖版本见源码的 `frontend/package-lock.json`、`backend/gateway/Cargo.lock` 和 `backend/rust/Cargo.lock`。镜像内的操作系统组件还提供各自的软件包记录和版权说明。分发修改版时请同步更新页脚的源码地址和部署包中的许可文件。

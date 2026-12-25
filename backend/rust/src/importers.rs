@@ -3,8 +3,6 @@ use std::io::Cursor;
 
 use calamine::{Data, Reader, Xlsx};
 use encoding_rs::GBK;
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use serde_json::{json, Map, Value};
 use zip::ZipArchive;
 
@@ -187,10 +185,7 @@ fn open_first_sheet(data: &[u8], max_uncompressed: u64) -> Result<calamine::Rang
     range_res.map_err(|_| import_err("Excel 文件无法解析，请确认是 .xlsx 且未加密"))
 }
 
-pub(crate) fn parse_questions_from_json_core(
-    data: &[u8],
-    max_rows: usize,
-) -> Result<String, String> {
+pub fn parse_questions_from_json_core(data: &[u8], max_rows: usize) -> Result<String, String> {
     let raw_str =
         std::str::from_utf8(data).map_err(|_| import_err("JSON 文件不是有效的 UTF-8 编码"))?;
     let text = raw_str.strip_prefix('\u{feff}').unwrap_or(raw_str);
@@ -236,7 +231,7 @@ pub(crate) fn parse_questions_from_json_core(
     serde_json::to_string(&questions).map_err(|e| import_err(e.to_string()))
 }
 
-pub(crate) fn parse_questions_from_xlsx_core(
+pub fn parse_questions_from_xlsx_core(
     data: &[u8],
     max_uncompressed: u64,
     max_rows: usize,
@@ -418,10 +413,7 @@ fn build_participant_rows(
     serde_json::to_string(&out).map_err(|e| import_err(e.to_string()))
 }
 
-pub(crate) fn parse_participants_from_csv_core(
-    data: &[u8],
-    max_rows: usize,
-) -> Result<String, String> {
+pub fn parse_participants_from_csv_core(data: &[u8], max_rows: usize) -> Result<String, String> {
     let text = decode_text_utf8_or_gbk(data)?;
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
@@ -449,7 +441,7 @@ pub(crate) fn parse_participants_from_csv_core(
     build_participant_rows(&rows, &mapping, 2)
 }
 
-pub(crate) fn parse_participants_from_xlsx_core(
+pub fn parse_participants_from_xlsx_core(
     data: &[u8],
     max_uncompressed: u64,
     max_rows: usize,
@@ -491,46 +483,4 @@ pub(crate) fn parse_participants_from_xlsx_core(
         rows.push(converted);
     }
     build_participant_rows(&rows, &mapping, 2)
-}
-
-#[pyfunction]
-pub fn parse_questions_from_json(py: Python<'_>, data: &[u8], max_rows: usize) -> PyResult<String> {
-    let owned = data.to_vec();
-    py.detach(|| parse_questions_from_json_core(&owned, max_rows))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn parse_questions_from_xlsx(
-    py: Python<'_>,
-    data: &[u8],
-    max_uncompressed: u64,
-    max_rows: usize,
-) -> PyResult<String> {
-    let owned = data.to_vec();
-    py.detach(|| parse_questions_from_xlsx_core(&owned, max_uncompressed, max_rows))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn parse_participants_from_csv(
-    py: Python<'_>,
-    data: &[u8],
-    max_rows: usize,
-) -> PyResult<String> {
-    let owned = data.to_vec();
-    py.detach(|| parse_participants_from_csv_core(&owned, max_rows))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn parse_participants_from_xlsx(
-    py: Python<'_>,
-    data: &[u8],
-    max_uncompressed: u64,
-    max_rows: usize,
-) -> PyResult<String> {
-    let owned = data.to_vec();
-    py.detach(|| parse_participants_from_xlsx_core(&owned, max_uncompressed, max_rows))
-        .map_err(PyValueError::new_err)
 }

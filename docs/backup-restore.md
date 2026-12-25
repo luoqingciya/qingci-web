@@ -1,6 +1,6 @@
 # 备份与恢复
 
-站点支持后台 WebDAV 备份、1Panel 计划任务与 `deploy.sh` 自动备份。部署与日常运维流程见 [`deploy-guide.md`](deploy-guide.md)。
+站点支持后台 WebDAV 备份和独立数据库快照。部署与日常运维流程见 [`deploy-guide.md`](deploy-guide.md)。
 
 ## 后台 WebDAV 恢复
 
@@ -34,8 +34,10 @@
 | --- | --- | --- |
 | 数据库 | `/data/mysql` 中的内置 MySQL，使用逻辑快照或停机整卷备份 | `mysql_data` 或外部数据库的备份 |
 | 账号与加密密钥 | `.env.allinone` 和卷内 `/data/secrets.env`，包括 FERNET_KEY、数据库凭证与内嵌搜索密钥 | `.env`、外部网络配置与额外密钥 |
-| 业务文件 | `/data/uploads`、`/data/sites`、`/data/drops`、`/data/certs` | `uploads_data`、`certs_data` 和自定义挂载的业务目录 |
+| 业务文件 | `/data/uploads`、`/data/sites`、`/data/drops`、`/data/certs` | `uploads_data`、`certs_data`、`sites_data`、`drops_data` 和自定义挂载的业务目录 |
 | 搜索 | `/data/meili` | `meili_data` 或外部实例。可从 MySQL 重建 |
+
+文件浏览功能额外挂载的宿主机目录不在 WebDAV 备份或站点快照范围内。请在对应宿主机单独备份。
 
 密钥、备份与快照均应限制权限并保存在独立介质。缺失加密密钥会影响 TOTP 等加密数据。镜像、Release 附件与 WebDAV 备份的覆盖范围不同，不能用镜像替代业务备份。
 
@@ -67,15 +69,15 @@ set -eu
 umask 077
 docker compose exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --no-tablespaces "$MYSQL_DATABASE"' > database.sql
 grep -q "Dump completed" database.sql
-docker compose exec -T api tar -C /app -czf - uploads certs > uploads-certs.tar.gz
-tar -tzf uploads-certs.tar.gz >/dev/null
+docker compose exec -T api tar -C /app -czf - uploads certs sites drops > site-files.tar.gz
+tar -tzf site-files.tar.gz >/dev/null
 ```
 
-恢复前先暂停写入，保留当前副本，确认目标为隔离的恢复库。将 SQL 导入空库后，以原权限恢复对应文件，核对 `.env` 中的数据库连接和密钥。使用原版本启动，再沿迁移链升级。恢复不兼容的数据时，应用、配置、数据库和文件要整体回退。
+恢复前先暂停写入，保留当前副本，确认目标为隔离的恢复库。将 SQL 导入空库后，以原权限恢复对应文件，核对 `.env` 中的数据库连接和密钥。使用原版本启动。早期数据库须先通过 v1.3.9 升级至 `b92688773307`，再由 Rust 网关接管，详见[数据库说明](database.md)。恢复不兼容的数据时，应用、配置、数据库和文件要整体回退。
 
 ## 四、恢复核验
 
-1. 等待容器健康，检查 `/api/health/db`。分容器使用 `docker compose exec api alembic current`，一体化可核对启动迁移日志和数据库 `alembic_version` 表。
+1. 等待容器健康，检查 `/api/health/db`。分容器使用 `docker compose exec -T api qingci-gateway check-db`，一体化可核对启动迁移日志和数据库 `alembic_version` 表。
 2. 核对关键表 `COUNT(*)`、后台登录、文章及历史版本、动态图片、考试与证书。InnoDB 估算行数不适合验收。
-3. 启用了搜索时，在后台重建索引，或一体化使用 `bash allinone-manage.sh reindex`，分容器使用 `docker compose exec -T api python -m app.cli rebuild-search`。用一篇已发布文章的标题确认命中，用草稿确认不会公开。
+3. 启用了搜索时，在后台重建索引，或一体化使用 `bash allinone-manage.sh reindex`，分容器使用 `docker compose exec -T api qingci-gateway rebuild-search`。用一篇已发布文章的标题确认命中，用草稿确认不会公开。
 4. 确认业务无误后再切换流量。升级与回退流程见[部署指南第五节](deploy-guide.md)。

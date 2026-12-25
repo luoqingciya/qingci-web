@@ -9,8 +9,6 @@ use std::os::unix::fs::MetadataExt;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use roxmltree::{Document, ParsingOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,7 +82,7 @@ fn url_path(url: &str) -> String {
         .to_string()
 }
 
-pub(crate) fn parse_propfind_xml_core(
+pub fn parse_propfind_xml_core(
     xml_bytes: &[u8],
     dir_url: &str,
 ) -> Result<Vec<(String, u64, Option<String>)>, String> {
@@ -161,7 +159,7 @@ pub(crate) fn parse_propfind_xml_core(
     Ok(results)
 }
 
-pub(crate) fn safe_rel_path_core(rel_path: &str) -> Result<String, String> {
+pub fn safe_rel_path_core(rel_path: &str) -> Result<String, String> {
     let normalized = rel_path.replace('\\', "/");
     let mut parts = Vec::new();
     for part in normalized.split('/') {
@@ -278,10 +276,7 @@ fn walk_files_sorted(
     Ok(())
 }
 
-pub(crate) fn scan_uploads_dir_core(
-    upload_root: &Path,
-    prev_files_json: &str,
-) -> Result<String, String> {
+pub fn scan_uploads_dir_core(upload_root: &Path, prev_files_json: &str) -> Result<String, String> {
     let prev_files: HashMap<String, Value> =
         serde_json::from_str(prev_files_json).unwrap_or_default();
     let mut snapshot = BTreeMap::new();
@@ -304,7 +299,7 @@ fn append_bytes<W: Write>(
         .map_err(|e| format!("写入归档条目 {arcname} 失败：{e}"))
 }
 
-pub(crate) fn create_archive_core(
+pub fn create_archive_core(
     archive_path: &Path,
     manifest_bytes: &[u8],
     changed_tables: &[(String, PathBuf)],
@@ -318,7 +313,7 @@ pub(crate) fn create_archive_core(
 
     append_bytes(&mut tar, "manifest.json", manifest_bytes)?;
 
-    // Python streams the JSONL into private gzip files while hashing the uncompressed rows.
+    // The exporter streams the JSONL into private gzip files while hashing the uncompressed rows.
     for (tbl, path) in changed_tables {
         let mut compressed = File::open(path).map_err(|e| format!("打开临时表 {tbl} 失败：{e}"))?;
         tar.append_file(format!("db/{tbl}.jsonl.gz"), &mut compressed)
@@ -352,7 +347,7 @@ pub(crate) fn create_archive_core(
     Ok(size)
 }
 
-pub(crate) fn read_manifest_core(archive_path: &Path) -> Result<String, String> {
+pub fn read_manifest_core(archive_path: &Path) -> Result<String, String> {
     let file = File::open(archive_path)
         .map_err(|e| format!("无法打开归档 {}: {e}", archive_path.display()))?;
     let mut archive = Archive::new(GzDecoder::new(file));
@@ -382,7 +377,7 @@ pub(crate) fn read_manifest_core(archive_path: &Path) -> Result<String, String> 
     Err("归档缺少 manifest.json，非有效清辞备份包".to_string())
 }
 
-pub(crate) fn stage_tables_core(
+pub fn stage_tables_core(
     archive_paths: &[PathBuf],
     metadata_json: &str,
     existing_tables: &[String],
@@ -480,7 +475,7 @@ fn check_no_symlink_under(root: &Path, rel: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn stage_uploads_core(
+pub fn stage_uploads_core(
     archive_paths: &[PathBuf],
     target_manifest_json: &str,
     staging_dir: &Path,
@@ -616,7 +611,7 @@ fn remove_extras_bottom_up(
     Ok(removed)
 }
 
-pub(crate) fn apply_uploads_core(
+pub fn apply_uploads_core(
     staging_dir: &Path,
     upload_root: &Path,
     needed: &[String],
@@ -637,94 +632,4 @@ pub(crate) fn apply_uploads_core(
     let needed_set: HashSet<String> = needed.iter().cloned().collect();
     let removed_files = remove_extras_bottom_up(upload_root, upload_root, &needed_set)?;
     Ok((restored_files, removed_files))
-}
-
-#[pyfunction]
-pub fn parse_propfind_xml(
-    xml_bytes: &[u8],
-    dir_url: &str,
-) -> PyResult<Vec<(String, u64, Option<String>)>> {
-    parse_propfind_xml_core(xml_bytes, dir_url).map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn backup_safe_rel_path(rel_path: &str) -> PyResult<String> {
-    safe_rel_path_core(rel_path).map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn backup_scan_uploads_dir(
-    py: Python<'_>,
-    upload_root: &str,
-    prev_files_json: &str,
-) -> PyResult<String> {
-    let root = PathBuf::from(upload_root);
-    let prev = prev_files_json.to_string();
-    py.detach(|| scan_uploads_dir_core(&root, &prev))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn backup_create_archive(
-    py: Python<'_>,
-    archive_path: &str,
-    manifest_bytes: &[u8],
-    changed_tables: Vec<(String, PathBuf)>,
-    upload_root: &str,
-    files_changed: Vec<String>,
-) -> PyResult<u64> {
-    let arc = PathBuf::from(archive_path);
-    let manifest = manifest_bytes.to_vec();
-    let root = PathBuf::from(upload_root);
-    py.detach(|| create_archive_core(&arc, &manifest, &changed_tables, &root, &files_changed))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn backup_read_manifest(py: Python<'_>, archive_path: &str) -> PyResult<String> {
-    let arc = PathBuf::from(archive_path);
-    py.detach(|| read_manifest_core(&arc))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn backup_stage_tables(
-    py: Python<'_>,
-    archive_paths: Vec<String>,
-    metadata_json: &str,
-    existing_tables: Vec<String>,
-) -> PyResult<HashMap<String, String>> {
-    let arcs: Vec<PathBuf> = archive_paths.into_iter().map(PathBuf::from).collect();
-    let meta = metadata_json.to_string();
-    py.detach(|| stage_tables_core(&arcs, &meta, &existing_tables))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn backup_stage_uploads(
-    py: Python<'_>,
-    archive_paths: Vec<String>,
-    target_manifest_json: &str,
-    staging_dir: &str,
-    upload_root: &str,
-) -> PyResult<Vec<String>> {
-    let arcs: Vec<PathBuf> = archive_paths.into_iter().map(PathBuf::from).collect();
-    let manifest = target_manifest_json.to_string();
-    let staging = PathBuf::from(staging_dir);
-    let root = PathBuf::from(upload_root);
-    py.detach(|| stage_uploads_core(&arcs, &manifest, &staging, &root))
-        .map_err(PyValueError::new_err)
-}
-
-#[pyfunction]
-pub fn backup_apply_uploads(
-    py: Python<'_>,
-    staging_dir: &str,
-    upload_root: &str,
-    needed: Vec<String>,
-) -> PyResult<(usize, usize)> {
-    let staging = PathBuf::from(staging_dir);
-    let root = PathBuf::from(upload_root);
-    py.detach(|| apply_uploads_core(&staging, &root, &needed))
-        .map_err(PyValueError::new_err)
 }

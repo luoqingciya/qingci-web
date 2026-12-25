@@ -26,14 +26,12 @@ bash allinone-manage.sh init
 
 | 层面 | 选型 | 说明 |
 | --- | --- | --- |
-| Rust 统一网关与平台引擎 | Axum + SQLx + Tokio (`qingci-gateway`) | 承接公开内容、搜索与分享卡片、会话查询与退出、首页配置、动态读写、文章历史版本、工作台仪表盘、待办与笔记读写、WebSSH/SFTP、Nginx `auth_request` SSO、静态站托管、导航门户、短链、加密剪贴板、文件中转、HTTP 定时任务、健康探针与实时流量统计 |
-| Rust 原生计算加速 | PyO3 + maturin (`qingci_accel`) | 加速图片压缩、SVG 消毒、文本摘要/高亮、考试统计、证书签发（ACME DNS-01）、系统监控与备份打包 |
-| Python 后端控制面 | FastAPI + SQLAlchemy 2.0 (async) + MySQL 8.4 + Alembic | 负责账号初始化与登录、Passkey/TOTP、文章编辑、考试、工作台 AI 与数据库规整、到期提醒、文件上传、索引重建、证书、运维、备份与数据库迁移 |
-| 前端 | Vue 3 + Vite + TypeScript（`~5.9.x`） | 同一份 `dist` 按域名分发全部板块；支持经典首页 / 平台导航门户切换与模块开关 |
-| 可选外部服务 | OpenAI 兼容 AI / SMTP | 均默认可降级或关闭，不阻塞核心功能 |
-| 生产部署 | All-in-One 单镜像（`Dockerfile.allinone`）或 Docker Compose | All-in-One 内置 Nginx + MySQL 8.4 + Meilisearch 1.12.8 + Rust 网关 + FastAPI，单容器单卷（`/data`）开箱即用 |
-
-> `asyncmy` 连接 MySQL 8 `caching_sha2_password` 依赖 `requirements.txt` 中的 `cryptography`，勿移除。
+| 后端 | Rust、Axum、SQLx、Tokio | `qingci-gateway` 统一提供所有 HTTP 接口、WebSocket、运维 CLI 和定时任务 |
+| 计算库 | Rust 库 `qingci_accel` | 随后端编译，负责图片处理、搜索摘要、考试判分与统计、证书、备份和主机监控 |
+| 数据 | MySQL 8.4，可选 Meilisearch 1.12.8 | 业务数据以 MySQL 为准，搜索索引可以重建 |
+| 前端 | Vue 3、Vite、TypeScript | 同一份 `dist` 通过域名分发全部板块，支持经典首页、平台导航门户与模块开关 |
+| 外部服务 | OpenAI 兼容 API、SMTP、WebDAV | 按需配置 |
+| 部署 | 一体化镜像或 Docker Compose | 一体化镜像内置 Nginx、Rust 后端、MySQL 和 Meilisearch，数据持久化至 `/data` |
 
 ## 核心模块与访问入口
 
@@ -54,28 +52,20 @@ bash allinone-manage.sh init
 
 在「后台 → 服务托管 → 重定向」管理整域名和精确路径的 301、302 跳转。建议先用 302 测试，确认后再切换为 301。详见[匹配优先级与部署条件](docs/deploy-guide.md#redirect-rules)。
 
+### 文件浏览
+
+在「后台 → 基础设施 → 文件浏览」只读浏览上传文件和静态站点。通过[只读挂载宿主机目录](docs/deploy-guide.md#host-files)可增加一个共享目录。其他机器可使用「终端」的 SFTP 面板。
+
 ## 目录结构
 
 ```text
 qingci-web/
 ├── backend/
-│   ├── app/
-│   │   ├── main.py                      # 应用工厂、中间件、静态拦截与异常注册
-│   │   ├── cli.py                       # 运维 CLI（账号解锁、清理抓拍/会话/孤儿、重建搜索、提醒）
-│   │   ├── core/                        # 配置、异步库会话、响应、分页、CRUD、缓存、安全、日志
-│   │   └── modules/                     # auth / backup / blog / exam / home / notify / ops / platform / search / share / shell / ssl / system / upload / workspace
-│   ├── alembic/                         # 异步数据库迁移
-│   ├── gateway/                         # qingci-gateway Rust 统一网关与个人 Web 平台引擎（Axum + SQLx）
-│   ├── rust/                            # qingci_accel Rust/PyO3 加速扩展（图片/SVG/文本/统计/ACME/系统监控/备份）
-│   ├── tests/                           # pytest 集成与单测
-│   ├── .env.example / .env.dev          # 环境变量全量模板 / 本地开发模板
-│   ├── Dockerfile                       # 多阶段构建 Rust 扩展与 Python 3.14 运行时镜像
-│   ├── docker-entrypoint.sh             # 自动迁移、初始化搜索并启动网关和 uvicorn
-│   ├── requirements.txt                 # 依赖声明
-│   ├── requirements-dev.txt             # 开发与测试依赖（含 maturin）
-│   ├── requirements.lock                # Python 3.14 精确锁定（生产镜像专用）
-│   ├── pyproject.toml                   # pytest / ruff / black / mypy 配置
-│   └── manager.sh                       # 仅本地开发启停（生产由 Docker Compose 接管）
+│   ├── gateway/                         # Rust 应用、CLI、SQL 基线与集成测试
+│   ├── rust/                            # qingci_accel 计算库及单元测试
+│   ├── .env.example                     # 本地配置模板
+│   ├── Dockerfile                       # API 镜像
+│   └── docker-entrypoint.sh             # 分容器启动入口
 ├── frontend/
 │   ├── Dockerfile                       # 多阶段构建前端dist并打包为 Nginx 运行时镜像
 │   ├── src/                             # api / components / composables / router / stores / styles / utils / views
@@ -89,7 +79,6 @@ qingci-web/
 ├── install-offline.sh                   # 与 Release 部署包中的 VERSION 和 IMAGES.sha256 配合
 ├── docker-setup.sh                      # 交互式部署配置向导（生成 .env 与外部 Docker 网络配置）
 ├── .env.example                         # Docker 生产环境唯一配置模板（复制为根目录 .env）
-├── release.sh / deploy.sh               # 传统宿主机 tar 包发布/备份脚本（兼容保留）
 └── docs/                                # 工程文档（详见 docs/README.md）
 ```
 
@@ -105,19 +94,19 @@ mysql -h 127.0.0.1 -u root -p -e "
 
 ### 2. 配置并启动后端
 
+安装 Rust 稳定版、C/C++ 编译工具、CMake、pkg-config 和 OpenSSL 开发库。修改 `backend/.env`，使用本地数据库、开发域名和独立密钥，详见[开发指南](docs/dev-guide.md)。从旧部署升级时请先核对[数据库基线](docs/database.md)，保留原密钥。
+
 ```bash
 cd backend
-cp .env.dev .env                         # 按需修改 DATABASE_URL 中的账号密码
-uv venv .venv --python 3.14              # 或 python3 -m venv .venv
-uv pip install --python .venv/bin/python -c requirements.lock -r requirements-dev.txt
-VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml
-.venv/bin/python -m alembic upgrade head
-.venv/bin/python -m uvicorn app.main:app --reload --port 8000
+test -e .env || cp .env.example .env
+chmod 600 .env
+# 先编辑 .env，再执行下列命令
+cd gateway
+cargo run --locked -- migrate
+cargo run --locked -- serve
 ```
 
-常用调试端点：`http://localhost:8000/docs`（Swagger UI）、`http://localhost:8000/api/health`、`http://localhost:8000/api/health/db`。
-
-另开终端，在 `backend` 下执行 `cargo run --manifest-path gateway/Cargo.toml` 启动网关（8001）。Vite 将会话查询、首页配置、博客阅读、动态、搜索、工作台仪表盘、待办、笔记和平台请求转发给网关。开发时需同时运行两个进程，详见[路由分工](docs/dev-guide.md#rust-routes)。开发环境没有搜索实例时，在 `backend/.env` 中设置 `MEILI_ENABLED=false`。若启用，确保相关变量指向独立开发实例，再运行 `.venv/bin/python -m app.cli rebuild-search`。
+后端只需启动一次。通过 `http://127.0.0.1:8001/api/health` 和 `/api/health/db` 核对进程及数据库。开发时通过下方 Vite 入口访问前后台。
 
 ### 3. 启动前端
 
@@ -127,24 +116,20 @@ npm ci                                   # 推荐 Node 22.12+
 npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 与 /uploads
 ```
 
-> **本地必须访问 `http://localhost:5173`**（不要用 `127.0.0.1:5173`）：`.env.dev` 中 `RP_ID=localhost`、`RP_ORIGIN=http://localhost:5173`，用 IP 访问会因 WebAuthn origin 不匹配导致 Passkey 报 `SecurityError`。
+> Passkey 的来源与域名必须匹配。使用 `RP_ID=localhost` 和 `RP_ORIGIN=http://localhost:5173` 时，浏览器也请访问 `http://localhost:5173`。
 
-首次访问 `http://localhost:5173/admin/setup` 创建单账号（密码 + 必绑 Passkey + 可选 TOTP）。之后可用 Passkey 直接登录，或密码 + TOTP（若已绑定）登录。
+首次访问 `http://localhost:5173/admin/setup` 创建单账号，按提示注册 Passkey 并按需启用 TOTP。之后可用 Passkey 直接登录，或密码 + TOTP（若已绑定）登录。
 
 ## 常用命令速查
 
 | 场景 | 命令 |
 | --- | --- |
-| 网关与一体化镜像联调 | `bash deploy/allinone/test-rust-routes.sh qingci-web-allinone:local`（在隔离测试容器中暂停 Python，验证工作台等 Rust 路由） |
-| Rust 扩展测试与检查 | `cd backend/rust && cargo fmt --check && PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python" cargo test && PYO3_PYTHON="$(cd .. && pwd)/.venv/bin/python" cargo clippy --all-targets -- -D warnings` |
-| 编译安装 Rust 扩展到 venv | `cd backend && VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -m rust/Cargo.toml` |
-| 后端并行全测 | `bash backend/test-parallel.sh`（需要开发依赖、已编译的扩展和 Docker，自动创建并清理测试服务，详见[测试说明](docs/dev-guide.md#backend-tests)） |
-| 无 MySQL 快测 | `cd backend && .venv/bin/pytest -m no_db` |
-| 后端本地串行检查 | `cd backend && .venv/bin/ruff check app tests alembic && .venv/bin/black --check app tests && .venv/bin/mypy app && .venv/bin/pytest` |
+| 一体化镜像联调 | `bash deploy/allinone/test-rust-routes.sh qingci-web-allinone:local` |
+| 计算库测试与检查 | `cd backend/rust && cargo fmt --check && cargo test --locked && cargo clippy --all-targets -- -D warnings` |
+| 后端测试与检查 | 在仓库根目录执行 `bash backend/test-parallel.sh`。格式与静态检查见 [Rust 测试指南](docs/dev-guide.md#backend-tests) |
 | 前端类型、单测与构建 | `cd frontend && npm run type-check && npm run test -- --run && npm run build` |
 | 浏览器 E2E 冒烟（需空库） | `cd frontend && npm run test:e2e` |
-| 运维 CLI（在 `backend/` 或容器内） | `python -m app.cli {status\|unlock\|reset-password\|purge-snapshots\|purge-sessions\|rebuild-search\|purge-orphans\|notify-todo-due}` |
-| 生成 Alembic 迁移 | `cd backend && .venv/bin/python -m alembic revision --autogenerate -m "描述" && .venv/bin/python -m alembic upgrade head` |
+| 运维命令 | 在 `backend/gateway` 运行 `cargo run -- status`，容器内使用 `qingci-gateway status`。[完整命令](docs/dev-guide.md#cli) |
 | 生成 Docker 生产配置 | `./docker-setup.sh`（交互式配置 `.env` 与 Docker 外部网络） |
 | 启动生产 Docker 服务 | `docker compose pull && docker compose up -d`（详见 [`docs/deploy-guide.md`](docs/deploy-guide.md)） |
 

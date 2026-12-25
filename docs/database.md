@@ -1,17 +1,17 @@
 # 数据库设计说明
 
-表结构以当前模型及 Alembic 迁移为准，工程命名与迁移操作规则如下。
+当前建表基线见 [`schema.sql`](../backend/gateway/src/schema.sql)，版本判定和初始化逻辑见 [`schema.rs`](../backend/gateway/src/schema.rs)。Rust 网关使用 SQLx 连接 MySQL 8.4。
 
 ## 一、基本约定与命名规范
 
 | 项目 | 约定 |
 | --- | --- |
-| 字符集 / 排序规则 | `utf8mb4` / `utf8mb4_unicode_ci` |
+| 字符集 / 排序规则 | `utf8mb4` / `utf8mb4_0900_ai_ci` |
 | 时间字段 | `DATETIME`，统一存 **UTC** |
 | 主键 / 外键 | `BIGINT` 自增主键；考试模块级联外键统一声明 `ON DELETE CASCADE` |
 | 软删除 / 数值 / JSON | `deleted_at DATETIME NULL`（仅 `exams`）；分数用 `DECIMAL`；结构化扩展用原生 `JSON` |
 
-`app/core/database.py` 的 `Base.metadata` 统一声明约束命名模板以保证 autogenerate 稳定：
+沿用历史表的约束命名习惯。
 
 ```text
 ix_<列标签>                    uq_<表名>_<列名>
@@ -21,7 +21,9 @@ pk_<表名>
 
 ---
 
-## 二、Alembic 迁移链索引（共 31 步）
+## 二、历史迁移链（仅用于识别旧备份）
+
+以下列出旧版升级记录。当前服务直接使用基线建库，不再逐条执行历史迁移。
 
 | 序号 | Revision | 说明 |
 | --- | --- | --- |
@@ -76,7 +78,7 @@ pk_<表名>
 - **必须遵守的细节**：
   - `credential_id` 必须用 `VARBINARY(255)` 而非 `BLOB`（MySQL 不支持对无前缀长度的 `BLOB` 建唯一索引）。
   - `users.singleton` 通过物理 `UNIQUE` 约束防止并发 `/auth/setup` 建出双账号（空表下 `FOR UPDATE` gap lock 易并发死锁 `1213`）。
-  - 给已有数据的表加 `NOT NULL` 列**必须同时声明 `server_default`**（且模型侧保持一致），否则非空表迁移失败且 `alembic check` 报错。
+  - 给非空表增加 `NOT NULL` 列时应先安排存量数据回填，确保新写入与旧数据均满足约束。
 
 ### 2. 站点配置（`home`）
 
@@ -129,7 +131,7 @@ pk_<表名>
 
 ### 6. 个人 Web 服务平台（`platform` + `ops_proxy_rules`）
 
-表结构由 Alembic 统一管理，日常读写与后台巡检主要由 Rust `qingci-gateway` 直接通过 SQLx 访问：
+以下表用于日常读写和后台巡检。
 
 | 表 | 核心列与约束 |
 | --- | --- |
@@ -149,18 +151,17 @@ pk_<表名>
 
 ## 四、迁移操作流程
 
-v1.3.4 迁移到 `b92688773307`。保留旧中转关联列供旧备份兼容，网关已移除中转连接。数据库仍是内容的权威来源。Meilisearch 的三个索引由搜索模块维护，不进入 Alembic 迁移链。还原旧备份后先迁移到目标版本，再按[恢复手册](backup-restore.md)重建索引。
-
+新安装使用独立空库，在 `backend/gateway` 目录确认 `DATABASE_URL` 后运行下列命令。分容器默认在启动时自动迁移，检查时可执行 `docker compose exec -T api qingci-gateway check-db`。
 
 ```bash
-cd backend
-# 1. 在 alembic/env.py 中 import 新增或修改的 models 模块后生成脚本
-.venv/bin/python -m alembic revision --autogenerate -m "描述"
-# 2. 人工复核：autogenerate 的 downgrade() 须改写为按外键倒序仅调 op.drop_table()
-# 3. 双向验证与同步检查
-.venv/bin/python -m alembic upgrade head
-.venv/bin/python -m alembic downgrade base && .venv/bin/python -m alembic upgrade head
-.venv/bin/python -m alembic check
+cargo run --locked -- check-db
+cargo run --locked -- migrate
+cargo run --locked -- check-db
 ```
 
-> `alembic.ini` 中 `sqlalchemy.url` 留空，运行时由 `env.py` 经异步引擎从 `.env` 读取 `DATABASE_URL`。
+`migrate` 取得数据库迁移锁后检查现有表。空库将创建业务表和站点初始记录，已在基线版本的数据库可以重复执行。升级与备份兼容使用原有 `alembic_version.version_num`，当前值为 `b92688773307`，与 v1.3.9 一致。版本记录只标识迁移进度，不能替代业务表和关键数据核验。
+
+- 升级前保存 MySQL 一致性备份、上传文件和原站密钥。若数据库在旧版本，先使用 v1.3.9 及其配套工具完成迁移并核验，再启动 Rust 版本。
+- 若发现未知版本、版本记录缺失或非空的无关数据库，先核对连接和备份。禁止手工改版本号跳过结构升级。
+- 对旧备份保留兼容字段。表结构变化应同时更新基线、旧版本到新版本的迁移代码及测试，并在隔离环境验证空库安装、带数据升级和二次执行。
+- Meilisearch 索引由网关维护。恢复后按[恢复手册](backup-restore.md)从 MySQL 重建索引。

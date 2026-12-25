@@ -983,37 +983,7 @@ input[type='radio'] {
   border-bottom: 1px solid var(--color-border);
 }
 
-/* ---------- 答题选项与判题结果（刷题 / 错题本共用） ----------
- *
- * PracticePanel 的模板早就在绑定 `.option.is-correct` / `.is-wrong` 与
- * `.result--ok/--bad/--manual`，但这些类此前只在 WrongBookView 的 scoped
- * 样式里定义过——刷题页提交后没有任何红绿区分，答案卡片也是裸文字。
- *
- * 放在全局而不是各视图内：考试端两个页面要用同一套语义，且它们都懒加载，
- * 写在视图里会出现「先打开刷题页时样式缺失」的时序问题。
- */
-.option.is-correct {
-  border-color: var(--color-ok-soft);
-  background: var(--color-ok-bg);
-}
-
-.option.is-correct .option__key {
-  color: var(--color-ok);
-}
-
-.option.is-wrong {
-  border-color: var(--color-danger-soft);
-  background: var(--color-danger-bg);
-}
-
-.option.is-wrong .option__key {
-  color: var(--color-danger);
-}
-
-.option:disabled {
-  cursor: default;
-}
-
+/* ---------- 刷题与错题本的判题反馈 ---------- */
 .result {
   margin-top: 0.9rem;
   padding: 0.75rem 0.9rem;
@@ -1484,46 +1454,11 @@ pre,
 .shell--admin .head__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 [aria-invalid="true"].field__input { border-color: var(--color-danger); }
 
-/* 正式考试与练习共用的题卡和操作栏。 */
-.take main.card { scroll-margin-top: 4rem; }
-.take .card__stem, .take .option { overflow-wrap: anywhere; }
-.take .card__meta { font-size: var(--text-sm); }
-.take .mark { margin-left: auto; }
-.take .mark[aria-pressed="true"] { background: var(--color-accent-soft); }
-.take .question-key { margin: var(--space-6) 0 0; font-size: var(--text-sm); color: var(--color-text-muted); }
-.take .question-key + .dots { margin-top: var(--space-3); gap: var(--space-2); }
-.take .dot.is-marked { position: relative; }
-.take .dot.is-marked::after {
-  content: '★';
-  position: absolute;
-  top: -0.45rem;
-  right: -0.3rem;
-  line-height: 1;
-  color: var(--color-accent);
-  background: var(--color-surface);
-  border-radius: 50%;
-}
-.take .practice .dot.is-answered { background: var(--color-accent-soft); }
-@media screen and (max-width: 48rem) {
-  .take:has(.question-actions) {
-    padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+/* 手机答题页的断网提示避开底部切题和交卷按钮。 */
+@media screen and (max-width:56rem) {
+  #app:has(.take .question-actions) .network-note {
+    bottom:calc(5rem + env(safe-area-inset-bottom));
   }
-  .take > :is(.practice, .exam):has(.question-actions) { padding: var(--space-3); }
-  .take main.card { padding: var(--space-3); }
-  .take .card .card__meta { gap: var(--space-2); }
-  .take .actions.question-actions {
-    position: fixed;
-    inset: auto 0 0;
-    z-index: var(--z-nav);
-    display: grid;
-    grid-template-columns: 1fr 1.25fr 1fr;
-    gap: var(--space-2);
-    background: var(--color-surface);
-    border-top: 1px solid var(--color-border);
-    padding: var(--space-2) var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom));
-  }
-  .take .question-actions .button { min-height: 2.75rem; padding-inline: var(--space-1); }
-  .take :is(.option, textarea, .dot) { scroll-margin-bottom: 5rem; }
 }
 
 /* 后台原生对话框与固定操作栏。 */

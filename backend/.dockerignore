@@ -1,0 +1,8 @@
+*
+!gateway/
+!rust/
+!docker-entrypoint.sh
+**/target
+**/.env*
+**/*.pem
+**/*.key

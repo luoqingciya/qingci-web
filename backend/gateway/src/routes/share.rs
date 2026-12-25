@@ -317,16 +317,15 @@ fn share_document(row: ShareRow) -> Value {
     doc
 }
 
-// Re-read after commit, as in the Python background job. Serialize the writes
+// Re-read after commit. Serialize the writes
 // so that a delayed edit cannot resurrect a deleted document.
-fn schedule_sync(db: &MySqlPool, id: i64) {
+pub(crate) fn schedule_sync(db: &MySqlPool, id: i64) {
     let Some(meili) = Meili::configured().filter(|m| m.index_shares) else {
         return;
     };
     let pool = db.clone();
     tokio::spawn(async move {
-        static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _guard = SYNC.lock().await;
+        let _guard = crate::indexer::LOCK.lock().await;
         let row = sqlx::query_as::<_, ShareRow>(SELECT_SHARE)
             .bind(id)
             .fetch_optional(&pool)

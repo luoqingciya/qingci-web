@@ -21,7 +21,7 @@
  * 这些都无法用后端单测覆盖。
  *
  * 前置条件（缺一不可）：
- *   1. 后端已在 127.0.0.1:8000 运行，前端 dev server 已在 localhost:5173 运行；
+ *   1. 后端已在 127.0.0.1:8001 运行，前端 dev server 已在 localhost:5173 运行；
  *   2. **数据库 users 表为空**（脚本走的是首次初始化流程）；
  *   3. 环境变量 CHROME 指向 Chrome 可执行文件。
  *
@@ -54,7 +54,7 @@ const NEW_PASSWORD = 'e2etest-renamed-2026'
 /**
  * 后台页面在登录态下才能打开，公共页面的截图脚本（`_smoke/visual_check.mjs`）
  * 覆盖不到。这里复用已经建立的会话，把后台各页截下来交给
- * `_smoke/visual_analyze.py` 做同一套像素与计算样式判据。
+ * `截图分析工具` 做同一套像素与计算样式判据。
  *
  * 之所以放在 E2E 末尾而不是另写脚本：另写就得重造一遍虚拟认证器与
  * Passkey 注册流程，成本远高于在这里多跑几秒。
@@ -276,6 +276,30 @@ async function checkBackground(sessionId) {
   })()`)
   await waitFor(sessionId, "document.querySelector('.bg-stage .app-bg__image')", '背景预览')
   await save()
+
+  // Reuse the actual upload, so this checks image conversion, listing and authenticated preview.
+  const background = await evaluate(sessionId,
+    "(async () => (await (await fetch('/api/home/config')).json()).data.theme.background_image)()",
+  )
+  if (!background?.startsWith('/uploads/')) throw new Error('找不到刚上传的背景图')
+  const parts = background.slice('/uploads/'.length).split('/')
+  const filename = parts.pop()
+  await send('Page.navigate', { url: APP + '/admin/files' }, sessionId)
+  for (const part of parts) {
+    const directory = `[...document.querySelectorAll('.filename')].find(b => b.title === ${JSON.stringify(part)})`
+    await waitFor(sessionId, '!!' + directory, '文件夹 ' + part)
+    await evaluate(sessionId, directory + '.click()')
+  }
+  const file = `[...document.querySelectorAll('.filename')].find(b => b.title === ${JSON.stringify(filename)})`
+  await waitFor(sessionId, '!!' + file, '文件浏览显示上传的背景图')
+  await evaluate(sessionId, file + '.click()')
+  await waitFor(sessionId,
+    "document.querySelector('dialog[open] img')?.naturalWidth > 0 && !!document.querySelector('dialog[open] a[download]')",
+    '图片预览与下载入口',
+  )
+  await evaluate(sessionId, clickSelector('[aria-label=关闭预览]'))
+  await waitFor(sessionId, "!document.querySelector('dialog[open]')", '关闭文件预览')
+  console.log('文件浏览、进入子目录、图片预览与下载入口：OK')
 
   for (const fixed of [true, false]) {
     await send('Page.navigate', { url: APP + '/' }, sessionId)

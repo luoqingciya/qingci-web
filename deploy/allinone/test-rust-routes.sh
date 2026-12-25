@@ -8,20 +8,8 @@ docker image inspect "$image" >/dev/null
 bash "$(dirname "$0")/test-redirects.sh" "$image"
 work=$(mktemp -d)
 cid=
-signal_python() {
-  docker exec "$cid" sh -ec '
-    found=0
-    for d in /proc/[0-9]*; do
-      case "$(cat "$d/comm" 2>/dev/null)" in
-        python|uvicorn) kill "-$1" "${d##*/}"; found=1 ;;
-      esac
-    done
-    test "$found" = 1
-  ' sh "$1"
-}
 cleanup() {
   if [[ -n "$cid" ]]; then
-    signal_python CONT >/dev/null 2>&1 || true
     docker rm -fv "$cid" >/dev/null
   fi
   rm -rf -- "$work"
@@ -30,28 +18,30 @@ trap cleanup EXIT
 trap 'echo "Rust 路由测试失败，行号 $LINENO" >&2' ERR
 token=$(openssl rand -hex 24)
 printf 'SETUP_TOKEN=%s\n' "$token" > "$work/bootstrap.env"
-cid=$(docker run --detach --publish 127.0.0.1::80 --env-file "$work/bootstrap.env" \
+mkdir -p "$work/host/docs"
+printf 'read-only' > "$work/host/docs/note.txt"
+printf 'hidden' > "$work/host/.env"
+ln -s /etc/passwd "$work/host/link"
+chmod 755 "$work/host" "$work/host/docs"
+chmod 644 "$work/host/docs/note.txt"
+cid=$(docker run --mount "type=bind,src=$work/host,dst=/mnt/host-files,readonly"  --detach --publish 127.0.0.1::80 --env-file "$work/bootstrap.env" \
   -e SITE_DOMAIN=localhost -e RP_ID=admin.localhost -e RP_ORIGIN=http://admin.localhost \
   -e MEILI_ENABLED=true -e SEARCH_INDEX_SHARES=true "$image")
 address=$(docker port "$cid" 80)
 for _ in {1..180}; do
-  if docker exec "$cid" sh -ec 'curl -fsS http://127.0.0.1:8000/api/health >/dev/null &&
-      curl -fsS http://127.0.0.1:8001/health >/dev/null' 2>/dev/null; then break; fi
+  if docker exec "$cid" sh -ec 'curl -fsS http://127.0.0.1:8001/health >/dev/null' 2>/dev/null; then break; fi
   [[ $(docker inspect -f '{{.State.Running}}' "$cid") == true ]]
   sleep 1
 done
-# 直连旧端口，确认部署模式下没有双重注册。
-for path in home/config share/shares auth/me search blog/admin/posts/1/revisions \
-            ws/dashboard ws/todos ws/todos/1 ws/todos/1/status ws/notes ws/notes/1; do
-  [[ $(docker exec "$cid" curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8000/api/$path") == 404 ]]
-done
-
+docker exec "$cid" sh -ec 'test ! -e /opt/venv && ! command -v python3 && ! command -v uvicorn'
 request() {
   local method=$1 path=$2
   shift 2
+  local -a headers=(-H 'Content-Type: application/json')
+  if [[ ${1-} == -F ]]; then headers=(); fi
   echo "$method $path"
   status=$(curl -sS --noproxy '*' --max-time 6 -X "$method" "http://$address$path" \
-    -H 'Host: admin.localhost' -H 'Origin: http://admin.localhost' -H 'Content-Type: application/json' \
+    -H 'Host: admin.localhost' -H 'Origin: http://admin.localhost' "${headers[@]}" \
     -H "@$work/session" -D "$work/headers" -o "$work/body" -w '%{http_code}' "$@")
 }
 api() {
@@ -64,24 +54,44 @@ rust_api() { api "$@"; rust_header; }
 touch "$work/session"
 printf '{"username":"releasecheck","display_name":"Release test","password":"Qx!9%s","setup_token":"%s"}' \
   "$(openssl rand -hex 18)" "$token" > "$work/setup.json"
-api POST /api/auth/setup --data-binary "@$work/setup.json"
+rust_api POST /api/auth/setup --data-binary "@$work/setup.json"
 sed -nE 's/^[Ss]et-[Cc]ookie: (qingci_session=[^;]+);.*/Cookie: \1/p' "$work/headers" > "$work/session"
 [[ -s "$work/session" ]]
+# Check both the mount policy and the API. Root cannot write, the app can read.
+docker exec "$cid" sh -ec '! touch /mnt/host-files/forbidden 2>/dev/null'
+rust_api GET '/api/platform/files?root=host'
+jq -e '.data.entries | map(.name) == ["docs"]' "$work/body" >/dev/null
+request GET '/api/platform/files/content?root=host&path=docs%2Fnote.txt&preview=true'
+[[ "$status" == 200 && "$(cat "$work/body")" == read-only ]]
+grep -Eiq '^cache-control: .*no-store' "$work/headers"
+request GET '/api/platform/files/content?root=host&path=docs%2Fnote.txt'
+[[ "$status" == 200 ]]
+grep -Eiq '^content-disposition: attachment' "$work/headers"
+for forbidden in 'host&path=link' 'host&path=.env' 'host&path=..%2Fetc%2Fpasswd' 'uploads&path=proctor%2Fimage.jpg' 'unknown&path=docs'; do
+  request GET "/api/platform/files/content?root=$forbidden"
+  [[ "$status" == 404 ]]
+done
+rust_api PUT /api/ops/runtime-settings -d '{"image_quality":71}'
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' |
+  base64 -d > "$work/pixel.png"
+rust_api POST /api/upload -F 'scene=blog_image' -F "file=@$work/pixel.png"
+jq -e '.data.quality == 71 and .data.mime == "image/webp" and (.data.thumb_url | endswith(".webp"))' "$work/body" >/dev/null
+upload=$(jq -er '.data.url | ltrimstr("/uploads/")' "$work/body")
+request GET "/api/platform/files/content?root=uploads&path=$upload&preview=true"
+[[ $status == 200 ]]
+grep -Eiq '^content-type: image/webp' "$work/headers"
 api POST /api/blog/admin/posts -d '{"title":"Rust migration","content":"v1"}'
 post=$(jq -er '.data.id' "$work/body")
 api PATCH "/api/blog/admin/posts/$post" -d '{"title":"Rust migration v2"}'
 api POST "/api/blog/admin/posts/$post/publish" -d '{"status":1}'
 slug=$(jq -er '.data.slug' "$work/body")
-api POST /api/search/rebuild
+rust_api POST /api/search/rebuild
 
-# 暂停而非结束 Python，避免触发进程监督器退出。所有验证都通过 Nginx。
-signal_python STOP
 rust_api GET /api/auth/setup/status
 jq -e '.data.initialized' "$work/body" >/dev/null
 rust_api GET /api/auth/me
 jq -e '.data.username == "releasecheck"' "$work/body" >/dev/null
 
-# 工作台复用 Python 签发的会话。固定过去的到期时间，避免跨日导致断言不稳定。
 rust_api POST /api/ws/todos -d '{"title":"Review","due_at":"2021-09-01T08:00:00+08:00"}'
 [[ $status == 201 ]]
 todo=$(jq -er '.data.id' "$work/body")
@@ -171,6 +181,8 @@ rust_api DELETE "/api/share/admin/shares/$share"
 rust_api GET '/api/search?q=rustmigrationtest&type=share'
 jq -e '.data.total == 0' "$work/body" >/dev/null
 rust_api POST /api/auth/logout
+request GET /api/platform/files
+[[ $status == 401 ]]
 # 故意保留旧 Cookie，验证服务端已经撤销会话。
 for path in auth/me ws/dashboard ws/todos ws/notes; do
   request GET "/api/$path"

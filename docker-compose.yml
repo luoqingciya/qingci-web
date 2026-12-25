@@ -6,7 +6,7 @@
 # 手动启动：
 #   1. cp .env.example .env && chmod 600 .env   # 填写「第一部分：必填项」即可
 #   2. docker compose pull && docker compose up -d
-#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.9-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
+#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.10-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
 #   3. 若启用内嵌 MySQL / Meilisearch（或在 .env 设置 COMPOSE_PROFILES=db,search）：
 #      docker compose --profile db --profile search up -d
 
@@ -36,14 +36,18 @@ services:
     environment:
       UPLOAD_DIR: /app/uploads
       CERT_DIR: /app/certs
+      SITES_DIR: /app/sites
+      DROPS_DIR: /app/drops
     volumes:
       - uploads_data:/app/uploads
       - certs_data:/app/certs
+      - sites_data:/app/sites
+      - drops_data:/app/drops
       - ./backend/data:/app/data:ro
     networks:
       qingci_net: {}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2); urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8001/api/health/db"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -139,5 +143,7 @@ networks:
 volumes:
   uploads_data:
   certs_data:
+  sites_data:
+  drops_data:
   mysql_data:
   meili_data:

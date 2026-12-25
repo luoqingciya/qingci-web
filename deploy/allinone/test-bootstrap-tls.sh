@@ -9,15 +9,15 @@ work=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="qingci-tls-$(openssl rand -hex 6)"
 export COMPOSE_FILE=docker-compose.allinone.yml ENV_FILE=.env.allinone QINGCI_OFFLINE=1
 # 防止本地开发环境变量覆盖临时部署的域名、认证源和服务配置。
-unset QINGCI_CERT_FILE QINGCI_KEY_FILE SITE_DOMAIN RP_ID RP_ORIGIN APP_ENV SETUP_TOKEN MEILI_ENABLED
+unset QINGCI_CERT_FILE QINGCI_KEY_FILE SITE_DOMAIN RP_ID RP_ORIGIN APP_ENV SETUP_TOKEN MEILI_ENABLED FILE_BROWSER_SOURCE
 compose() { docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
 cleanup() {
   if [[ -f "$work/.env.allinone" ]]; then compose down -v; fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-mkdir -p "$work/deploy/allinone"
-cp deploy/allinone/bootstrap_tls.py "$work/deploy/allinone/"
+mkdir -p "$work/deploy"
+cp deploy/compose-files.sh "$work/deploy/"
 cp allinone-manage.sh "$work/"
 sed "s|^    image: .*|    image: $image|" docker-compose.allinone.yml > "$work/$COMPOSE_FILE"
 cd "$work"
@@ -66,7 +66,7 @@ compose exec -T qingci sh -ec '
     echo "$slug" > "/data/sites/$slug/index.html"
     echo "$slug|$slug.example.test|0|0|0|index.html|0" >>/data/certs/.static-sites.tsv
   done
-  echo "proxy.example.test|http://127.0.0.1:8000|0|20|0" >/data/certs/.proxy-rules.tsv
+  echo "proxy.example.test|http://127.0.0.1:8001|0|20|0" >/data/certs/.proxy-rules.tsv
   qingci-reload-nginx
   qingci-reload-nginx
   grep -Fq "server_name app.example.test;" /etc/nginx/conf.d/ssl-auto.conf

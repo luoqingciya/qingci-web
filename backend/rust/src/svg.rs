@@ -1,5 +1,3 @@
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use roxmltree::{Document, Node, NodeType, ParsingOptions};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -165,7 +163,7 @@ fn serialize_node(node: Node<'_, '_>, is_root: bool, needs_xlink_ns: bool, out: 
     }
 }
 
-pub(crate) fn sanitize_svg_core(data: &[u8]) -> Result<Vec<u8>, String> {
+pub fn sanitize_svg_core(data: &[u8]) -> Result<Vec<u8>, String> {
     let text =
         std::str::from_utf8(data).map_err(|_| "SVG 无法解析，请检查文件是否完整".to_string())?;
     let opts = ParsingOptions {
@@ -183,10 +181,4 @@ pub(crate) fn sanitize_svg_core(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
     serialize_node(root, true, needs_xlink, &mut out);
     Ok(out.into_bytes())
-}
-
-#[pyfunction]
-pub fn sanitize_svg(py: Python<'_>, data: &[u8]) -> PyResult<Vec<u8>> {
-    py.detach(|| sanitize_svg_core(data))
-        .map_err(PyValueError::new_err)
 }
