@@ -1,28 +1,40 @@
 <script setup lang="ts">
-/**
- * 全站背景层。
- *
- * 两片叠在一起：
- * - 图片层：只有后台设置了背景图才显示，负责模糊（`--bg-blur`）；
- * - 遮罩层：按 `--bg-dim` 压暗，**保证任何背景图上文字都能看清**。
- *
- * 没设置背景图时图片层隐藏，露出 `global.css` 里的夜空渐变 + 三团柔光，
- * 所以「不配置」也是一套完整外观，而不是白底。
- *
- * 变量由 `stores/site.ts` 写在根元素上，这里只负责摆放，不参与取值逻辑。
- */
-import { computed } from 'vue'
+import { ref, watch } from 'vue'
 
-import { useSiteStore } from '../stores/site'
+import type { SiteTheme } from '../api/types'
 
-const site = useSiteStore()
+const props = defineProps<{ theme?: SiteTheme | null; preview?: boolean }>()
+const emit = defineEmits<{ status: [state: 'empty' | 'loading' | 'ready' | 'error'] }>()
+const ratio = ref(0)
 
-const hasImage = computed(() => Boolean(site.config?.theme?.background_image))
+// 图片可用后再撤下默认夜景和启用遮罩。切换图片时忽略旧请求的结果。
+watch(() => props.theme?.background_image, (url, _, onCleanup) => {
+  ratio.value = 0
+  if (!url) {
+    emit('status', 'empty')
+    return
+  }
+  emit('status', 'loading')
+  const image = new Image()
+  image.onload = () => {
+    ratio.value = image.naturalWidth / image.naturalHeight
+    emit('status', 'ready')
+  }
+  image.onerror = () => emit('status', 'error')
+  onCleanup(() => { image.onload = image.onerror = null })
+  image.src = url
+}, { immediate: true })
 </script>
 
 <template>
-  <div class="app-bg" :class="{ 'app-bg--plain': !hasImage }" aria-hidden="true">
-    <div class="app-bg__image"></div>
-    <div class="app-bg__veil"></div>
+  <div class="app-bg" aria-hidden="true" :class="{
+    'app-bg--plain': !ratio,
+    'app-bg--preview': preview,
+    'app-bg--scroll': ratio && !preview && theme?.background_fixed === false,
+  }">
+    <template v-if="ratio">
+      <div class="app-bg__image" :style="{ '--bg-ratio': ratio }"></div>
+      <div class="app-bg__veil"></div>
+    </template>
   </div>
 </template>

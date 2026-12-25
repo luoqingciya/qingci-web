@@ -24,7 +24,7 @@ const site = useSiteStore()
 const activeIndex = ref(0)
 
 const heroImages = computed(() => site.config?.hero_images ?? [])
-const defaultNight = computed(() => !heroImages.value.length && !site.config?.theme?.background_image)
+const defaultNight = computed(() => !heroImages.value.length && !site.backgroundReady)
 const siteName = computed(() => site.config?.site_name ?? '清辞')
 const tagline = computed(() => site.config?.tagline ?? '')
 

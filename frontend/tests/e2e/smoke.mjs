@@ -247,6 +247,65 @@ async function waitFor(sessionId, expression, label, timeoutMs = 15000) {
   throw new Error(`等待「${label}」超时，当前页面：${text}`)
 }
 
+/** 实际读取合成后的像素，单测 CSS 变量或检查图片请求无法发现 body 遮挡。 */
+async function checkBackground(sessionId) {
+  const settings = async () => {
+    await send('Page.navigate', { url: APP + '/admin/settings?tab=appearance' }, sessionId)
+    await waitFor(sessionId, "document.querySelector('.bg-actions input[type=file]')", '背景设置')
+  }
+  const save = async () => {
+    await evaluate(sessionId, clickByText('保存设置'))
+    await waitFor(sessionId, clickProbe('确认保存'), '核对背景配置')
+    await evaluate(sessionId, clickByText('确认保存'))
+    await waitFor(sessionId, "document.body.innerText.includes('设置已保存并生效')", '保存背景')
+  }
+  const toggle = "document.querySelector('[aria-label=固定背景图]').click()"
+  await settings()
+  await evaluate(sessionId, `(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 128
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#ff0000'
+    ctx.fillRect(0, 0, 128, 128)
+    const file = await new Promise(resolve => canvas.toBlob(resolve))
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([file], 'background.png', { type: 'image/png' }))
+    const input = document.querySelector('.bg-actions input[type=file]')
+    input.files = transfer.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await waitFor(sessionId, "document.querySelector('.bg-stage .app-bg__image')", '背景预览')
+  await save()
+
+  for (const fixed of [true, false]) {
+    await send('Page.navigate', { url: APP + '/' }, sessionId)
+    await waitFor(sessionId, "document.querySelector('.hero') && document.querySelector('#app > .app-bg .app-bg__image')", '前台背景')
+    const { data } = await send('Page.captureScreenshot', {
+      format: 'png', clip: { x: 8, y: 150, width: 2, height: 2, scale: 1 },
+    }, sessionId)
+    const visible = await evaluate(sessionId, `(async () => {
+      const img = new Image()
+      img.src = 'data:image/png;base64,${data}'
+      await img.decode()
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+      return r > 80 && r > g + 60 && r > b + 60
+    })()`)
+    if (!visible) throw new Error('自定义背景被遮挡')
+    await evaluate(sessionId, `document.querySelector('#app').style.minHeight = '200vh'
+      window.scrollTo({ top: 120, behavior: 'instant' })`)
+    await waitFor(sessionId, `window.scrollY === 120 &&
+      document.querySelector('.app-bg').getBoundingClientRect().top === ${fixed ? 0 : -120}`, '背景随页面滚动设置')
+    await settings()
+    await evaluate(sessionId, toggle)
+    if (!fixed) await evaluate(sessionId, clickByText('清除背景图'))
+    await save()
+  }
+  await send('Page.navigate', { url: APP + '/' }, sessionId)
+  await waitFor(sessionId, "document.querySelector('.app-bg--plain') && document.querySelector('.hero .night') && !document.querySelector('.app-bg__veil')", '清除后恢复默认夜景')
+}
+
 function clickByText(text) {
   return `(() => {
     const el = [...document.querySelectorAll('button')]
@@ -578,6 +637,9 @@ async function main() {
       '前台时间线显示该动态',
     )
     console.log('步骤 10 发布动态并在时间线可见：OK')
+
+    await checkBackground(sessionId)
+    console.log('全局背景上传、预览、显示、滚动与清除：OK')
 
     // 9) 后台首页应重定向到仪表盘（规划书 10.4）
     await send('Page.navigate', { url: `${APP}/admin` }, sessionId)

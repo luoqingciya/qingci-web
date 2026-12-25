@@ -7,7 +7,7 @@
  *
  * 1. `:root` 变量——颜色、圆角、阴影、玻璃模糊强度。绝大多数页面只引用变量，
  *    因此换肤基本只需要改这里；
- * 2. `.app-bg`——固定的背景层（夜空渐变或自定义背景图 + 模糊 + 遮罩）；
+ * 2. `.app-bg`——可固定或随页面滚动的背景层（夜空渐变或自定义背景图 + 模糊 + 遮罩）；
  * 3. 组件内的 `scoped` 样式——只放布局，颜色一律走变量。
  *
  * **对比度是硬约束**：任何背景图叠加后，前景文字仍要能看清。
@@ -191,7 +191,6 @@
   --bg-image: none;
   --bg-blur: 6px;
   --bg-dim: 58%;
-  --bg-attachment: fixed;
 
   /* ---------- 版面与栅格容器 ---------- */
   /* 12 列桌面容器宽度 72rem（1152px），导航条与内容区共用保证左右对齐。 */
@@ -243,18 +242,19 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* ============================================================
-   背景层
-   固定在最底层，两片：
-   - `.app-bg__image` 铺自定义背景图（有图时显示），负责模糊；
-   - `.app-bg__veil`  只在**有背景图**时压暗，保证图上文字看得清。
-   没有自定义图时**不叠遮罩**——否则会把夜空渐变再压暗一遍，
-   结果就是「设了彩色背景却还是全黑」（这个坑实测踩过）。
-   ============================================================ */
+/* 将负层级背景留在应用内，避免被 body 的不透明底色盖住。
+   同时为随正文滚动的背景提供覆盖整个页面的定位容器。 */
+#app {
+  isolation: isolate;
+  position: relative;
+  min-height: 100vh;
+}
+
 .app-bg {
   position: fixed;
   inset: 0;
   z-index: -1;
+  pointer-events: none;
   overflow: hidden;
   /* 三片彩色光晕（粉 / 青 / 紫）全部撤掉，改为**近黑底 + 两道极淡冷光 + 一点金**。
      这是「黑色星空」的关键：背景不能有第二个色相，否则金色描边会被中和，
@@ -269,7 +269,7 @@ body {
 /* 星点：三层不同色温与密度。
    最细的一层是淡金色——真实的星空里星等与色温都不一致，单一白色点阵
    看起来像「噪点」而不是「星星」。 */
-.app-bg::after {
+.app-bg--plain::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -288,38 +288,34 @@ body {
     23px 31px;
 }
 
+.app-bg--preview,
+.app-bg--scroll {
+  position: absolute;
+}
+
+.app-bg--preview {
+  z-index: 0;
+}
+
 .app-bg__image {
   position: absolute;
-  inset: 0;
-  background-image: var(--bg-image);
-  background-size: cover;
-  background-position: center;
-  background-attachment: var(--bg-attachment);
-  background-repeat: no-repeat;
-  /* 放大一点，避免模糊后边缘出现半透明圈 */
+  /* 按实际模糊半径向外铺图，避免边缘透底。 */
+  inset: calc(-2 * var(--bg-blur));
+  background: var(--bg-image) center / cover no-repeat;
   filter: blur(var(--bg-blur));
-  transform: scale(1.06);
 }
 
-/* 没有自定义图时不显示图片层，露出上面的夜空渐变 */
-.app-bg--plain .app-bg__image {
-  display: none;
-}
-
-/* 没有自定义图时也**不叠遮罩**：夜空渐变本身已经是可读的底色，
-   再压一层只会把颜色压没 */
-.app-bg--plain .app-bg__veil {
-  display: none;
+/* 长文按一屏尺寸等比铺图并纵向延续，避免把照片放大到整篇文章的高度。 */
+.app-bg--scroll .app-bg__image {
+  background-size: max(100%, calc(100lvh * var(--bg-ratio))) auto;
+  background-position: center top;
+  background-repeat: repeat-y;
 }
 
 .app-bg__veil {
   position: absolute;
   inset: 0;
-  background: linear-gradient(
-    180deg,
-    rgba(13, 11, 24, var(--bg-dim)) 0%,
-    rgba(13, 11, 24, var(--bg-dim)) 100%
-  );
+  background: rgba(13, 11, 24, var(--bg-dim));
 }
 
 a {
@@ -1360,27 +1356,9 @@ pre,
     padding: 0.4rem 0.45rem;
   }
 
-  /*
-   * 移动端把两处渲染开销降下来（桌面 Chrome 上测不出来，用 4 倍 CPU 节流才显现）：
-   *
-   * 1. `background-attachment: fixed` 在移动端会让**每次滚动都重绘整个背景**，
-   *    是移动端卡顿的经典来源 → 改成 `scroll`（背景随内容滚动，不再固定）。
-   * 2. 毛玻璃的模糊半径从 18px 降到 10px：`backdrop-filter` 的开销大致与半径成正比，
-   *    而手机 GPU 弱得多。10px 与 18px 的观感差异很小。
-   */
+  /* 移动端降低毛玻璃开销。背景固定由外层定位控制。 */
   :root {
-    --bg-attachment: scroll;
     --glass-blur: 10px;
-  }
-
-  /*
-   * 上面那行 `--bg-attachment: scroll` 有个前提失效的情况：
-   * 后台开了「背景固定」时，JS 会把变量写成 documentElement 的**内联样式**，
-   * 内联优先级高于本媒体查询 → 移动端照样是 fixed，降级优化被击穿。
-   * 自定义属性改不动，就在消费端兜住。
-   */
-  .app-bg__image {
-    background-attachment: scroll !important;
   }
 }
 

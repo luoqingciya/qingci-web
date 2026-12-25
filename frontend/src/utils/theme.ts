@@ -141,7 +141,6 @@ export function buildThemeVars(theme: SiteTheme | null | undefined): Record<stri
   if (typeof theme.background_dim === 'number') {
     vars['--bg-dim'] = `${theme.background_dim}%`
   }
-  vars['--bg-attachment'] = theme.background_fixed ? 'fixed' : 'scroll'
 
   if (theme.accent) {
     vars['--color-accent'] = accent
@@ -180,7 +179,6 @@ export const MANAGED_THEME_VARS = [
   '--bg-image',
   '--bg-blur',
   '--bg-dim',
-  '--bg-attachment',
   '--color-accent',
   '--color-accent-2',
   '--color-accent-soft',

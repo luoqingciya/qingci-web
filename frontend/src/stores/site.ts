@@ -20,6 +20,7 @@ const DEFAULT_MODULES: PlatformModules = {
 
 export const useSiteStore = defineStore('site', () => {
   const config = ref<SiteConfig | null>(null)
+  const backgroundReady = ref(false)
   const modules = ref<PlatformModules>({ ...DEFAULT_MODULES })
   const modulesReady = ref(false)
   const loading = ref(false)
@@ -175,5 +176,5 @@ export const useSiteStore = defineStore('site', () => {
     modulesReady.value = true
   }
 
-  return { config, modules, modulesReady, loading, error, load, loadModules, setModules, hydrateFromCache, setConfig }
+  return { config, backgroundReady, modules, modulesReady, loading, error, load, loadModules, setModules, hydrateFromCache, setConfig }
 })

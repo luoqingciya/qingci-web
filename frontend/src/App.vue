@@ -64,7 +64,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <AppBackground v-if="!adminArea && route.name !== 'exam-take' && route.name !== 'exam-wrongbook'" />
+  <AppBackground
+    v-if="!adminArea && route.name !== 'exam-take' && route.name !== 'exam-wrongbook'"
+    :theme="site.config?.theme"
+    @status="site.backgroundReady = $event === 'ready'"
+  />
   <!-- 导航独立于工作区，切换管理页面时保留侧栏滚动位置和快捷键。 -->
   <div v-if="adminArea" class="admin-rail-host"><AdminNav /></div>
   <RouterView v-slot="{ Component, route }">

@@ -1,7 +1,12 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+
 import type { SiteTheme } from '../../api/types'
 import { DEFAULT_ACCENT, DEFAULT_ACCENT_SECONDARY } from '../../utils/theme'
+import AppBackground from '../AppBackground.vue'
 import FileUploader from '../FileUploader.vue'
+
+const backgroundError = ref(false)
 
 defineProps<{
   theme: SiteTheme
@@ -26,34 +31,26 @@ const emit = defineEmits<{
       <div class="st-card__head">
         <div class="st-card__head-info">
           <h2 class="st-card__title">全局背景与层次</h2>
-          <p class="st-card__desc">模糊度、遮罩与背景图修改会<strong>即时预览</strong>到当前页面。</p>
+          <p class="st-card__desc">下方可预览背景、模糊度和遮罩。保存后应用到前台，首页首屏优先显示轮播图。</p>
         </div>
       </div>
 
       <div class="bg-stage">
-        <div
-          class="bg-stage__img"
-          :style="{
-            backgroundImage: theme.background_image ? `url('${theme.background_image}')` : 'none',
-            filter: `blur(${Math.min(theme.background_blur, 14)}px)`,
-          }"
-        />
-        <div
-          class="bg-stage__dim"
-          :style="{ opacity: theme.background_image ? theme.background_dim / 100 : 0 }"
-        />
+        <AppBackground :theme="theme" preview @status="backgroundError = $event === 'error'" />
         <div class="bg-stage__content">
           <span v-if="!theme.background_image" class="bg-stage__empty">当前未设置背景图（使用默认夜空底色）</span>
+          <span v-else-if="backgroundError" role="alert" class="bg-stage__empty">背景图加载失败，前台将显示默认夜景。请重新上传。</span>
           <span v-else class="bg-stage__sample">清辞 · 文字可读性预览</span>
         </div>
       </div>
 
       <div class="bg-actions">
         <FileUploader
-          accept="image/*"
+          accept=".jpg,.jpeg,.png,.webp"
+          :max-size="12 * 1024 * 1024"
           :disabled="uploading"
           :label="uploading ? '上传中…' : '上传背景图'"
-          hint="JPG / PNG / WebP，长边 ≤ 2560"
+          hint="JPG / PNG / WebP，最大 12 MB，长边自动缩至 2560 px 以内"
           compact
           @select="emit('uploadBg', $event)"
         />
@@ -218,20 +215,6 @@ const emit = defineEmits<{
   border-radius: var(--radius-md);
   background: radial-gradient(ellipse at 40% 35%, var(--color-accent-soft), var(--color-bg) 72%);
   overflow: hidden;
-}
-
-.bg-stage__img {
-  position: absolute;
-  inset: -10%;
-  background-size: cover;
-  background-position: center;
-}
-
-.bg-stage__dim {
-  position: absolute;
-  inset: 0;
-  background: #000;
-  pointer-events: none;
 }
 
 .bg-stage__content {

@@ -69,7 +69,6 @@ describe('buildThemeVars', () => {
     const vars = buildThemeVars(theme())
 
     expect(vars).not.toHaveProperty('--bg-image')
-    expect(vars['--bg-attachment']).toBe('fixed')
   })
 
   it('背景图用引号包住，路径含空格或括号也不会破坏 url()', () => {
@@ -83,10 +82,6 @@ describe('buildThemeVars', () => {
 
     expect(vars['--bg-blur']).toBe('12px')
     expect(vars['--bg-dim']).toBe('70%')
-  })
-
-  it('背景不固定时切成 scroll', () => {
-    expect(buildThemeVars(theme({ background_fixed: false }))['--bg-attachment']).toBe('scroll')
   })
 
   it('自定义主色会同时推导半透明底、阴影与渐变', () => {
@@ -175,6 +170,16 @@ describe('applyThemeVars', () => {
     expect(properties.get('--unrelated')).toBe('kept')
     applyThemeVars({}, root)
     expect(properties.size).toBe(1)
+  })
+
+  it('清除背景图时移除旧地址，保留显式关闭的模糊和遮罩', () => {
+    const { properties, root } = mockRoot()
+    applyThemeVars(buildThemeVars(theme({ background_image: '/uploads/site/a.webp' })), root)
+    expect(properties.has('--bg-image')).toBe(true)
+    applyThemeVars(buildThemeVars(theme({ background_image: null, background_blur: 0, background_dim: 0 })), root)
+    expect(properties.has('--bg-image')).toBe(false)
+    expect(properties.get('--bg-blur')).toBe('0px')
+    expect(properties.get('--bg-dim')).toBe('0%')
   })
 
   it('仅设置副色不留下自定义主色的描边和阴影', () => {

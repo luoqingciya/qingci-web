@@ -4,6 +4,9 @@ import LakeNight from './LakeNight.vue'
 import { computed } from 'vue'
 
 import type { SiteConfig } from '../api/types'
+import { useSiteStore } from '../stores/site'
+
+const site = useSiteStore()
 
 const props = defineProps<{ config: SiteConfig | null; landscape?: boolean }>()
 
@@ -41,7 +44,7 @@ const policeHref = computed(() => safeLink(props.config?.police_link))
 </script>
 
 <template>
-  <LakeNight v-if="landscape && !config?.theme?.background_image" distant />
+  <LakeNight v-if="landscape && !site.backgroundReady" distant />
   <footer class="footer">
     <div class="footer__row">
       <a class="footer__link" :href="'https://github.com/luoqingciya/qingci-web/tree/v' + version"
