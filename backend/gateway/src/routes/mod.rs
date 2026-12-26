@@ -2,6 +2,7 @@ pub mod account;
 pub mod blog;
 pub mod dashboard;
 mod editor;
+pub use editor::release_scheduled;
 pub mod health;
 pub mod home;
 pub mod revisions;

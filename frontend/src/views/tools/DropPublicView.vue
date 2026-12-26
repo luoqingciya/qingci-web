@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { fetchPublicFileDrop, type FileDropMeta } from '../../api/platform'
+import { ApiError } from '../../api/client'
 import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
@@ -17,6 +18,7 @@ const drop = ref<FileDropMeta | null>(null)
 const password = ref('')
 const loading = ref(true)
 const downloading = ref(false)
+const exhausted = ref(false)
 const errorMsg = ref('')
 
 function fmtSize(bytes: number): string {
@@ -38,7 +40,7 @@ async function loadMeta(): Promise<void> {
 }
 
 async function handleDownload(): Promise<void> {
-  if (!drop.value) return
+  if (!drop.value || downloading.value || exhausted.value) return
   downloading.value = true
   errorMsg.value = ''
   try {
@@ -67,7 +69,19 @@ async function handleDownload(): Promise<void> {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-    await loadMeta()
+    // The metadata endpoint intentionally rejects exhausted links. A successful
+    // final download should not immediately be followed by that error.
+    drop.value.downloads++
+    exhausted.value = !!drop.value.max_downloads && drop.value.downloads >= drop.value.max_downloads
+    if (!exhausted.value) {
+      // Another reader may have used the remaining quota. A refresh failure
+      // should never turn an already completed download into an error.
+      try {
+        drop.value = await fetchPublicFileDrop(token)
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) exhausted.value = true
+      }
+    }
   } catch {
     errorMsg.value = '网络异常，请重试'
   } finally {
@@ -104,7 +118,8 @@ onMounted(() => {
             </template>
           </dl>
 
-          <form class="dl-form" @submit.prevent="handleDownload">
+          <p v-if="exhausted" role="status">已开始下载，本次分享已结束。</p>
+          <form v-else class="dl-form" @submit.prevent="handleDownload">
             <input
               v-if="drop.has_password"
               v-model="password"

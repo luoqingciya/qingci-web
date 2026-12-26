@@ -331,30 +331,38 @@ async fn serve_drop_download(state: &AppState, token: &str, supplied_password: &
         Err(_) => return ApiError::not_found("底层文件已不存在").into_response(),
     };
 
-    let upd = sqlx::query(
-        "UPDATE platform_file_drops SET downloads = downloads + 1 \
-         WHERE id = ? AND (max_downloads IS NULL OR downloads < max_downloads)",
-    )
-    .bind(row.0)
-    .execute(&state.db)
-    .await;
-    if let Ok(done) = upd {
-        if done.rows_affected() == 0 {
-            return ApiError::not_found("文件已达到最大下载次数").into_response();
-        }
-    }
-
-    let stream = ReaderStream::new(file);
-    let body = Body::from_stream(stream);
-    let disp = format!("attachment; filename=\"{}\"", row.2.replace('"', ""));
-    Response::builder()
+    // Prepare the entire response before consuming a download. Raw Unicode is
+    // invalid in a string header; filename* carries the original UTF-8 name.
+    let filename = sanitize_filename(&row.2);
+    let encoded =
+        percent_encoding::utf8_percent_encode(&filename, percent_encoding::NON_ALPHANUMERIC);
+    let fallback = filename.replace(|c: char| !c.is_ascii() || c == '%', "_");
+    let disp = format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}");
+    let response = match Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, &row.4)
         .header(header::CONTENT_LENGTH, row.5.to_string())
         .header(header::CONTENT_DISPOSITION, disp)
         .header(header::CACHE_CONTROL, "no-store")
-        .body(body)
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        .body(Body::from_stream(ReaderStream::new(file)))
+    {
+        Ok(response) => response,
+        Err(err) => return ApiError::internal(err.to_string()).into_response(),
+    };
+    // Concurrent requests may race for the final slot. Only the winner gets the body.
+    match sqlx::query(
+        "UPDATE platform_file_drops SET downloads = downloads + 1 \
+         WHERE id = ? AND (max_downloads IS NULL OR downloads < max_downloads) \
+         AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())",
+    )
+    .bind(row.0)
+    .execute(&state.db)
+    .await
+    {
+        Ok(done) if done.rows_affected() == 1 => response,
+        Ok(_) => ApiError::not_found("文件分享已失效或达到最大下载次数").into_response(),
+        Err(err) => ApiError::internal(err.to_string()).into_response(),
+    }
 }
 
 async fn download_drop_get(

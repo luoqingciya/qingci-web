@@ -1,6 +1,6 @@
 [package]
 name = "qingci-gateway"
-version = "1.3.10"
+version = "1.3.11"
 license = "AGPL-3.0-only"
 edition = "2021"
 description = "Unified Rust Axum + SQLx gateway and personal web platform engine for qingci-web"

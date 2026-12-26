@@ -2,6 +2,8 @@
 mod account;
 #[path = "cases/dashboard.rs"]
 mod dashboard;
+#[path = "cases/editor.rs"]
+mod editor;
 #[path = "cases/redirects.rs"]
 mod redirects;
 #[path = "cases/revisions.rs"]
@@ -216,18 +218,20 @@ async fn test_platform_modules_end_to_end() {
         cfg.webssh_max_sessions,
         cfg.webssh_idle_timeout_secs,
     ));
-    let build = |cmd: &str| {
+    let make_state = |cmd: &str| {
         let mut config = cfg.clone();
         config.cert_reload_cmd = cmd.into();
-        build_router(Arc::new(AppState {
+        Arc::new(AppState {
             config,
             db: pool.clone(),
             webssh: webssh.clone(),
             http_client: reqwest::Client::new(),
             traffic: Arc::new(TrafficTracker::new()),
-        }))
+        })
     };
-    let app = build("");
+    let build = |cmd: &str| build_router(make_state(cmd));
+    let state = make_state("");
+    let app = build_router(state.clone());
 
     // 使用历史请求样本核对参数校验规则。
     let invalid: Value =
@@ -254,6 +258,7 @@ async fn test_platform_modules_end_to_end() {
     dashboard::verify(&app, &cookie, &pool).await;
     workspace::verify(&app, &cookie, &pool).await;
     revisions::verify(&app, &cookie, &pool).await;
+    editor::verify(&app, &cookie, &state).await;
     share_cases::verify(&app, &cookie, &upload_dir).await;
 
     // 1. Nginx auth_request verify endpoint
@@ -553,7 +558,7 @@ async fn test_platform_modules_end_to_end() {
     let drop_body = multipart_body(
         bd,
         &[
-            ("file", Some("hello.txt"), b"drop-payload"),
+            ("file", Some("中文 说明.txt"), b"drop-payload"),
             ("password", None, b"1234"),
             ("max_downloads", None, b"1"),
         ],
@@ -571,28 +576,104 @@ async fn test_platform_modules_end_to_end() {
     let drop_val: Value = serde_json::from_slice(&raw).unwrap();
     let token = drop_val["data"]["token"].as_str().unwrap();
 
-    let (st, _, dl_bytes) = req_raw(
-        &app,
-        Method::POST,
-        &format!("/api/platform/drops/s/{token}/download"),
-        None,
-        Some("application/json"),
-        Body::from(json!({ "password": "1234" }).to_string()),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(dl_bytes, b"drop-payload");
+    assert_eq!(drop_val["data"]["filename"], "中文 说明.txt");
+    let uri = format!("/api/platform/drops/s/{token}/download");
+    let download = || {
+        req_raw(
+            &app,
+            Method::POST,
+            &uri,
+            None,
+            Some("application/json"),
+            Body::from(json!({ "password": "1234" }).to_string()),
+        )
+    };
 
-    let (st, _, _) = req_raw(
+    // A malformed legacy record must not consume the last slot on a header error.
+    let set_type = "UPDATE platform_file_drops SET content_type=? WHERE token=?";
+    sqlx::query(set_type)
+        .bind("bad\nheader")
+        .bind(token)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(download().await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    sqlx::query(set_type)
+        .bind("text/plain")
+        .bind(token)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (one, two) = tokio::join!(download(), download());
+    let (success, rejected) = if one.0 == StatusCode::OK {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(success.0, StatusCode::OK);
+    assert_eq!(rejected.0, StatusCode::NOT_FOUND);
+    assert_eq!(success.2, b"drop-payload");
+    let disp = success.1[header::CONTENT_DISPOSITION].to_str().unwrap();
+    let encoded = disp.split_once("filename*=UTF-8''").unwrap().1;
+    assert_eq!(
+        percent_encoding::percent_decode_str(encoded)
+            .decode_utf8()
+            .unwrap(),
+        "中文 说明.txt"
+    );
+    let downloads: i32 =
+        sqlx::query_scalar("SELECT downloads FROM platform_file_drops WHERE token=?")
+            .bind(token)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(downloads, 1);
+
+    // Check both the write and read paths for cron logs on MySQL.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}/ok", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let probe = axum::Router::new().route("/ok", axum::routing::get(|| async { "ready" }));
+        axum::serve(listener, probe).await.unwrap();
+    });
+    let (st, job) = req_json(
         &app,
         Method::POST,
-        &format!("/api/platform/drops/s/{token}/download"),
-        None,
-        Some("application/json"),
-        Body::from(json!({ "password": "1234" }).to_string()),
+        "/api/platform/cron",
+        Some(&cookie),
+        Some(json!({ "name": "test probe", "url": target, "enabled": false })),
     )
     .await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::CREATED, "{job}");
+    let job = format!("/api/platform/cron/{}", job["data"]["id"]);
+    let (st, ran) = req_json(
+        &app,
+        Method::POST,
+        &format!("{job}/run"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    server.abort();
+    assert_eq!(st, StatusCode::OK, "{ran}");
+    assert_eq!(ran["data"]["success"], true, "{ran}");
+    let (st, logs) = req_json(
+        &app,
+        Method::GET,
+        &format!("{job}/logs"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{logs}");
+    let entry = &logs["data"][0];
+    assert_eq!(entry["trigger"], "manual");
+    assert_eq!(entry["success"], true);
+    assert_eq!(entry["http_code"], 200);
+    assert_eq!(entry["response_snippet"], "ready");
+    let (st, _) = req_json(&app, Method::DELETE, &job, Some(&cookie), None).await;
+    assert_eq!(st, StatusCode::OK);
 
     // 7. Redirects CRUD & Traffic summary
     redirects::verify(&app, &cookie, &cfg.cert_dir, &build, &pool).await;

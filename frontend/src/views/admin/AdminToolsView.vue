@@ -60,7 +60,10 @@ const drops = ref<FileDropMeta[]>([])
 const jobs = ref<CronJob[]>([])
 const jobLogs = ref<CronLog[]>([])
 const logsDialogRef = ref<HTMLDialogElement | null>(null)
-const logsJobName = ref('')
+const logsJob = ref<CronJob | null>(null)
+const logsError = ref('')
+const logsBusy = ref(false)
+let logsRequest = 0
 
 const linkForm = reactive({ code: '', target_url: '', title: '', max_clicks: null as number | null })
 const pasteForm = reactive({ title: '', language: 'text', content: '', password: '', burn_after_read: false, expire_hours: 24 })
@@ -205,9 +208,22 @@ async function runJob(job: CronJob): Promise<void> {
 }
 
 async function openLogs(job: CronJob): Promise<void> {
-  logsJobName.value = job.name
-  jobLogs.value = await fetchCronLogs(job.id)
-  logsDialogRef.value?.showModal()
+  const request = ++logsRequest
+  logsJob.value = job
+  jobLogs.value = []
+  logsError.value = ''
+  logsBusy.value = true
+  if (!logsDialogRef.value?.open) logsDialogRef.value?.showModal()
+  try {
+    const rows = await fetchCronLogs(job.id)
+    if (request === logsRequest) jobLogs.value = rows
+  } catch (err) {
+    if (request === logsRequest) {
+      logsError.value = err instanceof Error ? err.message : '读取执行日志失败'
+    }
+  } finally {
+    if (request === logsRequest) logsBusy.value = false
+  }
 }
 
 async function removeCron(id: number): Promise<void> {
@@ -386,16 +402,21 @@ onMounted(loadAll)
       </section>
     </div>
 
-    <dialog ref="logsDialogRef" class="modal modal--wide">
+    <dialog ref="logsDialogRef" class="modal modal--wide" aria-labelledby="job-log-title" @close="logsJob = null">
       <div class="modal__form">
         <div class="form-foot">
-          <h2 class="modal__title">执行日志：{{ logsJobName }}</h2>
+          <h2 id="job-log-title" class="modal__title">执行日志：{{ logsJob?.name }}</h2>
           <button class="button button--sm" type="button" @click="logsDialogRef?.close()">关闭</button>
         </div>
-        <p v-if="!jobLogs.length" class="muted">暂无执行日志。</p>
+        <p v-if="logsBusy" class="muted" role="status">正在读取日志…</p>
+        <div v-else-if="logsError" class="form-foot">
+          <span class="err-line" role="alert">{{ logsError }}</span>
+          <button v-if="logsJob" class="button button--sm" type="button" @click="openLogs(logsJob)">重新读取</button>
+        </div>
+        <p v-else-if="!jobLogs.length" class="muted">暂无执行日志。</p>
         <ul v-else class="log-list">
           <li v-for="lg in jobLogs" :key="lg.id">
-            <strong>{{ lg.success ? '成功' : '失败' }}</strong> · HTTP {{ lg.http_code ?? 'ERR' }} · {{ lg.duration_ms }}ms · {{ formatDateTime(lg.created_at) }}
+            <strong>{{ lg.success ? '成功' : '失败' }}</strong> · {{ lg.trigger === 'manual' ? '手动' : '定时' }} · HTTP {{ lg.http_code ?? 'ERR' }} · {{ lg.duration_ms }}ms · {{ formatDateTime(lg.created_at) }}
             <div v-if="lg.error_message" class="err-line">{{ lg.error_message }}</div>
           </li>
         </ul>

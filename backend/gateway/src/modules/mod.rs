@@ -50,7 +50,18 @@ pub fn spawn_background_tasks(state: Arc<AppState>) {
         }
     });
 
-    // 3. 过期剪贴板 / 文件中转清理（每 15 分钟）
+    // 3. 预约文章到期后同步动态及搜索索引，重启后也补发。
+    let publishing = state.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = crate::routes::release_scheduled(&publishing).await {
+                tracing::warn!(?error, "预约文章同步失败");
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+
+    // 4. 过期剪贴板 / 文件中转清理（每 15 分钟）
     let clean_state = state;
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;

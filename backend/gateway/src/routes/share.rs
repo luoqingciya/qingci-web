@@ -57,8 +57,11 @@ fn push_share_filters<'a>(
     if let Some(kw) = keyword {
         qb.push(if has_where { " AND " } else { " WHERE " });
         has_where = true;
-        qb.push("content LIKE ");
-        qb.push_bind(format!("%{kw}%"));
+        qb.push("(content LIKE ")
+            .push_bind(format!("%{kw}%"))
+            .push(" OR mood LIKE ")
+            .push_bind(format!("%{kw}%"))
+            .push(")");
     }
     if let Some(m) = mood {
         qb.push(if has_where { " AND " } else { " WHERE " });

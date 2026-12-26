@@ -391,7 +391,7 @@ async fn list_job_logs(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     let rows: Vec<CronLogRow> = sqlx::query_as(
-        "SELECT id, job_id, trigger, success, http_code, duration_ms, response_snippet, error_message, created_at \
+        "SELECT id, job_id, `trigger`, success, http_code, duration_ms, response_snippet, error_message, created_at \
          FROM platform_cron_logs WHERE job_id = ? ORDER BY id DESC LIMIT 50",
     )
     .bind(id)
@@ -416,7 +416,7 @@ async fn run_job_now(
     let Some(job) = existing else {
         return Err(ApiError::not_found("定时任务不存在"));
     };
-    let result = execute_job(&state, &job, "manual").await;
+    let result = execute_job(&state, &job, "manual").await?;
     Ok(ok(result))
 }
 
@@ -440,7 +440,7 @@ fn validate_headers_json(raw: &str) -> Result<String, ApiError> {
     serde_json::to_string(&parsed).map_err(|e| ApiError::internal(e.to_string()))
 }
 
-pub async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> Value {
+async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> Result<Value, ApiError> {
     let method = match job.method.as_str() {
         "POST" => Method::POST,
         "PUT" => Method::PUT,
@@ -488,7 +488,9 @@ pub async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> V
     let now = Utc::now().naive_utc();
     let status = if success { "ok" } else { "failed" };
 
-    let _ = sqlx::query(
+    // Record the run before logging so a log failure cannot cause an automatic
+    // replay of a request that already reached its destination.
+    sqlx::query(
         "UPDATE platform_cron_jobs \
          SET last_run_at=?, last_status=?, last_http_code=?, last_duration_ms=?, last_error=?, updated_at=? \
          WHERE id=?",
@@ -501,11 +503,11 @@ pub async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> V
     .bind(now)
     .bind(job.id)
     .execute(&state.db)
-    .await;
+    .await?;
 
-    let _ = sqlx::query(
+    sqlx::query(
         "INSERT INTO platform_cron_logs \
-         (job_id, trigger, success, http_code, duration_ms, response_snippet, error_message, created_at) \
+         (job_id, `trigger`, success, http_code, duration_ms, response_snippet, error_message, created_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(job.id)
@@ -517,17 +519,20 @@ pub async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> V
     .bind(&err_msg)
     .bind(now)
     .execute(&state.db)
-    .await;
+    .await?;
 
     // 保留最近 50 条日志
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         "DELETE FROM platform_cron_logs WHERE job_id = ? AND id NOT IN \
          (SELECT id FROM (SELECT id FROM platform_cron_logs WHERE job_id = ? ORDER BY id DESC LIMIT 50) t)",
     )
     .bind(job.id)
     .bind(job.id)
     .execute(&state.db)
-    .await;
+    .await
+    {
+        tracing::warn!(job_id = job.id, %error, "清理旧任务日志失败");
+    }
 
     if !success && job.notify_on_failure {
         let _ = sqlx::query(
@@ -541,7 +546,7 @@ pub async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> V
         .await;
     }
 
-    json!({
+    Ok(json!({
         "job_id": job.id,
         "success": success,
         "status": status,
@@ -550,7 +555,7 @@ pub async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> V
         "response_snippet": snippet,
         "error_message": err_msg,
         "run_at": to_iso8601(now),
-    })
+    }))
 }
 
 pub async fn run_due_jobs(state: &AppState) {
@@ -580,7 +585,9 @@ pub async fn run_due_jobs(state: &AppState) {
             },
         };
         if due {
-            let _ = execute_job(state, &job, "schedule").await;
+            if let Err(error) = execute_job(state, &job, "schedule").await {
+                tracing::error!(job_id = job.id, ?error, "记录定时任务执行结果失败");
+            }
         }
     }
 }

@@ -7,7 +7,32 @@
  *
  * 每条自己计时消失；`error` 停留更久，因为用户往往需要读完才知道怎么办。
  */
+import { shallowRef, watch } from 'vue'
 import { activeToasts, dismissToast, pauseToast, type ToastItem } from '../composables/useToast'
+
+// showModal() 把其余页面置为不可交互，再高的 z-index 也无法覆盖原生对话框。
+// 只在显示消息期间跟随当前对话框，关窗后仍可操作撤销等按钮。
+const target = shallowRef<HTMLElement>(document.body)
+watch(() => activeToasts.value.length > 0, (visible, _, onCleanup) => {
+  if (!visible) {
+    target.value = document.body
+    return
+  }
+  function syncTarget() {
+    const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+    target.value = document.activeElement?.closest<HTMLDialogElement>('dialog[open]')
+      ?? dialogs[dialogs.length - 1] ?? document.body
+  }
+  syncTarget()
+  const observer = new MutationObserver(changes => {
+    // 切页时 Vue 可能直接移除整个弹窗。忽略列表更新等无关的 DOM 变动。
+    if (!target.value.isConnected || changes.some(c => c.type === 'attributes' && c.target instanceof HTMLDialogElement)) {
+      syncTarget()
+    }
+  })
+  observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'], childList: true })
+  onCleanup(() => observer.disconnect())
+}, { immediate: true })
 
 function runAction(item: ToastItem): void {
   if (!activeToasts.value.some(entry => entry.id === item.id)) return
@@ -22,41 +47,43 @@ function runAction(item: ToastItem): void {
     错误要用 role="alert"（立即播报），成功用 role="status"（等当前朗读结束）。
     容器再套一层 aria-live 的话，错误提示会被播报两次。
   -->
-  <div class="toasts">
-    <TransitionGroup name="toast">
-      <div
-        v-for="item in activeToasts"
-        :key="item.id"
-        class="toast"
-        @mouseenter="pauseToast(item.id, 'hover', true)"
-        @mouseleave="pauseToast(item.id, 'hover', false)"
-        @focusin="pauseToast(item.id, 'focus', true)"
-        @focusout="pauseToast(item.id, 'focus', false)"
-        :class="`toast--${item.tone}`"
-        :role="item.tone === 'error' ? 'alert' : 'status'"
-      >
-        <span v-if="item.onExpire" aria-hidden="true" class="countdown" :style="{ animationDuration: item.duration + 'ms' }" />
-        <span class="toast__text">{{ item.message }}</span>
-        <button
-          v-if="item.action"
-          class="toast__action"
-          type="button"
-          @click="runAction(item)"
+  <Teleport :to="target">
+    <div class="toasts">
+      <TransitionGroup name="toast">
+        <div
+          v-for="item in activeToasts"
+          :key="item.id"
+          class="toast"
+          @mouseenter="pauseToast(item.id, 'hover', true)"
+          @mouseleave="pauseToast(item.id, 'hover', false)"
+          @focusin="pauseToast(item.id, 'focus', true)"
+          @focusout="pauseToast(item.id, 'focus', false)"
+          :class="`toast--${item.tone}`"
+          :role="item.tone === 'error' ? 'alert' : 'status'"
         >
-          {{ item.action.label }}
-        </button>
-        <button
-          v-if="!item.onExpire"
-          class="toast__close"
-          type="button"
-          aria-label="关闭提示"
-          @click="dismissToast(item.id)"
-        >
-          ×
-        </button>
-      </div>
-    </TransitionGroup>
-  </div>
+          <span v-if="item.onExpire" aria-hidden="true" class="countdown" :style="{ animationDuration: item.duration + 'ms' }" />
+          <span class="toast__text">{{ item.message }}</span>
+          <button
+            v-if="item.action"
+            class="toast__action"
+            type="button"
+            @click="runAction(item)"
+          >
+            {{ item.action.label }}
+          </button>
+          <button
+            v-if="!item.onExpire"
+            class="toast__close"
+            type="button"
+            aria-label="关闭提示"
+            @click="dismissToast(item.id)"
+          >
+            ×
+          </button>
+        </div>
+      </TransitionGroup>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>

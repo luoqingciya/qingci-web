@@ -18,7 +18,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { fetchExamStats } from '../../api/exam'
-import type { ExamStatistics } from '../../api/types'
+import { QUESTION_TYPE_LABELS, type ExamStatistics } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -274,7 +274,7 @@ onMounted(() => {
 
         <section class="panel">
           <h2 class="panel__title">题目分析</h2>
-          <div class="table-wrap table-wrap--flush">
+          <div class="table-wrap table-wrap--flush exam-table">
           <table class="table">
             <thead>
               <tr>
@@ -291,15 +291,15 @@ onMounted(() => {
             </thead>
             <tbody>
               <tr v-for="row in questions" :key="row.question_id">
-                <td class="mono">{{ row.order_no }}</td>
-                <td>{{ row.type }}</td>
-                <td class="mono">{{ row.score }}</td>
-                <td class="mono">{{ row.answered_count }}</td>
-                <td class="mono">{{ row.correct_count }}</td>
-                <td class="mono">{{ percent(row.correct_rate) }}</td>
-                <td class="mono">{{ number(row.avg_score) }}</td>
-                <td class="mono">{{ percent(row.avg_score_rate) }}</td>
-                <td class="mono" :class="`tone--${discriminationTone(row.discrimination)}`">
+                <td class="mono question-no">{{ row.order_no }}</td>
+                <td class="question-type">{{ QUESTION_TYPE_LABELS[row.type] ?? row.type }}</td>
+                <td class="mono" data-label="满分">{{ row.score }}</td>
+                <td class="mono" data-label="作答">{{ row.answered_count }}</td>
+                <td class="mono" data-label="答对">{{ row.correct_count }}</td>
+                <td class="mono" data-label="正确率">{{ percent(row.correct_rate) }}</td>
+                <td class="mono" data-label="平均分">{{ number(row.avg_score) }}</td>
+                <td class="mono" data-label="得分率">{{ percent(row.avg_score_rate) }}</td>
+                <td class="mono full" data-label="区分度" :class="`tone--${discriminationTone(row.discrimination)}`">
                   {{ discriminationText(row.discrimination) }}
                 </td>
               </tr>
@@ -313,7 +313,7 @@ onMounted(() => {
 
         <section v-if="knowledge.length" class="panel">
           <h2 class="panel__title">知识点分析</h2>
-          <div class="table-wrap table-wrap--flush">
+          <div class="table-wrap table-wrap--flush exam-table">
           <table class="table">
             <thead>
               <tr>
@@ -327,12 +327,12 @@ onMounted(() => {
             </thead>
             <tbody>
               <tr v-for="row in knowledge" :key="row.tag">
-                <td>{{ row.tag }}</td>
-                <td class="mono">{{ row.question_count }}</td>
-                <td class="mono">{{ row.answered_count }}</td>
-                <td class="mono">{{ row.max_score }}</td>
-                <td class="mono">{{ row.earned }}</td>
-                <td class="mono">{{ percent(row.mastery) }}</td>
+                <td class="full knowledge-tag">{{ row.tag }}</td>
+                <td class="mono" data-label="题目数">{{ row.question_count }}</td>
+                <td class="mono" data-label="作答人次">{{ row.answered_count }}</td>
+                <td class="mono" data-label="满分合计">{{ row.max_score }}</td>
+                <td class="mono" data-label="得分合计">{{ row.earned }}</td>
+                <td class="mono full" data-label="掌握度">{{ percent(row.mastery) }}</td>
               </tr>
             </tbody>
           </table>
@@ -379,6 +379,7 @@ onMounted(() => {
   </ContentPage>
 </template>
 
+<style scoped src="./examTable.css"></style>
 <style scoped>
 .sub {
   margin: 0;
@@ -435,6 +436,11 @@ onMounted(() => {
   color: var(--color-danger);
 }
 
+@media (max-width: 36rem) {
+  .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .card__value { font-size: 1rem; }
+}
+
 .panels {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
@@ -456,22 +462,6 @@ onMounted(() => {
 .chart {
   width: 100%;
   height: 15rem;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.8125rem;
-}
-
-.table th {
-  padding: 0.4rem 0.5rem;
-  font-size: 0.6875rem;
-  white-space: nowrap;
-}
-
-.table td {
-  padding: 0.42rem 0.5rem;
 }
 
 .tone--ok {

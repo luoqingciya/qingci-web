@@ -56,10 +56,22 @@ fn is_valid_slug(slug: &str) -> bool {
 fn is_valid_domain(domain: &str) -> bool {
     domain.len() <= 253
         && domain.contains('.')
-        && !domain.contains("..")
-        && domain
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn validate_mount(mode: &str, domain: Option<&str>) -> Result<(), ApiError> {
+    match domain.filter(|d| !d.trim().is_empty()) {
+        None if mode == "domain" => Err(ApiError::param_invalid("仅独立域名模式必须填写域名")),
+        Some(d) if !is_valid_domain(d) => Err(ApiError::param_invalid("独立域名格式无效")),
+        _ => Ok(()),
+    }
 }
 
 fn is_safe_index_file(name: &str) -> bool {
@@ -313,6 +325,14 @@ async fn load_site(state: &AppState, id: i64) -> Result<SiteRow, ApiError> {
     row.ok_or_else(|| ApiError::not_found("静态站点不存在"))
 }
 
+// 旧版可能已保存「仅独立域名」但没有域名的站点。保留编辑和读取入口，
+// 发布、回滚或新增文件前先要求修复配置。
+async fn load_publishable_site(state: &AppState, id: i64) -> Result<SiteRow, ApiError> {
+    let site = load_site(state, id).await?;
+    validate_mount(&site.mount_mode, site.domain.as_deref())?;
+    Ok(site)
+}
+
 async fn list_sites(
     _user: AuthUser,
     State(state): State<Arc<AppState>>,
@@ -345,15 +365,11 @@ async fn create_site(
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
-    if let Some(ref d) = domain {
-        if !is_valid_domain(d) {
-            return Err(ApiError::param_invalid("独立域名格式无效"));
-        }
-    }
     let mount_mode = match body.mount_mode.as_str() {
         "domain" | "subpath" | "both" => body.mount_mode,
         _ => "both".to_string(),
     };
+    validate_mount(&mount_mode, domain.as_deref())?;
     let index_file = body.index_file.trim().to_string();
     if !is_safe_index_file(&index_file) {
         return Err(ApiError::param_invalid("默认首页文件名无效"));
@@ -439,8 +455,6 @@ async fn update_site(
         let trimmed = d.trim().to_ascii_lowercase();
         if trimmed.is_empty() {
             r.domain = None;
-        } else if !is_valid_domain(&trimmed) {
-            return Err(ApiError::param_invalid("独立域名格式无效"));
         } else {
             r.domain = Some(trimmed);
         }
@@ -450,6 +464,7 @@ async fn update_site(
             r.mount_mode = m;
         }
     }
+    validate_mount(&r.mount_mode, r.domain.as_deref())?;
     if let Some(v) = body.enabled {
         r.enabled = v;
     }
@@ -716,7 +731,7 @@ async fn deploy_archive(
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     let _guard = site_lock(id).lock().await;
-    let mut row = load_site(&state, id).await?;
+    let mut row = load_publishable_site(&state, id).await?;
     let mut filename = String::new();
     let mut bytes: Option<Vec<u8>> = None;
     let mut mode = "replace".to_string();
@@ -875,7 +890,7 @@ async fn restore_release(
     AxumPath((id, version)): AxumPath<(i64, i64)>,
 ) -> Result<Json<Value>, ApiError> {
     let _guard = site_lock(id).lock().await;
-    let mut row = load_site(&state, id).await?;
+    let mut row = load_publishable_site(&state, id).await?;
     let source = release_dir(&state, id).join(version.to_string());
     if version <= 0 || !source.is_dir() || source.is_symlink() {
         return Err(ApiError::not_found("此版本不存在或已清理"));
@@ -1088,7 +1103,7 @@ async fn upload_single_file(
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     let _guard = site_lock(id).lock().await;
-    let mut row = load_site(&state, id).await?;
+    let mut row = load_publishable_site(&state, id).await?;
     let mut rel_dir = String::new();
     let mut file_name = String::new();
     let mut data: Option<Vec<u8>> = None;
@@ -1328,4 +1343,42 @@ async fn render_autoindex(dir: &Path, slug: &str, rest: &str) -> Response {
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .body(Body::from(html))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_valid_slug, validate_mount};
+
+    #[test]
+    fn only_domain_mounts_require_a_hostname() {
+        for domain in [None, Some(""), Some("   ")] {
+            assert!(validate_mount("domain", domain).is_err());
+            assert!(validate_mount("subpath", domain).is_ok());
+            assert!(validate_mount("both", domain).is_ok());
+        }
+        assert!(validate_mount("domain", Some("docs-1.a.test")).is_ok());
+        for invalid in [
+            "docs",
+            ".test",
+            "foo..test",
+            "foo-.test",
+            "-foo.test",
+            "foo.test.",
+        ] {
+            assert!(validate_mount("domain", Some(invalid)).is_err());
+            assert!(validate_mount("both", Some(invalid)).is_err());
+        }
+        let long = format!("{}.test", "a".repeat(64));
+        assert!(validate_mount("domain", Some(&long)).is_err());
+    }
+
+    #[test]
+    fn site_slugs_accept_internal_dashes_and_at_most_63_ascii_characters() {
+        assert!(is_valid_slug("1-docs"));
+        assert!(is_valid_slug(&"a".repeat(63)));
+        assert!(!is_valid_slug(&"a".repeat(64)));
+        for invalid in ["", "-docs", "bad slug", "docs.test", "docs_1"] {
+            assert!(!is_valid_slug(invalid));
+        }
+    }
 }

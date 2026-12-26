@@ -287,7 +287,7 @@ onUnmounted(() => {
         description="考生进入考试后会实时出现在这里。"
       />
 
-      <div v-else class="table-wrap">
+      <div v-else class="table-wrap exam-table">
       <table class="table">
         <thead>
           <tr>
@@ -302,15 +302,15 @@ onUnmounted(() => {
             <th>抓拍</th>
             <th>屏幕共享</th>
             <th>最近心跳</th>
-            <th></th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
           <template v-for="row in visibleRows" :key="row.submission_id">
-            <tr :class="{ 'is-anomaly': row.anomaly_count > 0, 'is-open': expanded === row.submission_id }">
-              <td class="mono">{{ row.student_no }}</td>
-              <td>{{ row.name }}</td>
-              <td>
+            <tr class="monitor-row" :class="{ 'is-anomaly': row.anomaly_count > 0, 'is-open': expanded === row.submission_id }">
+              <td class="mono student-no">{{ row.student_no }}</td>
+              <td class="student-name">{{ row.name }}</td>
+              <td class="student-status">
                 <span
                   class="badge"
                   :class="row.status !== 0 ? '' : row.online ? 'badge--online' : 'badge--offline'"
@@ -318,20 +318,20 @@ onUnmounted(() => {
                   {{ row.status === 0 ? (row.online ? '在线' : '离线') : row.status_label }}
                 </span>
               </td>
-              <td class="mono">{{ row.answered_count }} / {{ row.question_count }}</td>
-              <td class="mono">{{ progressLabel(row) }}</td>
-              <td class="mono" :class="{ 'cell--warn': row.tab_hidden_count > 0 }">
+              <td class="mono half" data-label="进度">{{ row.answered_count }} / {{ row.question_count }}</td>
+              <td class="mono half" data-label="当前题">{{ progressLabel(row) }}</td>
+              <td class="mono" data-label="切屏" :class="{ 'cell--warn': row.tab_hidden_count > 0 }">
                 {{ row.tab_hidden_count }}
               </td>
-              <td class="mono" :class="{ 'cell--warn': row.window_blur_count > 0 }">
+              <td class="mono" data-label="失焦" :class="{ 'cell--warn': row.window_blur_count > 0 }">
                 {{ row.window_blur_count }}
               </td>
-              <td class="mono" :class="{ 'cell--danger': row.anomaly_count > 0 }">
+              <td class="mono" data-label="异常" :class="{ 'cell--danger': row.anomaly_count > 0 }">
                 {{ row.anomaly_count }}
               </td>
-              <td class="mono">{{ row.snapshot_count }}</td>
-              <td>{{ screenShareLabel(row) }}</td>
-              <td class="mono cell--muted">{{ formatDateTime(row.last_heartbeat_at) || '—' }}</td>
+              <td class="mono" data-label="抓拍">{{ row.snapshot_count }}</td>
+              <td class="full" data-label="屏幕共享">{{ screenShareLabel(row) }}</td>
+              <td class="mono cell--muted full" data-label="最近心跳">{{ formatDateTime(row.last_heartbeat_at) || '—' }}</td>
               <td class="row-actions">
                 <button
                   v-if="row.status === 0"
@@ -342,13 +342,13 @@ onUnmounted(() => {
                 >
                   {{ resettingId === row.submission_id ? '重置中…' : '重置会话' }}
                 </button>
-                <button class="link" type="button" @click="toggleRow(row)">
+                <button class="link" type="button" :aria-expanded="expanded === row.submission_id" @click="toggleRow(row)">
                   {{ expanded === row.submission_id ? '收起' : '详情' }}
                 </button>
               </td>
             </tr>
 
-            <tr v-if="expanded === row.submission_id">
+            <tr v-if="expanded === row.submission_id" class="detail-row">
               <td class="detail" colspan="12">
                 <div class="detail__grid">
                   <div class="detail__block">
@@ -395,6 +395,7 @@ onUnmounted(() => {
   </ContentPage>
 </template>
 
+<style scoped src="./examTable.css"></style>
 <style scoped>
 .monitor-filters { display: flex; gap: 1rem; flex-wrap: wrap; margin-block: 1rem; font-size: .875rem; }
 
@@ -417,7 +418,7 @@ onUnmounted(() => {
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--grid-gutter);
   margin: 0 0 var(--space-5);
   padding: 0;
@@ -453,30 +454,13 @@ onUnmounted(() => {
   color: var(--color-danger);
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.8125rem;
-}
-
-.table th {
-  padding: 0.4rem 0.5rem;
-  font-size: 0.6875rem;
-  white-space: nowrap;
-}
-
-.table td {
-  padding: 0.45rem 0.5rem;
-  vertical-align: middle;
-}
-
-.table tr.is-anomaly td {
+.table tr.is-anomaly {
   /* 用 14% 的低透明度底纹，不是 42%：同一条规则里文字是 --color-danger，
      底色一浓，红底红字的对比度只剩 ~2.5:1，远低于 WCAG AA 的 4.5:1。 */
   background: var(--color-danger-bg);
 }
 
-.table tr.is-open td {
+.table tr.is-open {
   background: var(--color-accent-soft);
 }
 
@@ -519,9 +503,43 @@ onUnmounted(() => {
   gap: 1.25rem;
 }
 
-@media (max-width: 48rem) {
+@media (min-width: 76rem) {
+  .cards {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: .75rem;
+  }
+}
+
+@media (max-width: 22rem) {
+  .head__actions { gap: .35rem; }
+  .head__actions .button { padding-inline: .4rem; }
+  .monitor-filters { gap: .5rem; }
+}
+
+@container exam-table (max-width: 52rem) {
+  .table .monitor-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .student-no, .half { grid-column: span 2; }
+  .student-name { font-weight: 600; }
+  .student-status { justify-self: end; }
+  .table .detail-row { display: block; padding: 0; }
+  .table .row-actions {
+    display: flex;
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    border-top: 1px solid var(--color-border);
+    padding-top: .5rem;
+  }
+
+  .row-actions .link {
+    padding-inline: .85rem;
+    min-height: 2.75rem;
+    border-radius: var(--radius-sm);
+  }
+
+  .row-actions .link[aria-expanded] { background: var(--color-accent-soft); }
+
   .detail__grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

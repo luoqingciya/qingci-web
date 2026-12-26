@@ -247,6 +247,76 @@ async function waitFor(sessionId, expression, label, timeoutMs = 15000) {
   throw new Error(`等待「${label}」超时，当前页面：${text}`)
 }
 
+/** 检查表格自身的滚动区，页面宽度正常时，表格内部仍可能被截断。 */
+async function checkExamTables(sessionId, page) {
+  try {
+    for (const width of [320, 375]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: false }, sessionId)
+      await waitFor(sessionId, `(() => {
+        const tables = [...document.querySelectorAll('.table-wrap')]
+        if (!tables.length || tables.some(el => el.scrollWidth > el.clientWidth + 1)) return false
+        const row = document.querySelector('.monitor-row')
+        if (!row) return true
+        const range = document.createRange()
+        range.selectNodeContents(row.querySelector('.student-no'))
+        const action = row.querySelector('[aria-expanded]').getBoundingClientRect()
+        return range.getClientRects().length === 1 && action.width > 0 && action.right <= innerWidth
+      })()`, `${page} ${width}px 表格无需横滑，监控学号与详情按钮完整显示`)
+    }
+  } finally {
+    await send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
+  }
+}
+
+/** 验证原生对话框的错误可见性和表单状态，不保存运维设置或发起签发。 */
+async function checkAdminForms(sessionId) {
+  const openDialog = async (path, action) => {
+    await send('Page.navigate', { url: APP + '/admin/' + path }, sessionId)
+    await waitFor(sessionId, clickProbe(action), action)
+    await evaluate(sessionId, clickByText(action))
+    await waitFor(sessionId, "!!document.querySelector('dialog[open]')", action + '弹窗')
+  }
+  await openDialog('certs', '上传 PEM')
+  await evaluate(sessionId, `(() => {
+    const input = document.querySelector('dialog[open] input[type=file]')
+    const files = new DataTransfer()
+    files.items.add(new File(['invalid'], 'invalid.pem'))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await waitFor(sessionId, `(() => {
+    const error = document.querySelector('dialog[open] .toast--error')
+    if (!error) return false
+    const rect = error.getBoundingClientRect()
+    return error.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  })()`, 'PEM 格式错误提示未被弹窗遮挡')
+
+  await openDialog('sites', '新建静态站点')
+  const slug = "document.querySelector('dialog[open] input[placeholder=docs]')"
+  await evaluate(sessionId, setInput('docs', 'bad slug'))
+  if (!await evaluate(sessionId, slug + '.validity.patternMismatch')) throw new Error('未阻止非法标识')
+  await evaluate(sessionId, setInput('docs', 'valid-1'))
+  if (!await evaluate(sessionId, slug + '.checkValidity()')) throw new Error('合法标识被拒绝')
+  await evaluate(sessionId, clickSelector('dialog[open] [aria-label=访问模式]'))
+  await evaluate(sessionId, "[...document.querySelectorAll('[role=option]')].find(o => o.textContent.includes('仅独立域名')).click()")
+  const submit = "document.querySelector('dialog[open] [type=submit]')"
+  await waitFor(sessionId, `document.querySelector('#site-domain-hint') && ${submit}.disabled`, '仅独立域名禁止空值')
+  await evaluate(sessionId, setInput('docs.example.com', 'docs.example.test'))
+  await waitFor(sessionId, '!' + submit + '.disabled', '填写域名后可以提交')
+
+  await send('Page.navigate', { url: APP + '/admin/ops?tab=protection' }, sessionId)
+  const rule = '.protection input[type=number]'
+  const field = `document.querySelector('${rule}')`
+  await waitFor(sessionId, '!!' + field, '登录防护规则')
+  const draft = await evaluate(sessionId, field + ".value === '37' ? '38' : '37'")
+  await evaluate(sessionId, setInputBySelector(rule, draft))
+  await evaluate(sessionId, clickSelector('[role=tab][aria-label=操作审计]'))
+  await waitFor(sessionId, '!' + field, '离开登录防护')
+  await evaluate(sessionId, clickSelector('[role=tab][aria-label=登录保护]'))
+  await waitFor(sessionId, `${field}?.value === '${draft}' && !!document.querySelector('.protection footer .button--primary:enabled')`, '登录防护保留未保存的草稿')
+  console.log('证书弹窗提示、站点表单校验与运维草稿：OK')
+}
+
 /** 实际读取合成后的像素，单测 CSS 变量或检查图片请求无法发现 body 遮挡。 */
 async function checkBackground(sessionId) {
   const settings = async () => {
@@ -662,6 +732,7 @@ async function main() {
     )
     console.log('步骤 10 发布动态并在时间线可见：OK')
 
+    await checkAdminForms(sessionId)
     await checkBackground(sessionId)
     console.log('全局背景上传、预览、显示、滚动与清除：OK')
 
@@ -1022,6 +1093,7 @@ async function main() {
     if (!/Chrome|Chromium/.test(clientText)) {
       throw new Error(`环境信息里没有识别出浏览器：${clientText}`)
     }
+    await checkExamTables(sessionId, '考试监控')
     console.log('步骤 25 监控详情环境信息：OK')
 
     // 21) 统计分析页（规划书 11.7 / 11.13）
@@ -1060,6 +1132,7 @@ async function main() {
     if (questionRows !== 1) {
       throw new Error(`题目分析应有 1 行，实际 ${questionRows}`)
     }
+    await checkExamTables(sessionId, '考试统计')
     console.log('步骤 26 统计分析页：OK（', statsCards, '）')
 
     // 22) 单人成绩报告（规划书 11.7 / 11.13）
@@ -1114,6 +1187,7 @@ async function main() {
     if (!/[0-9]+秒/.test(answerDuration)) {
       throw new Error(`逐题明细缺少答题耗时：${answerDuration}`)
     }
+    await checkExamTables(sessionId, '个人报告')
     console.log('步骤 27 单人成绩报告：OK（', reportCards, '｜首题耗时', answerDuration, '）')
 
     // 23) 成绩与评判页提供报告入口

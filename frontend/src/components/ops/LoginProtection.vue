@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onActivated, onDeactivated, ref } from 'vue'
 import { ShieldCheck, RefreshCw } from '@lucide/vue'
 import { banIpAddress, fetchProtection, releaseBan, saveProtection, type IpBan, type LoginPolicy } from '../../api/ops'
 import { useDialog } from '../../composables/useDialog'
@@ -87,14 +87,15 @@ async function change(mode: 'rules' | 'add' | 'remove', ban?: IpBan) {
   }
 }
 let tick: number, refresh: number
-onMounted(() => {
-  void load()
+onActivated(() => {
+  now.value = Date.now()
+  if (!busy.value) void load()
   tick = window.setInterval(() => { now.value = Date.now() }, 1000)
   refresh = window.setInterval(() => {
     if (!busy.value && !pending.value && !document.hidden) void load()
   }, 15000)
 })
-onUnmounted(() => { clearInterval(tick); clearInterval(refresh) })
+onDeactivated(() => { clearInterval(tick); clearInterval(refresh) })
 </script>
 
 <template>

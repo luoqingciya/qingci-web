@@ -470,7 +470,9 @@ onMounted(() => {
       </AdminTabBar>
     </PageHeader>
 
-    <LoginProtection v-if="activeTab === 'protection'" />
+    <KeepAlive>
+      <LoginProtection v-if="activeTab === 'protection'" />
+    </KeepAlive>
 
     <!-- ============ Tab 1: 告警与定时任务 ============ -->
     <section v-show="activeTab === 'alerts'">

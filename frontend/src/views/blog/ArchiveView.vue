@@ -58,6 +58,8 @@ function activeLine(): number {
 }
 
 let rafId = 0
+let bottomTarget: number | null = null
+let wasAtBottom = false
 
 /**
  * 这里用 scroll + rAF，而不是 `PostToc.vue` 那套 IntersectionObserver。
@@ -70,13 +72,17 @@ let rafId = 0
 function pickActive(): void {
   if (!groups.value.length) return
 
-  // 已经滚到底：最后的分组可能**永远越不过判定线**（它下面再没有内容可滚了），
-  // 此时直接高亮它，否则会出现「都到底了、导航还停在上一年的」错觉。
+  // 多个年份可能都只能滚到页底。保留显式选择，手动离开页底后恢复按位置高亮。
   const atBottom =
     window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2
   if (atBottom) {
-    activeYear.value = groups.value[groups.value.length - 1]?.year ?? activeYear.value
+    wasAtBottom = true
+    activeYear.value = bottomTarget ?? groups.value[groups.value.length - 1]?.year ?? activeYear.value
     return
+  }
+  if (wasAtBottom) {
+    bottomTarget = null
+    wasAtBottom = false
   }
 
   const line = activeLine()
@@ -108,6 +114,9 @@ function onScroll(): void {
 function scrollToYear(year: number): void {
   const element = document.getElementById(yearAnchor(year))
   if (!element) return
+  const top = element.getBoundingClientRect().top + window.scrollY - (activeLine() - 2)
+  const maxScroll = document.documentElement.scrollHeight - window.innerHeight
+  bottomTarget = top >= maxScroll - 2 ? year : null
   activeYear.value = year
   scrollToElement(element)
 }

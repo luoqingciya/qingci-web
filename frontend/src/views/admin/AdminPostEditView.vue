@@ -214,7 +214,7 @@ function buildPayload(): PostWritePayload {
     tag_ids: [...form.tagIds],
   }
   // 空 slug 交给后端按标题生成
-  if (form.slug.trim()) payload.slug = form.slug.trim()
+  if (form.slug.trim() || !isNew.value) payload.slug = form.slug.trim()
   return payload
 }
 
@@ -306,6 +306,12 @@ async function performSave(silent: boolean): Promise<boolean> {
 
     status.value = saved.status
     lastSavedAt.value = saved.updated_at
+    // 回填后端生成的地址，避免之后仅改标题也改变链接。保存期间输入的新地址优先。
+    if (form.slug.trim() === (payload.slug ?? '')) {
+      hydrating = true
+      form.slug = saved.slug
+      hydrating = false
+    }
 
     if (wasNew) {
       // 先清除旧 `new` key 的草稿，再切换 createdId，避免旧草稿残留
@@ -386,7 +392,7 @@ async function togglePublish(): Promise<void> {
     status.value = updated.status
     toast.success(
       next === POST_STATUS.PUBLISHED
-        ? publishedAt && new Date(publishedAt).getTime() > Date.now()
+        ? updated.published_at && new Date(updated.published_at).getTime() > Date.now()
           ? '已预约发布，到点自动对外可见'
           : '已发布'
         : '已转为草稿',

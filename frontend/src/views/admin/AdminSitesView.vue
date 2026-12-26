@@ -64,6 +64,7 @@ const form = reactive<StaticSitePayload>({
 })
 
 const advanced = ref<HTMLDetailsElement>()
+const missingDomain = computed(() => form.mount_mode === 'domain' && !form.domain?.trim())
 const siteEntries = computed(() => {
   const entries: string[] = []
   if (form.mount_mode !== 'domain') entries.push('/s/' + (form.slug.trim() || 'slug') + '/')
@@ -143,6 +144,10 @@ function openEdit(site: StaticSite): void {
 }
 
 async function submitForm(): Promise<void> {
+  if (missingDomain.value) {
+    toast.error('仅独立域名模式必须填写域名')
+    return
+  }
   if (!form.name.trim() || (!editingId.value && !form.slug.trim())) {
     toast.error('请填写站点名称与标识 slug')
     return
@@ -386,13 +391,18 @@ function batchAction(id: number, action: string) {
           </label>
           <label class="field">
             <span>站点标识（slug）</span>
-            <input v-model="form.slug" class="input" :disabled="editingId !== null" required :aria-describedby="editingId !== null ? 'slug-hint' : undefined" placeholder="docs" pattern="[a-z0-9][a-z0-9-]*" />
+            <input v-model="form.slug" class="input" :disabled="editingId !== null" required
+              :aria-describedby="editingId !== null ? 'slug-hint' : undefined" placeholder="docs"
+              pattern="[a-z0-9][a-z0-9\-]{0,62}" maxlength="63"
+              title="请输入 1 到 63 个小写字母、数字或短横线，以字母或数字开头" />
           </label>
         </div>
         <div class="form-row">
           <label class="field">
-            <span>独立域名（可选，自动匹配 SSL 证书）</span>
-            <input v-model="form.domain" class="input" placeholder="docs.example.com" />
+            <span>独立域名（{{ form.mount_mode === 'domain' ? '必填' : '可选' }}，自动匹配 SSL 证书）</span>
+            <input v-model.trim="form.domain" class="input" placeholder="docs.example.com" maxlength="253"
+              :required="form.mount_mode === 'domain'" :aria-invalid="missingDomain"
+              :aria-describedby="missingDomain ? 'site-domain-hint' : undefined" />
           </label>
           <div class="field">
             <span>挂载模式</span>
@@ -403,7 +413,7 @@ function batchAction(id: number, action: string) {
         <div class="site-entries">
           <Link2 :size="16" aria-hidden="true" /> 访问入口
           <code v-for="entry in siteEntries" :key="entry">{{ entry }}</code>
-          <span v-if="!siteEntries.length">请填写独立域名</span>
+          <span v-if="missingDomain" id="site-domain-hint" role="status">请填写独立域名</span>
           <span v-if="editingId !== null" id="slug-hint">创建后标识不可更改</span>
         </div>
         <div class="site-access">
@@ -439,7 +449,7 @@ function batchAction(id: number, action: string) {
         </details>
         <div class="modal__actions">
           <button class="button" type="button" @click="siteDialogRef?.close()">取消</button>
-          <button class="button button--primary" type="submit" :disabled="saving">{{ saving ? '保存中…' : editingId === null ? '创建站点' : '保存设置' }}</button>
+          <button class="button button--primary" type="submit" :disabled="saving || missingDomain">{{ saving ? '保存中…' : editingId === null ? '创建站点' : '保存设置' }}</button>
         </div>
       </form>
     </dialog>
@@ -590,10 +600,14 @@ function batchAction(id: number, action: string) {
 .check { display: inline-flex; align-items: center; gap: 0.4rem; }
 .modal__actions { display: flex; justify-content: flex-end; gap: 0.6rem; }
 .files-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem; }
-.head-actions { display: flex; gap: 0.45rem; }
+.files-head .modal__title { min-width: 0; overflow-wrap: anywhere; }
+.head-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; }
 .file-list { list-style: none; margin: 0; padding: 0; max-height: 22rem; overflow-y: auto; }
-.file-row { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0.2rem; border-bottom: 1px solid var(--color-border-soft); font-size: var(--text-xs); }
-.file-meta { display: flex; gap: 0.8rem; align-items: center; }
+.file-row { display: flex; justify-content: space-between; align-items: center; gap: .4rem .8rem; padding: 0.5rem 0.2rem; border-bottom: 1px solid var(--color-border-soft); font-size: var(--text-xs); }
+.file-row > :first-child { min-width: 0; overflow-wrap: anywhere; white-space: normal; text-align: left; }
+.file-meta { display: flex; gap: 0.8rem; flex-wrap: wrap; align-items: center; margin-left: auto; }
+.file-meta > * { white-space: nowrap; }
+#site-domain-hint { color: var(--color-danger); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
 .cell-title,.cell-links a {overflow-wrap:anywhere}
 .site-entries { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem .65rem; color:var(--color-text-muted); font-size:var(--text-xs); }

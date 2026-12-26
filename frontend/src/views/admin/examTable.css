@@ -1,0 +1,85 @@
+/* 考试监控、统计和成绩报告共用同一份表格结构。按内容区宽度切换，兼容后台侧栏。 */
+.exam-table {
+  container: exam-table / inline-size;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .8125rem;
+}
+
+.table th {
+  padding: .4rem .5rem;
+  font-size: .6875rem;
+  white-space: nowrap;
+}
+
+.table td {
+  padding: .45rem .5rem;
+  vertical-align: middle;
+}
+
+@media (max-width: 36rem) {
+  .cards { --grid-gutter: .45rem; }
+  .cards .card {
+    padding: .5rem .35rem;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container exam-table (max-width: 52rem) {
+  .table, .table tbody { display: block; }
+
+  /* 窄屏改为分组行，读屏仍可通过表头对应各列。 */
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: baseline;
+    gap: .65rem .5rem;
+    padding: .9rem .5rem;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .table td {
+    display: block;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .table .question-no, .table .knowledge-tag {
+    font-family: var(--font-sans);
+    font-weight: 600;
+  }
+
+  .question-no::before { content: '第 '; }
+  .question-no::after { content: ' 题'; }
+  .question-type { text-align: right; }
+  .full { grid-column: 1 / -1; }
+
+  .table td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--color-text-muted);
+    font: 400 .75rem/1.6 var(--font-sans);
+  }
+
+  .table td.full[data-label] {
+    display: grid;
+    grid-template-columns: 4rem minmax(0, 1fr);
+    gap: .25rem;
+    align-items: baseline;
+  }
+}

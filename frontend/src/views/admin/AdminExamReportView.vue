@@ -196,7 +196,7 @@ onMounted(() => {
         </li>
         <li class="card">
           <span class="card__value">{{ percent(report.percentile) }}</span>
-          <span class="card__label">超过了百分之多少的同学</span>
+          <span class="card__label">超过的考生比例</span>
         </li>
         <li class="card">
           <span class="card__value">{{ duration(report.time_spent_sec) }}</span>
@@ -259,7 +259,7 @@ onMounted(() => {
 
       <section class="panel">
         <h2 class="panel__title">逐题明细</h2>
-        <div class="table-wrap table-wrap--flush">
+        <div class="table-wrap table-wrap--flush exam-table">
         <table class="table">
           <thead>
             <tr>
@@ -274,15 +274,15 @@ onMounted(() => {
           </thead>
           <tbody>
             <tr v-for="item in report.answers" :key="item.question_id">
-              <td class="mono">{{ item.order_no }}</td>
-              <td>{{ item.type_label }}</td>
-              <td class="mono" :class="scoreTone(item.earned, item.score)">
+              <td class="mono question-no">{{ item.order_no }}</td>
+              <td class="question-type">{{ item.type_label }}</td>
+              <td class="mono" data-label="得分" :class="scoreTone(item.earned, item.score)">
                 {{ item.earned }} / {{ item.score }}
               </td>
-              <td class="mono">{{ duration(item.time_spent_sec) }}</td>
-              <td class="cell--answer">{{ item.user_answer || '（未作答）' }}</td>
-              <td class="cell--answer cell--muted">{{ item.reference_answer || '（无）' }}</td>
-              <td class="cell--answer">
+              <td class="mono" data-label="耗时">{{ duration(item.time_spent_sec) }}</td>
+              <td class="cell--answer full" data-label="考生作答">{{ item.user_answer || '（未作答）' }}</td>
+              <td class="cell--answer cell--muted full" data-label="参考答案">{{ item.reference_answer || '（无）' }}</td>
+              <td class="cell--answer full" data-label="评语">
                 <template v-if="item.needs_manual_review">
                   <span class="tone--warn">待评判</span>
                 </template>
@@ -293,13 +293,14 @@ onMounted(() => {
         </table>
         </div>
         <p class="footnote">
-          第 1 行为题号；「耗时」由考生端在切题时上报，未上报的显示为「—」。
+          切题时记录每题耗时，未上报时显示为「—」。
         </p>
       </section>
     </template>
   </ContentPage>
 </template>
 
+<style scoped src="./examTable.css"></style>
 <style scoped>
 .sub {
   margin: 0;
@@ -341,6 +342,17 @@ onMounted(() => {
 
 .card--accent .card__value {
   color: var(--color-accent);
+}
+
+@media (max-width: 36rem) {
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards .card:last-child {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    justify-content: center;
+    align-items: baseline;
+    gap: .5rem;
+  }
 }
 
 .panels {
@@ -436,22 +448,7 @@ onMounted(() => {
   background: #000;
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.8125rem;
-}
-
-.table th {
-  padding: 0.4rem 0.5rem;
-  font-size: 0.6875rem;
-  white-space: nowrap;
-}
-
-.table td {
-  padding: 0.45rem 0.5rem;
-  vertical-align: top;
-}
+.table td { vertical-align: top; }
 
 .cell--answer {
   max-width: 18rem;

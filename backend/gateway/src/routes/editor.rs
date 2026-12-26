@@ -9,6 +9,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
+use chrono::{NaiveDateTime, Timelike};
 use pinyin::ToPinyin;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -57,7 +58,11 @@ fn slugify(title: &str) -> String {
             words.push(std::mem::take(&mut latin))
         }
         if let Some(p) = c.to_pinyin() {
-            words.push(p.plain().to_owned())
+            // Use the ASCII keyboard form of ü (e.g. 旅行 -> lv-xing).
+            let syllable = p.plain().replace('ü', "v").replace('ê', "e");
+            if syllable.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                words.push(syllable);
+            }
         }
     }
     if !latin.is_empty() {
@@ -65,16 +70,44 @@ fn slugify(title: &str) -> String {
     }
     words.join("-")
 }
+fn reserved_post_slug(slug: &str) -> bool {
+    slug.eq_ignore_ascii_case("search") || slug.eq_ignore_ascii_case("archive")
+}
+
 async fn slug(db: &mut Db, table: &str, name: &str, v: &Value, id: Option<i64>) -> Result<String> {
     let limit = if table == "posts" { 255 } else { 64 };
     let explicit = v["slug"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let mut base = explicit.map(str::to_owned).unwrap_or_else(|| slugify(name));
+    if table == "posts" && reserved_post_slug(&base) {
+        if explicit.is_some() {
+            return Err(ApiError::param_invalid(
+                "文章地址不能使用保留名称 search 或 archive，请更换地址",
+            ));
+        }
+        base.push_str("-post");
+    }
     if explicit.is_some()
-        && (base.len() > limit
-            || !base
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+        && !base
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
     {
+        // Previously generated pinyin can contain ü. Keep existing links intact, but
+        // don't allow arbitrary non-ASCII identifiers on new posts or renames.
+        if let Some(id) = id {
+            let stored: String =
+                sqlx::query_scalar(&format!("SELECT slug FROM {table} WHERE id=?"))
+                    .bind(id)
+                    .fetch_one(&mut *db)
+                    .await?;
+            if stored == base {
+                return Ok(stored);
+            }
+        }
+        return Err(ApiError::param_invalid(
+            "地址仅支持英文字母、数字、短横线和下划线",
+        ));
+    }
+    if explicit.is_some() && base.len() > limit {
         return Err(bad());
     }
     if base.is_empty() {
@@ -112,17 +145,30 @@ async fn list(_: AuthUser, State(s): State<Shared>, Query(q): Query<Filter>) -> 
     let p = PageParams::from_raw(&q.page)?;
     let status = q.status;
     let pattern = format!("%{}%", p.keyword.as_deref().unwrap_or_default());
-    let filter = "FROM posts p WHERE (? IS NULL OR status=?) AND (title LIKE ? OR summary LIKE ?)";
+    let filter = "FROM posts p WHERE (? IS NULL OR status=?) AND (title LIKE ? OR summary LIKE ? OR content LIKE ?)";
     let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {filter}"))
         .bind(status)
         .bind(status)
+        .bind(&pattern)
         .bind(&pattern)
         .bind(&pattern)
         .fetch_one(&s.db)
         .await?;
     let sort = super::blog::resolve_post_sort_col(p.sort_by.as_deref().or(Some("updated_at")));
     let order = if p.order_desc { "DESC" } else { "ASC" };
-    let rows:Vec<super::blog::PostBriefRow>=sqlx::query_as(&format!("SELECT p.id,title,slug,summary,cover,category_id,status,published_at,created_at,updated_at {filter} ORDER BY {sort} {order}, id DESC LIMIT ? OFFSET ?")).bind(status).bind(status).bind(&pattern).bind(&pattern).bind(p.limit()).bind(p.offset()).fetch_all(&s.db).await?;
+    let rows: Vec<super::blog::PostBriefRow> = sqlx::query_as(&format!(
+        "SELECT p.id,title,slug,summary,cover,category_id,status,published_at,created_at,updated_at
+         {filter} ORDER BY {sort} {order}, id DESC LIMIT ? OFFSET ?"
+    ))
+    .bind(status)
+    .bind(status)
+    .bind(&pattern)
+    .bind(&pattern)
+    .bind(&pattern)
+    .bind(p.limit())
+    .bind(p.offset())
+    .fetch_all(&s.db)
+    .await?;
     let (cats, tags) = super::blog::load_taxonomy(&s.db, &rows).await?;
     Ok(page_response(
         rows.iter()
@@ -251,6 +297,30 @@ struct Publish {
     auto_share: bool,
     published_at: Option<chrono::DateTime<chrono::Utc>>,
 }
+fn publish_key(id: i64) -> String {
+    format!("blog.publish:{id}")
+}
+async fn clear_schedule(db: &mut Db, id: i64) -> Result<()> {
+    sqlx::query("DELETE FROM ops_kv_state WHERE `key`=?")
+        .bind(publish_key(id))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+async fn insert_share(db: &mut Db, s: &AppState, title: &str, slug: &str) -> Result<i64> {
+    let inserted = sqlx::query(
+        "INSERT INTO shares(content,images,created_at) VALUES(?,JSON_ARRAY(),UTC_TIMESTAMP())",
+    )
+    .bind(format!(
+        "发布了新文章《{}》 {}",
+        title,
+        s.config.post_url(slug)
+    ))
+    .execute(db)
+    .await?;
+    Ok(inserted.last_insert_id() as i64)
+}
+
 async fn publish(
     _: AuthUser,
     State(s): State<Shared>,
@@ -261,21 +331,55 @@ async fn publish(
         return Err(bad());
     }
     let mut db = s.db.begin().await?;
-    let p = detail(&mut db, id, true).await?;
-    sqlx::query("UPDATE posts SET status=?, published_at=IF(?=1,COALESCE(?,published_at,UTC_TIMESTAMP()),published_at),updated_at=UTC_TIMESTAMP() WHERE id=?").bind(v.status).bind(v.status).bind(v.published_at.map(|t|t.naive_utc())).bind(id).execute(&mut *db).await?;
-    let share = v.status == 1 && v.auto_share && p["published_at"].is_null();
-    let share_id = if share {
-        let inserted = sqlx::query(
-            "INSERT INTO shares(content,images,created_at) VALUES(?,JSON_ARRAY(),UTC_TIMESTAMP())",
+    let (title, slug, old, now): (String, String, Option<NaiveDateTime>, NaiveDateTime) =
+        sqlx::query_as(
+            "SELECT title,slug,published_at,UTC_TIMESTAMP() FROM posts WHERE id=? FOR UPDATE",
         )
-        .bind(format!(
-            "发布了新文章《{}》 {}",
-            p["title"].as_str().unwrap_or_default(),
-            s.config.post_url(p["slug"].as_str().unwrap_or_default())
-        ))
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(ApiError::post_not_found)?;
+    if v.status == 1 && reserved_post_slug(&slug) {
+        return Err(ApiError::param_invalid(
+            "请先将文章地址更改为 search 和 archive 以外的名称",
+        ));
+    }
+    // Keep a real first publication time, but never carry a cancelled schedule into a draft.
+    let previous = old.filter(|time| *time <= now);
+    let at = if v.status == 1 {
+        Some(
+            v.published_at
+                .and_then(|t| t.naive_utc().with_nanosecond(0))
+                .or(previous)
+                .unwrap_or(now),
+        )
+    } else {
+        previous
+    };
+    sqlx::query("UPDATE posts SET status=?, published_at=?, updated_at=UTC_TIMESTAMP() WHERE id=?")
+        .bind(v.status)
+        .bind(at)
+        .bind(id)
         .execute(&mut *db)
         .await?;
-        Some(inserted.last_insert_id() as i64)
+    // An idempotent retry just after the due time must not cancel a job still
+    // waiting for the next worker tick.
+    if v.status == 0 || previous.is_none() || at != previous {
+        clear_schedule(&mut db, id).await?;
+    }
+    let share = v.status == 1 && v.auto_share && previous.is_none();
+    let share_id = if let Some(time) = at.filter(|time| *time > now) {
+        // Persist the work in the same transaction as the schedule, including index-only jobs.
+        sqlx::query(
+            "INSERT INTO ops_kv_state(`key`,value_json,updated_at) VALUES(?,?,UTC_TIMESTAMP())",
+        )
+        .bind(publish_key(id))
+        .bind(json!({"at":time, "share":share}).to_string())
+        .execute(&mut *db)
+        .await?;
+        None
+    } else if share {
+        Some(insert_share(&mut db, &s, &title, &slug).await?)
     } else {
         None
     };
@@ -287,16 +391,58 @@ async fn publish(
     crate::indexer::sync_post(s, id).await;
     Ok(ok(result))
 }
+
+// Public visibility is determined by the post itself. Deliver its side effects once,
+// even after a restart, using the same lock order as publish/remove.
+pub async fn release_scheduled(s: &Shared) -> Result<()> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT p.id FROM ops_kv_state k JOIN posts p ON p.id=CAST(SUBSTRING_INDEX(k.`key`,':',-1) AS UNSIGNED)
+         WHERE k.`key` LIKE 'blog.publish:%' AND p.status=1 AND p.published_at<=UTC_TIMESTAMP() LIMIT 50",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    for id in ids {
+        let mut db = s.db.begin().await?;
+        let post: Option<(String, String, NaiveDateTime)> = sqlx::query_as(
+            "SELECT title,slug,published_at FROM posts WHERE id=? AND status=1 AND published_at<=UTC_TIMESTAMP() FOR UPDATE",
+        ).bind(id).fetch_optional(&mut *db).await?;
+        let Some((title, slug, at)) = post else {
+            continue;
+        };
+        let job: Option<String> =
+            sqlx::query_scalar("SELECT value_json FROM ops_kv_state WHERE `key`=? FOR UPDATE")
+                .bind(publish_key(id))
+                .fetch_optional(&mut *db)
+                .await?;
+        let Some(raw) = job else { continue };
+        let data = serde_json::from_str::<Value>(&raw).unwrap_or_default();
+        let share = if data["at"] == json!(at) && data["share"] == true {
+            Some(insert_share(&mut db, s, &title, &slug).await?)
+        } else {
+            None
+        };
+        clear_schedule(&mut db, id).await?;
+        db.commit().await?;
+        if let Some(share_id) = share {
+            super::share::schedule_sync(&s.db, share_id);
+        }
+        crate::indexer::sync_post(s.clone(), id).await;
+    }
+    Ok(())
+}
 async fn remove(_: AuthUser, State(s): State<Shared>, Path(id): Path<i64>) -> Result {
+    let mut db = s.db.begin().await?;
     if sqlx::query("DELETE FROM posts WHERE id=?")
         .bind(id)
-        .execute(&s.db)
+        .execute(&mut *db)
         .await?
         .rows_affected()
         == 0
     {
         return Err(ApiError::post_not_found());
     }
+    clear_schedule(&mut db, id).await?;
+    db.commit().await?;
     crate::indexer::sync_post(s, id).await;
     Ok(ok(Value::Null))
 }
