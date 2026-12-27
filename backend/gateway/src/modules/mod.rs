@@ -6,6 +6,7 @@ pub mod portal;
 pub mod shortlinks;
 pub mod sites;
 pub mod traffic;
+mod upload;
 
 use std::sync::Arc;
 use std::time::Duration;

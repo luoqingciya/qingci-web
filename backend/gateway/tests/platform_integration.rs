@@ -13,6 +13,7 @@ mod share_cases;
 #[path = "cases/workspace.rs"]
 mod workspace;
 use std::io::{Cursor, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -431,6 +432,89 @@ async fn test_platform_modules_end_to_end() {
     .await;
     assert_eq!(html, b"release 7");
 
+    // A tar.gz requires a second pass after detecting the common dist/ directory.
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut file = tar::Header::new_gnu();
+    file.set_size(5);
+    file.set_mode(0o644);
+    file.set_cksum();
+    tar.append_data(&mut file, "dist/index.html", &b"hello"[..])
+        .unwrap();
+    let tgz = tar.into_inner().unwrap().finish().unwrap();
+    let body = multipart_body(b2, &[("file", Some("dist.tar.gz"), &tgz)]);
+    let (status, _, result) = req_raw(
+        &app,
+        Method::POST,
+        &format!("/api/platform/sites/{site_id}/deploy"),
+        Some(&cookie),
+        Some(&format!("multipart/form-data; boundary={b2}")),
+        Body::from(body),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&result)
+    );
+    let site = cfg.sites_dir.join("demo-docs");
+    assert_eq!(std::fs::read(site.join("index.html")).unwrap(), b"hello");
+
+    // The path may follow the file. The public response should arrive in multiple frames.
+    let payload = vec![0x42; 256 * 1024];
+    let body = multipart_body(
+        b2,
+        &[
+            ("file", Some("large.bin"), &payload),
+            ("path", None, b"assets"),
+        ],
+    );
+    let (status, _, result) = req_raw(
+        &app,
+        Method::POST,
+        &format!("/api/platform/sites/{site_id}/files"),
+        Some(&cookie),
+        Some(&format!("multipart/form-data; boundary={b2}")),
+        Body::from(body),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&result)
+    );
+    let meta = std::fs::metadata(site.join("assets/large.bin")).unwrap();
+    assert_ne!(meta.permissions().mode() & 0o004, 0);
+    let request = Request::get("/s/demo-docs/assets/large.bin")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_LENGTH],
+        payload.len().to_string()
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    let mut body = response.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert!(first.len() < payload.len());
+    assert_eq!(first, &payload[..first.len()]);
+    assert_eq!(
+        body.collect().await.unwrap().to_bytes(),
+        &payload[first.len()..]
+    );
+
     // 3. Portal public vs admin visibility & module switches
     let _ = req_json(
         &app,
@@ -555,6 +639,24 @@ async fn test_platform_modules_end_to_end() {
 
     // 6. File drop upload + protected download + max_downloads=1
     let bd = "----qc-drop";
+    let invalid_tail = multipart_body(
+        bd,
+        &[
+            ("file", Some("reject.txt"), b"temp"),
+            ("remark", None, &vec![b'a'; 65537]),
+        ],
+    );
+    let (st, _, _) = req_raw(
+        &app,
+        Method::POST,
+        "/api/platform/drops",
+        Some(&cookie),
+        Some(&format!("multipart/form-data; boundary={bd}")),
+        Body::from(invalid_tail),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read_dir(&cfg.drops_dir).unwrap().count(), 0);
     let drop_body = multipart_body(
         bd,
         &[
@@ -577,6 +679,8 @@ async fn test_platform_modules_end_to_end() {
     let token = drop_val["data"]["token"].as_str().unwrap();
 
     assert_eq!(drop_val["data"]["filename"], "中文 说明.txt");
+    assert_eq!(drop_val["data"]["size_bytes"], "drop-payload".len());
+    assert_eq!(drop_val["data"]["sha256"], sha256_hex("drop-payload"));
     let uri = format!("/api/platform/drops/s/{token}/download");
     let download = || {
         req_raw(

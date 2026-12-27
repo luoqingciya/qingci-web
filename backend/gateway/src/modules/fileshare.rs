@@ -10,11 +10,13 @@ use axum::{Json, Router};
 use chrono::{Duration, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::fs;
 use tokio_util::io::ReaderStream;
 
+use super::upload;
 use crate::auth::AuthUser;
-use crate::crypto::{hash_access_code, random_code, sha256_bytes_hex, verify_access_code};
+use crate::crypto::{hash_access_code, random_code, verify_access_code};
 use crate::response::{ok, to_iso8601, to_iso8601_opt, ApiError};
 use crate::AppState;
 
@@ -120,7 +122,7 @@ async fn upload_drop(
     mut multipart: Multipart,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut file_name: Option<String> = None;
-    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut staged = None;
     let mut content_type: Option<String> = None;
     let mut password = String::new();
     let mut remark = String::new();
@@ -137,35 +139,35 @@ async fn upload_drop(
             "file" => {
                 file_name = field.file_name().map(sanitize_filename);
                 content_type = field.content_type().map(|s| s.to_string());
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|e| ApiError::param_invalid(format!("读取文件失败：{e}")))?;
-                if bytes.len() > MAX_DROP_BYTES {
-                    return Err(ApiError::param_invalid("单个文件不能超过 200 MB"));
-                }
-                file_bytes = Some(bytes.to_vec());
+                let mut hash = Sha256::new();
+                let (file, size) = upload::stage(
+                    field,
+                    &state.config.drops_dir,
+                    MAX_DROP_BYTES,
+                    "单个文件不能超过 200 MB",
+                    |chunk| hash.update(chunk),
+                )
+                .await?;
+                staged = Some((file, size as i64, hex::encode(hash.finalize())));
             }
             "password" => {
-                password = field.text().await.unwrap_or_default().trim().to_string();
+                password = upload::text(field).await?.trim().to_string();
             }
             "remark" => {
-                remark = field
-                    .text()
-                    .await
-                    .unwrap_or_default()
+                remark = upload::text(field)
+                    .await?
                     .trim()
                     .chars()
                     .take(255)
                     .collect();
             }
             "expire_hours" => {
-                if let Ok(v) = field.text().await.unwrap_or_default().trim().parse::<i64>() {
+                if let Ok(v) = upload::text(field).await?.trim().parse::<i64>() {
                     expire_hours = v;
                 }
             }
             "max_downloads" => {
-                if let Ok(v) = field.text().await.unwrap_or_default().trim().parse::<i32>() {
+                if let Ok(v) = upload::text(field).await?.trim().parse::<i32>() {
                     if v > 0 {
                         max_downloads = Some(v);
                     }
@@ -175,7 +177,7 @@ async fn upload_drop(
         }
     }
 
-    let Some(bytes) = file_bytes else {
+    let Some((file, size_bytes, sha256)) = staged else {
         return Err(ApiError::param_invalid("请选择要上传的文件（字段名 file）"));
     };
     let filename = file_name.unwrap_or_else(|| "file.bin".to_string());
@@ -184,18 +186,8 @@ async fn upload_drop(
             .first_or_octet_stream()
             .to_string()
     });
-    let size_bytes = bytes.len() as i64;
-    let sha256 = sha256_bytes_hex(&bytes);
     let token = random_code(10);
     let stored_name = format!("{token}.bin");
-
-    fs::create_dir_all(&state.config.drops_dir)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    let full_path = state.config.drops_dir.join(&stored_name);
-    fs::write(&full_path, &bytes)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
 
     let password_hash = if password.is_empty() {
         None
@@ -209,49 +201,60 @@ async fn upload_drop(
         None
     };
 
-    let res = sqlx::query(
-        "INSERT INTO platform_file_drops \
+    // 发布文件后即便客户端断开也要完成入库或清理，不覆盖同名的旧文件。
+    tokio::spawn(async move {
+        let full_path = state.config.drops_dir.join(&stored_name);
+        let dest = full_path.clone();
+        tokio::task::spawn_blocking(move || file.persist_noclobber(dest))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let res = sqlx::query(
+            "INSERT INTO platform_file_drops \
          (token, filename, storage_relpath, content_type, size_bytes, sha256, password_hash, \
           max_downloads, downloads, expires_at, remark, created_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
-    )
-    .bind(&token)
-    .bind(&filename)
-    .bind(&stored_name)
-    .bind(&guessed_ct)
-    .bind(size_bytes)
-    .bind(&sha256)
-    .bind(&password_hash)
-    .bind(max_downloads)
-    .bind(expires_at)
-    .bind(&remark)
-    .bind(now)
-    .execute(&state.db)
-    .await
-    .map_err(|e| {
-        let fp = full_path.clone();
-        tokio::spawn(async move {
-            let _ = fs::remove_file(fp).await;
-        });
-        ApiError::internal(e.to_string())
-    })?;
+        )
+        .bind(&token)
+        .bind(&filename)
+        .bind(&stored_name)
+        .bind(&guessed_ct)
+        .bind(size_bytes)
+        .bind(&sha256)
+        .bind(&password_hash)
+        .bind(max_downloads)
+        .bind(expires_at)
+        .bind(&remark)
+        .bind(now)
+        .execute(&state.db)
+        .await;
+        let res = match res {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = fs::remove_file(full_path).await;
+                return Err(ApiError::internal(e.to_string()));
+            }
+        };
 
-    let row: DropRow = (
-        res.last_insert_id() as i64,
-        token,
-        filename,
-        stored_name,
-        guessed_ct,
-        size_bytes,
-        sha256,
-        password_hash,
-        max_downloads,
-        0,
-        expires_at,
-        remark,
-        now,
-    );
-    Ok((StatusCode::CREATED, ok(meta_json(&row))))
+        let row: DropRow = (
+            res.last_insert_id() as i64,
+            token,
+            filename,
+            stored_name,
+            guessed_ct,
+            size_bytes,
+            sha256,
+            password_hash,
+            max_downloads,
+            0,
+            expires_at,
+            remark,
+            now,
+        );
+        Ok((StatusCode::CREATED, ok(meta_json(&row))))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
 }
 
 async fn delete_drop(

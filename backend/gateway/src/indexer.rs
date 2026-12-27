@@ -15,7 +15,10 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{sync::Mutex, time::sleep};
+use tokio::{
+    sync::{Mutex, Semaphore},
+    time::sleep,
+};
 pub(crate) static LOCK: Mutex<()> = Mutex::const_new(());
 
 fn unavailable() -> ApiError {
@@ -59,14 +62,14 @@ pub async fn rebuild(
     rebuild_db(&state, false).await.map(ok)
 }
 pub async fn rebuild_db(s: &AppState, missing_only: bool) -> Result<Value, ApiError> {
-    rebuild_indexes(s, missing_only, None).await
+    let _lock = LOCK.lock().await;
+    rebuild_locked(s, missing_only, None).await
 }
-async fn rebuild_indexes(
+async fn rebuild_locked(
     s: &AppState,
     missing_only: bool,
     only: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let _lock = LOCK.lock().await;
     let m = Meili::configured().ok_or_else(unavailable)?;
     let mut counts = json!({});
     let mut indexes = vec![];
@@ -155,12 +158,12 @@ async fn rebuild_indexes(
                 after = last.0;
                 total += rows.len();
                 let documents: Vec<_> = rows.into_iter().map(|(_, doc)| doc.0).collect();
-                wait(
-                    m,
-                    m.request(Method::POST, &format!("{target}/documents"))
-                        .json(&documents),
-                )
-                .await?;
+                let request = m
+                    .request(Method::POST, &format!("{target}/documents"))
+                    .json(&documents);
+                // The request owns the encoded batch. Release the source texts before polling.
+                drop(documents);
+                wait(m, request).await?;
             }
             let swap = json!([{"indexes":[uid, stage]}]);
             wait(m, m.request(Method::POST, "/swap-indexes").json(&swap)).await?;
@@ -193,15 +196,26 @@ fn schedule_index(state: Arc<AppState>, only: Option<&'static str>, pending: &'s
     }
     tokio::spawn(async move {
         sleep(Duration::from_secs(1)).await;
+        // Merge edits while waiting for the previous rebuild, but allow one
+        // follow-up as soon as this rebuild starts reading a fresh snapshot.
+        let _lock = LOCK.lock().await;
         pending.store(false, Ordering::Release);
-        if rebuild_indexes(&state, false, only).await.is_err() {
+        if rebuild_locked(&state, false, only).await.is_err() {
             tracing::warn!("搜索索引同步失败")
         }
     });
 }
 pub async fn sync_post(state: Arc<AppState>, id: i64) {
     let Some(m) = Meili::configured() else { return };
+    // Timing out the caller leaves the task running. Collapse excess pending
+    // edits into a single refresh when the search service falls behind.
+    static UPDATES: Semaphore = Semaphore::const_new(16);
+    let Ok(permit) = UPDATES.try_acquire() else {
+        schedule_posts(state);
+        return;
+    };
     let update = tokio::spawn(async move {
+        let _permit = permit;
         let _lock = LOCK.lock().await;
         let row = sqlx::query_as::<_, (i64, sqlx::types::Json<Value>)>(&format!("{POSTS}=?"))
             .bind(id)

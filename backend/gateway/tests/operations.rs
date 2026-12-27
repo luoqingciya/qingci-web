@@ -223,7 +223,11 @@ async fn ops_roundtrip() {
     let cert=call(&app,"POST","ssl/certificates",json!({"name":"test","dns_account_id":dns["id"],"acme_account_id":ca["id"],"domains":["example.test","*.example.test"]}),200).await;
     assert_eq!(cert["domains"].as_array().unwrap().len(), 2);
     call(&app, "GET", "ssl/overview", Value::Null, 200).await;
-    call(&app, "GET", "system/status", Value::Null, 200).await;
+    let status = call(&app, "GET", "system/status", Value::Null, 200).await;
+    // SHOW GLOBAL STATUS must still provide live counters without Performance Schema.
+    let db_status = &status["database"];
+    assert!(db_status["threads_connected"].as_u64().unwrap() > 0);
+    assert!(db_status["questions"].as_u64().unwrap() > 0);
     call(&app, "GET", "system/history", Value::Null, 200).await;
     call(&app, "GET", "ops/audit?module=ssl", Value::Null, 200).await;
     let pem = std::process::Command::new("openssl")

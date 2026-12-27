@@ -22,6 +22,7 @@ export function useCubeCapture() {
   const reviewing = computed(() => readings.value.length > 0)
   let stream: MediaStream | undefined
   let request = 0
+  let decoding: Promise<void> | undefined
   let source: HTMLCanvasElement | undefined
   let pending = 0
   let rotation = 0
@@ -72,9 +73,16 @@ export function useCubeCapture() {
   }
 
   function resetFrame() {
+    // 确认、重拍或离开时立即丢弃快照的像素缓冲，不等待浏览器回收画布。
+    if (source) source.width = 0
+    source = undefined
+    resetView()
+  }
+
+  function resetView() {
     cancelAnimationFrame(pending)
     pending = 0
-    source = pointer = undefined
+    pointer = undefined
     samples.value = []
     corrections.value = []
     error.value = ''
@@ -104,7 +112,7 @@ export function useCubeCapture() {
   }
 
   function queueRecognition() {
-    if (source && !pending) pending = requestAnimationFrame(recognize)
+    if (reviewing.value && !pending) pending = requestAnimationFrame(recognize)
   }
 
   function flush() {
@@ -112,13 +120,18 @@ export function useCubeCapture() {
   }
 
   // 冻结一帧，限制后续拖动时的图像大小，避免反复缩放原始高像素照片。
-  function snapshot(image: HTMLVideoElement | HTMLImageElement, width: number, height: number) {
+  function snapshot(image: HTMLVideoElement | HTMLImageElement | ImageBitmap, width: number, height: number) {
     const ratio = Math.min(1, 2048 / Math.max(width, height))
-    const frame = document.createElement('canvas')
-    frame.width = Math.max(1, Math.round(width * ratio))
-    frame.height = Math.max(1, Math.round(height * ratio))
-    frame.getContext('2d')!.drawImage(image, 0, 0, frame.width, frame.height)
-    resetFrame()
+    const w = Math.max(1, Math.round(width * ratio))
+    const h = Math.max(1, Math.round(height * ratio))
+    const frame = source ?? document.createElement('canvas')
+    if (frame.width !== w) frame.width = w
+    if (frame.height !== h) frame.height = h
+    const ctx = frame.getContext('2d')!
+    // 同尺寸换图复用画布，透明区域也要覆盖上一张照片。
+    if (source) ctx.clearRect(0, 0, w, h)
+    ctx.drawImage(image, 0, 0, w, h)
+    resetView()
     source = frame
     recognize()
   }
@@ -142,18 +155,43 @@ export function useCubeCapture() {
     }
     const id = request
     busy.value = 'photo'
-    const url = URL.createObjectURL(file)
+    // 浏览器不能中断已开始的位图解码。快速换图时只让最新选择接着解码。
+    if (decoding) await decoding
+    if (id !== request) return
+    decoding = decodePhoto(file, id)
+    await decoding
+    decoding = undefined
+  }
+
+  async function decodePhoto(file: File, id: number) {
+    let bitmap: ImageBitmap | undefined
+    let image: HTMLImageElement | undefined
     try {
-      const image = new Image()
-      image.src = url
+      if (file.type === 'image/svg+xml') throw new Error()
+      // 原图仅在生成快照时使用。仍由同一张画布缩放，避免改变取样位置。
+      if (typeof createImageBitmap === 'function') {
+        bitmap = await createImageBitmap(file).catch(() => undefined)
+        if (id !== request) return
+        if (bitmap) {
+          snapshot(bitmap, bitmap.width, bitmap.height)
+          return
+        }
+      }
+      // 部分浏览器或照片格式只支持通过 img 解码。
+      image = new Image()
+      image.src = URL.createObjectURL(file)
       await image.decode()
       if (id !== request) return
-      if (!image.naturalWidth || !image.naturalHeight || file.type === 'image/svg+xml') throw new Error()
+      if (!image.naturalWidth || !image.naturalHeight) throw new Error()
       snapshot(image, image.naturalWidth, image.naturalHeight)
     } catch {
       if (id === request) error.value = '无法读取照片，请尝试 JPG、PNG 或 WebP 图片。'
     } finally {
-      URL.revokeObjectURL(url)
+      bitmap?.close()
+      if (image) {
+        URL.revokeObjectURL(image.src)
+        image.removeAttribute('src')
+      }
       if (id === request) busy.value = ''
     }
   }
@@ -195,6 +233,7 @@ export function useCubeCapture() {
     document.removeEventListener('visibilitychange', onHidden)
     stopCamera()
     resetFrame()
+    if (canvas.value) canvas.value.width = 0
   })
 
   return {

@@ -20,7 +20,8 @@ trap 'exit 143' TERM
 password=$(openssl rand -hex 24)
 mysql_id=$(docker run --rm -d -p 127.0.0.1::3306 --tmpfs /var/lib/mysql:rw,size=1200m \
     -e MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)" -e MYSQL_DATABASE=qingci_web_test \
-    -e MYSQL_USER=test -e MYSQL_PASSWORD="$password" mysql:8.4.11 --innodb-buffer-pool-size=128M)
+    -e MYSQL_USER=test -e MYSQL_PASSWORD="$password" mysql:8.4.11 --innodb-buffer-pool-size=128M \
+    --performance-schema="${MYSQL_PERFORMANCE_SCHEMA:-OFF}" --key-buffer-size=1M --temptable-max-ram=128M)
 addr=$(docker port "$mysql_id" 3306/tcp)
 [[ "$addr" =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo '测试数据库端口解析失败' >&2; exit 1; }
 export TEST_DATABASE_URL="mysql://test:$password@$addr/qingci_web_test"

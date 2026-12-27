@@ -40,20 +40,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.15。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.16。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.15-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.15-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.15-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.16-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.16-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.16-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.15
+version=v1.3.16
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -178,8 +178,13 @@ FILE_BROWSER_SOURCE=/srv/共享目录 docker compose \
 
 | 参数 | 默认值与取舍 |
 | --- | --- |
-| `MYSQL_BUFFER_POOL_SIZE` | 仅内置 MySQL 生效。新装默认 `128M`，旧配置中的 `256M` 会保留。小站可改为 `128M`，持续出现磁盘读取增多或慢查询时可调回。日志缓冲区为 16M，性能统计保持开启，保留的历史记录减少 |
+| `MYSQL_BUFFER_POOL_SIZE` | 仅内置 MySQL 生效。默认 `128M`，已有配置中的显式值会保留。若磁盘读取和慢查询持续增多，可按负载适当提高 |
+| `MYSQL_PERFORMANCE_SCHEMA` | 内置 MySQL 默认 `OFF`。后台仍通过 `SHOW GLOBAL STATUS` 读取连接数、慢查询和缓冲池命中率等指标。需要分析具体 SQL，或外部监控依赖 `performance_schema`、`sys` 诊断视图时，请在升级或重建前显式设为 `ON` |
 | `MALLOC_ARENA_MAX` | 默认 2，限制 glibc 分配区数量。高并发时可按实测调整 |
+
+升级时未设置 `MYSQL_PERFORMANCE_SCHEMA` 的内置实例也采用新默认值。InnoDB 日志缓冲区仍为 16 MiB，MyISAM 键缓存为 1 MiB，TempTable 共享内存预算为 128 MiB。大型临时表可能增加磁盘读写。连接外部 MySQL 时，部署脚本不会修改该实例。
+
+文件中转和静态站点上传会在目标数据卷分块暂存文件。请为并发上传、解压及站点回滚副本预留磁盘空间。单个中转文件和部署包的上限均为 200 MiB，站点单文件为 50 MiB，以上上传表单中的每个文本字段最多 64 KiB。
 
 本地导出和 WebDAV 备份把压缩后的表暂存到容器临时目录，再生成归档。请为两者同时存在预留磁盘空间。恢复时还会暂存解压的表。如将临时目录挂载为 tmpfs，这部分会占用内存。
 

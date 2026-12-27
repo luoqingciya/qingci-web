@@ -1,4 +1,5 @@
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Read, Seek};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,13 +13,17 @@ use chrono::{NaiveDateTime, Utc};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tempfile::NamedTempFile;
 use tokio::fs;
+use tokio_util::io::ReaderStream;
 
+use super::upload;
 use crate::auth::{login_redirect_url, resolve_session_user, AuthUser};
 use crate::modules::gateway_rules::trigger_nginx_reload;
 use crate::response::{ok, to_iso8601, to_iso8601_opt, ApiError};
 use crate::AppState;
 
+const MAX_SITE_FILE_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: usize = 200 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_ARCHIVE_FILES: usize = 5000;
@@ -220,7 +225,7 @@ pub fn router() -> Router<Arc<AppState>> {
             get(list_site_files)
                 .post(upload_single_file)
                 .delete(delete_site_file)
-                .layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(MAX_SITE_FILE_BYTES)),
         )
         .route("/api/platform/sites/{id}/releases", get(list_releases))
         .route(
@@ -548,9 +553,12 @@ async fn delete_site(
     ))
 }
 
-fn unpack_zip_sync(bytes: &[u8], dest: &Path, strip_root: bool) -> Result<(usize, u64), String> {
-    let cursor = Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("无法解析 ZIP 包：{e}"))?;
+fn unpack_zip_sync(
+    reader: impl Read + Seek,
+    dest: &Path,
+    strip_root: bool,
+) -> Result<(usize, u64), String> {
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("无法解析 ZIP 包：{e}"))?;
     let mut files = 0usize;
     let mut total_bytes = 0u64;
 
@@ -637,9 +645,13 @@ fn unpack_zip_sync(bytes: &[u8], dest: &Path, strip_root: bool) -> Result<(usize
     Ok((files, total_bytes))
 }
 
-fn unpack_targz_sync(bytes: &[u8], dest: &Path, strip_root: bool) -> Result<(usize, u64), String> {
-    let collect_paths = |data: &[u8]| -> Result<Option<String>, String> {
-        let dec = GzDecoder::new(Cursor::new(data));
+fn unpack_targz_sync(
+    mut reader: impl Read + Seek,
+    dest: &Path,
+    strip_root: bool,
+) -> Result<(usize, u64), String> {
+    fn collect_paths(data: impl Read) -> Result<Option<String>, String> {
+        let dec = GzDecoder::new(data);
         let mut ar = tar::Archive::new(dec);
         let mut root: Option<String> = None;
         for entry in ar.entries().map_err(|e| format!("无法解析 tar.gz：{e}"))? {
@@ -670,11 +682,13 @@ fn unpack_targz_sync(bytes: &[u8], dest: &Path, strip_root: bool) -> Result<(usi
             }
         }
         Ok(root)
-    };
+    }
 
-    let do_strip = strip_root && collect_paths(bytes)?.is_some();
-
-    let dec = GzDecoder::new(Cursor::new(bytes));
+    let do_strip = strip_root && collect_paths(&mut reader)?.is_some();
+    if strip_root {
+        reader.rewind().map_err(|e| e.to_string())?;
+    }
+    let dec = GzDecoder::new(reader);
     let mut ar = tar::Archive::new(dec);
     let mut files = 0usize;
     let mut total_bytes = 0u64;
@@ -730,10 +744,10 @@ async fn deploy_archive(
     AxumPath(id): AxumPath<i64>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
-    let _guard = site_lock(id).lock().await;
+    let guard = site_lock(id).lock().await;
     let mut row = load_publishable_site(&state, id).await?;
     let mut filename = String::new();
-    let mut bytes: Option<Vec<u8>> = None;
+    let mut archive = None;
     let mut mode = "replace".to_string();
     let mut strip_root = true;
 
@@ -745,35 +759,31 @@ async fn deploy_archive(
         match field.name().unwrap_or("") {
             "file" => {
                 filename = field.file_name().unwrap_or("site.zip").to_ascii_lowercase();
-                let data = field
-                    .bytes()
-                    .await
-                    .map_err(|e| ApiError::param_invalid(format!("读取压缩包失败：{e}")))?;
-                if data.len() > MAX_ARCHIVE_BYTES {
-                    return Err(ApiError::param_invalid("压缩包不能超过 200 MB"));
-                }
-                bytes = Some(data.to_vec());
+                let (file, _) = upload::stage(
+                    field,
+                    &state.config.sites_dir,
+                    MAX_ARCHIVE_BYTES,
+                    "压缩包不能超过 200 MB",
+                    |_| {},
+                )
+                .await?;
+                archive = Some(file);
             }
             "mode" => {
-                let m = field.text().await.unwrap_or_default().trim().to_string();
+                let m = upload::text(field).await?.trim().to_string();
                 if m == "merge" || m == "replace" {
                     mode = m;
                 }
             }
             "strip_root" => {
-                let v = field
-                    .text()
-                    .await
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase();
+                let v = upload::text(field).await?.trim().to_ascii_lowercase();
                 strip_root = !matches!(v.as_str(), "0" | "false" | "no");
             }
             _ => {}
         }
     }
 
-    let Some(archive_bytes) = bytes else {
+    let Some(mut archive) = archive else {
         return Err(ApiError::param_invalid(
             "请上传 .zip 或 .tar.gz 压缩包（字段名 file）",
         ));
@@ -787,41 +797,46 @@ async fn deploy_archive(
         ));
     }
 
-    let staging_dir = state.config.sites_dir.join(format!(
-        ".staging-{}-{}",
-        row.slug,
-        Utc::now().timestamp_millis()
-    ));
-    fs::create_dir_all(&staging_dir)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-
-    let st_clone = staging_dir.clone();
-    let unpack_res = tokio::task::spawn_blocking(move || {
-        if is_zip {
-            unpack_zip_sync(&archive_bytes, &st_clone, strip_root)
+    let root = state.config.sites_dir.clone();
+    let (staging, unpacked_files, unpacked_bytes) = tokio::task::spawn_blocking(move || {
+        let io = |e: std::io::Error| ApiError::internal(e.to_string());
+        // 独占父目录负责清理中断的解包与合并，实际发布的目录沿用正常的站点权限。
+        let staging = tempfile::Builder::new()
+            .prefix(".staging-")
+            .tempdir_in(root)
+            .map_err(io)?;
+        let dir = staging.path().join("site");
+        std::fs::create_dir(&dir).map_err(io)?;
+        archive.rewind().map_err(io)?;
+        let reader = BufReader::new(archive);
+        let (files, bytes) = if is_zip {
+            unpack_zip_sync(reader, &dir, strip_root)
         } else {
-            unpack_targz_sync(&archive_bytes, &st_clone, strip_root)
+            unpack_targz_sync(reader, &dir, strip_root)
         }
+        .map_err(ApiError::param_invalid)?;
+        if files == 0 {
+            return Err(ApiError::param_invalid("压缩包没有可部署文件"));
+        }
+        Ok((staging, files, bytes))
     })
     .await
-    .map_err(|e| ApiError::internal(e.to_string()))?;
+    .map_err(|e| ApiError::internal(e.to_string()))??;
 
-    let (unpacked_files, unpacked_bytes) = match unpack_res {
-        Ok(res) => res,
-        Err(msg) => {
-            let _ = fs::remove_dir_all(&staging_dir).await;
-            return Err(ApiError::param_invalid(msg));
-        }
-    };
-
-    if unpacked_files == 0 {
-        let _ = fs::remove_dir_all(&staging_dir).await;
-        return Err(ApiError::param_invalid("压缩包没有可部署文件"));
-    }
-    let result = activate(&state, &mut row, &staging_dir, mode != "replace").await;
-    let _ = fs::remove_dir_all(&staging_dir).await;
-    result?;
+    // 客户端断开也要完成切换或回退，避免站点刚移入历史目录就被取消。
+    let row = tokio::spawn(async move {
+        let _guard = guard;
+        activate(
+            &state,
+            &mut row,
+            &staging.path().join("site"),
+            mode != "replace",
+        )
+        .await?;
+        Ok::<_, ApiError>(row)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))??;
 
     Ok(ok(json!({
         "site": site_to_json(row),
@@ -1096,17 +1111,34 @@ async fn list_site_files(
     })))
 }
 
+fn publish_file(file: NamedTempFile, target: &Path) -> std::io::Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // 临时文件默认为 0600。发布时须允许独立域名的 Nginx 进程读取。
+    let mode = match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o777,
+        Ok(_) => return Err(std::io::Error::other("目标不是普通文件")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0o644,
+        Err(e) => return Err(e),
+    };
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.persist(target)?;
+    Ok(())
+}
+
 async fn upload_single_file(
     _user: AuthUser,
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
-    let _guard = site_lock(id).lock().await;
+    let guard = site_lock(id).lock().await;
     let mut row = load_publishable_site(&state, id).await?;
     let mut rel_dir = String::new();
     let mut file_name = String::new();
-    let mut data: Option<Vec<u8>> = None;
+    let mut staged = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -1114,21 +1146,23 @@ async fn upload_single_file(
         .map_err(|e| ApiError::param_invalid(e.to_string()))?
     {
         match field.name().unwrap_or("") {
-            "path" => rel_dir = field.text().await.unwrap_or_default(),
+            "path" => rel_dir = upload::text(field).await?,
             "file" => {
                 file_name = field.file_name().unwrap_or("").to_string();
-                data = Some(
-                    field
-                        .bytes()
-                        .await
-                        .map_err(|e| ApiError::param_invalid(e.to_string()))?
-                        .to_vec(),
-                );
+                let (file, _) = upload::stage(
+                    field,
+                    &state.config.sites_dir,
+                    MAX_SITE_FILE_BYTES,
+                    "单个文件不能超过 50 MB",
+                    |_| {},
+                )
+                .await?;
+                staged = Some(file);
             }
             _ => {}
         }
     }
-    let Some(bytes) = data else {
+    let Some(file) = staged else {
         return Err(ApiError::param_invalid("请选择要上传的文件"));
     };
     let joined = if rel_dir.trim().is_empty() {
@@ -1139,30 +1173,32 @@ async fn upload_single_file(
     let rel = sanitize_rel_path(&joined).ok_or_else(|| ApiError::param_invalid("文件路径无效"))?;
     let site_dir = state.config.sites_dir.join(&row.slug);
     let target = site_dir.join(&rel);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
+    tokio::spawn(async move {
+        let _guard = guard;
+        let (file_count, total_bytes) =
+            tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+                publish_file(file, &target)?;
+                Ok(dir_stats_sync(&site_dir))
+            })
             .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
             .map_err(|e| ApiError::internal(e.to_string()))?;
-    }
-    fs::write(&target, &bytes)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-
-    let sd_clone = site_dir.clone();
-    let (file_count, total_bytes) = tokio::task::spawn_blocking(move || dir_stats_sync(&sd_clone))
-        .await
-        .unwrap_or((row.file_count, row.total_bytes));
-    r_update_stats(
-        &state,
-        &mut row,
-        file_count,
-        total_bytes,
-        Utc::now().naive_utc(),
-    )
-    .await?;
-    Ok(ok(
-        json!({ "path": rel.to_string_lossy().replace('\\', "/"), "file_count": file_count, "total_bytes": total_bytes }),
-    ))
+        r_update_stats(
+            &state,
+            &mut row,
+            file_count,
+            total_bytes,
+            Utc::now().naive_utc(),
+        )
+        .await?;
+        Ok(ok(json!({
+            "path": rel.to_string_lossy().replace('\\', "/"),
+            "file_count": file_count,
+            "total_bytes": total_bytes,
+        })))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
 }
 
 async fn delete_site_file(
@@ -1292,7 +1328,10 @@ async fn serve_static(state: &AppState, slug: &str, rest: &str, headers: &Header
         return ApiError::not_found("文件不存在").into_response();
     };
 
-    let Ok(bytes) = fs::read(&final_path).await else {
+    let Ok(file) = fs::File::open(&final_path).await else {
+        return ApiError::not_found("无法读取文件").into_response();
+    };
+    let Ok(meta) = file.metadata().await else {
         return ApiError::not_found("无法读取文件").into_response();
     };
     let mime = mime_guess::from_path(&final_path).first_or_octet_stream();
@@ -1309,7 +1348,11 @@ async fn serve_static(state: &AppState, slug: &str, rest: &str, headers: &Header
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime.as_ref())
         .header(header::CACHE_CONTROL, cache_ctrl)
-        .body(Body::from(bytes))
+        .header(header::CONTENT_LENGTH, meta.len())
+        .body(Body::from_stream(ReaderStream::with_capacity(
+            file,
+            64 * 1024,
+        )))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 

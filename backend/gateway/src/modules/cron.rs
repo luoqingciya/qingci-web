@@ -440,6 +440,23 @@ fn validate_headers_json(raw: &str) -> Result<String, ApiError> {
     serde_json::to_string(&parsed).map_err(|e| ApiError::internal(e.to_string()))
 }
 
+// UTF-8 的一个字符最多占 4 字节。先拼接有限的字节，再解码跨分块的字符。
+async fn response_snippet(mut response: reqwest::Response) -> Result<String, reqwest::Error> {
+    const CHARS: usize = 480;
+    const LIMIT: usize = CHARS * 4;
+    let mut bytes = Vec::with_capacity(LIMIT);
+    while let Some(chunk) = response.chunk().await? {
+        bytes.extend_from_slice(&chunk[..chunk.len().min(LIMIT - bytes.len())]);
+        if bytes.len() == LIMIT {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes)
+        .chars()
+        .take(CHARS)
+        .collect())
+}
+
 async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> Result<Value, ApiError> {
     let method = match job.method.as_str() {
         "POST" => Method::POST,
@@ -466,8 +483,7 @@ async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> Resul
     let (success, http_code, snippet, err_msg) = match req.send().await {
         Ok(resp) => {
             let code = resp.status().as_u16() as i32;
-            let text = resp.text().await.unwrap_or_default();
-            let snip: String = text.chars().take(480).collect();
+            let snip = response_snippet(resp).await.unwrap_or_default();
             let ok_code = code == job.expected_status
                 || (job.expected_status == 200 && (200..300).contains(&code));
             let err = if ok_code {
@@ -589,5 +605,27 @@ pub async fn run_due_jobs(state: &AppState) {
                 tracing::error!(job_id = job.id, ?error, "记录定时任务执行结果失败");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::response_snippet;
+    use futures_util::stream;
+
+    #[tokio::test]
+    async fn snippet_handles_split_utf8_and_stops_before_the_next_chunk() {
+        let text = "🟢".repeat(480);
+        let bytes = text.as_bytes().to_vec();
+        let chunks = stream::iter([
+            Ok(bytes[..3].to_vec()),
+            Ok(bytes[3..].to_vec()),
+            Err(std::io::Error::other(
+                "should not read the rest of the body",
+            )),
+        ]);
+        let body = reqwest::Body::wrap_stream(chunks);
+        let response = axum::http::Response::new(body).into();
+        assert_eq!(response_snippet(response).await.unwrap(), text);
     }
 }

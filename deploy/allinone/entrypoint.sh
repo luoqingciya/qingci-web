@@ -131,6 +131,12 @@ trap 'shutdown; exit 0' TERM INT
 
 # ---------------- 1. Embedded MySQL 8.4 ----------------
 if [ "$EMBEDDED_MYSQL" = "true" ]; then
+  # 运维页使用 SHOW GLOBAL STATUS。只有需要详细 SQL 诊断时才开启 Performance Schema。
+  case "${MYSQL_PERFORMANCE_SCHEMA:-OFF}" in
+    [Oo][Nn]|1) mysql_pfs=ON ;;
+    [Oo][Ff][Ff]|0) mysql_pfs=OFF ;;
+    *) echo "MYSQL_PERFORMANCE_SCHEMA must be ON or OFF" >&2; exit 1 ;;
+  esac
   mkdir -p /etc/mysql/conf.d
   cat > /etc/mysql/conf.d/qingci.cnf <<EOF
 [mysqld]
@@ -143,9 +149,11 @@ datadir = ${MYSQL_DATA_DIR}
 socket = /run/mysqld/mysqld.sock
 pid-file = /run/mysqld/mysqld.pid
 innodb_buffer_pool_size = ${MYSQL_BUFFER_POOL_SIZE}
-# Keep performance_schema active for operations, with smaller statement histories.
 innodb_log_buffer_size = 16M
+key_buffer_size = 1M
+temptable_max_ram = 128M
 table_open_cache = 512
+performance_schema = ${mysql_pfs}
 performance_schema_digests_size = 1024
 performance_schema_events_statements_history_long_size = 512
 performance_schema_events_transactions_history_long_size = 512

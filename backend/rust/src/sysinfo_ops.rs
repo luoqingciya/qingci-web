@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::Serialize;
-use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
+use sysinfo::{Disks, Networks, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 
 const MAX_HISTORY_POINTS: usize = 1440; // 24 hours @ 1-minute granularity
 const HISTORY_BUCKET_SECS: i64 = 60;
@@ -42,17 +42,13 @@ struct TelemetryCollector {
 
 impl TelemetryCollector {
     fn new() -> Self {
-        let mut sys = System::new_all();
-        sys.refresh_cpu_all();
-        let disks = Disks::new_with_refreshed_list();
-        let networks = Networks::new_with_refreshed_list();
         Self {
-            sys,
-            disks,
-            networks,
+            sys: System::new(),
+            disks: Disks::new(),
+            networks: Networks::new(),
             last_sample: None,
             prev_net: HashMap::new(),
-            history: VecDeque::with_capacity(MAX_HISTORY_POINTS),
+            history: VecDeque::new(),
         }
     }
 
@@ -352,16 +348,49 @@ fn build_disk_list(disks: &Disks) -> Vec<DiskInfo> {
     filtered
 }
 
-pub fn collect_server_status_json() -> Result<String, String> {
+fn top_processes(sys: &System) -> Vec<ProcessInfo> {
+    // Keep just the eight best candidates and copy only their names.
+    const LIMIT: usize = 8;
+    let mut top: Vec<(f64, &Process)> = Vec::with_capacity(LIMIT);
+    for process in sys.processes().values() {
+        let cpu = round2((process.cpu_usage() as f64).max(0.0));
+        let rank = top.partition_point(|&(other_cpu, other)| {
+            other_cpu > cpu || (other_cpu == cpu && other.memory() >= process.memory())
+        });
+        if rank < LIMIT {
+            if top.len() == LIMIT {
+                top.pop();
+            }
+            top.insert(rank, (cpu, process));
+        }
+    }
+    top.into_iter()
+        .map(|(cpu_percent, process)| ProcessInfo {
+            pid: process.pid().as_u32(),
+            name: process.name().to_string_lossy().into_owned(),
+            cpu_percent,
+            memory_bytes: process.memory(),
+        })
+        .collect()
+}
+
+fn collect_sample(detailed: bool) -> Result<Option<ServerStatus>, String> {
     let mutex = COLLECTOR.get_or_init(|| Mutex::new(TelemetryCollector::new()));
     let mut collector = mutex
         .lock()
         .map_err(|_| "telemetry collector lock poisoned".to_string())?;
 
     let is_first = collector.last_sample.is_none();
-    if is_first {
-        collector.sys.refresh_cpu_all();
-        std::thread::sleep(Duration::from_millis(150));
+    let first_process_sample = detailed && collector.sys.processes().is_empty();
+    let process_cpu = ProcessRefreshKind::nothing().with_cpu();
+    if is_first || first_process_sample {
+        collector.sys.refresh_cpu_usage();
+        if first_process_sample {
+            collector
+                .sys
+                .refresh_processes_specifics(ProcessesToUpdate::All, true, process_cpu);
+        }
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     }
 
     let now = Instant::now();
@@ -370,37 +399,30 @@ pub fn collect_server_status_json() -> Result<String, String> {
         .map(|prev| now.duration_since(prev).as_secs_f64())
         .unwrap_or(0.0);
 
-    collector.sys.refresh_cpu_all();
+    if detailed {
+        collector.sys.refresh_cpu_all();
+        collector.disks.refresh(true);
+    } else {
+        collector.sys.refresh_cpu_usage();
+    }
     collector.sys.refresh_memory();
-    collector
-        .sys
-        .refresh_processes(ProcessesToUpdate::All, true);
-    collector.disks.refresh(true);
+    // Keep process and global CPU deltas in sync once the dashboard has requested
+    // processes. History alone never needs to start scanning /proc.
+    if detailed || !collector.sys.processes().is_empty() {
+        collector.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            process_cpu.with_memory(),
+        );
+    }
     collector.networks.refresh(true);
 
-    let cpus = collector.sys.cpus();
-    let per_core_percent: Vec<f64> = cpus
-        .iter()
-        .map(|c| round2((c.cpu_usage() as f64).clamp(0.0, 100.0)))
-        .collect();
     let usage_percent = round2((collector.sys.global_cpu_usage() as f64).clamp(0.0, 100.0));
-    let brand = cpus
-        .first()
-        .map(|c| c.brand().trim().to_string())
-        .unwrap_or_default();
-    let frequency_mhz = cpus.first().map(|c| c.frequency()).unwrap_or(0);
-    let logical_cores = cpus.len();
-    let physical_cores = collector.sys.physical_core_count().unwrap_or(logical_cores);
 
     let load = System::load_average();
 
     let total_mem = collector.sys.total_memory();
     let used_mem = collector.sys.used_memory();
-    let available_mem = collector.sys.available_memory();
-    let total_swap = collector.sys.total_swap();
-    let used_swap = collector.sys.used_swap();
-
-    let disks = build_disk_list(&collector.disks);
 
     let can_compute_rate = !is_first && elapsed_secs >= 0.1;
     let mut new_prev_net = HashMap::new();
@@ -436,15 +458,17 @@ pub fn collect_server_status_json() -> Result<String, String> {
         total_rx_rate += rx_rate;
         total_tx_rate += tx_rate;
 
-        networks.push(NetworkInfo {
-            name: iface_name.clone(),
-            received_bytes: rx,
-            transmitted_bytes: tx,
-            rx_bytes_per_sec: rx_rate,
-            tx_bytes_per_sec: tx_rate,
-            rx_packets: data.total_packets_received(),
-            tx_packets: data.total_packets_transmitted(),
-        });
+        if detailed {
+            networks.push(NetworkInfo {
+                name: iface_name.clone(),
+                received_bytes: rx,
+                transmitted_bytes: tx,
+                rx_bytes_per_sec: rx_rate,
+                tx_bytes_per_sec: tx_rate,
+                rx_packets: data.total_packets_received(),
+                tx_packets: data.total_packets_transmitted(),
+            });
+        }
     }
     networks.sort_by(|a, b| {
         let total_a = a.received_bytes.saturating_add(a.transmitted_bytes);
@@ -454,25 +478,6 @@ pub fn collect_server_status_json() -> Result<String, String> {
 
     collector.prev_net = new_prev_net;
     collector.last_sample = Some(now);
-
-    let mut processes: Vec<ProcessInfo> = collector
-        .sys
-        .processes()
-        .iter()
-        .map(|(pid, proc_info)| ProcessInfo {
-            pid: pid.as_u32(),
-            name: proc_info.name().to_string_lossy().to_string(),
-            cpu_percent: round2((proc_info.cpu_usage() as f64).max(0.0)),
-            memory_bytes: proc_info.memory(),
-        })
-        .collect();
-    processes.sort_by(|a, b| {
-        b.cpu_percent
-            .partial_cmp(&a.cpu_percent)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
-    });
-    processes.truncate(8);
 
     let container_limits = detect_container_limits(total_mem);
     let effective_mem_pct = container_limits
@@ -495,7 +500,26 @@ pub fn collect_server_status_json() -> Result<String, String> {
         tx_bytes_per_sec: tx_rate_total,
     });
 
-    let status = ServerStatus {
+    if !detailed {
+        return Ok(None);
+    }
+    let cpus = collector.sys.cpus();
+    let per_core_percent = cpus
+        .iter()
+        .map(|c| round2((c.cpu_usage() as f64).clamp(0.0, 100.0)))
+        .collect();
+    let brand = cpus
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .unwrap_or_default();
+    let frequency_mhz = cpus.first().map(|c| c.frequency()).unwrap_or(0);
+    let logical_cores = cpus.len();
+    let physical_cores = collector.sys.physical_core_count().unwrap_or(logical_cores);
+    let available_mem = collector.sys.available_memory();
+    let total_swap = collector.sys.total_swap();
+    let used_swap = collector.sys.used_swap();
+
+    Ok(Some(ServerStatus {
         collected_at,
         host: HostInfo {
             hostname: System::host_name().unwrap_or_default(),
@@ -531,7 +555,7 @@ pub fn collect_server_status_json() -> Result<String, String> {
             swap_usage_percent: pct(used_swap, total_swap),
         },
         container_limits,
-        disks,
+        disks: build_disk_list(&collector.disks),
         networks,
         network_total: NetworkTotalInfo {
             received_bytes: total_rx,
@@ -539,9 +563,12 @@ pub fn collect_server_status_json() -> Result<String, String> {
             rx_bytes_per_sec: rx_rate_total,
             tx_bytes_per_sec: tx_rate_total,
         },
-        top_processes: processes,
-    };
+        top_processes: top_processes(&collector.sys),
+    }))
+}
 
+pub fn collect_server_status_json() -> Result<String, String> {
+    let status = collect_sample(true)?;
     serde_json::to_string(&status).map_err(|e| format!("failed to serialize server status: {e}"))
 }
 
@@ -553,7 +580,7 @@ pub fn collect_server_history_json(limit: usize) -> Result<String, String> {
         .history
         .is_empty();
     if is_empty {
-        let _ = collect_server_status_json()?;
+        collect_sample(false)?;
     }
     let collector = mutex
         .lock()
@@ -574,13 +601,9 @@ pub fn start_history_sampler() -> bool {
     }
     let _ = std::thread::Builder::new()
         .name("qingci-telemetry".to_string())
-        .spawn(|| {
-            // Take an initial sample quickly, then sample every 60s
-            let _ = collect_server_status_json();
-            loop {
-                std::thread::sleep(Duration::from_secs(HISTORY_BUCKET_SECS as u64));
-                let _ = collect_server_status_json();
-            }
+        .spawn(|| loop {
+            let _ = collect_sample(false);
+            std::thread::sleep(Duration::from_secs(HISTORY_BUCKET_SECS as u64));
         });
     true
 }
@@ -591,6 +614,13 @@ mod tests {
 
     #[test]
     fn collect_status_returns_valid_structure_and_handles_repeat_sampling() {
+        assert!(collect_sample(false).unwrap().is_none());
+        {
+            let collector = COLLECTOR.get().unwrap().lock().unwrap();
+            assert!(!collector.history.is_empty());
+            assert!(collector.sys.processes().is_empty());
+            assert!(collector.disks.list().is_empty());
+        }
         let first_raw = collect_server_status_json().expect("first sample should succeed");
         let first: serde_json::Value =
             serde_json::from_str(&first_raw).expect("first sample should be valid json");
@@ -605,7 +635,22 @@ mod tests {
         assert!(first["memory"]["total_bytes"].as_u64().unwrap() > 0);
         assert!(first["disks"].is_array());
         assert!(first["networks"].is_array());
-        assert!(first["top_processes"].as_array().unwrap().len() <= 8);
+        let processes = first["top_processes"].as_array().unwrap();
+        let count = first["host"]["process_count"].as_u64().unwrap() as usize;
+        assert_eq!(processes.len(), count.min(8));
+        let rank = |process: &serde_json::Value| {
+            (
+                process["cpu_percent"].as_f64().unwrap(),
+                process["memory_bytes"].as_u64().unwrap(),
+            )
+        };
+        assert!(processes
+            .windows(2)
+            .all(|pair| rank(&pair[0]) >= rank(&pair[1])));
+        assert_eq!(
+            first["cpu"]["per_core_percent"].as_array().unwrap().len() as u64,
+            first["cpu"]["logical_cores"].as_u64().unwrap()
+        );
 
         std::thread::sleep(Duration::from_millis(120));
         let second_raw = collect_server_status_json().expect("second sample should succeed");

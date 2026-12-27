@@ -19,7 +19,7 @@ ENV_FILE="${ENV_FILE:-.env.allinone}"
 source ./deploy/compose-files.sh
 qingci_compose_files allinone "$ENV_FILE"
 SERVICE_NAME="qingci"
-if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.15; fi
+if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.16; fi
 release_tag="${QINGCI_RELEASE_TAG:-$release_tag}"
 [[ "$release_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "镜像标签格式不正确" >&2; exit 2; }
 umask 077
@@ -210,6 +210,7 @@ HTTPS_BIND=${https_port}
 FORCE_HTTPS=false
 SETUP_TOKEN=${setup_token}
 MYSQL_BUFFER_POOL_SIZE=${bp}
+MYSQL_PERFORMANCE_SCHEMA=OFF
 LOG_TIMEZONE=Asia/Shanghai
 EOF
   chmod 600 "$ENV_FILE"
