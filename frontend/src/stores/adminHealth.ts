@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchBackupStatus, type BackupRecord } from '../api/backup'
 import { fetchAlertHistory, type OpsAlertHistoryItem } from '../api/ops'
@@ -10,30 +10,44 @@ import { useAuthStore } from './auth'
 
 export const useAdminHealth = defineStore('admin-health', () => {
   const auth = useAuthStore()
-  const server = ref<ServerStatus>()
-  const services = ref<PortalItem[]>()
-  const proxies = ref<ProxyRule[]>()
-  const backups = ref<BackupRecord[]>()
-  const history = ref<OpsAlertHistoryItem[]>()
+  const server = shallowRef<ServerStatus>()
+  const services = shallowRef<PortalItem[]>()
+  const proxies = shallowRef<ProxyRule[]>()
+  const backups = shallowRef<BackupRecord[]>()
+  const history = shallowRef<OpsAlertHistoryItem[]>()
   const failed = ref(false)
   const loading = ref(false)
   let last = 0
-  let owner: number | undefined
   let request: Promise<void> | undefined
+  let statusRequest: Promise<ServerStatus> | undefined
+  let session = new AbortController()
+
+  // 同一账号重新登录时 ID 相同，用独立的会话标记丢弃上一次的请求。
+  watch(() => auth.user?.id, () => {
+    session.abort()
+    session = new AbortController()
+    request = statusRequest = undefined
+    last = 0
+    loading.value = failed.value = false
+    server.value = services.value = proxies.value = backups.value = history.value = undefined
+  }, { flush: 'sync' })
+
+  // 服务器页面和通知栏共享正在采集的样本，完成后下一次刷新仍获取实时数据。
+  function readServer() {
+    const { signal } = session
+    return statusRequest ??= fetchServerStatus(signal).finally(() => {
+      if (!signal.aborted) statusRequest = undefined
+    })
+  }
+
   function refresh(force = false) {
-    if (owner !== auth.user?.id) {
-      owner = auth.user?.id
-      last = 0
-      request = undefined
-      server.value = services.value = proxies.value = backups.value = history.value = undefined
-    }
-    if (request || !owner || (!force && Date.now() - last < 60000)) return request
+    if (request || !auth.user || (!force && last && Date.now() - last < 60000)) return request
     loading.value = true
-    const id = owner
+    const { signal } = session
     request = Promise.allSettled([
-      fetchServerStatus(), fetchAdminPortalItems(), fetchProxyRules(), fetchBackupStatus(), fetchAlertHistory(),
+      readServer(), fetchAdminPortalItems(signal), fetchProxyRules(signal), fetchBackupStatus(signal), fetchAlertHistory(1, 15, signal),
     ]).then(([s, p, r, b, h]) => {
-      if (owner !== id || auth.user?.id !== id) return
+      if (signal.aborted) return
       server.value = s.status === 'fulfilled' ? s.value : undefined
       services.value = p.status === 'fulfilled' ? p.value.filter(i => i.enabled) : undefined
       proxies.value = r.status === 'fulfilled' ? r.value.filter(i => i.enabled) : undefined
@@ -42,7 +56,7 @@ export const useAdminHealth = defineStore('admin-health', () => {
       failed.value = [s,p,r,b,h].some(i => i.status === 'rejected')
       last = Date.now()
     }).finally(() => {
-      if (owner === id) { request = undefined; loading.value = false }
+      if (!signal.aborted) { request = undefined; loading.value = false }
     })
     return request
   }
@@ -62,5 +76,5 @@ export const useAdminHealth = defineStore('admin-health', () => {
     for (const h of history.value ?? []) items.push({ id: 'event-' + h.id, text: h.subject, path: '/ops', date: h.created_at })
     return items
   })
-  return { refresh, loading, failed, server, services, backups, proxies, history, notices }
+  return { refresh, readServer, loading, failed, server, services, backups, proxies, history, notices }
 })

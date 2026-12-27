@@ -221,8 +221,8 @@ export function fetchPublicPortal(): Promise<{ authenticated: boolean; items: Po
   return http.get('/platform/portal')
 }
 
-export function fetchAdminPortalItems(): Promise<PortalItem[]> {
-  return http.get<PortalItem[]>('/platform/portal/items')
+export function fetchAdminPortalItems(signal?: AbortSignal): Promise<PortalItem[]> {
+  return http.get<PortalItem[]>('/platform/portal/items', { signal })
 }
 
 export function createPortalItem(payload: PortalItemPayload): Promise<PortalItem> {

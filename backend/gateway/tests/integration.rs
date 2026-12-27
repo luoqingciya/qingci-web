@@ -438,19 +438,46 @@ async fn test_public_read_only_gateway_endpoints() {
 }
 
 /// Check the public mount without needing credentials or a database.
-#[tokio::test]
-async fn website_api_is_registered_only_under_v1() {
+fn offline_router(traffic: Arc<TrafficTracker>) -> axum::Router {
     let db_url = String::from("mysql://localhost/unused");
     let pool = MySqlPoolOptions::new().connect_lazy(&db_url).unwrap();
     let mut config = test_config(db_url);
     config.cors_origins.clear();
-    let app = build_router(Arc::new(AppState {
+    build_router(Arc::new(AppState {
         db: pool,
         webssh: Arc::new(WebSshState::new(&config.secret_key, vec![], 1, 60)),
         config,
         http_client: reqwest::Client::new(),
-        traffic: Arc::new(TrafficTracker::new()),
-    }));
+        traffic,
+    }))
+}
+
+#[tokio::test]
+async fn traffic_uses_templates_and_api_responses_default_to_no_store() {
+    let traffic = Arc::new(TrafficTracker::new());
+    let app = offline_router(traffic.clone());
+    for id in ["1234", "5678"] {
+        let path = format!("/api/v1/exam/proctor/snapshots/{id}/file?ticket=private-value");
+        let (status, headers, _) = send(&app, &path, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    }
+    let (_, headers, _) = send(&app, "/api/v1/health", None).await;
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    send(&app, "/unknown-private-value", None).await;
+    let summary = traffic.summary();
+    assert_eq!(
+        summary["top_paths"],
+        json!([
+            {"path":"/api/v1/exam/proctor/snapshots/{id}/file","count":2},
+            {"path":"[unmatched]","count":1}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn website_api_is_registered_only_under_v1() {
+    let app = offline_router(Arc::new(TrafficTracker::new()));
     let contracts: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("contracts.json")).unwrap();
     for path in ["/health", "/api/v2/health", "/api/v1/api/v1/health"] {

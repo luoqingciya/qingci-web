@@ -7,11 +7,10 @@ import { LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 import {
   fetchServerHistory,
-  fetchServerStatus,
   type ServerHistoryPoint,
   type ServerStatus,
 } from '../../api/system'
@@ -19,6 +18,8 @@ import ContentPage from '../../components/ContentPage.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
+import { useVisiblePolling } from '../../composables/useVisiblePolling'
+import { useAdminHealth } from '../../stores/adminHealth'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
@@ -30,12 +31,14 @@ const POLL_INTERVAL_MS = 5000
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
-const status = ref<ServerStatus | null>(null)
+const status = shallowRef<ServerStatus | null>(null)
 const autoRefresh = ref(true)
+const health = useAdminHealth()
+let disposed = false
+let pending = false
 
 const chartEl = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
-let pollTimer: number | null = null
 
 const historyLabels = ref<string[]>([])
 const historyLoad = ref<number[]>([])
@@ -45,26 +48,32 @@ const historyRxKb = ref<number[]>([])
 const historyTxKb = ref<number[]>([])
 
 const trendMode = ref<'live' | '24h'>('live')
-const history24h = ref<ServerHistoryPoint[]>([])
+const history24h = shallowRef<ServerHistoryPoint[]>([])
 const loading24h = ref(false)
 
-async function load24hHistory(): Promise<void> {
+async function load24hHistory(signal: AbortSignal): Promise<void> {
   loading24h.value = true
   try {
-    const res = await fetchServerHistory(1440)
+    const res = await fetchServerHistory(1440, signal)
+    if (signal.aborted) return
     history24h.value = res.points
     await nextTick()
-    renderChart()
+    if (!signal.aborted) renderChart()
   } catch {
-    // 忽略历史读取失败，保留实时数据
+    if (!signal.aborted) trendMode.value = 'live'
   } finally {
-    loading24h.value = false
+    if (!signal.aborted) loading24h.value = false
   }
 }
 
-watch(trendMode, (mode) => {
+watch(trendMode, (mode, _, onCleanup) => {
   if (mode === '24h') {
-    void load24hHistory()
+    const controller = new AbortController()
+    onCleanup(() => {
+      controller.abort()
+      loading24h.value = false
+    })
+    void load24hHistory(controller.signal)
   } else {
     void nextTick().then(() => renderChart())
   }
@@ -130,8 +139,9 @@ function pushSample(s: ServerStatus): void {
   }
 }
 
+const minute = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
 function renderChart(): void {
-  if (!chartEl.value) return
+  if (disposed || !chartEl.value) return
   if (!chart) {
     chart = echarts.init(chartEl.value)
   }
@@ -141,7 +151,7 @@ function renderChart(): void {
         const d = new Date(p.timestamp)
         return Number.isNaN(d.getTime())
           ? p.timestamp
-          : d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+          : minute.format(d)
       })
     : historyLabels.value
   const cpuSeries = is24h ? history24h.value.map((p) => p.cpu_percent) : historyCpu.value
@@ -257,6 +267,8 @@ function handleResize(): void {
 }
 
 async function load(silent = false): Promise<void> {
+  if (pending || disposed) return
+  pending = true
   if (silent && status.value) {
     refreshing.value = true
   } else {
@@ -264,59 +276,34 @@ async function load(silent = false): Promise<void> {
   }
   if (!silent) error.value = null
   try {
-    const result = await fetchServerStatus()
+    const result = await health.readServer()
+    if (disposed) return
     status.value = result
     error.value = null
     pushSample(result)
     await nextTick()
-    renderChart()
+    // 历史视图只在获取新历史样本时更新，实时轮询不重绘相同的 1440 个点。
+    if (trendMode.value === 'live') renderChart()
   } catch (err) {
     const msg = err instanceof Error ? err.message : '加载服务器状态失败'
     if (!status.value) error.value = msg
   } finally {
+    pending = false
     loading.value = false
     refreshing.value = false
   }
 }
 
-function startPolling(): void {
-  stopPolling()
-  if (!autoRefresh.value) return
-  pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible' && !refreshing.value) {
-      void load(true)
-    }
-  }, POLL_INTERVAL_MS)
-}
-
-function stopPolling(): void {
-  if (pollTimer !== null) {
-    window.clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-watch(autoRefresh, () => {
-  startPolling()
-})
-
-function onVisibilityChange(): void {
-  if (document.visibilityState === 'visible' && autoRefresh.value) {
-    void load(true)
-  }
-}
+useVisiblePolling(autoRefresh, POLL_INTERVAL_MS, () => void load(true))
 
 onMounted(() => {
   setPageMeta({ title: '服务器状态' })
   window.addEventListener('resize', handleResize)
-  document.addEventListener('visibilitychange', onVisibilityChange)
-  void load().then(() => startPolling())
 })
 
 onUnmounted(() => {
-  stopPolling()
+  disposed = true
   window.removeEventListener('resize', handleResize)
-  document.removeEventListener('visibilitychange', onVisibilityChange)
   chart?.dispose()
   chart = null
 })
@@ -331,7 +318,7 @@ onUnmounted(() => {
           <input v-model="autoRefresh" type="checkbox" />
           <span>每 5 秒自动刷新</span>
         </label>
-        <button class="button button--sm" type="button" :disabled="refreshing" @click="load(true)">
+        <button class="button button--sm" type="button" :disabled="loading || refreshing" @click="load(true)">
           {{ refreshing ? '刷新中…' : '立即刷新' }}
         </button>
       </div>

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref } from 'vue'
+import { computed, onActivated, onDeactivated, ref, shallowRef } from 'vue'
 import { ShieldCheck, RefreshCw } from '@lucide/vue'
 import { banIpAddress, fetchProtection, releaseBan, saveProtection, type IpBan, type LoginPolicy } from '../../api/ops'
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
+import { useVisiblePolling } from '../../composables/useVisiblePolling'
 import { formatDateTime } from '../../utils/format'
 
 const dialog = useDialog()
@@ -20,7 +21,7 @@ const groups = [
 const rules = ref({...defaults})
 const saved = ref<LoginPolicy>()
 const dirty = computed(() => saved.value && groups.some(g => g.fields.some(([k]) => rules.value[k] !== saved.value?.[k])))
-const bans = ref<IpBan[]>([])
+const bans = shallowRef<IpBan[]>([])
 const filter = ref('')
 const manual = ref(false)
 const ip = ref('')
@@ -33,7 +34,10 @@ const now = ref(Date.now())
 const received = ref(now.value)
 const elapsed = computed(() => Math.max(0, Math.floor((now.value - received.value) / 1000)))
 const active = computed(() => bans.value.filter(b => b.remaining === null || b.remaining > elapsed.value))
-const rows = computed(() => active.value.filter(b => (b.ip + ' ' + b.reason).toLowerCase().includes(filter.value.trim().toLowerCase())))
+const rows = computed(() => {
+  const keyword = filter.value.trim().toLowerCase()
+  return keyword ? active.value.filter(b => (b.ip + ' ' + b.reason).toLowerCase().includes(keyword)) : active.value
+})
 function duration(seconds: number) {
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2,'0')).join(':')
 }
@@ -86,16 +90,14 @@ async function change(mode: 'rules' | 'add' | 'remove', ban?: IpBan) {
     busy.value = false
   }
 }
-let tick: number, refresh: number
-onActivated(() => {
-  now.value = Date.now()
-  if (!busy.value) void load()
-  tick = window.setInterval(() => { now.value = Date.now() }, 1000)
-  refresh = window.setInterval(() => {
-    if (!busy.value && !pending.value && !document.hidden) void load()
-  }, 15000)
+const selected = ref(false)
+const countdown = computed(() => selected.value && active.value.some(b => b.remaining !== null))
+onActivated(() => { selected.value = true })
+onDeactivated(() => { selected.value = false })
+useVisiblePolling(countdown, 1000, () => { now.value = Date.now() })
+useVisiblePolling(selected, 15000, () => {
+  if (!busy.value && !pending.value) void load()
 })
-onDeactivated(() => { clearInterval(tick); clearInterval(refresh) })
 </script>
 
 <template>

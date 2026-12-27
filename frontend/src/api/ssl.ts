@@ -241,8 +241,8 @@ export function updateSslRuntimeConfig(payload: {
   return http.put<SslRuntimeConfig>('/ssl/runtime-config', payload)
 }
 
-export function fetchProxyRules(): Promise<ProxyRule[]> {
-  return http.get<ProxyRule[]>('/ssl/proxy-rules')
+export function fetchProxyRules(signal?: AbortSignal): Promise<ProxyRule[]> {
+  return http.get<ProxyRule[]>('/ssl/proxy-rules', { signal })
 }
 
 export function createProxyRule(payload: ProxyRulePayload): Promise<ProxyRule> {

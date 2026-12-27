@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildImageSrcset, thumbUrlOf } from './image'
+import { buildImageSrcset, heroImageIndexes, thumbUrlOf } from './image'
 
 describe('thumbUrlOf', () => {
   it('站内 WebP 推导出缩略图路径', () => {
@@ -30,5 +30,18 @@ describe('buildImageSrcset', () => {
     expect(buildImageSrcset('https://cdn.example.com/a.webp')).toBeNull()
     expect(buildImageSrcset('/uploads/blog/2026/10/a.png')).toBeNull()
     expect(buildImageSrcset('/uploads/blog/2026/10/a.gif')).toBeNull()
+  })
+})
+
+describe('首页轮播图', () => {
+  it('首屏只加载当前和下一张，关闭动画时不预取', () => {
+    expect([...heroImageIndexes(5, 0, -1, true)]).toEqual([0, 1])
+    expect([...heroImageIndexes(5, 0, -1, false)]).toEqual([0])
+    expect([...heroImageIndexes(1, 0, -1, true)]).toEqual([0])
+    expect([...heroImageIndexes(0, 0, -1, true)]).toEqual([])
+  })
+  it('手动跳转保留上一张淡出，末尾继续轮播时预取第一张', () => {
+    expect([...heroImageIndexes(5, 4, 1, false)]).toEqual([4, 1])
+    expect([...heroImageIndexes(5, 4, 1, true)]).toEqual([4, 1, 0])
   })
 })

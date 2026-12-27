@@ -5,14 +5,15 @@ use axum::{
     http::{HeaderMap, HeaderValue},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use subtle::ConstantTimeEq;
 use tokio::{
-    io::{AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncSeekExt, AsyncWriteExt, BufWriter},
     sync::Semaphore,
 };
 
 static INCOMING: Semaphore = Semaphore::const_new(2);
+const PUSH_IDLE: Duration = Duration::from_secs(120);
 
 fn token(headers: &HeaderMap, mode: Mode) -> Option<String> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
@@ -156,6 +157,14 @@ pub(super) async fn upload(
     if !authorized(&repo, &policy()?, mode, &digest) {
         return Ok(challenge(mode));
     }
+    if headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|n| n > git::MAX_BYTES)
+    {
+        return Err(too_large());
+    }
     let permit = INCOMING.try_acquire().map_err(|_| busy())?;
     if let Some(host) = host {
         let jwt = headers
@@ -169,15 +178,7 @@ pub(super) async fn upload(
         )
         .await?;
     }
-    if headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|n| n.parse::<u64>().ok())
-        .is_some_and(|n| n > git::MAX_BYTES)
-    {
-        return Err(too_large());
-    }
-    let file = tokio::time::timeout(Duration::from_secs(900), stage(&dir, body))
+    let file = tokio::time::timeout(Duration::from_secs(900), stage(&dir, body, PUSH_IDLE))
         .await
         .map_err(|_| bad("推送超时"))??;
     let slug = slug.to_owned();
@@ -220,23 +221,66 @@ fn too_large() -> ApiError {
         "单次推送不能超过 512 MiB",
     )
 }
-async fn stage(dir: &FsPath, body: Body) -> Result<NamedTempFile> {
+async fn stage(dir: &FsPath, body: Body, idle: Duration) -> Result<NamedTempFile> {
     let (file, name) = NamedTempFile::new_in(dir).map_err(io)?.into_parts();
-    let mut file = tokio::fs::File::from_std(file);
-    let mut stream = body.into_data_stream();
+    let mut writer = BufWriter::with_capacity(git::IO_BUFFER, tokio::fs::File::from_std(file));
+    let mut stream = body
+        .into_data_stream()
+        .try_filter(|chunk| std::future::ready(!chunk.is_empty()));
     let mut total = 0;
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = tokio::time::timeout(idle, stream.next())
+        .await
+        .map_err(|_| ApiError::new(StatusCode::REQUEST_TIMEOUT, 10408, "推送等待数据超时"))?
+    {
         let chunk = chunk.map_err(|_| bad("接收推送时连接已中断"))?;
         total += chunk.len() as u64;
         if total > git::MAX_BYTES {
             return Err(too_large());
         }
-        file.write_all(&chunk).await.map_err(io)?;
+        writer.write_all(&chunk).await.map_err(io)?;
     }
     if total == 0 {
         return Err(bad("推送内容为空"));
     }
-    file.flush().await.map_err(io)?;
+    writer.flush().await.map_err(io)?;
+    let mut file = writer.into_inner();
     file.rewind().await.map_err(io)?;
     Ok(NamedTempFile::from_parts(file.into_std().await, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Bytes;
+    use futures_util::stream;
+    use std::io::Read;
+
+    #[tokio::test]
+    async fn fragmented_push_is_rewound_and_stalled_push_removes_partial_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chunks = (0..67).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![42; 1024])));
+        let mut data = stage(
+            tmp.path(),
+            Body::from_stream(stream::iter(chunks)),
+            PUSH_IDLE,
+        )
+        .await
+        .unwrap();
+        let mut bytes = Vec::new();
+        data.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, vec![42; 67 * 1024]);
+        drop(data);
+
+        let partial = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"partial"))])
+            .chain(stream::pending());
+        let err = stage(
+            tmp.path(),
+            Body::from_stream(partial),
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.into_response().status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 }

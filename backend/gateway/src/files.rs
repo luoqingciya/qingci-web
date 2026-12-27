@@ -15,6 +15,7 @@ use rustix::fs::{open, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs::File, os::unix::fs::MetadataExt, path::PathBuf, sync::Arc};
+use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 type StateRef = State<Arc<AppState>>;
 pub fn router() -> Router<Arc<AppState>> {
@@ -29,11 +30,15 @@ pub fn router() -> Router<Arc<AppState>> {
 pub(crate) fn public_router() -> Router<Arc<AppState>> {
     Router::new().route("/uploads/{*path}", get(public))
 }
-fn roots(s: &AppState) -> Vec<(&'static str, &'static str, PathBuf)> {
+type Volume = (&'static str, &'static str, PathBuf);
+fn roots(s: &AppState, include_host: bool) -> Vec<Volume> {
     let mut all = vec![
         ("uploads", "上传文件", s.config.upload_dir.clone()),
         ("sites", "托管站点", s.config.sites_dir.clone()),
     ];
+    if !include_host {
+        return all;
+    }
     if let Ok(name) = std::env::var("FILE_BROWSER_HOST_DIR") {
         let path = PathBuf::from(name);
         if path.is_absolute()
@@ -64,7 +69,7 @@ fn allowed(name: &str) -> bool {
         && !name.contains(['/', '\\'])
         && !name.chars().any(char::is_control)
 }
-fn read_at(root: &std::path::Path, path: &str, is_dir: bool) -> Result<File, ApiError> {
+fn read_at(root: &std::path::Path, path: &str, is_dir: bool) -> Result<(File, u64), ApiError> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let mut fd = open(root, flags | OFlags::DIRECTORY, Mode::empty()).map_err(|_| missing())?;
     if !path.is_empty() {
@@ -90,9 +95,9 @@ fn read_at(root: &std::path::Path, path: &str, is_dir: bool) -> Result<File, Api
     } {
         return Err(missing());
     }
-    Ok(file)
+    Ok((file, meta.len()))
 }
-fn select(s: &AppState, q: &Browse) -> Result<PathBuf, ApiError> {
+fn select<'a>(volumes: &'a [Volume], q: &Browse) -> Result<&'a std::path::Path, ApiError> {
     let id = if q.root.is_empty() {
         "uploads"
     } else {
@@ -101,10 +106,10 @@ fn select(s: &AppState, q: &Browse) -> Result<PathBuf, ApiError> {
     if id == "uploads" && q.path.split('/').next() == Some("proctor") {
         return Err(missing());
     }
-    roots(s)
-        .into_iter()
+    volumes
+        .iter()
         .find(|r| r.0 == id)
-        .map(|r| r.2)
+        .map(|r| r.2.as_path())
         .ok_or_else(missing)
 }
 async fn list(
@@ -112,13 +117,13 @@ async fn list(
     State(s): StateRef,
     Query(q): Query<Browse>,
 ) -> Result<Response, ApiError> {
-    let path = select(&s, &q)?;
-    let volumes = roots(&s)
-        .into_iter()
-        .map(|(id, name, _)| json!({"id":id,"name":name}))
-        .collect::<Vec<_>>();
     tokio::task::spawn_blocking(move || {
-        let file = read_at(&path, &q.path, true)?;
+        let available = roots(&s, true);
+        let (file, _) = read_at(select(&available, &q)?, &q.path, true)?;
+        let volumes = available
+            .into_iter()
+            .map(|(id, name, _)| json!({"id":id,"name":name}))
+            .collect::<Vec<_>>();
         let mut entries = vec![];
         let mut limited = false;
         for item in Dir::read_from(&file).map_err(|_| missing())? {
@@ -156,7 +161,7 @@ async fn list(
 }
 async fn public(State(s): StateRef, Path(path): Path<String>) -> Result<Response, ApiError> {
     serve(
-        &s,
+        s,
         Browse {
             path,
             ..Browse::default()
@@ -170,31 +175,33 @@ async fn content(
     State(s): StateRef,
     Query(q): Query<Browse>,
 ) -> Result<Response, ApiError> {
-    serve(&s, q, false).await
+    serve(s, q, false).await
 }
-async fn serve(s: &AppState, q: Browse, public: bool) -> Result<Response, ApiError> {
-    let root = select(s, &q)?;
-    let path = q.path;
-    let (file, name) = tokio::task::spawn_blocking(move || {
-        let file = read_at(&root, &path, false)?;
-        Ok::<_, ApiError>((file, path.rsplit('/').next().unwrap_or_default().to_owned()))
+async fn serve(s: Arc<AppState>, q: Browse, public: bool) -> Result<Response, ApiError> {
+    let preview = q.preview;
+    let (file, size, path) = tokio::task::spawn_blocking(move || {
+        let available = roots(&s, !public && q.root == "host");
+        let (file, size) = read_at(select(&available, &q)?, &q.path, false)?;
+        Ok::<_, ApiError>((file, size, q.path))
     })
     .await
     .map_err(|_| ApiError::internal("读取文件失败"))??;
-    let size = file.metadata().map_err(|_| missing())?.len();
-    let mime = mime_guess::from_path(&name).first_or_octet_stream();
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
     let image = matches!(
         mime.essence_str(),
         "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/x-icon"
     );
-    let inline = public || q.preview;
-    if q.preview && size > if image { 12 * 1024 * 1024 } else { 256 * 1024 } {
+    let inline = public || preview;
+    if preview && size > if image { 12 * 1024 * 1024 } else { 256 * 1024 } {
         return Err(ApiError::param_invalid("文件过大，请下载查看"));
     }
-    let mut res =
-        Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(file))).into_response();
+    // A file may grow after validation. Bound the stream to the checked length.
+    let stream = tokio::fs::File::from_std(file).take(size);
+    let capacity = size.clamp(4096, 64 * 1024) as usize;
+    let mut res = Body::from_stream(ReaderStream::with_capacity(stream, capacity)).into_response();
     let h = res.headers_mut();
-    let encoded = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+    let encoded = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
     let disp = if inline { "inline" } else { "attachment" };
     h.insert(
         "content-disposition",

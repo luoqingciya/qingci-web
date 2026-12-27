@@ -19,6 +19,7 @@ COPY deploy/openresty/qingci-git-locations.conf /etc/nginx/snippets/qingci-git-l
 COPY deploy/docker/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/docker/default.conf /etc/nginx/conf.d/default.conf
 COPY deploy/docker/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY deploy/openresty/qingci-access-log.conf /etc/nginx/snippets/qingci-access-log.conf
 COPY deploy/docker/csp.conf /etc/nginx/snippets/csp.conf
 COPY --from=builder /app/frontend/dist /usr/share/nginx/html
 

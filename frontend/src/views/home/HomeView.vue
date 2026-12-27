@@ -7,6 +7,7 @@ import CoverImage from '../../components/CoverImage.vue'
 import HomeWidgets from '../../components/HomeWidgets.vue'
 import LakeNight from '../../components/LakeNight.vue'
 import { homeWidgets } from '../../utils/homeWidgets'
+import { heroImageIndexes } from '../../utils/image'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { fetchPosts } from '../../api/blog'
 import type { PostBrief } from '../../api/types'
@@ -24,6 +25,7 @@ const LATEST_COUNT = 5
 
 const site = useSiteStore()
 const activeIndex = ref(0)
+const previousIndex = ref(-1)
 
 const heroImages = computed(() => site.config?.hero_images ?? [])
 const defaultNight = computed(() => !heroImages.value.length && !site.backgroundReady)
@@ -60,11 +62,15 @@ const shareHome = areaUrl('share', '/')
 const blogHome = areaUrl('blog', '/')
 
 const manuallyPaused = ref(false)
-const reducedMotion = ref(false)
+const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
+const reducedMotion = ref(motionPreference.matches)
 const inView = ref(true)
+const autoplay = computed(() => !manuallyPaused.value && !reducedMotion.value && inView.value)
+const imageIndexes = computed(() => heroImageIndexes(
+  heroImages.value.length, activeIndex.value, previousIndex.value, autoplay.value,
+))
 let heroObserver: IntersectionObserver | undefined
 let mounted = false
-let motionPreference: MediaQueryList | undefined
 let rotateTimer: number | undefined
 
 function stopRotation(): void {
@@ -76,15 +82,20 @@ function stopRotation(): void {
 
 function startRotation(): void {
   stopRotation()
-  if (!mounted || heroImages.value.length < 2 || manuallyPaused.value ||
-      reducedMotion.value || document.hidden || !inView.value) return
+  if (!mounted || heroImages.value.length < 2 || !autoplay.value || document.hidden) return
   rotateTimer = window.setInterval(() => {
-    activeIndex.value = (activeIndex.value + 1) % heroImages.value.length
+    showImage((activeIndex.value + 1) % heroImages.value.length)
   }, ROTATE_INTERVAL_MS)
 }
 
-function selectImage(index: number): void {
+function showImage(index: number): void {
+  if (activeIndex.value === index) return
+  previousIndex.value = activeIndex.value
   activeIndex.value = index
+}
+
+function selectImage(index: number): void {
+  showImage(index)
   // 手动选中的画面保持不动，除非用户明确继续轮播。
   manuallyPaused.value = true
 }
@@ -97,27 +108,8 @@ function postUrl(slug: string): string {
   return areaUrl('blog', `/${slug}`)
 }
 
-/** hero 背景图按需挂载：只给当前张与前后相邻张返回 url。
- *
- * 背景图不受 loading="lazy" 控制，若所有图层都绑 url，
- * 浏览器会在首屏并发拉取全部大图，带宽与 LCP 都受影响。
- * 相邻张提前挂上是为了交叉淡入前就绪，轮播切换不闪白。
- */
-function heroBackgroundUrl(index: number): string {
-  const images = heroImages.value
-  const count = images.length
-  if (!count) return ''
-  const distance = (index - activeIndex.value + count) % count
-  if (distance === 0 || distance === 1 || distance === count - 1) {
-    return `url(${images[index]})`
-  }
-  return ''
-}
-
 onMounted(() => {
   mounted = true
-  motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
-  reducedMotion.value = motionPreference.matches
   motionPreference.addEventListener('change', onMotionChange)
   document.addEventListener('visibilitychange', startRotation)
   if (hero.value && 'IntersectionObserver' in window) {
@@ -165,9 +157,10 @@ watch(blogEnabled, loadLatest, { immediate: true })
 // 配置异步到达或图片数量变化时，重置轮播
 watch(heroImages, () => {
   activeIndex.value = 0
+  previousIndex.value = -1
   startRotation()
 })
-watch([manuallyPaused, reducedMotion, inView], startRotation, { flush: 'sync' })
+watch(autoplay, startRotation, { flush: 'sync' })
 
 onUnmounted(() => {
   mounted = false
@@ -175,7 +168,7 @@ onUnmounted(() => {
   heroObserver?.disconnect()
   cancelAnimationFrame(frame)
   stopRotation()
-  motionPreference?.removeEventListener('change', onMotionChange)
+  motionPreference.removeEventListener('change', onMotionChange)
   document.removeEventListener('visibilitychange', startRotation)
 })
 </script>
@@ -186,12 +179,14 @@ onUnmounted(() => {
       :class="{ 'hero--plain': !heroImages.length, 'hero--portal': portalMode, 'hero--night': defaultNight, 'hero--widgets': widgets.length }">
       <!-- 背景：多张图交叉淡入；无图时用渐变兜底 -->
       <div
-        v-for="(_, index) in heroImages"
+        v-for="(url, index) in heroImages"
         :key="index"
         class="hero__bg"
         :class="{ 'is-active': index === activeIndex }"
-        :style="{ backgroundImage: heroBackgroundUrl(index) }"
-      />
+        aria-hidden="true"
+      >
+        <img v-if="imageIndexes.has(index)" alt="" :fetchpriority="index === activeIndex ? 'high' : 'low'" :src="url" />
+      </div>
       <LakeNight v-if="defaultNight" ref="night" />
       <div v-else-if="!heroImages.length" class="hero__bg hero__bg--fallback is-active" />
       <div class="hero__overlay" />
@@ -321,10 +316,15 @@ onUnmounted(() => {
 .hero__bg {
   position: absolute;
   inset: 0;
-  background-position: center;
-  background-size: cover;
   opacity: 0;
   transition: opacity 1.2s ease;
+}
+
+.hero__bg img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
 }
 
 .hero__bg.is-active {

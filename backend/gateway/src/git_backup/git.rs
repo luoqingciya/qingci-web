@@ -1,13 +1,20 @@
 //! All paths come from the private staging volume. No checkout, hooks, user Git
 //! configuration, arbitrary commands, inherited environment secrets or remote fetches.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::process::Stdio;
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter},
+    process::{Child, Command},
+};
 
 const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
+const BUNDLE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 pub(super) const MAX_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const IO_BUFFER: usize = 64 * 1024;
 
-async fn run(dir: &FsPath, args: &[&str], stdin: Option<File>) -> Result<Vec<u8>> {
+fn spawn(dir: &FsPath, args: &[&str], stdin: Option<File>) -> Result<Child> {
     let mut cmd = Command::new("git");
     cmd.env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -47,9 +54,13 @@ async fn run(dir: &FsPath, args: &[&str], stdin: Option<File>) -> Result<Vec<u8>
         .stdin(stdin.map(Stdio::from).unwrap_or_else(Stdio::null))
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().map_err(io)?;
+    cmd.spawn().map_err(io)
+}
+
+async fn run(dir: &FsPath, args: &[&str], stdin: Option<File>) -> Result<Vec<u8>> {
+    let mut child = spawn(dir, args, stdin)?;
     let mut out = vec![];
-    tokio::time::timeout(Duration::from_secs(300), async {
+    tokio::time::timeout(COMMAND_TIMEOUT, async {
         child
             .stdout
             .take()
@@ -190,22 +201,90 @@ pub(super) async fn import(repo: &FsPath, body: &NamedTempFile) -> Result<()> {
     run(repo, &fetch, None).await?;
     Ok(())
 }
-pub(super) async fn bundle(dir: &FsPath, output: &FsPath) -> Result<()> {
-    let repo = dir.join("mirror.git");
-    let name = format!("{}/backup.bundle", absolute(output)?);
-    run(
-        &repo,
-        &["bundle", "create", &name, "--branches", "--tags"],
+
+pub(super) struct Bundle {
+    pub file: tokio::fs::File,
+    pub bytes: u64,
+    pub digest: String,
+}
+
+// Compute the S3 payload digest as Git produces the archive. The same private
+// file descriptor is rewound and streamed to S3 once Git has verified it.
+async fn spool(mut source: impl AsyncRead + Unpin, path: &FsPath, limit: u64) -> Result<Bundle> {
+    let file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .mode(0o600)
+        .read(true)
+        .write(true)
+        .open(path)
+        .await
+        .map_err(io)?;
+    let mut writer = BufWriter::with_capacity(IO_BUFFER, file);
+    let mut hash = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buf = vec![0; IO_BUFFER];
+    loop {
+        let n = source.read(&mut buf).await.map_err(io)?;
+        if n == 0 {
+            break;
+        }
+        bytes += n as u64;
+        if bytes > limit {
+            return Err(bad("归档超过 5 GiB，超出单次对象上传限制"));
+        }
+        writer.write_all(&buf[..n]).await.map_err(io)?;
+        hash.update(&buf[..n]);
+    }
+    writer.flush().await.map_err(io)?;
+    let mut file = writer.into_inner();
+    file.rewind().await.map_err(io)?;
+    Ok(Bundle {
+        file,
+        bytes,
+        digest: hex::encode(hash.finalize()),
+    })
+}
+
+pub(super) async fn bundle(dir: &FsPath, output: &FsPath) -> Result<Bundle> {
+    let path = output.join("backup.bundle");
+    let mut child = spawn(
+        &dir.join("mirror.git"),
+        &["bundle", "create", "-", "--branches", "--tags"],
         None,
-    )
-    .await?;
-    verify(output, &name).await?;
-    Ok(())
+    )?;
+    let archive = tokio::time::timeout(COMMAND_TIMEOUT, async {
+        let archive = spool(child.stdout.take().unwrap(), &path, BUNDLE_LIMIT).await?;
+        if !child.wait().await.map_err(io)?.success() {
+            return Err(bad("生成 Git 归档失败，请检查仓库和可用空间"));
+        }
+        Ok(archive)
+    })
+    .await
+    .map_err(|_| bad("Git 操作超时"))??;
+    verify(output, &absolute(&path)?).await?;
+    Ok(archive)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn spool_checks_size_before_write_and_returns_signed_stream_at_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("archive");
+        let data = vec![0x5a; IO_BUFFER * 3 + 7];
+        let limit = data.len() as u64;
+        let mut out = spool(&data[..], &path, limit).await.unwrap();
+        assert_eq!(out.bytes, limit);
+        assert_eq!(out.digest, hex::encode(openssl::sha::sha256(&data)));
+        let mut read = Vec::new();
+        out.file.read_to_end(&mut read).await.unwrap();
+        assert_eq!(read, data);
+        let extra = tmp.path().join("oversize");
+        assert!(spool(&data[..], &extra, limit - 1).await.is_err());
+        assert!(fs::metadata(extra).unwrap().len() < limit);
+    }
 
     #[tokio::test]
     async fn actions_snapshot_prunes_old_refs_and_can_be_restored_in_isolation() {

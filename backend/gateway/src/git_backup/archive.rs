@@ -221,16 +221,13 @@ async fn run(slug: &str, scheduled: bool) -> Result<Option<Repo>> {
     let result = async {
         let storage = config.storage()?;
         let stage = tempfile::tempdir_in(&dir).map_err(io)?;
-        git::bundle(&dir, stage.path()).await?;
-        let path = stage.path().join("backup.bundle");
-        let bytes = fs::metadata(&path).map_err(io)?.len();
-        if bytes > 5 * 1024 * 1024 * 1024 {
-            return Err(bad("归档超过 5 GiB，超出单次对象上传限制"));
-        }
-        Ok((storage, stage, bytes))
+        let bundle = git::bundle(&dir, stage.path()).await?;
+        // On Unix the open descriptor stays valid after the temporary path
+        // is removed. No archive is left on disk if the upload is interrupted.
+        Ok((storage, bundle))
     }
     .await;
-    let (storage, stage, bytes) = match result {
+    let (storage, bundle) = match result {
         Ok(details) => details,
         Err(error) => {
             failure(
@@ -243,7 +240,8 @@ async fn run(slug: &str, scheduled: bool) -> Result<Option<Repo>> {
     };
     begin_upload(&dir, &mut repo)?;
     drop(guard);
-    let outcome = storage.put(&key, &stage.path().join("backup.bundle")).await;
+    let bytes = bundle.bytes;
+    let outcome = storage.put(&key, bundle).await;
     // A push or token change may have happened during the transfer. Wait for
     // its write lock outside the async runtime and merge into current state.
     let lock_path = dir.join("write.lock");

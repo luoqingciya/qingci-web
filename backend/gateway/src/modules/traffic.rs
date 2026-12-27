@@ -1,10 +1,8 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -17,22 +15,73 @@ use crate::response::ok;
 use crate::AppState;
 
 const MAX_TRACKED_PATHS: usize = 512;
+const HOURS: usize = 24;
 
-#[derive(Default)]
-struct InnerTraffic {
+#[derive(Clone, Copy, Default)]
+struct Hour {
+    id: i64,
+    count: u64,
+    errors: u64,
+    latency_ms: u64,
+}
+
+#[derive(Clone, Default)]
+struct Counters {
+    started_at: i64,
+    requests: u64,
+    status: [u64; 4],
+    latency_ms: u64,
     paths: HashMap<String, u64>,
-    hourly: HashMap<String, (u64, u64, u64)>,
+    hours: [Hour; HOURS],
+}
+
+impl Counters {
+    fn new() -> Self {
+        Self {
+            started_at: Utc::now().timestamp(),
+            ..Self::default()
+        }
+    }
+
+    fn update(&mut self, route: &str, status: u16, latency_ms: u64, hour: i64) {
+        self.requests += 1;
+        self.latency_ms += latency_ms;
+        if let code @ 2..=5 = status / 100 {
+            self.status[usize::from(code - 2)] += 1;
+        }
+        if let Some(count) = self.paths.get_mut(route) {
+            *count += 1;
+        } else if self.paths.len() < MAX_TRACKED_PATHS {
+            self.paths.insert(route.to_owned(), 1);
+        }
+
+        // A fixed ring avoids allocating formatted timestamps on every request.
+        let bucket = &mut self.hours[hour.rem_euclid(HOURS as i64) as usize];
+        if bucket.id != hour {
+            *bucket = Hour {
+                id: hour,
+                ..Hour::default()
+            };
+        }
+        bucket.count += 1;
+        bucket.errors += u64::from(status >= 400);
+        bucket.latency_ms += latency_ms;
+    }
+
+    fn hourly(&self, now: i64) -> Vec<Value> {
+        (0..HOURS).rev().map(|offset| {
+            let id = now - offset as i64;
+            let bucket = self.hours[id.rem_euclid(HOURS as i64) as usize];
+            let value = if bucket.id == id { bucket } else { Hour::default() };
+            let hour = chrono::DateTime::from_timestamp(id * 3600, 0)
+                .expect("valid UTC hour").format("%Y-%m-%d %H:00").to_string();
+            json!({ "hour": hour, "count": value.count, "errors": value.errors, "latency_ms": value.latency_ms })
+        }).collect()
+    }
 }
 
 pub struct TrafficTracker {
-    started_at: AtomicU64,
-    total_requests: AtomicU64,
-    status_2xx: AtomicU64,
-    status_3xx: AtomicU64,
-    status_4xx: AtomicU64,
-    status_5xx: AtomicU64,
-    total_latency_ms: AtomicU64,
-    inner: RwLock<InnerTraffic>,
+    inner: Mutex<Counters>,
 }
 
 impl Default for TrafficTracker {
@@ -44,97 +93,40 @@ impl Default for TrafficTracker {
 impl TrafficTracker {
     pub fn new() -> Self {
         Self {
-            started_at: AtomicU64::new(Utc::now().timestamp() as u64),
-            total_requests: AtomicU64::new(0),
-            status_2xx: AtomicU64::new(0),
-            status_3xx: AtomicU64::new(0),
-            status_4xx: AtomicU64::new(0),
-            status_5xx: AtomicU64::new(0),
-            total_latency_ms: AtomicU64::new(0),
-            inner: RwLock::new(InnerTraffic::default()),
+            inner: Mutex::new(Counters::new()),
         }
     }
 
-    pub fn record(&self, raw_path: &str, status: u16, latency_ms: u64) {
-        self.total_requests.fetch_add(1, Ordering::Relaxed);
-        self.total_latency_ms
-            .fetch_add(latency_ms, Ordering::Relaxed);
-        match status {
-            200..=299 => {
-                self.status_2xx.fetch_add(1, Ordering::Relaxed);
-            }
-            300..=399 => {
-                self.status_3xx.fetch_add(1, Ordering::Relaxed);
-            }
-            400..=499 => {
-                self.status_4xx.fetch_add(1, Ordering::Relaxed);
-            }
-            500..=599 => {
-                self.status_5xx.fetch_add(1, Ordering::Relaxed);
-            }
-            _ => {}
-        }
-
-        let norm = normalize_path(raw_path);
-        let hour_key = Utc::now().format("%Y-%m-%d %H:00").to_string();
-
-        if let Ok(mut guard) = self.inner.write() {
-            if guard.paths.len() < MAX_TRACKED_PATHS || guard.paths.contains_key(&norm) {
-                *guard.paths.entry(norm).or_insert(0) += 1;
-            }
-            let bucket = guard.hourly.entry(hour_key).or_default();
-            bucket.0 += 1;
-            bucket.1 += u64::from(status >= 400);
-            bucket.2 += latency_ms;
-            if guard.hourly.len() > 48 {
-                let mut keys: Vec<String> = guard.hourly.keys().cloned().collect();
-                keys.sort();
-                let drop_n = keys.len().saturating_sub(24);
-                for k in keys.into_iter().take(drop_n) {
-                    guard.hourly.remove(&k);
-                }
-            }
-        }
+    fn record(&self, route: &str, status: u16, latency_ms: u64) {
+        let mut counters = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        counters.update(
+            route,
+            status,
+            latency_ms,
+            Utc::now().timestamp().div_euclid(3600),
+        );
     }
 
     pub fn summary(&self) -> Value {
-        let total = self.total_requests.load(Ordering::Relaxed);
-        let total_ms = self.total_latency_ms.load(Ordering::Relaxed);
-        let avg_latency_ms = if total > 0 {
-            (total_ms as f64 / total as f64 * 10.0).round() / 10.0
-        } else {
-            0.0
-        };
-
-        let (top_paths, hourly) = match self.inner.read() {
-            Ok(guard) => {
-                let mut paths: Vec<(String, u64)> =
-                    guard.paths.iter().map(|(k, v)| (k.clone(), *v)).collect();
-                paths.sort_by_key(|a| std::cmp::Reverse(a.1));
-                paths.truncate(12);
-                let top_json: Vec<Value> = paths
-                    .into_iter()
-                    .map(|(path, count)| json!({ "path": path, "count": count }))
-                    .collect();
-
-                let now = Utc::now();
-                let hourly_json: Vec<Value> = (0..24).rev().map(|offset| {
-                    let hour = (now - chrono::Duration::hours(offset)).format("%Y-%m-%d %H:00").to_string();
-                    let (count, errors, latency_ms) = guard.hourly.get(&hour).copied().unwrap_or_default();
-                    json!({ "hour": hour, "count": count, "errors": errors, "latency_ms": latency_ms })
-                }).collect();
-                (top_json, hourly_json)
-            }
-            Err(_) => (Vec::new(), Vec::new()),
-        };
-
+        // Release the lock before sorting paths, formatting hours and serializing.
+        let snapshot = self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let hourly = snapshot.hourly(Utc::now().timestamp().div_euclid(3600));
+        let avg_latency_ms =
+            (snapshot.latency_ms as f64 / snapshot.requests.max(1) as f64 * 10.0).round() / 10.0;
+        let mut paths: Vec<_> = snapshot.paths.into_iter().collect();
+        paths.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let top_paths: Vec<_> = paths
+            .into_iter()
+            .take(12)
+            .map(|(path, count)| json!({"path":path, "count":count}))
+            .collect();
         json!({
-            "started_at": chrono::DateTime::from_timestamp(self.started_at.load(Ordering::Relaxed) as i64,0),
-            "total_requests": total,
-            "status_2xx": self.status_2xx.load(Ordering::Relaxed),
-            "status_3xx": self.status_3xx.load(Ordering::Relaxed),
-            "status_4xx": self.status_4xx.load(Ordering::Relaxed),
-            "status_5xx": self.status_5xx.load(Ordering::Relaxed),
+            "started_at": chrono::DateTime::from_timestamp(snapshot.started_at,0),
+            "total_requests": snapshot.requests,
+            "status_2xx": snapshot.status[0],
+            "status_3xx": snapshot.status[1],
+            "status_4xx": snapshot.status[2],
+            "status_5xx": snapshot.status[3],
             "avg_latency_ms": avg_latency_ms,
             "top_paths": top_paths,
             "hourly": hourly,
@@ -142,40 +134,24 @@ impl TrafficTracker {
     }
 
     pub fn reset(&self) {
-        self.started_at
-            .store(Utc::now().timestamp() as u64, Ordering::Relaxed);
-        self.total_requests.store(0, Ordering::Relaxed);
-        self.status_2xx.store(0, Ordering::Relaxed);
-        self.status_3xx.store(0, Ordering::Relaxed);
-        self.status_4xx.store(0, Ordering::Relaxed);
-        self.status_5xx.store(0, Ordering::Relaxed);
-        self.total_latency_ms.store(0, Ordering::Relaxed);
-        if let Ok(mut guard) = self.inner.write() {
-            guard.paths.clear();
-            guard.hourly.clear();
-        }
-    }
-}
-
-fn normalize_path(path: &str) -> String {
-    let base = path.split('?').next().unwrap_or(path);
-    if base.len() > 80 {
-        base.chars().take(80).collect()
-    } else {
-        base.to_string()
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Counters::new();
     }
 }
 
 pub async fn traffic_middleware(
     State(state): State<Arc<AppState>>,
-    req: Request<Body>,
+    req: Request,
     next: Next,
 ) -> Response {
-    let path = req.uri().path().to_string();
-    let skip = matches!(
-        path.strip_prefix(crate::API_V1),
-        Some("/gateway/health" | "/gateway/auth/verify" | "/health" | "/health/db")
-    );
+    // Route templates group dynamic IDs and never contain exam or share tokens.
+    // Do not fall back to the raw URI, even for unmatched requests.
+    let route = req.extensions().get::<MatchedPath>().cloned();
+    let path = route.as_ref().map_or("[unmatched]", MatchedPath::as_str);
+    let skip = path == "/healthz"
+        || matches!(
+            path.strip_prefix(crate::API_V1),
+            Some("/gateway/health" | "/gateway/auth/verify" | "/health" | "/health/db")
+        );
     let start = Instant::now();
     let mut resp = next.run(req).await;
     resp.headers_mut().insert(
@@ -183,10 +159,11 @@ pub async fn traffic_middleware(
         axum::http::HeaderValue::from_static("rust"),
     );
     if !skip {
-        let elapsed_ms = start.elapsed().as_millis() as u64;
-        state
-            .traffic
-            .record(&path, resp.status().as_u16(), elapsed_ms);
+        state.traffic.record(
+            path,
+            resp.status().as_u16(),
+            start.elapsed().as_millis() as u64,
+        );
     }
     resp
 }
@@ -208,7 +185,22 @@ async fn reset_summary(_user: AuthUser, State(state): State<Arc<AppState>>) -> J
 
 #[cfg(test)]
 mod tests {
-    use super::TrafficTracker;
+    use super::{Counters, TrafficTracker};
+
+    #[test]
+    fn hourly_ring_ignores_expired_slots_and_fills_gaps() {
+        let mut counters = Counters::new();
+        counters.update("/a", 503, 60, 1);
+        counters.update("/b", 302, 3, 2);
+        counters.update("/a", 200, 2, 25);
+        let hours = counters.hourly(25);
+        assert_eq!(hours[0]["count"], 1);
+        assert_eq!(hours[23]["errors"], 0);
+        assert_eq!(hours[23]["latency_ms"], 2);
+        assert_eq!(counters.status, [1, 1, 0, 1]);
+        assert_eq!(counters.paths["/a"], 2);
+        assert!(counters.hourly(49).iter().all(|h| h["count"] == 0));
+    }
 
     #[test]
     fn hourly_buckets_count_errors_and_latency_and_reset() {

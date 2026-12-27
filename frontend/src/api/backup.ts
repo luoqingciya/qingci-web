@@ -120,8 +120,8 @@ export interface RecoveryBundleResult {
   restore_guide: string[]
 }
 
-export function fetchBackupStatus(): Promise<BackupStatusSummary> {
-  return http.get<BackupStatusSummary>('/backup/status')
+export function fetchBackupStatus(signal?: AbortSignal): Promise<BackupStatusSummary> {
+  return http.get<BackupStatusSummary>('/backup/status', { signal })
 }
 
 export function updateWebDavConfig(payload: WebDavConfigPayload): Promise<WebDavConfig> {

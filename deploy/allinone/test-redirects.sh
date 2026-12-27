@@ -114,6 +114,19 @@ nginx -t >/tmp/test.log 2>&1
 if grep -qi 'conflicting server name' /tmp/test.log; then cat /tmp/test.log; exit 1; fi
 nginx >/dev/null 2>&1
 expect https://git.original.test/healthz 200
+# 访问日志保留可解析的路由和状态，不记录令牌、查询串、用户名或原始转发头。
+log=/data/logs/nginx-access.log
+request 'https://www.example.test/api/v1/health?ticket=qc-secret-query' -u qc-secret-user:fixture \
+  -e 'https://example.test/qc-secret-referrer' -H 'X-Forwarded-For: 198.51.100.47' >/dev/null
+grep -Eq ' - - \[[^]]+\] "GET /api/v1/health HTTP/[0-9.]+" 200 ' "$log"
+for path in p d go exam api/v1/exam/take api/v1/platform/drops/s api/v1/platform/pastes/s; do
+  request "https://www.example.test/$path/qc-secret-link?x=1" >/dev/null
+  grep -Fq "GET /$path/[hidden] HTTP/" "$log"
+done
+request 'https://exam.example.test/qc-secret-exam?x=1' >/dev/null
+request 'https://www.example.test/api/v1/exam/take/qc-secret-test/questions' >/dev/null
+request 'https://www.example.test/%70/qc-secret-paste' >/dev/null
+if grep -Eq 'qc-secret-|198\.51\.100\.47' "$log"; then echo '访问日志存在敏感字段' >&2; exit 1; fi
 for path in /api /api/health /api/auth/password/login /api/v2/health; do
   expect "https://admin.example.test$path" 404
 done

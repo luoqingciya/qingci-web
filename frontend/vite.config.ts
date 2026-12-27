@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { API_PREFIX } from './src/api/base'
+import { API_PREFIX } from './src/api/base.ts'
 
 const gateway = { target: 'http://127.0.0.1:8001', changeOrigin: false }
 

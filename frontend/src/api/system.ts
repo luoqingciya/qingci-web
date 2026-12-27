@@ -167,10 +167,10 @@ export interface ServerHistoryResult {
   points: ServerHistoryPoint[]
 }
 
-export function fetchServerStatus(): Promise<ServerStatus> {
-  return http.get<ServerStatus>('/system/status')
+export function fetchServerStatus(signal?: AbortSignal): Promise<ServerStatus> {
+  return http.get<ServerStatus>('/system/status', { signal })
 }
 
-export function fetchServerHistory(limit = 360): Promise<ServerHistoryResult> {
-  return http.get<ServerHistoryResult>(`/system/history?limit=${limit}`)
+export function fetchServerHistory(limit = 360, signal?: AbortSignal): Promise<ServerHistoryResult> {
+  return http.get<ServerHistoryResult>(`/system/history?limit=${limit}`, { signal })
 }

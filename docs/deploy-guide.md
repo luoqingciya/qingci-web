@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.18。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.19。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.18-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.18-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.18-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.19-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.19-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.19-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.18
+version=v1.3.19
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -151,6 +151,7 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 - **接入反向代理**时，在一体化的 `.env.allinone` 或分容器的 `.env` 中填写 Nginx 实际看到的可信上游地址，例如 `TRUSTED_PROXY_CIDRS=192.0.2.10,2001:db8::10`，然后重建容器。最外层入口须用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆写访客传来的头。仅在上游隔离可靠时才信任代理，切勿信任所有来源或将后端 API 直接暴露公网。多层代理请按[官方 realip 文档](https://nginx.org/en/docs/http/ngx_http_realip_module.html)配置完整可信链。
 - **双栈直连**时，IPv6 请求转交纯 IPv4 容器可能只显示 Docker 网关地址。宿主机、Docker 和防火墙支持双栈时，设置 `QINGCI_IPV6=true`。使用支持自动分配 IPv6 子网的 Docker Engine 27 或更高版本。已有一体化实例建议先按原网络升级，确认正常并完成备份，再修改配置，在维护窗口执行下列命令重建项目网络。会短暂断连，请勿添加 `-v`。若 Docker 不支持，恢复为 `false` 后再次启动。分容器如使用外部网络，应由网络维护者配置双栈。详见 [Docker 端口映射](https://docs.docker.com/engine/network/port-publishing/)。
 - **登录限流**可在「运维 → 登录保护」修改。密码、Passkey 开始和完成、动态码及恢复码验证按 IP 共享额度。默认平均每分钟 20 次，允许额外突发 10 次。超额返回 429，额度随时间恢复。支持每分钟 2–120 次、突发 2–30 次。保存新速率会重置限流计数。内置 Nginx 另设每分钟 240 次、突发 60 次的入口上限。外部代理仍可能提前限流，请检查自己的代理配置。
+- **密码计算并发**每个网关进程最多同时执行 4 个密码计算任务。名额用尽时会返回 HTTP 429 和「身份验证繁忙」，请稍后重试。这类请求仍占用 IP 请求额度，但不会累计为密码错误。
 - **自动临时封禁**默认从首次失败起 10 分钟内输错密码、动态码或恢复码累计 5 次，暂停该 IP 的密码登录 15 分钟。可设置统计窗口 1–1440 分钟、失败阈值 2–30 次、封禁时长 1–10080 分钟。修改窗口或阈值将清零未封禁的失败计数。已有封禁保留原到期时间。账号连续失败 5 次起另有 30 秒至 15 分钟的指数退避，可能先于自定义阈值生效。Passkey 可用于恢复，仍受限流。
 - **查看和解除**在同一页按 IP 或原因搜索。自动封禁显示剩余时间，手动添加的 IP 或 CIDR 网段由 Nginx 持续拦截。解封只解除选中的条目，账号等待、限流和其他重叠网段仍有效。一体化部署自动重载 Nginx。外部代理需自行接入黑名单文件并重载。变更记录可在「运维 → 操作审计」查询。
 
@@ -159,7 +160,11 @@ docker compose --env-file .env.allinone -f docker-compose.allinone.yml down
 docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --no-build --pull never --wait --wait-timeout 240
 ```
 
-「运维 → 运行日志」可查看应用、Rust 网关、Nginx 错误及访问日志。按来源读取最近 100–1000 行，输入关键词、IP 或路径并选择级别可缩小范围。访问日志将 4xx 标为警告、5xx 标为错误，点击精简行可展开完整内容。「操作审计」支持按当前筛选导出本页记录。开启实时跟随后每 3 秒刷新，上滚暂停。筛选导出沿用预览中的常见敏感字段遮盖。完整原件未遮盖，分享前请审核。
+「运维 → 运行日志」可查看应用、Rust 网关、Nginx 错误及访问日志。按来源读取最近 100–1000 行，最多扫描文件末尾 2 MiB。输入关键词、IP 或路径并选择级别可缩小范围。访问日志将 4xx 标为警告、5xx 标为错误，点击精简行可展开完整内容。「操作审计」支持按当前筛选导出本页记录。开启实时跟随后每 3 秒刷新，上滚暂停，浏览器标签页隐藏期间暂停轮询。筛选导出沿用预览中的常见敏感字段遮盖。
+
+两种镜像内置的 Nginx 访问日志保留客户端地址、时间、方法、路径、协议、状态和响应体大小。查询串、来源页、用户名、用户代理和原始转发头不写入访问日志。考试、快传、粘贴和短链等私密路径会遮盖标识。历史文件不会被重写，错误日志和下载原件仍可能含敏感信息，分享前请审核。
+
+外层反向代理需单独配置。使用 OpenResty 时，可在 `http` 块中引入一次 [qingci-access-log.conf](../deploy/openresty/qingci-access-log.conf)，将对应站点的访问日志改为 `access_log /var/log/nginx/access.log qingci_access;`，按实际情况替换路径。检查是否还有其他记录完整请求的日志指令，配置检查通过后重载。
 
 「终端 → 会话日志」按标签或异常筛选本页最近 300 条事件，支持逐行 JSON 导出，离开页面后清空。事件不包含凭据、命令或终端输出。「导出终端输出」会另外保存当前缓冲区，请注意敏感数据。
 

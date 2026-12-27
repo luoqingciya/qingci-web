@@ -1,4 +1,5 @@
 //! Single-object S3 uploads. Only the file digest and a bounded IO buffer live in memory.
+use super::git::{Bundle, IO_BUFFER};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -7,11 +8,8 @@ use reqwest::{
     Body, Client, Method, StatusCode, Url,
 };
 use sha2::{Digest, Sha256};
-use std::{net::IpAddr, path::Path, time::Duration};
-use tokio::{
-    fs::File,
-    io::{AsyncReadExt, AsyncSeekExt},
-};
+use std::{net::IpAddr, time::Duration};
+use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
 pub(super) struct Storage {
@@ -31,7 +29,6 @@ const KEY_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
-const IO_BUFFER: usize = 64 * 1024;
 
 fn valid_path(s: &str) -> bool {
     !s.contains('\\')
@@ -239,22 +236,9 @@ impl Storage {
             .await
     }
 
-    pub(super) async fn put(&self, key: &str, path: &Path) -> Result<(), String> {
+    pub(super) async fn put(&self, key: &str, archive: Bundle) -> Result<(), String> {
         let url = self.url(Some(key))?;
-        let failed = |_| "无法读取本地 Git 归档";
-        let mut file = File::open(path).await.map_err(failed)?;
-        let size = file.metadata().await.map_err(failed)?.len();
-        let mut hash = Sha256::new();
-        let mut buf = vec![0; IO_BUFFER];
-        loop {
-            let n = file.read(&mut buf).await.map_err(failed)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-        }
-        file.rewind().await.map_err(failed)?;
-        self.send(url, hex::encode(hash.finalize()), Some((file, size)))
+        self.send(url, archive.digest, Some((archive.file, archive.bytes)))
             .await
     }
 }
@@ -366,13 +350,21 @@ mod tests {
         let mut s = example();
         s.endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), vec![13; IO_BUFFER * 3 + 9]).unwrap();
+        let archive = async || {
+            let tmp = tempfile::NamedTempFile::new().unwrap();
+            let data = vec![13; IO_BUFFER * 3 + 9];
+            std::fs::write(tmp.path(), &data).unwrap();
+            Bundle {
+                file: File::open(tmp.path()).await.unwrap(),
+                bytes: data.len() as u64,
+                digest: hex::encode(Sha256::digest(&data)),
+            }
+        };
         s.test().await.unwrap();
-        s.put("git/test.bundle", tmp.path()).await.unwrap();
-        let redirect = s.put("git/redirect", tmp.path()).await.unwrap_err();
+        s.put("git/test.bundle", archive().await).await.unwrap();
+        let redirect = s.put("git/redirect", archive().await).await.unwrap_err();
         assert!(redirect.contains("307"), "{redirect}");
-        let missing = s.put("git/no-etag", tmp.path()).await.unwrap_err();
+        let missing = s.put("git/no-etag", archive().await).await.unwrap_err();
         assert!(missing.contains("ETag"));
         assert!(!missing.contains("sensitive"));
         server.abort();

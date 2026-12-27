@@ -4,16 +4,17 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     password.len() <= 72 && !password.is_empty() && bcrypt::verify(password, hash).unwrap_or(false)
 }
 
+static PASSWORD_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 pub(super) async fn blocking<T, F>(work: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    let permit = PERMITS
-        .acquire()
-        .await
-        .map_err(|_| ApiError::internal("password verifier closed"))?;
+    // 不为 bcrypt 建立无界等待队列。即使请求已取消，计算结束后才释放名额。
+    let permit = PASSWORD_SLOTS
+        .try_acquire()
+        .map_err(|_| err(10004, "身份验证繁忙，请稍后重试"))?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -153,12 +154,33 @@ pub(super) struct Login {
     password: String,
 }
 
+fn recheck_login(snapshot: &User, current: &User) -> Result<()> {
+    current.unlocked()?;
+    if current.id != snapshot.id || current.password_hash != snapshot.password_hash {
+        // 计算期间密码被更换，旧结果不能用于发放凭据或给新密码累计失败。
+        return Err(err(20007, "账号或密码不正确"));
+    }
+    Ok(())
+}
+
 pub(super) async fn login(State(state): App, client: Client, Json(input): Json<Login>) -> Result {
     guard::limit(&state, &client, true).await?;
+    // 读取快照后释放连接，避免 bcrypt 占用连接或阻塞其他认证操作的用户行锁。
+    let snapshot: User = sqlx::query_as(
+        "SELECT id,username,display_name,password_hash,locked_until,failed_login_count
+         FROM users ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .map_err(db)?
+    .ok_or_else(ApiError::unauthenticated)?;
+    snapshot.unlocked()?;
+    let accepted = matches(&snapshot, input.password).await?;
     let mut tx = state.db.begin().await.map_err(db)?;
     let user = locked_user(&mut tx, None).await?;
-    user.unlocked()?;
-    if !matches(&user, input.password).await? {
+    recheck_login(&snapshot, &user)?;
+    guard::ensure_allowed(&mut *tx, &client).await?;
+    if !accepted {
         return Err(guard::failure(tx, &user, Some(&client), 20007, "账号或密码不正确").await);
     }
     if second::enabled(&mut tx, user.id).await? {
@@ -259,6 +281,52 @@ fn password_strength() {
         assert!(strength(s, "testaccount").is_err());
     }
     assert!(strength("两行诗还是三行诗，今天呢。", "alice").is_ok());
+}
+
+#[test]
+fn login_result_requires_the_same_unlocked_account_and_password() {
+    use axum::response::IntoResponse;
+
+    let account = || User {
+        id: 1,
+        username: "test".into(),
+        display_name: "Test".into(),
+        password_hash: Some("snapshot".into()),
+        failed_login_count: 0,
+        locked_until: None,
+    };
+    let snapshot = account();
+    let mut current = account();
+    current.failed_login_count = 2;
+    assert!(recheck_login(&snapshot, &current).is_ok());
+    current.password_hash = Some("rotated".into());
+    assert!(recheck_login(&snapshot, &current).is_err());
+    current.password_hash = None;
+    assert!(recheck_login(&snapshot, &current).is_err());
+    current = account();
+    current.id += 1;
+    assert!(recheck_login(&snapshot, &current).is_err());
+    current = account();
+    current.locked_until = Some(Utc::now().naive_utc() + Duration::minutes(1));
+    let denied = recheck_login(&snapshot, &current).unwrap_err();
+    assert_eq!(
+        denied.into_response().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn busy_password_workers_reject_extra_work_and_recover() {
+    use axum::response::IntoResponse;
+
+    let all = PASSWORD_SLOTS.try_acquire_many(4).unwrap();
+    let busy = tokio::time::timeout(std::time::Duration::from_secs(1), blocking(|| ()))
+        .await
+        .expect("a saturated queue must not wait for a worker")
+        .unwrap_err();
+    assert_eq!(busy.into_response().status(), StatusCode::TOO_MANY_REQUESTS);
+    drop(all);
+    assert!(blocking(|| true).await.unwrap());
 }
 
 /// 本机运维 CLI 使用。与浏览器改密的区别是连当前会话也一并作废。

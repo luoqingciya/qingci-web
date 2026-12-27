@@ -24,6 +24,7 @@ export const useAuthStore = defineStore('auth', () => {
   const loaded = ref(false)
   /** 进行中的首次加载（并发去重用）。 */
   let pendingLoad: Promise<void> | null = null
+  let sessionVersion = 0
   /** Passkey 已通过、等待第二因子时的短期令牌。 */
   const pendingToken = ref<string | null>(null)
 
@@ -31,12 +32,15 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** 拉取当前账号；未登录时置空而不抛错。 */
   async function refreshUser(): Promise<SessionUser | null> {
+    const version = sessionVersion
     try {
-      user.value = await fetchMe()
+      const current = await fetchMe()
+      if (sessionVersion === version) user.value = current
     } catch (error) {
+      if (sessionVersion !== version) return user.value
       // 20000 未登录 / 20006 会话过期：都表示「当前没有有效身份」
       if (error instanceof ApiError && [UNAUTHENTICATED, SESSION_EXPIRED].includes(error.code)) {
-        user.value = null
+        if (user.value) markSessionExpired()
       } else {
         throw error
       }
@@ -49,8 +53,10 @@ export const useAuthStore = defineStore('auth', () => {
     if (loaded.value && !force) return
     // 并发去重：守卫与页面同时触发时只发一轮请求，否则冷启动会重复打两次 setup+me
     if (pendingLoad && !force) return pendingLoad
-    pendingLoad = (async () => {
+    const version = sessionVersion
+    const request = (async () => {
       const status = await fetchSetupStatus()
+      if (sessionVersion !== version) return
       initialized.value = status.initialized
       hasPasskey.value = status.has_passkey
       if (status.initialized) {
@@ -60,10 +66,11 @@ export const useAuthStore = defineStore('auth', () => {
       }
       loaded.value = true
     })()
+    pendingLoad = request
     try {
-      await pendingLoad
+      await request
     } finally {
-      pendingLoad = null
+      if (pendingLoad === request) pendingLoad = null
     }
   }
 
@@ -73,6 +80,9 @@ export const useAuthStore = defineStore('auth', () => {
    * 不清 ``initialized``：账号体系还在，只是这台设备上的会话没了。
    */
   function markSessionExpired(): void {
+    // 退出后旧的 setup/me 请求仍可能返回，不能恢复已失效的界面状态。
+    sessionVersion++
+    pendingLoad = null
     user.value = null
     pendingToken.value = null
     loaded.value = true
@@ -104,8 +114,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       await logoutApi()
     } finally {
-      user.value = null
-      pendingToken.value = null
+      markSessionExpired()
     }
   }
 

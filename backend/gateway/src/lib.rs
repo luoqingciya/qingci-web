@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use axum::http::{header, HeaderValue, Method};
 use axum::middleware;
+use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use sqlx::MySqlPool;
@@ -42,6 +43,16 @@ pub struct AppState {
     pub traffic: Arc<TrafficTracker>,
 }
 
+// API responses may contain session-specific data even when no cookie is renewed.
+// Preserve intentional route-level policies and leave public files outside this layer.
+async fn default_api_cache_policy(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("private, no-store"));
+    response
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .merge(routes::router())
@@ -55,7 +66,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(exams::router())
         .route("/search/rebuild", axum::routing::post(indexer::rebuild))
         .merge(modules::router())
-        .route("/shell/ws", get(webssh::ws_handler));
+        .route("/shell/ws", get(webssh::ws_handler))
+        .layer(middleware::map_response(default_api_cache_policy));
 
     // Public links and Git's wire protocol have their own stable URL schemes.
     let mut app = Router::new()

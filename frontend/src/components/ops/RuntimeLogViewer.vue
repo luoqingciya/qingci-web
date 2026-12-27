@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, shallowRef, watch, onScopeDispose, nextTick } from 'vue'
 import { ArrowDownToLine, Copy, Pause, Play, RefreshCw, WrapText } from '@lucide/vue'
 import { fetchRuntimeLogs, logDownloadUrl, type RuntimeLogsResult, type LogSource } from '../../api/ops'
-import { parseAccess } from '../../utils/accessLog'
+import { useVisiblePolling } from '../../composables/useVisiblePolling'
+import { useLogRows } from './useLogRows'
 import { downloadLog } from '../../utils/download'
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
 import SelectField from '../SelectField.vue'
 
 const sources = [['app','应用'],['gateway','Rust 网关'],['nginx_error','Nginx 错误'],['nginx_access','Nginx 访问']] as const
-const levels = [['','全部'],['ERROR','错误'],['WARNING','警告'],['INFO','信息'],['DEBUG','调试'],['OTHER','其他']] as const
 const toast = useToast()
 const dialog = useDialog()
-const result = ref<RuntimeLogsResult>()
+const result = shallowRef<RuntimeLogsResult>()
 const source = ref<LogSource>('app')
 const limit = ref(200)
 const query = ref('')
@@ -24,13 +24,7 @@ const loading = ref(false)
 const last = ref('')
 const error = ref('')
 const output = ref<HTMLElement>()
-const entries = computed(() => (result.value?.lines ?? []).map((line, index) => ({
-  line, index, access: source.value === 'nginx_access' ? parseAccess(line) : null, severity: result.value?.levels?.[index] ?? 'OTHER',
-})).filter(e => e.line.toLowerCase().includes(query.value.trim().toLowerCase())))
-const rows = computed(() => entries.value.filter(r => !level.value || level.value === r.severity))
-const filters = computed(() => levels.map(([key, title]) => ({
-  key, title, count: key ? entries.value.filter(e => e.severity === key).length : entries.value.length,
-})))
+const { rows, filters } = useLogRows(result, query, level)
 function bottom() {
   const el = output.value
   if (el) el.scrollTop = el.scrollHeight
@@ -39,30 +33,31 @@ function pauseOnScroll() {
   const el = output.value
   if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 32) live.value = false
 }
-let version = 0
+let pending: AbortController | undefined
 async function load() {
-  const id = ++version
+  pending?.abort()
+  pending = new AbortController()
+  const { signal } = pending
   loading.value = true
   try {
-    const data = await fetchRuntimeLogs({source:source.value, lines:limit.value})
-    if (id !== version) return
+    const data = await fetchRuntimeLogs({source:source.value, lines:limit.value}, signal)
+    if (signal.aborted) return
     result.value = data
     last.value = new Date().toLocaleTimeString('zh-CN')
     error.value = ''
     await nextTick()
-    bottom()
+    if (!signal.aborted) bottom()
   } catch (e) {
-    if (id === version) {
+    if (!signal.aborted) {
       error.value = e instanceof Error ? e.message : '读取失败'
       live.value = false
     }
   } finally {
-    if (id === version) loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 function toggleLive() {
   live.value = !live.value
-  if (live.value) void load()
 }
 async function copy(text: string) {
   try { await navigator.clipboard.writeText(text); toast.success('已复制该行') }
@@ -80,13 +75,10 @@ watch([source,limit], () => {
   void load()
 }, {immediate:true})
 watch([level, query, wrap, compact], () => { void nextTick(bottom) })
-let timer: number
-onMounted(() => {
-  timer = window.setInterval(() => {
-    if (live.value && !loading.value && !document.hidden) void load()
-  },3000)
+useVisiblePolling(live, 3000, () => {
+  if (!loading.value) void load()
 })
-onUnmounted(() => { ++version; clearInterval(timer) })
+onScopeDispose(() => pending?.abort())
 </script>
 
 <template>

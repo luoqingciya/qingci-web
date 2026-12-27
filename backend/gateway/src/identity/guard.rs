@@ -90,15 +90,30 @@ pub(super) async fn limit(state: &AppState, client: &Client, check_ban: bool) ->
         .map_err(db)?;
     tx.commit().await.map_err(db)?;
     if check_ban {
-        let until:Option<NaiveDateTime>=sqlx::query_scalar("SELECT expires_at FROM login_ip_windows WHERE ip_address=? AND blocked_at IS NOT NULL AND expires_at>UTC_TIMESTAMP()")
-            .bind(&client.ip).fetch_optional(&state.db).await.map_err(db)?;
-        if let Some(until) = until {
-            let left = (until - Utc::now().naive_utc()).num_seconds() + 1;
-            return Err(err(
-                20009,
-                format!("此 IP 的密码登录已临时暂停，请在 {left} 秒后重试或使用 Passkey"),
-            ));
-        }
+        ensure_allowed(&state.db, client).await?;
+    }
+    Ok(())
+}
+
+// 登录计算结束后可在已有事务中复核新产生的封禁，不重复扣减请求额度。
+pub(super) async fn ensure_allowed<'a>(
+    executor: impl sqlx::Executor<'a, Database = MySql>,
+    client: &Client,
+) -> Result<()> {
+    let until: Option<NaiveDateTime> = sqlx::query_scalar(
+        "SELECT expires_at FROM login_ip_windows WHERE ip_address=?
+         AND blocked_at IS NOT NULL AND expires_at>UTC_TIMESTAMP()",
+    )
+    .bind(&client.ip)
+    .fetch_optional(executor)
+    .await
+    .map_err(db)?;
+    if let Some(until) = until {
+        let left = (until - Utc::now().naive_utc()).num_seconds() + 1;
+        return Err(err(
+            20009,
+            format!("此 IP 的密码登录已临时暂停，请在 {left} 秒后重试或使用 Passkey"),
+        ));
     }
     Ok(())
 }

@@ -31,3 +31,12 @@ export function buildImageSrcset(src: string): string | null {
   const thumb = thumbUrlOf(src)
   return thumb ? `${thumb} ${THUMBNAIL_MAX_EDGE}w, ${src} 1600w` : null
 }
+
+/** 首页只预取将要轮播的下一张。保留实际刚切走的图层，用于跨张选择时淡出。 */
+export function heroImageIndexes(count: number, current: number, previous: number, autoplay: boolean) {
+  const indexes = new Set<number>()
+  if (count > 0) indexes.add(current)
+  if (previous >= 0 && previous < count) indexes.add(previous)
+  if (autoplay && count > 1) indexes.add((current + 1) % count)
+  return indexes
+}

@@ -192,14 +192,14 @@ export function fetchRuntimeLogs(params: {
   lines?: number
   keyword?: string
   level?: string
-}): Promise<RuntimeLogsResult> {
+}, signal?: AbortSignal): Promise<RuntimeLogsResult> {
   const qs = new URLSearchParams()
   if (params.source) qs.set('source', params.source)
   if (params.lines) qs.set('lines', String(params.lines))
   if (params.keyword?.trim()) qs.set('keyword', params.keyword.trim())
   if (params.level?.trim()) qs.set('level', params.level.trim())
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return http.get<RuntimeLogsResult>(`/ops/logs${suffix}`)
+  return http.get<RuntimeLogsResult>(`/ops/logs${suffix}`, { signal })
 }
 
 export function fetchAuditLogs(params: {
@@ -219,8 +219,8 @@ export function fetchAuditLogs(params: {
   return http.get<OpsAuditLogPage>(`/ops/audit${suffix}`)
 }
 
-export function fetchAlertHistory(page = 1, pageSize = 15): Promise<OpsAlertHistoryPage> {
-  return http.get<OpsAlertHistoryPage>(`/ops/alerts/history?page=${page}&page_size=${pageSize}`)
+export function fetchAlertHistory(page = 1, pageSize = 15, signal?: AbortSignal): Promise<OpsAlertHistoryPage> {
+  return http.get<OpsAlertHistoryPage>(`/ops/alerts/history?page=${page}&page_size=${pageSize}`, { signal })
 }
 
 export function logDownloadUrl(source: LogSource): string {

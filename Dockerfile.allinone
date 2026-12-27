@@ -73,6 +73,7 @@ COPY deploy/allinone/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/allinone/default.conf /etc/nginx/conf.d/default.conf
 COPY deploy/allinone/qingci-locations.conf /etc/nginx/snippets/qingci-locations.conf
 COPY deploy/docker/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY deploy/openresty/qingci-access-log.conf /etc/nginx/snippets/qingci-access-log.conf
 COPY deploy/docker/trusted-proxies.sh /usr/local/bin/qingci-trusted-proxies
 COPY deploy/docker/camera-policy.sh /usr/local/bin/qingci-camera-policy
 COPY deploy/docker/git-host.sh /usr/local/bin/qingci-git-host
