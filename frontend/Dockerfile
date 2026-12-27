@@ -14,6 +14,8 @@ FROM nginx:1.27-alpine AS runtime
 
 COPY --chmod=755 deploy/docker/trusted-proxies.sh /docker-entrypoint.d/15-trusted-proxies.sh
 COPY --chmod=755 deploy/docker/camera-policy.sh /docker-entrypoint.d/16-camera-policy.sh
+COPY --chmod=755 deploy/docker/git-host.sh /docker-entrypoint.d/17-git-host.sh
+COPY deploy/openresty/qingci-git-locations.conf /etc/nginx/snippets/qingci-git-locations.conf
 COPY deploy/docker/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/docker/default.conf /etc/nginx/conf.d/default.conf
 COPY deploy/docker/security-headers.conf /etc/nginx/snippets/security-headers.conf

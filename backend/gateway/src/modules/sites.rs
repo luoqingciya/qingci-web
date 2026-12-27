@@ -375,6 +375,7 @@ async fn create_site(
         _ => "both".to_string(),
     };
     validate_mount(&mount_mode, domain.as_deref())?;
+    crate::git_backup::reserve(&state, domain.as_deref())?;
     let index_file = body.index_file.trim().to_string();
     if !is_safe_index_file(&index_file) {
         return Err(ApiError::param_invalid("默认首页文件名无效"));
@@ -470,6 +471,7 @@ async fn update_site(
         }
     }
     validate_mount(&r.mount_mode, r.domain.as_deref())?;
+    crate::git_backup::reserve(&state, r.domain.as_deref())?;
     if let Some(v) = body.enabled {
         r.enabled = v;
     }

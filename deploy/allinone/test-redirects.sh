@@ -6,19 +6,42 @@ docker run --rm --pull never --network none -i --entrypoint /bin/bash "$image" -
 set -uo pipefail
 trap 'echo "重定向测试失败，行号 $LINENO" >&2' ERR
 printf 'SITE_DOMAIN=WWW.Original.test:80\nBLOCK_IP_DIRECT=true\n' >/etc/qingci/runtime.env
-: >/etc/nginx/snippets/trusted-proxies.conf
+sh /usr/local/bin/qingci-trusted-proxies
 sed -i 's/worker_processes  auto;/worker_processes  1;/' /etc/nginx/nginx.conf
 mkdir -p /data/certs/test /data/sites/site
 cd /data/certs
 echo 'SITE_DOMAIN=example.test' >.runtime.env
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-  -subj /CN=example.test -addext 'subjectAltName=DNS:example.test,DNS:*.example.test,DNS:legacy.test,DNS:admin.original.test' \
+  -subj /CN=example.test -addext 'subjectAltName=DNS:example.test,DNS:*.example.test,DNS:legacy.test,DNS:admin.original.test,DNS:git.original.test' \
   -keyout test/privkey.pem -out test/fullchain.pem
 echo "site" >/data/sites/site/index.html
 echo "site|static.example.test|0|0|0|index.html|0" >.static-sites.tsv
-echo "server { listen 127.0.0.1:8090; listen 127.0.0.1:8001; return 200 proxy; }" >/etc/nginx/conf.d/test-upstream.conf
+echo "site|git.original.test|0|0|0|index.html|0" >>.static-sites.tsv
+cat >/etc/nginx/conf.d/test-upstream.conf <<'UPSTREAM'
+server {
+    listen 127.0.0.1:8090;
+    listen 127.0.0.1:8001;
+    location = /api/git-backup/repos/demo/run {
+        if ($host != admin.example.test) { return 400; }
+        if ($http_x_forwarded_proto != https) { return 400; }
+        if ($http_cookie != "test-session=1") { return 401; }
+        return 202;
+    }
+    location = /actions/demo.bundle {
+        if ($http_authorization != "Bearer test") { return 401; }
+        if ($http_x_github_oidc = "") { return 401; }
+        if ($http_cookie != "") { return 403; }
+        if ($http_x_forwarded_proto != https) { return 400; }
+        if ($host != git.original.test) { return 400; }
+        return 201;
+    }
+    location / { return 200 proxy; }
+}
+UPSTREAM
 echo "proxy.example.test|http://127.0.0.1:8090|0|20|0" >.proxy-rules.tsv
+echo "Git.Original.test|http://127.0.0.1:8090|0|20|0" >>.proxy-rules.tsv
 cat >.redirects.tsv <<'RULES'
+git.original.test|/*|https://docs.test/invalid|302
 www.example.test|/Old|/new|301
 www.example.test|/items+(1).html|https://docs.test/v2?lang=zh&n=1#intro|302
 www.example.test|/文章|/blog|302
@@ -47,7 +70,7 @@ request() {
   host=${host%%/*}
   curl --silent --globoff --max-time 3 --noproxy '*' --cacert test/fullchain.pem \
     --resolve "$host:80:127.0.0.1" --resolve "$host:443:127.0.0.1" \
-    -o /dev/null -w '%{http_code} %{redirect_url}' "$url"
+    -o /dev/null -w '%{http_code} %{redirect_url}' "${@:2}" "$url"
 }
 expect() {
   local actual
@@ -79,6 +102,23 @@ qingci-reload-nginx
 nginx -t >/tmp/test.log 2>&1
 if grep -qi 'conflicting server name' /tmp/test.log; then cat /tmp/test.log; exit 1; fi
 nginx >/dev/null 2>&1
+expect https://git.original.test/healthz 200
+[[ $(request https://admin.example.test/api/git-backup/repos/demo/run -X POST -H 'Cookie: test-session=1') == "202 " ]]
+expect https://git.original.test/api/git-backup/repos/demo/run 404
+expect https://git.original.test/ 404
+expect https://git.original.test/api/auth/setup/status 404
+expect https://git.original.test/Not-A-Slug.git/info/refs 404
+expect https://git.original.test/_demo.git/info/refs 404
+expect "https://git.original.test/$(printf '%064d' 1).git/info/refs" 404
+expect https://git.original.test/demo.git/git-upload-pack 404
+expect https://git.original.test/demo.git/git-receive-pack 405
+expect https://git.original.test/actions/demo.bundle 405
+expect 'https://git.original.test/demo.git/info/refs?service=git-receive-pack' 200
+[[ $(request http://git.original.test/healthz -H 'X-Forwarded-Proto: https') == "403 " ]]
+[[ $(request https://git.original.test/demo.git/git-receive-pack -X POST) == "200 " ]]
+[[ $(request https://git.original.test/demo.git/git-receive-pack --http1.1 -X POST -H 'Content-Length: 536870913') == "413 " ]]
+[[ $(request https://git.original.test/actions/demo.bundle -X PUT -H 'Cookie: should-not-pass=1' \
+     -H 'Authorization: Bearer test' -H "X-GitHub-OIDC: $(printf '%010000d' 1)") == "201 " ]]
 for scheme in http https; do
   expect "$scheme://www.example.test/Old?token=ignored" 301 "$scheme://www.example.test/new"
   expect "$scheme://www.example.test/old" 200
@@ -134,6 +174,21 @@ qingci-reload-nginx
 expect https://www.example.test/Old 200
 expect_camera https://www.example.test/cube self
 expect_camera https://example.test/cube ''
+# 清理用于模拟旧版配置冲突的站点。Git 没有匹配证书时不得使用其他域名的默认证书。
+: >.static-sites.tsv
+: >.proxy-rules.tsv
+echo 'SITE_DOMAIN=uncovered.test' >/etc/qingci/runtime.env
+qingci-reload-nginx
+expect http://git.uncovered.test/healthz 403
+[[ $(request https://git.uncovered.test/healthz --insecure || true) == "000 " ]]
+# 切换启动域名后，通配证书仍能单独服务 Git，且仅信任配置中指定的 TLS 代理。
+echo 'SITE_DOMAIN=example.test' >/etc/qingci/runtime.env
+TRUSTED_PROXY_CIDRS=127.0.0.1 sh /usr/local/bin/qingci-trusted-proxies
+qingci-reload-nginx
+expect https://git.example.test/ 404
+expect https://git.example.test/healthz 200
+expect http://git.example.test/healthz 403
+[[ $(request http://git.example.test/healthz -H 'X-Forwarded-Proto: https') == "200 " ]]
 nginx -s quit
 echo "重定向规则验证通过"
 CHECK

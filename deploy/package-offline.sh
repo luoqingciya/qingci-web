@@ -30,5 +30,5 @@ cp -a deploy/licenses deploy/openresty "$stage/deploy/"
 printf '%s\n' "$version" > "$stage/VERSION"
 (cd "$out"; sha256sum "$stem-allinone.tar.gz" "$stem-compose.tar.gz") > "$stage/IMAGES.sha256"
 tar -czf "$out/qingci-web-$version-deploy.tar.gz" -C "$stage" .
-tar -tzf "$out/qingci-web-$version-deploy.tar.gz" ./allinone-manage.sh ./deploy/compose-files.sh ./deploy/openresty/qingci-locations.conf ./deploy/openresty/qingci-base-headers.conf ./docker-compose.files.yml ./docker-compose.files-api.yml ./install-offline.sh ./IMAGES.sha256 ./VERSION >/dev/null
+tar -tzf "$out/qingci-web-$version-deploy.tar.gz" ./allinone-manage.sh ./deploy/compose-files.sh ./deploy/openresty/qingci-locations.conf ./deploy/openresty/qingci-git-locations.conf ./deploy/openresty/qingci-base-headers.conf ./docker-compose.files.yml ./docker-compose.files-api.yml ./install-offline.sh ./IMAGES.sha256 ./VERSION >/dev/null
 (cd "$out"; sha256sum "$stem-allinone.tar.gz" "$stem-compose.tar.gz" "qingci-web-$version-deploy.tar.gz" > SHA256SUMS; sha256sum --check SHA256SUMS)

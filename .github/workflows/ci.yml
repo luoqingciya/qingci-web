@@ -39,6 +39,8 @@ jobs:
           cargo clippy --locked --manifest-path backend/gateway/Cargo.toml --all-targets -- -D warnings
       - name: Migrate a disposable MySQL instance and run all Rust tests
         run: bash backend/test-parallel.sh
+      - name: Push, archive and restore Git repositories with an isolated S3 fixture
+        run: bash deploy/allinone/test-git-backup.sh
 
   frontend-check:
     name: Frontend (type-check / vitest / build)

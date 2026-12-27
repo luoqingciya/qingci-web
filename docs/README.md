@@ -7,6 +7,7 @@
 | [`dev-guide.md`](dev-guide.md) | 后端架构、Rust `qingci-gateway` 平台模块、认证安全、SSO `auth_request` 与前端规范 | 动手改代码前 |
 | [`database.md`](database.md) | Rust 数据库基线、旧版迁移链索引、表结构说明、外键与索引约定 | 改模型或写迁移时 |
 | [`deploy-guide.md`](deploy-guide.md) | All-in-One 单镜像（Nginx + MySQL 8.4 + Meilisearch + Rust 后端）、Docker Compose、离线安装、只读挂载宿主机目录、发版回滚与排障 | 部署、升级或排障时 |
+| [`git-backup.md`](git-backup.md) | GitHub Actions 或本机推送、S3 上传计划、单仓库恢复 | 配置 Git 备份时 |
 | [`backup-restore.md`](backup-restore.md) | MySQL 与上传目录备份策略、恢复步骤、恢复验证口径 | 配备份或灾备恢复时 |
 | [`launch-checklist.md`](launch-checklist.md) | 发布包、环境变量、迁移、OpenResty 与功能上线/升级核对清单 | 每次正式上线前 |
 

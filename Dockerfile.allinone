@@ -42,6 +42,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        git \
         gnupg \
         gosu \
         nginx \
@@ -74,6 +75,8 @@ COPY deploy/allinone/qingci-locations.conf /etc/nginx/snippets/qingci-locations.
 COPY deploy/docker/security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY deploy/docker/trusted-proxies.sh /usr/local/bin/qingci-trusted-proxies
 COPY deploy/docker/camera-policy.sh /usr/local/bin/qingci-camera-policy
+COPY deploy/docker/git-host.sh /usr/local/bin/qingci-git-host
+COPY deploy/openresty/qingci-git-locations.conf /etc/nginx/snippets/qingci-git-locations.conf
 COPY deploy/docker/csp.conf /etc/nginx/snippets/csp.conf
 COPY deploy/allinone/reload-nginx.sh /usr/local/bin/qingci-reload-nginx
 COPY deploy/allinone/entrypoint.sh /usr/local/bin/qingci-allinone-entrypoint.sh

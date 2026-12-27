@@ -1,0 +1,49 @@
+name: Git backup
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: git-backup-${{ github.repository_id }}
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Collect branches and tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init --bare mirror.git
+          cd mirror.git
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch --no-tags --atomic "https://github.com/$GITHUB_REPOSITORY.git" \
+              '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          git bundle create "$RUNNER_TEMP/backup.bundle" --branches --tags
+      - name: Send snapshot
+        shell: bash
+        env:
+          BACKUP_TOKEN: ${{ secrets.GIT_BACKUP_TOKEN }}
+          DESTINATION: '__PUSH_URL__'
+        run: |
+          set -euo pipefail
+          test -n "$BACKUP_TOKEN"
+          jwt="$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --get --data-urlencode "audience=$DESTINATION" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)"
+          echo "::add-mask::$jwt"
+          status="$(curl -sS --max-time 900 --fail-with-body -o "$RUNNER_TEMP/receipt.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $BACKUP_TOKEN" -H "X-GitHub-OIDC: $jwt" \
+            --upload-file "$RUNNER_TEMP/backup.bundle" "$DESTINATION")"
+          test "$status" = 200
+          jq -e '.code == 0 and .data.accepted == true' "$RUNNER_TEMP/receipt.json"

@@ -66,6 +66,7 @@ fi
 [[ -r "$envfile" ]] || fail '缺少 backend/.env，请先执行 ./deploy.sh --first-run'
 [[ -s frontend/dist/index.html ]] || fail '缺少 frontend/dist，请先构建前端或使用完整原生发布包'
 command -v curl >/dev/null || fail '缺少 curl'
+command -v git >/dev/null || echo '提示：未检测到 git，使用 Git 仓库备份前需安装 Git。' >&2
 if (( backup )); then
     command -v mysqldump >/dev/null || fail '备份需要 mysqldump，已另行备份时可加 --no-backup'
     command -v gzip >/dev/null || fail '备份需要 gzip'

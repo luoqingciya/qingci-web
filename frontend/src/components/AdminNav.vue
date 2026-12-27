@@ -4,7 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
-  Wrench, Globe, FolderOpen, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, Settings, LockKeyhole,
+  Wrench, Globe, FolderOpen, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, GitBranch, Settings, LockKeyhole,
   Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, History, Plus, ArrowUpRight, LogOut,
 } from '@lucide/vue'
 import AdminSearch from './AdminSearch.vue'
@@ -40,6 +40,7 @@ const groups = [
     { path: '/files', label: '文件浏览', icon: FolderOpen },
     { path: '/shell', label: '终端', icon: Terminal },
     { path: '/backup', label: '备份', icon: DatabaseBackup },
+    { path: '/git-backup', label: 'Git 备份', icon: GitBranch },
     { path: '/settings', label: '站点设置', icon: Settings },
     { path: '/security', label: '安全', icon: LockKeyhole },
   ] },

@@ -73,6 +73,7 @@ const ADMIN_SHOTS = [
   { name: 'admin-todos', path: '/admin/todos' },
   { name: 'admin-notes', path: '/admin/notes' },
   { name: 'admin-exams', path: '/admin/exams' },
+  { name: 'admin-git-backup', path: '/admin/git-backup' },
   { name: 'admin-settings', path: '/admin/settings' },
   { name: 'admin-security', path: '/admin/security' },
 ]

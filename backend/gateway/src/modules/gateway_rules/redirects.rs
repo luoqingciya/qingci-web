@@ -411,8 +411,12 @@ async fn apply_locked(state: &AppState, change: Change) -> Result<Json<Value>, A
         .map_err(internal)?;
     // 老版本可能同时保存了多条无效规则。允许逐条停用/删除直至全部修复，
     // 始终保留最后一份可用配置。原先合法的规则图仍须拒绝删除后形成的新环。
-    let repairing = change.removing() && render(&mut rows, &admins).is_err();
+    let removing = change.removing();
+    let repairing = removing && render(&mut rows, &admins).is_err();
     let mut output = mutate(change, &mut rows, &admins, &mut tx).await?;
+    if !removing {
+        crate::git_backup::reserve(state, output["domain"].as_str())?;
+    }
     let content = match render(&mut rows, &admins) {
         Ok(content) => content,
         Err(_) if repairing => {

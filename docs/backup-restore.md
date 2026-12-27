@@ -35,7 +35,10 @@
 | 数据库 | `/data/mysql` 中的内置 MySQL，使用逻辑快照或停机整卷备份 | `mysql_data` 或外部数据库的备份 |
 | 账号与加密密钥 | `.env.allinone` 和卷内 `/data/secrets.env`，包括 FERNET_KEY、数据库凭证与内嵌搜索密钥 | `.env`、外部网络配置与额外密钥 |
 | 业务文件 | `/data/uploads`、`/data/sites`、`/data/drops`、`/data/certs` | `uploads_data`、`certs_data`、`sites_data`、`drops_data` 和自定义挂载的业务目录 |
+| [Git 暂存仓库、授权和上传计划](git-backup.md) | `/data/git-backups` | `git_backups_data` 卷，挂载至 `/app/git-backups` |
 | 搜索 | `/data/meili` | `meili_data` 或外部实例。可从 MySQL 重建 |
+
+Git 备份的私有目录独立于站点 WebDAV 和数据库快照。迁移时先暂停写入，停机复制整个目录，保留目录权限及原 `FERNET_KEY`。恢复旧卷后重新生成各仓库推送凭据。只恢复代码时直接从存储桶下载对应的 [Git bundle](git-backup.md#从单个文件恢复)。
 
 文件浏览功能额外挂载的宿主机目录不在 WebDAV 备份或站点快照范围内。请在对应宿主机单独备份。
 

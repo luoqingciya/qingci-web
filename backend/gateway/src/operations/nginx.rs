@@ -619,6 +619,7 @@ async fn save_proxy(
         ],
     );
     let domain = required(&v["domain"], 253)?.to_ascii_lowercase();
+    crate::git_backup::reserve(s, Some(&domain))?;
     if !valid_domain(&domain) {
         return Err(bad("域名无效"));
     }

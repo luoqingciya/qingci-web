@@ -34,3 +34,5 @@ backend/.pytest_certs
 release
 _smoke
 .deploy.lock
+
+**/git-backups

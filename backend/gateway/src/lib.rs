@@ -4,6 +4,7 @@ pub mod config;
 pub mod crypto;
 pub mod exams;
 pub mod files;
+pub mod git_backup;
 pub mod identity;
 pub mod indexer;
 pub mod modules;
@@ -46,6 +47,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(files::router())
         .merge(shell::router())
         .merge(backup::router())
+        .merge(git_backup::router())
         .merge(operations::router())
         .merge(exams::router())
         .route("/api/search/rebuild", axum::routing::post(indexer::rebuild))
@@ -81,5 +83,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         }
     }
 
-    app.with_state(state)
+    app.layer(middleware::from_fn_with_state(
+        state.clone(),
+        git_backup::isolate_host,
+    ))
+    .with_state(state)
 }

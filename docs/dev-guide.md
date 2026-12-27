@@ -6,7 +6,7 @@
 
 ### 1. 本地启动
 
-安装 Rust 稳定版、C/C++ 构建工具、CMake、pkg-config、OpenSSL 开发库和 MySQL 8.4。先创建独立的开发数据库，设置能在该库建表和读写的账号。每条命令都在仓库根目录开始执行。
+安装 Git、Rust 稳定版、C/C++ 构建工具、CMake、pkg-config、OpenSSL 开发库和 MySQL 8.4。先创建独立的开发数据库，设置能在该库建表和读写的账号。每条命令都在仓库根目录开始执行。
 
 ```bash
 cd backend
@@ -66,13 +66,15 @@ cargo run --locked -- serve
 <a id="backend-tests"></a>
 ### 4. 检查与测试
 
-推荐在仓库根目录运行以下脚本。需要 Cargo、Docker 和 OpenSSL。脚本创建仅监听本机随机端口的临时 MySQL 8.4.11 容器，使用临时密钥和独立数据目录。迁移后分别运行两个 Rust 项目的测试，退出时清理测试实例。首次使用请确保 Docker 能拉取 `mysql:8.4.11`，或预先导入镜像。
+推荐在仓库根目录运行以下脚本。需要 Cargo、Docker、Git 和 OpenSSL。脚本创建仅监听本机随机端口的临时 MySQL 8.4.11 容器，使用临时密钥和独立数据目录。迁移后分别运行两个 Rust 项目的测试，退出时清理测试实例。首次使用请确保 Docker 能拉取 `mysql:8.4.11`，或预先导入镜像。
 
 ```bash
 bash backend/test-parallel.sh
 # 只筛选网关的考试测试，库测试仍会执行
 bash backend/test-parallel.sh --test exams
 ```
+
+验证 [Git 仓库备份](git-backup.md) 时，先执行上述全量测试以构建网关，再运行 `bash deploy/allinone/test-git-backup.sh`。另需 Node.js、curl、jq 和 timeout。脚本用临时 MySQL、独立 `GIT_BACKUP_DIR` 和本机模拟 S3 验证分块推送、凭据隔离、失败重试、并发写入和实际克隆恢复。开发环境可直连 `http://git.localhost:8001/healthz` 检查网关的 Git 入口。
 
 若需手动运行，注意集成测试会清空部分业务表。请准备单独的、可随时销毁的 MySQL 8.4 实例，创建数据库 `qingci_web_test` 和仅有该库权限的用户。将 `TEST_DATABASE_URL` 指向这个测试库，并为测试进程显式设置相同的 `DATABASE_URL`。不要指向开发库、生产库或业务搜索实例。
 

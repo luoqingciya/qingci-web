@@ -40,6 +40,7 @@ const AdminNotesView = () => import('../views/admin/AdminNotesView.vue')
 const AdminFilesView = () => import('../views/admin/AdminFilesView.vue')
 const AdminShellView = () => import('../views/admin/AdminShellView.vue')
 const AdminBackupView = () => import('../views/admin/AdminBackupView.vue')
+const AdminGitBackupView = () => import('../views/admin/AdminGitBackupView.vue')
 const AdminServerView = () => import('../views/admin/AdminServerView.vue')
 const AdminCertsView = () => import('../views/admin/AdminCertsView.vue')
 const AdminPortalView = () => import('../views/admin/AdminPortalView.vue')
@@ -230,6 +231,12 @@ const ADMIN_ROUTES: RouteRecordRaw[] = [
     path: '/backup',
     name: 'admin-backup',
     component: AdminBackupView,
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/git-backup',
+    name: 'admin-git-backup',
+    component: AdminGitBackupView,
     meta: { requiresAuth: true },
   },
   {

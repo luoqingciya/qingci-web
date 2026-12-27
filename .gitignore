@@ -31,6 +31,7 @@ backend/.pytest_certs/
 backend/certs/
 backend/sites/
 backend/drops/
+git-backups/
 *.log
 *.pid
 

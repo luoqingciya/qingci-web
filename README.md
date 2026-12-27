@@ -30,7 +30,7 @@ bash allinone-manage.sh init
 | 计算库 | Rust 库 `qingci_accel` | 随后端编译，负责图片处理、搜索摘要、考试判分与统计、证书、备份和主机监控 |
 | 数据 | MySQL 8.4，可选 Meilisearch 1.12.8 | 业务数据以 MySQL 为准，搜索索引可以重建 |
 | 前端 | Vue 3、Vite、TypeScript | 同一份 `dist` 通过域名分发全部板块，支持经典首页、平台导航门户与模块开关 |
-| 外部服务 | OpenAI 兼容 API、SMTP、WebDAV | 按需配置 |
+| 外部服务 | OpenAI 兼容 API、SMTP、WebDAV、S3 兼容对象存储 | 按需配置 |
 | 部署 | 一体化镜像或 Docker Compose | 一体化镜像内置 Nginx、Rust 后端、MySQL 和 Meilisearch，数据持久化至 `/data` |
 
 ## 核心模块与访问入口
@@ -43,6 +43,7 @@ bash allinone-manage.sh init
 | 个人工具公开入口 | `/go/{code}`、`/p/{slug}`、`/d/{token}` | 同左 | 短链毫秒级 302、AES-256-GCM 加密剪贴板（阅后即焚）、带提取码文件中转 |
 | 三阶魔方复原 | `www.<域名>/cube` | `/cube` | 拍照识别、六面填色、多方案求解与立体分步动画 |
 | 后台 & 运维平台 | `admin.<域名>` | `/admin` | 分为「概览 / 门户与内容 / 个人工具 / 服务托管 / 基础设施」5 大域 |
+| [Git 仓库备份](docs/git-backup.md) | `git.<域名>` 接收推送 | `/admin/git-backup` 管理 | 全站选择 GitHub Actions 或本机推送，暂存后按仓库定时打包到 S3 |
 | 考试 & 刷题 | `exam.<域名>/{token}` | `/exam/:token` | 刷题、错题本、正式考试、切屏与截屏监考、统计与多格式导出 |
 
 ### 首页挂件
@@ -108,7 +109,7 @@ mysql -h 127.0.0.1 -u root -p -e "
 
 ### 2. 配置并启动后端
 
-安装 Rust 稳定版、C/C++ 编译工具、CMake、pkg-config 和 OpenSSL 开发库。修改 `backend/.env`，使用本地数据库、开发域名和独立密钥，详见[开发指南](docs/dev-guide.md)。从旧部署升级时请先核对[数据库基线](docs/database.md)，保留原密钥。
+安装 Git、Rust 稳定版、C/C++ 编译工具、CMake、pkg-config 和 OpenSSL 开发库。修改 `backend/.env`，使用本地数据库、开发域名和独立密钥，详见[开发指南](docs/dev-guide.md)。从旧部署升级时请先核对[数据库基线](docs/database.md)，保留原密钥。
 
 ```bash
 cd backend
@@ -157,6 +158,7 @@ npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 
 | [`docs/dev-guide.md`](docs/dev-guide.md) | 架构分层、安全边界、模块实现约定与排坑规则 | 修改或新增代码前 |
 | [`docs/database.md`](docs/database.md) | 迁移链表、表结构与索引约束说明 | 修改模型或写迁移时 |
 | [`docs/deploy-guide.md`](docs/deploy-guide.md) | Docker Compose 部署、GitHub Actions (GHCR) 发布、外层反代与回滚全流程 | 首次部署、发版、排障 |
+| [`docs/git-backup.md`](docs/git-backup.md) | 接收推送、签发凭据、定时上传与恢复 | 接入 GitHub Actions、本机 Git 或 S3 时 |
 | [`docs/backup-restore.md`](docs/backup-restore.md) | 数据库与上传目录备份、恢复演练与验证口径 | 配置计划任务、灾备恢复 |
 | [`docs/launch-checklist.md`](docs/launch-checklist.md) | 上线与版本升级逐项核对清单 | 每次正式发布前后 |
 

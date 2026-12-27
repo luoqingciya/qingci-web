@@ -75,6 +75,7 @@ async fn main() {
     qingci_gateway::operations::start(state.clone());
     qingci_gateway::workspace_extra::start(state.clone());
     qingci_gateway::backup::start(state.clone());
+    qingci_gateway::git_backup::start();
     spawn_background_tasks(state.clone());
 
     let app = build_router(state.clone());

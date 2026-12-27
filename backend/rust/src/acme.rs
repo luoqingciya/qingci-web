@@ -554,8 +554,11 @@ fn generate_csr_and_key(domains: &[String], key_type: &str) -> Result<(Vec<u8>, 
         _ => &PKCS_ECDSA_P256_SHA256,
     };
     let key_pair = KeyPair::generate_for(alg).map_err(|e| format!("生成域名私钥失败: {e}"))?;
-    let params =
+    let mut params =
         CertificateParams::new(domains.to_vec()).map_err(|e| format!("构建 CSR 参数失败: {e}"))?;
+    // RFC 8555 §7.4 requires exactly the identifiers from newOrder. rcgen
+    // otherwise inserts a default common name in addition to our DNS SANs.
+    params.distinguished_name = rcgen::DistinguishedName::new();
     let csr = params
         .serialize_request(&key_pair)
         .map_err(|e| format!("生成 CSR 失败: {e}"))?;
@@ -821,6 +824,45 @@ pub fn acme_issue_certificate_json(request_json: &str) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csr_contains_only_the_ordered_dns_names() {
+        use x509_parser::certification_request::X509CertificationRequest;
+        use x509_parser::extensions::ParsedExtension;
+        for (key_type, names) in [
+            ("ec256", vec!["git.example.org"]),
+            (
+                "ec384",
+                vec!["example.org", "*.example.org", "git.example.org"],
+            ),
+        ] {
+            let domains = names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let (der, _) = generate_csr_and_key(&domains, key_type).unwrap();
+            let (_, csr) = X509CertificationRequest::from_der(&der).unwrap();
+            let subject = &csr.certification_request_info.subject;
+            assert!(
+                subject.iter_common_name().next().is_none(),
+                "unexpected CSR subject: {subject}"
+            );
+            let san = csr
+                .requested_extensions()
+                .unwrap()
+                .find_map(|ext| match ext {
+                    ParsedExtension::SubjectAlternativeName(san) => Some(san),
+                    _ => None,
+                })
+                .expect("order identifiers must be encoded in subjectAltName");
+            let actual: Vec<_> = san
+                .general_names
+                .iter()
+                .map(|name| match name {
+                    GeneralName::DNSName(dns) => *dns,
+                    _ => panic!("unexpected non-DNS identifier"),
+                })
+                .collect();
+            assert_eq!(actual, names);
+        }
+    }
 
     #[test]
     fn account_key_jwk_thumbprint_and_jws_signing() {

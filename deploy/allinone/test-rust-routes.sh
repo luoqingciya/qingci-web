@@ -34,6 +34,11 @@ for _ in {1..180}; do
   sleep 1
 done
 docker exec "$cid" sh -ec 'test ! -e /opt/venv && ! command -v python3 && ! command -v uvicorn'
+docker exec --user appuser "$cid" sh -ec '
+  git --version
+  test -w /data/git-backups
+  test "$(stat -c %a /data/git-backups)" = 700
+'
 request() {
   local method=$1 path=$2
   shift 2

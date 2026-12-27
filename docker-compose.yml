@@ -6,7 +6,7 @@
 # 手动启动：
 #   1. cp .env.example .env && chmod 600 .env   # 填写「第一部分：必填项」即可
 #   2. docker compose pull && docker compose up -d
-#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.16-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
+#      若从本地导入镜像合包：docker load -i qingci-web-v1.3.17-linux-amd64-compose.tar.gz && docker compose up -d --no-build --pull never
 #   3. 若启用内嵌 MySQL / Meilisearch（或在 .env 设置 COMPOSE_PROFILES=db,search）：
 #      docker compose --profile db --profile search up -d
 
@@ -38,11 +38,13 @@ services:
       CERT_DIR: /app/certs
       SITES_DIR: /app/sites
       DROPS_DIR: /app/drops
+      GIT_BACKUP_DIR: /app/git-backups
     volumes:
       - uploads_data:/app/uploads
       - certs_data:/app/certs
       - sites_data:/app/sites
       - drops_data:/app/drops
+      - git_backups_data:/app/git-backups
       - ./backend/data:/app/data:ro
     networks:
       qingci_net: {}
@@ -65,6 +67,7 @@ services:
         condition: service_healthy
     environment:
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+      APP_ENV: ${APP_ENV:-production}
       SITE_DOMAIN: ${SITE_DOMAIN:-localhost}
     ports:
       - "${HTTP_BIND:-127.0.0.1:8080}:80"
@@ -150,5 +153,6 @@ volumes:
   certs_data:
   sites_data:
   drops_data:
+  git_backups_data:
   mysql_data:
   meili_data:

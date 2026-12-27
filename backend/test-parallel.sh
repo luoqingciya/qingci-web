@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")"
-for tool in cargo docker openssl; do
+for tool in cargo docker openssl git; do
     command -v "$tool" >/dev/null || { echo "缺少 $tool" >&2; exit 1; }
 done
 work=$(mktemp -d)
@@ -32,6 +32,7 @@ FERNET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
 export SITE_DOMAIN=localhost RP_ID=localhost RP_ORIGIN=http://localhost:5173 SETUP_TOKEN=''
 export AI_ENABLED=false AI_API_KEY='' MEILI_ENABLED=false SMTP_HOST='' NOTIFY_EMAIL=''
 export UPLOAD_DIR="$work/uploads" LOG_DIR="$work/logs" SITES_DIR="$work/sites" DROPS_DIR="$work/drops" CERT_DIR="$work/certs"
+export GIT_BACKUP_DIR="$work/git-backups"
 for ((i=0; ; i++)); do
     if docker exec "$mysql_id" sh -ec 'MYSQL_PWD=$MYSQL_PASSWORD mysql -h127.0.0.1 -utest qingci_web_test -e "SELECT 1"' >/dev/null 2>&1; then break; fi
     (( i < 90 )) || { echo '测试数据库启动超时' >&2; exit 1; }

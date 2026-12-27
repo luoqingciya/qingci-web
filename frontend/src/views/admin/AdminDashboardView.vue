@@ -2,7 +2,7 @@
 import AdminDisclosure from '../../components/AdminDisclosure.vue'
 import {
   ArrowUp, ArrowDown, ArrowUpRight, Check, Settings, Globe, RefreshCw, ListChecks, CalendarClock, AlarmClock, Notebook,
-  Files, ClipboardCheck, Activity, DatabaseBackup, SquarePen, Send, ListPlus, NotebookPen,
+  Files, ClipboardCheck, Activity, DatabaseBackup, GitBranch, SquarePen, Send, ListPlus, NotebookPen,
   CloudUpload, Link2, Terminal, Cpu, MemoryStick, HardDrive, Database, ShieldCheck,
 } from '@lucide/vue'
 import AdminHorizon from '../../components/AdminHorizon.vue'
@@ -52,6 +52,7 @@ const shortcuts = [
   { name:'终端', icon:Terminal, path:'/shell' },
   { name:'静态站点', icon:Globe, path:'/sites' },
   { name:'备份与恢复', icon:DatabaseBackup, path:'/backup' },
+  { name:'Git 备份', icon:GitBranch, path:'/git-backup' },
   { name:'站点设置', icon:Settings, path:'/settings' },
 ]
 const defaults = shortcuts.slice(0,4).map(s => s.name)

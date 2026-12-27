@@ -22,6 +22,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       APP_NAME: ${APP_NAME:-qingci-web}
       SITE_DOMAIN: ${SITE_DOMAIN:-localhost}
+      GIT_BACKUP_DIR: /data/git-backups
       RP_ID: ${RP_ID:-}
       RP_ORIGIN: ${RP_ORIGIN:-}
       # 是否在检测到有效 SSL 证书时自动将 HTTP 301 重定向到 HTTPS

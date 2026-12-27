@@ -55,7 +55,7 @@ curl --noproxy '*' --resolve "admin.example.test:${port##*:}:127.0.0.1" --cacert
 # A multi-domain certificate can serve the default app, static sites and a proxy.
 # Exercise reload twice to catch stale and duplicate 443 vhosts.
 openssl x509 -req -in req.pem -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 \
-  -extfile <(printf 'subjectAltName=DNS:first.example.test,DNS:second.example.test,DNS:app.example.test,DNS:proxy.example.test,DNS:admin.example.test\nauthorityKeyIdentifier=keyid:always\n') -out multi.pem
+  -extfile <(printf 'subjectAltName=DNS:first.example.test,DNS:second.example.test,DNS:app.example.test,DNS:proxy.example.test,DNS:admin.example.test,DNS:git.example.test\nauthorityKeyIdentifier=keyid:always\n') -out multi.pem
 cid=$(compose ps -q qingci)
 compose exec -T qingci mkdir -p /data/certs/multi
 docker cp multi.pem "$cid":/data/certs/multi/fullchain.pem
@@ -73,7 +73,34 @@ compose exec -T qingci sh -ec '
   nginx -t
 ' >nginx-test.log 2>&1 || { cat nginx-test.log; exit 1; }
 if grep -qi 'conflicting server name' nginx-test.log; then cat nginx-test.log; exit 1; fi
+curl --retry 3 --retry-all-errors --noproxy '*' --resolve "git.example.test:${port##*:}:127.0.0.1" --cacert ca.crt \
+  -fsS "https://git.example.test:${port##*:}/healthz" | grep -Fx ok
 for slug in first second; do
   curl --retry 3 --retry-all-errors --noproxy '*' --resolve "$slug.example.test:${port##*:}:127.0.0.1" --cacert ca.crt \
     -fsS "https://$slug.example.test:${port##*:}/" | grep -Fx "$slug"
 done
+
+# 在一次性实例中用同一张 SAN 证书测试真实 Git HTTPS 认证及分块推送。
+admin="https://admin.example.test:${port##*:}"
+client=(curl -q --noproxy '*' -fsS --cacert ca.crt --resolve "admin.example.test:${port##*:}:127.0.0.1"
+  -H "Origin: $admin" -H 'Content-Type: application/json')
+printf '{"username":"backupcheck","display_name":"Test","password":"Jv!5%s","setup_token":"%s"}' \
+  "$(openssl rand -hex 18)" "$(sed -n 's/^SETUP_TOKEN=//p' "$ENV_FILE")" >setup.json
+"${client[@]}" -c cookies -d @setup.json "$admin/api/auth/setup" -o /dev/null
+"${client[@]}" -b cookies -X PUT -d '{"mode":"local"}' "$admin/api/git-backup/mode" -o /dev/null
+"${client[@]}" -b cookies -d '{"mode":"local","slug":"sample"}' "$admin/api/git-backup/repos" |
+  jq -er '.data.token | select(startswith("qgit_"))' >credential
+printf '#!/bin/sh\ncat "$TEST_CREDENTIAL"\n' >askpass
+chmod 700 askpass
+export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
+export GIT_ASKPASS="$PWD/askpass" TEST_CREDENTIAL="$PWD/credential" GIT_SSL_CAINFO="$PWD/ca.crt"
+git init -q -b main source
+openssl rand -out source/sample.bin 2097152
+git -C source add sample.bin
+git -C source -c user.name=Test -c user.email=test@example.invalid commit -qm initial
+git -C source -c credential.helper= -c http.proxy= -c http.followRedirects=false \
+  -c "http.curloptResolve=git.example.test:${port##*:}:127.0.0.1" \
+  push -q "https://git@git.example.test:${port##*:}/sample.git" main
+"${client[@]}" -b cookies "$admin/api/git-backup/status" | jq -e '.data.repos[0] | .has_data and .pending' >/dev/null
+test "$(git -C source rev-parse main)" = "$(compose exec -T -u appuser qingci git -C /data/git-backups/repos/sample/mirror.git rev-parse main)"
+echo 'Git HTTPS 推送通过'

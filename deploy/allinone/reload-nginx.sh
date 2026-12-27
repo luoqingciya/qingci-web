@@ -11,6 +11,8 @@ CERT_DIR="${CERT_DIR:-/data/certs}"
 SITES_DIR="${SITES_DIR:-/data/sites}"
 SITE_DOMAIN="${SITE_DOMAIN:-localhost}"
 SITE_DOMAINS="$SITE_DOMAIN"
+# Git 接收端与 Rust 网关始终使用同一启动域名，临时覆盖不改变其归属。
+GIT_HOST="$(SITE_DOMAIN="$SITE_DOMAIN" sh /usr/local/bin/qingci-git-host --host)"
 FORCE_HTTPS="${FORCE_HTTPS:-false}"
 BLOCK_IP_DIRECT="${BLOCK_IP_DIRECT:-false}"
 ENABLE_HSTS="${ENABLE_HSTS:-false}"
@@ -227,7 +229,7 @@ fi
 # 2. SSL auto server blocks
 ALLOWED_HOSTS="$SITE_HOST"
 CERT_DOMAINS=""
-MANAGED_HOSTS="$SITE_HOST www.$SITE_HOST admin.$SITE_HOST blog.$SITE_HOST share.$SITE_HOST exam.$SITE_HOST"
+MANAGED_HOSTS="$SITE_HOST www.$SITE_HOST admin.$SITE_HOST blog.$SITE_HOST share.$SITE_HOST exam.$SITE_HOST $GIT_HOST"
 if [ -n "$VALID_ENTRIES" ]; then
   CERT_COUNT="$(printf '%s' "$VALID_ENTRIES" | grep -c '|' || true)"
   # Collect cert domains into ALLOWED_HOSTS
@@ -254,11 +256,38 @@ emit_redirects() {
 emit_redirects http > "$TMP_REDIRECT"
 
 DEDICATED_TLS=""
+# Git 独占虚拟主机。匹配单域名、SAN 和通配证书，未覆盖时不借用默认站点的证书。
+if [ -n "$GIT_HOST" ]; then
+  match_cert="$(find_matching_cert_dir "$GIT_HOST" || true)"
+  {
+    printf 'server {\n    listen 80;\n'
+    if [ -r /proc/net/if_inet6 ]; then printf '    listen [::]:80;\n'; fi
+    printf '    server_name %s;\n' "$GIT_HOST"
+    if [ -n "$match_cert" ]; then
+      DEDICATED_TLS="$GIT_HOST"
+      printf '    include /etc/nginx/snippets/listen-https.conf;\n'
+      printf '    ssl_certificate %s/fullchain.pem;\n' "$match_cert"
+      printf '    ssl_certificate_key %s/privkey.pem;\n' "$match_cert"
+      printf '    ssl_protocols TLSv1.2 TLSv1.3;\n'
+      printf '    ssl_ciphers HIGH:!aNULL:!MD5;\n'
+      printf '    include /etc/nginx/snippets/hsts.conf;\n'
+    fi
+    printf '    set $qc_git_upstream 127.0.0.1:8001;\n'
+    printf '    include /etc/nginx/snippets/ip-blacklist.conf;\n'
+    printf '    include /etc/nginx/snippets/qingci-git-locations.conf;\n}\n'
+    if [ -z "$match_cert" ] && [ "$CERT_COUNT" -gt 0 ]; then
+      printf 'server {\n    include /etc/nginx/snippets/listen-https.conf;\n'
+      printf '    server_name %s;\n    ssl_reject_handshake on;\n    return 421;\n}\n' "$GIT_HOST"
+    fi
+  } >> "$TMP_PROXY"
+fi
+
 # 4. Custom reverse proxy rules (optional 5th column: require_auth=0|1)
 PROXY_SRC="${CERT_DIR}/.proxy-rules.tsv"
 if [ -r "$PROXY_SRC" ]; then
   while IFS='|' read -r p_domain p_upstream p_ws p_mb p_auth || [ -n "$p_domain" ]; do
     [ -n "$p_domain" ] || continue
+    [ "$(printf '%s' "${p_domain%.}" | tr '[:upper:]' '[:lower:]')" != "$GIT_HOST" ] || continue
     # Strict validation to prevent Nginx directive injection
     printf '%s' "$p_domain" | grep -Eq '^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$' || continue
     printf '%s' "$p_upstream" | grep -Eq '^https?://[a-zA-Z0-9._:/-]+$' || continue
@@ -348,6 +377,7 @@ SITES_SRC="${CERT_DIR}/.static-sites.tsv"
 if [ -r "$SITES_SRC" ]; then
   while IFS='|' read -r s_slug s_domain s_spa s_autoindex s_auth s_index s_cache || [ -n "$s_slug" ]; do
     [ -n "$s_slug" ] && [ -n "$s_domain" ] || continue
+    [ "$(printf '%s' "${s_domain%.}" | tr '[:upper:]' '[:lower:]')" != "$GIT_HOST" ] || continue
     printf '%s' "$s_slug" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$' || continue
     printf '%s' "$s_domain" | grep -Eq '^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$' || continue
     printf '%s' "$s_index" | grep -Eq '^[a-zA-Z0-9._-]{1,64}$' || s_index="index.html"
@@ -493,7 +523,7 @@ RD_SRC="${CERT_DIR}/.redirects.tsv"
 # Nginx map string keys ignore case. Quote every domain/path as a PCRE literal
 # instead, using the normalized $uri (no query) and lower-case $host (no port).
 # The TSV belongs to appuser; validate it independently before emitting config.
-LC_ALL=C awk -F'|' -v managed="$MANAGED_HOSTS" -v sites="$SITE_DOMAINS" -v certs="$CERT_DOMAINS" '
+LC_ALL=C awk -F'|' -v managed="$MANAGED_HOSTS" -v sites="$SITE_DOMAINS" -v certs="$CERT_DOMAINS" -v git="$GIT_HOST" '
   BEGIN {
     n=split(tolower(managed), words, " ")
     for(i=1;i<=n;i++) app[words[i]]=1
@@ -514,6 +544,7 @@ LC_ALL=C awk -F'|' -v managed="$MANAGED_HOSTS" -v sites="$SITE_DOMAINS" -v certs
   NF != 4 || $0 ~ /[[:cntrl:][:space:];"\047{}\\$\140<>]/ {next}
   {
     host=tolower($1)
+    if(host==git) next
     path=$2
     target=$3
     if(length(host)>253 || host !~ /^[a-z0-9.-]+$/ || host ~ /(^|\.)-|-(\.|$)|^\.|\.$|\.\./) next

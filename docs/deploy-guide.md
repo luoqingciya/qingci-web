@@ -40,20 +40,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.16。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.17。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.16-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.16-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.16-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.17-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.17-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.17-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.16
+version=v1.3.17
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -104,6 +104,18 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 ```
 
 外部 Nginx 应保留 `Host` 和 WebSocket 升级头，按连接实际协议重写 `X-Forwarded-Proto`，请求体限制与内部配置协调。仅对可信反向代理开放内部监听端口。
+
+<a id="git-host"></a>
+
+### Git 仓库备份子域
+
+`git.<根域>` 是独立的 HTTPS 推送入口，随网关启动时的 `SITE_DOMAIN` 生成。升级前若该子域已有静态站点、反向代理或重定向，请先迁移到其他地址。修改根域后需同步重建网关和代理。无须使用 Git 功能时可不配置 DNS，无需开通额外端口。
+
+1. 将 `git.example.com` 解析到对外提供 HTTPS 的服务器。GitHub Actions 需要能从运行器访问此地址。
+2. 一体化自动选择已落盘且覆盖该域名的证书，支持独立证书、多域名 SAN 和通配符。若未覆盖，在后台「证书与反代」上传 PEM 完整证书链和私钥，或申请新证书，勾选自动落盘和重载。已有证书可在「更多」选择「落盘」。仅覆盖 Git 子域的证书无需使用后台首次安装命令。
+3. 分容器及外层代理需独立配置 HTTPS，并将 Git 子域转发给内层 Nginx。保留 Host、Authorization 和 X-GitHub-OIDC，覆盖 X-Forwarded-Proto 为实际协议。在 `TRUSTED_PROXY_CIDRS` 只填写实际代理地址，限制内层端口的访问。允许 512 MiB 请求，建议关闭请求缓冲，支持 32 KiB 请求头和 600 秒传输超时。后台的 `/api/git-backup/repos/<标识>/run` 需允许最长 3600 秒响应时间。
+4. 裸机部署需安装 Git，确保服务用户可以执行，并将 `GIT_BACKUP_DIR` 指向持久、独立、仅服务用户可读写的目录，默认是工作目录下的 `git-backups`。避免挂载进静态站点或文件浏览。参照 [OpenResty 示例](../deploy/openresty/qingci-web.conf.example) 末尾的专用站点及 [Git 路由](../deploy/openresty/qingci-git-locations.conf)。
+5. 执行 `curl -fsS https://git.example.com/healthz` 应返回 `ok`。进入后台「基础设施 → Git 备份」按[接入与恢复指南](git-backup.md)配置推送凭据和 S3。此子域仅提供健康检查与推送，拒绝明文公网访问、拉取和管理请求。
 
 ### 魔方工具的相机权限
 

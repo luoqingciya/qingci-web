@@ -40,6 +40,7 @@ docker compose exec -T api qingci-gateway status
 - [ ] `check-db` 返回数据库版本 `b92688773307`，`/api/health/db` 成功。版本更旧请先用 v1.3.9 完成数据库迁移。
 - [ ] 已验证 `uploads_data` 持久化卷正常挂载到 `api:/app/uploads` 与 `web:/data/uploads:ro`，`sites_data`、`drops_data`、`certs_data` 也已挂载。
 - [ ] 已保留本次升级前 MySQL 备份（含 `Dump completed`），且宿主机定时备份与容器 CLI 清理任务（`purge-snapshots` / `purge-sessions` / `notify-todo-due`）均已开启。
+- [ ] 启用 [Git 仓库备份](git-backup.md) 时检查私有卷、Git 子域证书和 `/healthz`，测试推送、归档，并下载一个文件克隆到新目录核对分支与标签。
 - [ ] 需要宿主机文件浏览时，核对[只读挂载](deploy-guide.md#host-files)和访问权限，确认没有共享密钥、环境配置和备份。
 
 ## 四、容器 Nginx 与外层 HTTPS 反向代理
