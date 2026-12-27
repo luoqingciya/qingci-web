@@ -62,6 +62,8 @@ describe('魔方九宫格取色', () => {
     for (const color of [[255, 255, 255], [150, 150, 150], rgb('F')]) {
       expect(scan(() => color).every(cell => cell.uncertain)).toBe(true)
     }
+    const stripes = scan((_, x) => Math.min(x, 1 - x) < 0.05 ? [10, 10, 10] : rgb('U'))
+    expect(stripes.every(cell => cell.uncertain)).toBe(true)
   })
 
   it('红黄各半不判成橙色，轻度混色保留候选，中心被遮挡时不补色', () => {
@@ -69,12 +71,13 @@ describe('魔方九宫格取色', () => {
       if (i === 0) return rgb(x < 0.5 ? 'R' : 'D')
       if (i === 1) return rgb(x < 0.57 ? 'B' : 'F')
       if (i === 4) return [5, 5, 5]
+      if (i === 5 && x < 0.44) return [255, 255, 255]
       return rgb(stickers[i])
     })
     expect(cells[0]).toEqual(unknown)
     expect(cells[1]).toEqual({ color: 'B', uncertain: true })
     expect(cells[4]).toEqual(unknown)
-    expect(cells[5]).toEqual(expected[5])
+    expect(cells[5]).toEqual({ color: 'B', uncertain: true })
   })
 
   it('模糊过渡、色相边界与褪色的贴纸提示复核', () => {
