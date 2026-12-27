@@ -45,8 +45,8 @@ const ITEMS: { key: ModuleBoolKey; title: string; desc: string; routeHint: strin
   {
     key: 'enable_tools',
     title: '个人工具箱',
-    desc: '短链接、加密剪贴板、文件中转与 HTTP 定时任务。',
-    routeHint: '/go · /p · /d',
+    desc: '三阶魔方复原、短链接、加密剪贴板、文件中转与 HTTP 定时任务。',
+    routeHint: '/cube · /go · /p · /d',
   },
   {
     key: 'enable_sites',

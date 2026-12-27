@@ -103,6 +103,9 @@ pub async fn sitemap(
         if modules.enable_portal {
             add(format!("{}/portal", state.config.site_url));
         }
+        if modules.enable_tools {
+            add(format!("{}/cube", state.config.site_url));
+        }
     }
     if !blocked && modules.enable_share && (single || sub == "share") {
         add(format!("{}/", state.config.area_url("share")));

@@ -24,6 +24,7 @@ const adminArea = computed(() => Boolean(route.meta.requiresAuth))
 const publicModule = computed(() => {
   const name = String(route.name)
   if (name === 'portal') return 'enable_portal'
+  if (name === 'cube') return 'enable_tools'
   if (name === 'share') return 'enable_share'
   if (name === 'blog' || name.startsWith('blog-')) return 'enable_blog'
   return null
@@ -40,7 +41,7 @@ function networkChanged() {
   }
 }
 watch(() => site.config?.site_name, name => { if (name) updateBrand(name) })
-const indexableRoutes = new Set(['home', 'about', 'portal', 'share', 'blog', 'blog-post', 'blog-archive', 'blog-archive-year'])
+const indexableRoutes = new Set(['home', 'about', 'portal', 'cube', 'share', 'blog', 'blog-post', 'blog-archive', 'blog-archive-year'])
 const moduleClosed = computed(() => Boolean(publicModule.value && site.modulesReady && !site.modules[publicModule.value]))
 // 首次导航到子域根路径时，路径始终为 /，需要同时观察路由名称。
 watch([() => route.path, () => route.name, moduleClosed], () => {

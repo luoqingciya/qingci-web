@@ -321,8 +321,8 @@ async fn test_public_read_only_gateway_endpoints() {
     assert!(body.contains("post-new"));
     assert!(!body.contains("post-draft"));
     assert!(!body.contains("post-future"));
-    assert_eq!(body.matches("<url>").count(), 9);
-    for page in ["/portal", "/blog/", "/blog/archive", "/share/"] {
+    assert_eq!(body.matches("<url>").count(), 10);
+    for page in ["/portal", "/cube", "/blog/", "/blog/archive", "/share/"] {
         assert!(body.contains(&format!("{page}</loc>")));
     }
 
@@ -376,11 +376,20 @@ async fn test_public_read_only_gateway_endpoints() {
         "INSERT INTO ops_kv_state (`key`, value_json, updated_at) VALUES ('platform_modules', ?, NOW()) \
          ON DUPLICATE KEY UPDATE value_json = VALUES(value_json)",
     )
-    .bind(r#"{"enable_blog":false,"enable_portal":false,"enable_share":false}"#)
+    .bind(r#"{"enable_blog":false,"enable_portal":false,"enable_share":false,"enable_tools":false}"#)
     .execute(&pool)
     .await
     .unwrap();
     let (_, _, hidden) = send(&app, "/sitemap.xml", None).await;
+    assert!(!hidden.contains("/cube</loc>"));
+    sqlx::query("UPDATE ops_kv_state SET value_json = ? WHERE `key` = 'platform_modules'")
+        .bind(r#"{"enable_blog":false,"enable_portal":false,"enable_share":false,"enable_tools":true}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, _, tools_only) = send(&app, "/sitemap.xml", None).await;
+    assert!(tools_only.contains("<loc>http://localhost:5173/cube</loc>"));
+    assert!(!tools_only.contains("/portal</loc>"));
     let (feed_status, _, _) = send(&app, "/feed.xml", None).await;
     let (card_status, _, _) = send(&app, "/social-card/post-old", None).await;
     sqlx::query("DELETE FROM ops_kv_state WHERE `key` = 'platform_modules'")

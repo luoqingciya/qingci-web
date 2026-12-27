@@ -4,7 +4,9 @@ import PageState from '../../components/PageState.vue'
 import AdminTabBar from '../../components/AdminTabBar.vue'
 import SelectField from '../../components/SelectField.vue'
 import FileUploader from '../../components/FileUploader.vue'
-import { Link2, ClipboardList, PackageOpen, Timer } from '@lucide/vue'
+import { Box, Link2, ClipboardList, PackageOpen, Timer } from '@lucide/vue'
+import { homeUrl } from '../../utils/nav'
+import { useSiteStore } from '../../stores/site'
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
@@ -35,6 +37,7 @@ import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 
 const toast = useToast()
+const site = useSiteStore()
 const dialog = useDialog()
 const route = useRoute()
 const router = useRouter()
@@ -243,8 +246,13 @@ onMounted(loadAll)
   <ContentPage area="admin" title="个人工具箱">
     <div class="tools-page">
       <header class="page-head">
-        <h1 class="page-title">个人工具箱</h1>
-        <p class="muted">创建短链接、分享临时内容或管理定时任务。</p>
+        <div>
+          <h1 class="page-title">个人工具箱</h1>
+          <p class="muted">创建短链接、分享临时内容或管理定时任务。</p>
+        </div>
+        <a v-if="site.modulesReady && site.modules.enable_tools" class="button button--sm" :href="homeUrl('/cube')" target="_blank" rel="noopener">
+          <Box :size="16" aria-hidden="true" />魔方复原
+        </a>
       </header>
 
       <AdminTabBar role="group" aria-label="工具类型">
@@ -427,6 +435,7 @@ onMounted(loadAll)
 
 <style scoped>
 .tools-page { display: flex; flex-direction: column; gap: 1.15rem; }
+.tools-page .page-head { display:flex; align-items:center; justify-content:space-between; gap:.75rem; flex-wrap:wrap; }
 .page-title { margin: 0; font-size: 1.5rem; font-weight: 600; }
 .muted { color: var(--color-text-muted); font-size: var(--text-xs); margin: 0.25rem 0 0; }
 .tools-page .form-tabs { margin:0; }

@@ -94,9 +94,16 @@ const navItems = computed<NavItem[]>(() => {
       ...target('blog', '/archive'),
     })
   }
+  if (m.enable_tools) {
+    items.push({ key: 'cube', label: '魔方', routes: ['cube'], ...target('home', '/cube') })
+  }
   items.push({ key: 'about', label: '关于', routes: ['about'], ...target('home', '/about') })
   return items
 })
+
+const searchPages = computed(() => navItems.value.map(item =>
+  item.key === 'cube' ? { ...item, label: '三阶魔方复原' } : item,
+))
 
 /** 首页在 www 子域名，始终用绝对地址。 */
 const brandHref = computed(() => homeUrl('/'))
@@ -116,7 +123,7 @@ function onScroll(): void {
   scrolled.value = window.scrollY > 8
 }
 
-const compact = window.matchMedia('(max-width: 36rem)')
+const compact = window.matchMedia('(max-width: 40rem)')
 const narrow = ref(compact.matches)
 const expanded = ref(false)
 const more = ref<HTMLElement>()
@@ -286,7 +293,7 @@ onUnmounted(() => {
           <kbd aria-hidden="true">{{ searchHint }}</kbd>
         </button>
       </nav>
-      <PublicSearch v-if="searching" :pages="navItems" @close="searching = false" />
+      <PublicSearch v-if="searching" :pages="searchPages" @close="searching = false" />
     </div>
   </header>
 </template>
@@ -413,11 +420,11 @@ onUnmounted(() => {
   min-height: 2.75rem;
 }
 
-@media (min-width:36.01rem) and (max-width:45rem) {
+@media (min-width:40.01rem) and (max-width:45rem) {
   .site-header__link { padding-inline:.48rem; }
   .site-header__brand { font-size:1rem; }
 }
-@media (max-width: 36rem) {
+@media (max-width: 40rem) {
   .site-header .site-header__inner {
     gap: 0.7rem;
     padding: var(--space-2) var(--space-3);
@@ -478,7 +485,7 @@ onUnmounted(() => {
 
 .site-header__link.is-active { color:var(--color-accent); }
 .site-header__link { display:inline-flex; align-items:center; justify-content:center; min-height:2.75rem; }
-@media(min-width:36.01rem) {
+@media(min-width:40.01rem) {
   .site-header__search { margin-left:.8rem; width:2.75rem; border-radius:50%; background:var(--color-hover); }
   .site-header__search:hover { color:var(--color-accent); }
   .site-header__search.is-active::after { display:none; }

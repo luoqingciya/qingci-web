@@ -19,6 +19,7 @@ import { resolveArea } from '../utils/nav'
 
 const AboutView = () => import('../views/home/AboutView.vue')
 const PortalView = () => import('../views/home/PortalView.vue')
+const CubeView = () => import('../views/tools/CubeView.vue')
 const PastePublicView = () => import('../views/tools/PastePublicView.vue')
 const DropPublicView = () => import('../views/tools/DropPublicView.vue')
 const BlogListView = () => import('../views/blog/BlogListView.vue')
@@ -64,6 +65,7 @@ const NotFoundView = () => import('../views/error/NotFoundView.vue')
 const HOME_ROUTES: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: HomeView },
   { path: '/portal', name: 'portal', component: PortalView },
+  { path: '/cube', name: 'cube', component: CubeView },
   { path: '/p/:slug', name: 'paste-public', component: PastePublicView },
   { path: '/d/:token', name: 'drop-public', component: DropPublicView },
   { path: '/about', name: 'about', component: AboutView },
