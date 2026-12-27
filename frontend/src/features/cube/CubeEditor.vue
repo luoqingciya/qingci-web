@@ -10,7 +10,17 @@ const editor = ref<HTMLElement>()
 const start = computed(() => FACES.indexOf(cube.face) * 9)
 const current = computed(() => faces[cube.face])
 const excess = computed(() => palette.filter(f => cube.counts[f] > 9))
-const warning = computed(() => excess.value.map(f => faces[f].color + '色多了 ' + (cube.counts[f] - 9) + ' 格').join('，'))
+// 手机端的警告在格子上方，松手后再更新，避免画笔下的网格移位。
+const notice = computed<{ kind: string; text: string }>(previous => {
+  if (cube.draft && previous) return previous
+  if (excess.value.length) {
+    const extra = excess.value.map(f => faces[f].color + '色多了 ' + (cube.counts[f] - 9) + ' 格')
+    return { kind: 'warning', text: extra.join('，') + '，每色应有 9 格。' }
+  }
+  if (cube.error) return { kind: 'warning', text: cube.error }
+  if (cube.input === SOLVED) return { kind: 'success', text: '六面已复原。可以随机打乱，再试一次。' }
+  return { kind: 'hint', text: '选色后按住拖动连涂，单点同色格擦除。' }
+})
 function clearColors() {
   cube.edit(blank, true)
   if (window.matchMedia('(max-width: 56rem)').matches) {
@@ -52,11 +62,11 @@ function nextFace() {
       <button v-if="cube.remaining && !cube.input.slice(start, start + 9).includes('?')" class="bare next" @click="nextFace">下一面 <ArrowRight :size="14" /></button>
     </div>
     <div class="paint">
-      <div class="stickers" role="group" :aria-label="current.side + '面填色'">
+      <div class="stickers" data-paint role="group" :aria-label="current.side + '面填色'">
         <button v-for="n in 9" :key="n" class="sticker" :class="{empty: cube.input[start+n-1] === '?'}"
           :disabled="n === 5 || cube.computing" :data-sticker="start+n-1"
           :aria-label="current.side + '面第' + n + '格，' + stickerName(cube.input[start+n-1]) + (n === 5 ? '，固定中心' : '')"
-          :style="{ '--tile': colors[cube.input[start+n-1]] }" @click="cube.paint(start+n-1)">
+          :style="{ '--tile': colors[cube.input[start+n-1]] }" @click="!$event.detail && cube.paint(start+n-1)">
           <span v-if="n === 5">{{ cube.face }}</span>
         </button>
       </div>
@@ -69,10 +79,7 @@ function nextFace() {
         </button>
       </div>
     </div>
-    <p v-if="warning" class="warning" role="alert">{{ warning }}，每色应有 9 格。</p>
-    <p v-else-if="cube.error" class="warning" role="alert">{{ cube.error }}</p>
-    <p v-else-if="cube.input === SOLVED" class="success" role="status">六面已复原。可以随机打乱，再试一次。</p>
-    <p v-else class="hint">选色后点格子，再点擦除。数字为已填格数。</p>
+    <p :class="notice.kind" :role="notice.kind === 'warning' ? 'alert' : 'status'">{{ notice.text }}</p>
     <div class="actions">
       <button v-if="cube.computing" class="button" @click="cube.cancel">取消</button>
       <button v-else class="button" :disabled="cube.input === blank" @click="clearColors">

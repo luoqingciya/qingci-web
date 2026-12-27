@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BookOpen, Box, Grid2x2, Keyboard, Move3d, RotateCcw, Scan, Shuffle, X } from '@lucide/vue'
+import { BookOpen, Box, Brush, Grid2x2, Keyboard, Move3d, RotateCcw, Scan, Shuffle, X } from '@lucide/vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import SiteFooter from '../../components/SiteFooter.vue'
 import { useSiteStore } from '../../stores/site'
@@ -12,10 +12,13 @@ import CubePlayback from '../../features/cube/CubePlayback.vue'
 import { FACES, SOLVED, scramble } from '../../features/cube/logic'
 import { colors, faces, fromAlgorithm, stickerName } from '../../features/cube/model'
 import { useCube } from '../../features/cube/useCube'
+import { usePaintStroke } from '../../features/cube/usePaintStroke'
 
 const site = useSiteStore()
 const dialog = useDialog()
 const cube = useCube()
+const strokeEvents = usePaintStroke(cube)
+const paint3d = ref(false)
 const stage = ref<InstanceType<typeof CubeStage>>()
 const bench = ref<HTMLDivElement>()
 const guide = ref<HTMLDialogElement>()
@@ -83,14 +86,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
         <h1>三阶魔方复原</h1>
         <button class="bare help" @click="cube.pause(); guide?.showModal()"><BookOpen :size="17" />使用说明</button>
       </header>
-      <div ref="bench" class="bench">
+      <div ref="bench" class="bench" v-bind="strokeEvents">
         <section class="scene" aria-label="魔方预览">
           <div class="toolbar">
             <div role="group" aria-label="预览模式">
               <button class="bare" :aria-pressed="!flat" @click="flat = false"><Box :size="16" />立体</button>
               <button class="bare" :aria-pressed="flat" @click="flat = true"><Grid2x2 :size="16" />展开</button>
             </div>
-            <button v-if="!flat" class="bare reset-camera" title="视角回正" aria-label="视角回正" @click="stage?.resetView()"><Scan :size="18" />视角回正</button>
+            <div v-if="!flat">
+              <button v-if="!playback" class="bare brush" :aria-pressed="paint3d" :disabled="cube.computing" @click="paint3d = !paint3d">
+                <Brush :size="16" :style="paint3d ? { color: colors[cube.brush] } : undefined" />拖动填色
+              </button>
+              <button class="bare icon reset-camera" title="视角回正" aria-label="视角回正" @click="stage?.resetView()"><Scan :size="18" /></button>
+            </div>
           </div>
           <div class="preview" :class="{ flat }">
             <svg v-show="!flat" class="orbit" viewBox="0 0 400 400" fill="none" aria-hidden="true">
@@ -103,21 +111,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
               </g>
             </svg>
             <CubeStage v-show="!flat" ref="stage" :state="cube.state" :move="cube.turning"
+              :painting="paint3d && !playback && !cube.computing"
               :highlight="cube.moves[cube.step]" :duration="cube.duration" :colors="colors"
               @pick="cube.paint" @turned="cube.landed" />
-            <div v-if="flat" class="net" aria-label="魔方展开图">
+            <div v-if="flat" class="net" :data-paint="!playback && !cube.computing ? '' : undefined" aria-label="魔方展开图">
               <div v-for="(f, i) in FACES" :key="f" :style="{ gridArea: f }" class="net-face"
                 :class="{ selected: playback ? cube.moves[cube.step]?.[0] === f : cube.face === f }">
                 <button v-for="n in 9" :key="n" :disabled="playback || cube.computing"
+                  :data-index="i * 9 + n - 1"
                   :style="{background: colors[cube.state[i * 9 + n - 1]]}"
                   :aria-label="faces[f].side + '面第' + n + '格，' + stickerName(cube.state[i * 9 + n - 1])"
-                  @click="cube.paint(i * 9 + n - 1)">{{ n === 5 ? f : '' }}</button>
+                  @click="!$event.detail && cube.paint(i * 9 + n - 1)">{{ n === 5 ? f : '' }}</button>
               </div>
             </div>
           </div>
           <p class="scene-hint">
-            <template v-if="!flat"><Move3d :size="16" />拖动旋转视角{{ playback ? '，高亮层为下一步' : '，点按方格填色' }}</template>
-            <template v-else>{{ playback ? '每次转动结束后更新展开图' : '点按方格填色，点中心切换录入面' }}</template>
+            <template v-if="flat">{{ playback ? '每次转动结束后更新展开图' : '拖动可跨面连涂，点中心切换录入面' }}</template>
+            <template v-else-if="paint3d && !playback"><Brush :size="15" :style="{color: colors[cube.brush]}" />拖动涂{{ faces[cube.brush].color }}色，拖动空白处旋转视角</template>
+            <template v-else><Move3d :size="16" />拖动旋转视角{{ playback ? '，高亮层为下一步' : '，点按方格填色' }}</template>
           </p>
           <div v-if="!playback" class="prepare">
             <button class="bare" :disabled="cube.computing" @click="replaceInput(scramble())"><Shuffle :size="16" />随机打乱</button>
@@ -137,7 +148,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
         <h3>对准中心块</h3>
         <p>以白色中心朝上、绿色中心朝前、红色中心朝右为准。中心块的位置固定，录入其余 48 格即可。</p>
         <h3>照着实物填色</h3>
-        <p>选「录入实物」或「清空颜色」，再选要填的面。正对该面，按从左到右、从上到下的顺序对照颜色。四个侧面都让白色在上。录入顶面时让蓝色在上，底面则让绿色在上。</p>
+        <p>选「录入实物」或「清空颜色」，再选要填的面。正对该面，四个侧面都让白色在上。录入顶面时让蓝色在上，底面则让绿色在上。</p>
+        <p>选好颜色，在九宫格或展开图上按住拖动即可连涂。立体视图先打开「拖动填色」。每笔可一次撤销，单点同色格可擦除。色板上的数字是各色已填格数。</p>
         <h3>跟着步骤转动</h3>
         <p>回到白顶绿前，按「生成复原步骤」。U、D、L、R、F、B 分别指上、下、左、右、前、后面。正对要转的面看，R 是顺时针，R′ 是逆时针，R2 是半圈。左右键可前后步进，聚焦立体魔方时方向键用来旋转视角。</p>
         <p>颜色和进度仅保存在当前浏览器。若只是想试试，直接用示例或随机打乱即可。</p>
@@ -180,7 +192,8 @@ main { width:min(100% - 3rem, 69rem); margin:auto; flex:1; padding:clamp(1.2rem,
 }
 .toolbar div { gap:.2rem; }
 .toolbar .bare[aria-pressed=true] { color:var(--color-accent); background:var(--color-accent-soft); }
-.toolbar .reset-camera { padding-inline:.6rem; }
+.toolbar .reset-camera { padding:0; }
+.bench :deep([data-paint]) { touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
 .preview { position:relative; display:grid; place-items:center; flex:1; width:100%; min-height:20.5rem; }
 .orbit, .cube-stage { position:absolute; inset:0; margin:auto; }
 .orbit { width:min(100%,24rem); height:100%; color:var(--color-accent); pointer-events:none; }
@@ -233,5 +246,10 @@ main { width:min(100% - 3rem, 69rem); margin:auto; flex:1; padding:clamp(1.2rem,
   .net { width:95%; }
   .grip { font-size:.8rem; }
   .bench > section:not(.scene) { padding:.65rem .8rem 1rem; }
+}
+@media (max-width:23rem) {
+  .head { gap:.25rem; flex-wrap:nowrap; }
+  .head h1 { font-size:1.25rem; }
+  .toolbar .bare { padding-inline:.3rem; gap:.2rem; }
 }
 </style>

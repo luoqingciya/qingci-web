@@ -1,4 +1,4 @@
-import { reactive, computed, onBeforeUnmount, ref, watch } from 'vue'
+import { reactive, computed, onScopeDispose, ref, watch } from 'vue'
 import { FACES, SOLVED, reverseMove, validateCube, type Face } from './logic'
 import { framesFrom, readProgress } from './model'
 import { solveCube } from './solver'
@@ -10,6 +10,9 @@ export function useCube() {
   try { saved = localStorage.getItem(cacheKey) } catch { /* 禁用存储时仍可使用 */ }
   const start = readProgress(saved)
   const input = ref(start.input)
+  // 拖动时仅预览整笔颜色，松手才写入历史和本地存储。
+  const draft = ref('')
+  const visible = computed(() => draft.value || input.value)
   const moves = ref<string[]>(start.moves)
   const step = ref(start.step)
   const face = ref<Face>('F')
@@ -22,12 +25,12 @@ export function useCube() {
   const speed = ref(1)
   const direction = ref<-1 | 0 | 1>(0)
   const frames = computed(() => framesFrom(input.value, moves.value))
-  const state = computed(() => frames.value[step.value])
+  const state = computed(() => moves.value.length ? frames.value[step.value] : visible.value)
   const finished = computed(() => moves.value.length > 0 && step.value === moves.value.length)
   const turning = computed(() => direction.value === 1 ? moves.value[step.value]
     : direction.value === -1 ? reverseMove(moves.value[step.value - 1]) : '')
-  const remaining = computed(() => input.value.split('?').length - 1)
-  const counts = computed(() => Object.fromEntries(FACES.map(f => [f, input.value.split(f).length - 1])))
+  const remaining = computed(() => visible.value.split('?').length - 1)
+  const counts = computed(() => Object.fromEntries(FACES.map(f => [f, visible.value.split(f).length - 1])))
   const duration = computed(() => Math.round(620 / speed.value))
   let pending: AbortController | undefined
   let timer: number | undefined
@@ -39,7 +42,7 @@ export function useCube() {
   })
 
   function edit(next: string, resetFace = false) {
-    if (computing.value || moves.value.length || input.value === next) return
+    if (draft.value || computing.value || moves.value.length || input.value === next) return
     undoStack.value.push(input.value)
     if (undoStack.value.length > 120) undoStack.value.shift()
     redoStack.value = []
@@ -49,7 +52,7 @@ export function useCube() {
   }
 
   function paint(i: number) {
-    if (moves.value.length || computing.value) return
+    if (draft.value || moves.value.length || computing.value) return
     face.value = FACES[Math.floor(i / 9)]
     if (i % 9 === 4) return
     const next = input.value[i] === brush.value ? '?' : brush.value
@@ -57,7 +60,7 @@ export function useCube() {
   }
 
   function history(undo: boolean) {
-    if (moves.value.length || computing.value) return
+    if (draft.value || moves.value.length || computing.value) return
     const previous = (undo ? undoStack : redoStack).value.pop()
     if (!previous) return
     const stack = undo ? redoStack : undoStack
@@ -67,7 +70,7 @@ export function useCube() {
   }
 
   async function solve() {
-    if (computing.value || moves.value.length || input.value === SOLVED) return
+    if (draft.value || computing.value || moves.value.length || input.value === SOLVED) return
     error.value = validateCube(input.value) ?? ''
     if (error.value) return
     pending = new AbortController()
@@ -124,14 +127,14 @@ export function useCube() {
   function cancel() { pending?.abort() }
   function onVisibility() { if (document.hidden) pause() }
   document.addEventListener('visibilitychange', onVisibility)
-  onBeforeUnmount(() => {
+  onScopeDispose(() => {
     document.removeEventListener('visibilitychange', onVisibility)
     pause()
     cancel()
   })
 
   return reactive({
-    input, face, brush, state, computing, error, moves, step, finished, playing, speed, duration,
+    input: visible, draft, face, brush, state, computing, error, moves, step, finished, playing, speed, duration,
     remaining, counts, turning, undoStack, redoStack,
     edit, paint, history, solve, cancel, pause, rewind, advance, togglePlay, jump, landed,
   })

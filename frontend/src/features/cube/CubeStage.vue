@@ -8,6 +8,7 @@ const props = withDefaults(defineProps<{
   move?: string
   highlight?: string
   duration?: number
+  painting?: boolean
 }>(), { move: '', duration: 520 })
 const emit = defineEmits<{ pick: [index: number]; turned: [] }>()
 const uid = useId()
@@ -147,9 +148,10 @@ onBeforeUnmount(() => {
 
 <template>
   <svg class="cube-stage" viewBox="-2.7 -2.7 5.4 5.4" role="group" tabindex="0"
-    aria-label="三阶魔方预览，可拖动或使用方向键旋转，双击或按 Home 键回到初始视角"
+    :data-paint="painting ? '' : undefined"
+    :aria-label="painting ? '拖动贴纸连续填色，拖动空白处或使用方向键旋转视角' : '三阶魔方预览，可拖动或使用方向键旋转，双击或按 Home 键回到初始视角'"
     @pointerdown="startDrag" @pointermove="onDrag" @pointerup="endDrag"
-    @lostpointercapture="endDrag" @pointercancel="endDrag" @keydown="onKey">
+    @lostpointercapture="endDrag" @pointercancel="endDrag" @touchmove.prevent @keydown="onKey">
     <defs>
       <radialGradient :id="uid + '-shadow'">
         <stop stop-color="#040814" stop-opacity=".44" />
@@ -201,6 +203,8 @@ onBeforeUnmount(() => {
   -webkit-tap-highlight-color: transparent;
 }
 .cube-stage:active { cursor: grabbing; }
+.cube-stage[data-paint] [data-index] { cursor:crosshair; }
+.cube-stage:focus:not(:focus-visible) { outline:none; }
 .cube-stage:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -3px; }
 @media (hover: hover) {
   .cube-stage:not(:active) [data-index]:hover .sheen { stroke: #ffffffe0; stroke-width: .04; }
