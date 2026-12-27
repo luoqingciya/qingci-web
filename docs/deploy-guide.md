@@ -11,15 +11,19 @@
 
 ### 网关与后端健康检查
 
-所有 API、WebSocket 和站点元数据请求均由同一 Rust 服务 `qingci-gateway` 处理。容器内用 `127.0.0.1:8001/health` 检查进程，另用 `/api/health/db` 验证数据库。升级分容器部署时同时更新同一版本的 `api` 和 `web`。旧版代理规则也须同步替换。
+网站接口统一使用 `/api/v1/`。容器内用 `http://127.0.0.1:8001/api/v1/health` 检查 Rust 服务，用 `/api/v1/health/db` 验证数据库。独立的进程探针位于 `/api/v1/gateway/health`。
+
+**从无版本接口升级时**，先更新部署包中的 Compose 模板，让健康检查继承镜像的命令。分容器同时更新同一版本的 `api` 和 `web`。自建反向代理需要保留完整路径，同步更新登录限流、SSO 子请求和 `/api/v1/shell/ws` 的 WebSocket 规则。检查外部监控、定时任务和自写脚本中的旧地址。升级后刷新已经打开的网页，旧接口和未知版本返回 404。
+
+公开文件 `/uploads/`、短链接 `/go/`、托管站点 `/s/`、RSS 和站点地图沿用原地址。Git 子域的推送、Actions 工作流地址和 `/healthz` 保持不变。
 
 使用自建 OpenResty 直接代理 API 容器时，参考 [location 配置](../deploy/openresty/qingci-locations.conf)。宿主机网络模式下将 8001 绑定到宿主机回环地址。若外层代理指向内置 Nginx，继续转发到原有 HTTP 或 HTTPS 入口，无需对外开放网关端口。保留原始 Host、端口、协议和 WebSocket 升级头。具体路由见[开发指南](dev-guide.md#rust-routes)。
 
 升级后将以下域名换成自己的后台域名，检查两次响应是否都包含 `X-Qingci-Runtime: rust`。不携带 Cookie 时，初始化状态应返回 200，工作台仪表盘应返回 401。若仪表盘返回 404，请核对代理配置与容器版本。
 
 ```bash
-curl -sS -D - -o /dev/null https://admin.example.com/api/auth/setup/status | grep -Ei '^(HTTP/|x-qingci-runtime:)'
-curl -sS -D - -o /dev/null https://admin.example.com/api/ws/dashboard | grep -Ei '^(HTTP/|x-qingci-runtime:)'
+curl -sS -D - -o /dev/null https://admin.example.com/api/v1/auth/setup/status | grep -Ei '^(HTTP/|x-qingci-runtime:)'
+curl -sS -D - -o /dev/null https://admin.example.com/api/v1/ws/dashboard | grep -Ei '^(HTTP/|x-qingci-runtime:)'
 ```
 
 ## 二、联网安装
@@ -40,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.17。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.18。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.17-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.17-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.17-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.18-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.18-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.18-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.17
+version=v1.3.18
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -113,7 +117,7 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 
 1. 将 `git.example.com` 解析到对外提供 HTTPS 的服务器。GitHub Actions 需要能从运行器访问此地址。
 2. 一体化自动选择已落盘且覆盖该域名的证书，支持独立证书、多域名 SAN 和通配符。若未覆盖，在后台「证书与反代」上传 PEM 完整证书链和私钥，或申请新证书，勾选自动落盘和重载。已有证书可在「更多」选择「落盘」。仅覆盖 Git 子域的证书无需使用后台首次安装命令。
-3. 分容器及外层代理需独立配置 HTTPS，并将 Git 子域转发给内层 Nginx。保留 Host、Authorization 和 X-GitHub-OIDC，覆盖 X-Forwarded-Proto 为实际协议。在 `TRUSTED_PROXY_CIDRS` 只填写实际代理地址，限制内层端口的访问。允许 512 MiB 请求，建议关闭请求缓冲，支持 32 KiB 请求头和 600 秒传输超时。后台的 `/api/git-backup/repos/<标识>/run` 需允许最长 3600 秒响应时间。
+3. 分容器及外层代理需独立配置 HTTPS，并将 Git 子域转发给内层 Nginx。保留 Host、Authorization 和 X-GitHub-OIDC，覆盖 X-Forwarded-Proto 为实际协议。在 `TRUSTED_PROXY_CIDRS` 只填写实际代理地址，限制内层端口的访问。允许 512 MiB 请求，建议关闭请求缓冲，支持 32 KiB 请求头和 600 秒传输超时。后台的 `/api/v1/git-backup/repos/<标识>/run` 需允许最长 3600 秒响应时间。
 4. 裸机部署需安装 Git，确保服务用户可以执行，并将 `GIT_BACKUP_DIR` 指向持久、独立、仅服务用户可读写的目录，默认是工作目录下的 `git-backups`。避免挂载进静态站点或文件浏览。参照 [OpenResty 示例](../deploy/openresty/qingci-web.conf.example) 末尾的专用站点及 [Git 路由](../deploy/openresty/qingci-git-locations.conf)。
 5. 执行 `curl -fsS https://git.example.com/healthz` 应返回 `ok`。进入后台「基础设施 → Git 备份」按[接入与恢复指南](git-backup.md)配置推送凭据和 S3。此子域仅提供健康检查与推送，拒绝明文公网访问、拉取和管理请求。
 
@@ -219,7 +223,7 @@ bash allinone-manage.sh reindex
 docker compose exec -T api qingci-gateway rebuild-search
 ```
 
-访问 `/api/search?q=关键词&type=post`。`data.degraded=false` 表示引擎完成查询。若返回 true，检查服务健康、密钥、日志和索引。内置进程异常退出时文章搜索会降级。修复后重启并视情况重建索引。
+访问 `/api/v1/search?q=关键词&type=post`。`data.degraded=false` 表示引擎完成查询。若返回 true，检查服务健康、密钥、日志和索引。内置进程异常退出时文章搜索会降级。修复后重启并视情况重建索引。
 
 ## 五、升级和回退
 

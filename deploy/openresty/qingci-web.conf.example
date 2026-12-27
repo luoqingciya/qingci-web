@@ -66,9 +66,9 @@ server {
     # ★ 1Panel 建站后会自动生成 `include /opt/1panel/www/sites/<域名>/proxy/*.conf;`
     #   和一份默认 `proxy/root.conf`（内容是 `location ~ / { proxy_pass ... }`）。
     #   项目片段必须**整体替换**那份 root.conf，不能新增 qingci.conf —— 因为
-    #   正则 `location ~ /` 优先于 `/api/`、`/assets/` 等前缀 location，会全部抢走。
+    #   正则 `location ~ /` 优先于 `/api/v1/`、`/assets/` 等前缀 location，会全部抢走。
     #   具体命令见 docs/deploy-guide.md 第 11 步。
-    #   片段内已含 /api/、/uploads/proctor/、/uploads/、/assets/、/index.html、/ 六段
+    #   片段内已含 /api/v1/、/uploads/proctor/、/uploads/、/assets/、/index.html、/ 等
     #   location，**不含 upstream**（upstream 不能写在 server 块里）。
 }
 

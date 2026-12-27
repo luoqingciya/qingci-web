@@ -19,16 +19,16 @@ type Shared = Arc<AppState>;
 type Result<T = Json<Value>> = std::result::Result<T, ApiError>;
 pub fn router() -> Router<Shared> {
     let mut r = Router::new()
-        .route("/api/blog/admin/posts", get(list).post(create))
+        .route("/blog/admin/posts", get(list).post(create))
         .route(
-            "/api/blog/admin/posts/{id}",
+            "/blog/admin/posts/{id}",
             get(read).patch(edit).delete(remove),
         )
-        .route("/api/blog/admin/posts/{id}/publish", post(publish))
-        .route("/api/blog/admin/posts/from-share", post(from_share))
-        .route("/api/blog/admin/tags/{id}/merge", post(merge));
+        .route("/blog/admin/posts/{id}/publish", post(publish))
+        .route("/blog/admin/posts/from-share", post(from_share))
+        .route("/blog/admin/tags/{id}/merge", post(merge));
     for table in ["tags", "categories"] {
-        let name = format!("/api/blog/admin/{table}");
+        let name = format!("/blog/admin/{table}");
         r=r.route(&name,get(move|_:AuthUser,State(s):State<Shared>|async move{taxonomy(s,table).await})
  .post(move|_:AuthUser,State(s):State<Shared>,Json(v):Json<Value>|async move{save_term(s,table,None,v).await.map(|a|(StatusCode::CREATED,a))}))
  .route(&format!("{name}/{{id}}"),patch(move|_:AuthUser,State(s):State<Shared>,Path(id):Path<i64>,Json(v):Json<Value>|async move{save_term(s,table,Some(id),v).await})

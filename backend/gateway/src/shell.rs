@@ -20,15 +20,15 @@ type S = Arc<AppState>;
 type Result<T = Json<Value>> = std::result::Result<T, ApiError>;
 pub fn router() -> Router<S> {
     Router::new()
-        .route("/api/shell/hosts", get(hosts).post(create))
-        .route("/api/shell/hosts/{id}", put(update).delete(delete))
-        .route("/api/shell/hosts/{id}/fingerprint", post(pin).delete(clear))
-        .route("/api/shell/snippets", get(snippets).post(new_snippet))
+        .route("/shell/hosts", get(hosts).post(create))
+        .route("/shell/hosts/{id}", put(update).delete(delete))
+        .route("/shell/hosts/{id}/fingerprint", post(pin).delete(clear))
+        .route("/shell/snippets", get(snippets).post(new_snippet))
         .route(
-            "/api/shell/snippets/{id}",
+            "/shell/snippets/{id}",
             put(edit_snippet).delete(remove_snippet),
         )
-        .route("/api/shell/ticket", post(ticket))
+        .route("/shell/ticket", post(ticket))
 }
 #[derive(Serialize, sqlx::FromRow)]
 struct Host {

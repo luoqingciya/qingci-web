@@ -74,11 +74,11 @@ fn meta_json(r: &PasteRow) -> Value {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/platform/pastes", get(list_pastes).post(create_paste))
-        .route("/api/platform/pastes/{id}", delete(delete_paste))
-        .route("/api/platform/pastes/s/{slug}", get(get_paste_public))
+        .route("/platform/pastes", get(list_pastes).post(create_paste))
+        .route("/platform/pastes/{id}", delete(delete_paste))
+        .route("/platform/pastes/s/{slug}", get(get_paste_public))
         .route(
-            "/api/platform/pastes/s/{slug}/unlock",
+            "/platform/pastes/s/{slug}/unlock",
             post(unlock_paste_public),
         )
 }

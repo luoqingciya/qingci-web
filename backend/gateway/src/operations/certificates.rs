@@ -8,25 +8,22 @@ use qingci_accel::{acme, dns_providers};
 
 pub(super) fn router() -> Router<Shared> {
     Router::new()
-        .route("/api/ssl/overview", get(overview))
-        .route("/api/ssl/dns-accounts", get(dns_accounts).post(add_dns))
+        .route("/ssl/overview", get(overview))
+        .route("/ssl/dns-accounts", get(dns_accounts).post(add_dns))
+        .route("/ssl/dns-accounts/{id}", put(edit_dns).delete(delete_dns))
+        .route("/ssl/dns-accounts/{id}/verify", post(verify_dns))
+        .route("/ssl/acme-accounts", get(acme_accounts).post(add_acme))
         .route(
-            "/api/ssl/dns-accounts/{id}",
-            put(edit_dns).delete(delete_dns),
-        )
-        .route("/api/ssl/dns-accounts/{id}/verify", post(verify_dns))
-        .route("/api/ssl/acme-accounts", get(acme_accounts).post(add_acme))
-        .route(
-            "/api/ssl/acme-accounts/{id}",
+            "/ssl/acme-accounts/{id}",
             put(edit_acme).delete(delete_acme),
         )
-        .route("/api/ssl/certificates", get(certificates).post(create))
-        .route("/api/ssl/certificates/upload", post(upload))
-        .route("/api/ssl/certificates/{id}", put(edit).delete(delete))
-        .route("/api/ssl/certificates/{id}/issue", post(issue))
-        .route("/api/ssl/certificates/{id}/deploy", post(deploy))
-        .route("/api/ssl/certificates/{id}/download", get(download))
-        .route("/api/ssl/certificates/{id}/nginx-snippet", get(snippet))
+        .route("/ssl/certificates", get(certificates).post(create))
+        .route("/ssl/certificates/upload", post(upload))
+        .route("/ssl/certificates/{id}", put(edit).delete(delete))
+        .route("/ssl/certificates/{id}/issue", post(issue))
+        .route("/ssl/certificates/{id}/deploy", post(deploy))
+        .route("/ssl/certificates/{id}/download", get(download))
+        .route("/ssl/certificates/{id}/nginx-snippet", get(snippet))
 }
 static DNS: LazyLock<Vec<Value>> =
     LazyLock::new(|| serde_json::from_str(include_str!("dns_providers.json")).unwrap());

@@ -250,5 +250,5 @@ pub fn router() -> Router<App> {
         .route("/wrongbook/{qid}/solution", get(practice::solution))
         .route("/wrongbook/{qid}", delete(practice::remove))
         .route("/wrongbook/review", post(practice::review));
-    Router::new().nest("/api/exam", admin.merge(public))
+    Router::new().nest("/exam", admin.merge(public))
 }

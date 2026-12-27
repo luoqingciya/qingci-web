@@ -9,16 +9,16 @@ use sqlx::MySqlPool;
 use tower::ServiceExt;
 
 pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
-    let (status, setup) = req_json(app, Method::GET, "/api/auth/setup/status", None, None).await;
+    let (status, setup) = req_json(app, Method::GET, "/api/v1/auth/setup/status", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         setup["data"],
         json!({"initialized":true,"has_passkey":false,"requires_token":false})
     );
     for (method, path) in [
-        (Method::GET, "/api/auth/me"),
-        (Method::GET, "/api/search/status"),
-        (Method::PUT, "/api/home/config"),
+        (Method::GET, "/api/v1/auth/me"),
+        (Method::GET, "/api/v1/search/status"),
+        (Method::PUT, "/api/v1/home/config"),
     ] {
         let (status, body) = req_json(app, method, path, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -35,7 +35,7 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
     let (status, headers, bytes) = req_raw(
         app,
         Method::GET,
-        "/api/auth/me",
+        "/api/v1/auth/me",
         Some(cookie),
         None,
         Body::empty(),
@@ -68,7 +68,7 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
     let (_, headers, _) = req_raw(
         app,
         Method::GET,
-        "/api/auth/me",
+        "/api/v1/auth/me",
         Some(cookie),
         None,
         Body::empty(),
@@ -84,7 +84,7 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
     ] {
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/auth/logout")
+            .uri("/api/v1/auth/logout")
             .header(header::HOST, "admin.example.org")
             .header("x-forwarded-proto", "https")
             .header(header::COOKIE, cookie)
@@ -94,7 +94,7 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
-    let req=Request::builder().method(Method::PUT).uri("/api/home/config")
+    let req=Request::builder().method(Method::PUT).uri("/api/v1/home/config")
         .header(header::HOST,"admin.example.org").header("x-forwarded-proto","https")
         .header(header::ORIGIN,"https://admin.example.org").header(header::COOKIE,cookie)
         .header(header::CONTENT_TYPE,"application/json")
@@ -104,7 +104,7 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
     let (st, body) = req_json(
         app,
         Method::PUT,
-        "/api/home/config",
+        "/api/v1/home/config",
         Some(cookie),
         Some(json!({"theme":{"background_blur":3},"tagline":null,"icp_enabled":true})),
     )
@@ -115,9 +115,16 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
     assert_eq!(body["data"]["icp_enabled"], true);
     assert_eq!(body["data"]["hero_images"], json!(["/uploads/image.webp"]));
     assert!(body["data"].get("about_content").is_none());
-    let (_, about) = req_json(app, Method::GET, "/api/home/about", None, None).await;
+    let (_, about) = req_json(app, Method::GET, "/api/v1/home/about", None, None).await;
     assert_eq!(about["data"]["about_content"], "独立正文");
-    let (st, _) = req_json(app, Method::GET, "/api/search?q=rust&type=post", None, None).await;
+    let (st, _) = req_json(
+        app,
+        Method::GET,
+        "/api/v1/search?q=rust&type=post",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
 }
 
@@ -127,9 +134,9 @@ pub(super) async fn close(app: &Router, cookie: &str, pool: &MySqlPool) {
         .await
         .unwrap();
     for path in [
-        "/api/auth/me",
-        "/api/gateway/auth/verify",
-        "/api/search/status",
+        "/api/v1/auth/me",
+        "/api/v1/gateway/auth/verify",
+        "/api/v1/search/status",
     ] {
         let (status, _, _) =
             req_raw(app, Method::GET, path, Some(cookie), None, Body::empty()).await;
@@ -143,7 +150,7 @@ pub(super) async fn close(app: &Router, cookie: &str, pool: &MySqlPool) {
         let (st, h, _) = req_raw(
             app,
             Method::POST,
-            "/api/auth/logout",
+            "/api/v1/auth/logout",
             Some(cookie),
             None,
             Body::empty(),
@@ -155,6 +162,6 @@ pub(super) async fn close(app: &Router, cookie: &str, pool: &MySqlPool) {
             .unwrap()
             .contains("Max-Age=0"));
     }
-    let (st, _) = req_json(app, Method::GET, "/api/auth/me", Some(cookie), None).await;
+    let (st, _) = req_json(app, Method::GET, "/api/v1/auth/me", Some(cookie), None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }

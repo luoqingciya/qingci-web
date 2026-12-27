@@ -3,15 +3,15 @@ use axum::http::{Method, StatusCode};
 use serde_json::json;
 use std::path::Path;
 
-const ADMIN: &str = "/api/share/admin/shares";
+const ADMIN: &str = "/api/v1/share/admin/shares";
 
 pub(super) async fn verify(app: &axum::Router, cookie: &str, uploads: &Path) {
     let auth = Some(cookie);
     let text = json!({"content":"未授权"});
     for (method, path) in [
         (Method::POST, ADMIN),
-        (Method::PATCH, "/api/share/admin/shares/1"),
-        (Method::DELETE, "/api/share/admin/shares/1"),
+        (Method::PATCH, "/api/v1/share/admin/shares/1"),
+        (Method::DELETE, "/api/v1/share/admin/shares/1"),
     ] {
         let (status, body) = req_json(app, method, path, None, Some(text.clone())).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -79,7 +79,7 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, uploads: &Path) {
     let (_, read) = req_json(
         app,
         Method::GET,
-        &format!("/api/share/shares/{first_id}"),
+        &format!("/api/v1/share/shares/{first_id}"),
         None,
         None,
     )

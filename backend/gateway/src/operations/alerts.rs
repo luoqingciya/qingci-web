@@ -8,10 +8,10 @@ use sha2::Sha256;
 pub(super) fn router() -> Router<Shared> {
     Router::new()
         .route(
-            "/api/ops/alerts/config",
+            "/ops/alerts/config",
             axum::routing::get(get_config).put(save),
         )
-        .route("/api/ops/alerts/test", post(test))
+        .route("/ops/alerts/test", post(test))
 }
 pub(super) async fn load(s: &AppState) -> ResultValue {
     sqlx::query("INSERT IGNORE INTO ops_alert_configs (id,updated_at) VALUES(1,UTC_TIMESTAMP())")

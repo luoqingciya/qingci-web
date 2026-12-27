@@ -159,20 +159,17 @@ struct PortalItemUpdate {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/platform/portal", get(get_portal_public))
+        .route("/platform/portal", get(get_portal_public))
         .route(
-            "/api/platform/portal/items",
+            "/platform/portal/items",
             get(list_items_admin).post(create_item),
         )
         .route(
-            "/api/platform/portal/items/{id}",
+            "/platform/portal/items/{id}",
             put(update_item).delete(delete_item),
         )
-        .route("/api/platform/portal/sync-services", post(sync_services))
-        .route(
-            "/api/platform/modules",
-            get(get_modules).put(update_modules),
-        )
+        .route("/platform/portal/sync-services", post(sync_services))
+        .route("/platform/modules", get(get_modules).put(update_modules))
 }
 
 async fn get_portal_public(

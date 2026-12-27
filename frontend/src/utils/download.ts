@@ -26,7 +26,7 @@ export async function downloadAuthenticatedFile(
   fallbackFilename: string,
 ): Promise<void> {
   const response = await fetch(url, {
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: { Accept: '*/*' },
   })
 

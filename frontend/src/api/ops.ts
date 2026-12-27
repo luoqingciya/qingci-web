@@ -1,5 +1,5 @@
 /** 后台运维中心 API：主动告警配置、运行日志查看与安全操作审计。 */
-import { http } from './client'
+import { API_BASE, http } from './client'
 
 export type WebhookProvider = 'generic' | 'wecom' | 'dingtalk' | 'bark' | 'telegram'
 export type LogSource = 'app' | 'gateway' | 'nginx_error' | 'nginx_access'
@@ -224,7 +224,7 @@ export function fetchAlertHistory(page = 1, pageSize = 15): Promise<OpsAlertHist
 }
 
 export function logDownloadUrl(source: LogSource): string {
-  return `/api/ops/logs/download?source=${encodeURIComponent(source)}`
+  return `${API_BASE}/ops/logs/download?source=${encodeURIComponent(source)}`
 }
 
 export function banIpAddress(

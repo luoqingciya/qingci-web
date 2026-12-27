@@ -16,12 +16,22 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
   -keyout test/privkey.pem -out test/fullchain.pem
 echo "site" >/data/sites/site/index.html
 echo "site|static.example.test|0|0|0|index.html|0" >.static-sites.tsv
+echo "site|private.example.test|0|0|1|index.html|0" >>.static-sites.tsv
 echo "site|git.original.test|0|0|0|index.html|0" >>.static-sites.tsv
 cat >/etc/nginx/conf.d/test-upstream.conf <<'UPSTREAM'
 server {
     listen 127.0.0.1:8090;
     listen 127.0.0.1:8001;
-    location = /api/git-backup/repos/demo/run {
+    location = /api/v1/gateway/auth/verify {
+        if ($http_cookie != "test-session=1") { return 401; }
+        return 204;
+    }
+    location = /api/v1/shell/ws {
+        if ($http_upgrade != websocket) { return 400; }
+        if ($http_connection != upgrade) { return 400; }
+        return 204;
+    }
+    location = /api/v1/git-backup/repos/demo/run {
         if ($host != admin.example.test) { return 400; }
         if ($http_x_forwarded_proto != https) { return 400; }
         if ($http_cookie != "test-session=1") { return 401; }
@@ -39,6 +49,7 @@ server {
 }
 UPSTREAM
 echo "proxy.example.test|http://127.0.0.1:8090|0|20|0" >.proxy-rules.tsv
+echo "private-proxy.example.test|http://127.0.0.1:8090|0|20|1" >>.proxy-rules.tsv
 echo "Git.Original.test|http://127.0.0.1:8090|0|20|0" >>.proxy-rules.tsv
 cat >.redirects.tsv <<'RULES'
 git.original.test|/*|https://docs.test/invalid|302
@@ -103,10 +114,19 @@ nginx -t >/tmp/test.log 2>&1
 if grep -qi 'conflicting server name' /tmp/test.log; then cat /tmp/test.log; exit 1; fi
 nginx >/dev/null 2>&1
 expect https://git.original.test/healthz 200
-[[ $(request https://admin.example.test/api/git-backup/repos/demo/run -X POST -H 'Cookie: test-session=1') == "202 " ]]
-expect https://git.original.test/api/git-backup/repos/demo/run 404
+for path in /api /api/health /api/auth/password/login /api/v2/health; do
+  expect "https://admin.example.test$path" 404
+done
+[[ $(request https://admin.example.test/api/v1/shell/ws --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade') == "204 " ]]
+for host in private private-proxy; do
+  url="https://$host.example.test/"
+  [[ $(request "$url") == "302 "* ]]
+  [[ $(request "$url" -H 'Cookie: test-session=1') == "200 " ]]
+done
+[[ $(request https://admin.example.test/api/v1/git-backup/repos/demo/run -X POST -H 'Cookie: test-session=1') == "202 " ]]
+expect https://git.original.test/api/v1/git-backup/repos/demo/run 404
 expect https://git.original.test/ 404
-expect https://git.original.test/api/auth/setup/status 404
+expect https://git.original.test/api/v1/auth/setup/status 404
 expect https://git.original.test/Not-A-Slug.git/info/refs 404
 expect https://git.original.test/_demo.git/info/refs 404
 expect "https://git.original.test/$(printf '%064d' 1).git/info/refs" 404
@@ -133,7 +153,9 @@ for scheme in http https; do
   expect "$scheme://admin.original.test/LOGIN/" 200
   expect "$scheme://admin.original.test/old" 302 "$scheme://admin.original.test/certs"
   expect "$scheme://admin.example.test/old" 302 "$scheme://admin.example.test/certs"
-  for path in api/health _qingci_auth nginx-health .well-known/acme-challenge/test; do
+  expect "$scheme://example.test/api/v1/health" 200
+  expect "$scheme://example.test/api/health" 404
+  for path in _qingci_auth nginx-health .well-known/acme-challenge/test; do
     [[ $(request "$scheme://example.test/$path") != *docs.test* ]]
   done
   expect "$scheme://static.example.test/old" 301 "$scheme://static.example.test/new"
@@ -146,7 +168,7 @@ for scheme in http https; do
   for host in admin blog share exam other static proxy; do
     expect_camera "$scheme://$host.example.test/" ''
   done
-  for path in /s/example/ /uploads/example.svg /assets/example.js /api/health; do
+  for path in /s/example/ /uploads/example.svg /assets/example.js /api/v1/health; do
     expect_camera "$scheme://www.example.test$path" ''
   done
   expect "$scheme://legacy.test/start" 302 https://docs.test/legacy

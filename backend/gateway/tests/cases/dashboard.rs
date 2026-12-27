@@ -6,7 +6,7 @@ use chrono::{Duration, NaiveDateTime, Timelike, Utc};
 use serde_json::{json, Value};
 use sqlx::{MySqlConnection, MySqlPool, QueryBuilder};
 
-const ENDPOINT: &str = "/api/ws/dashboard";
+const ENDPOINT: &str = "/api/v1/ws/dashboard";
 
 async fn seed_tasks(db: &mut MySqlConnection, key: &str, start: NaiveDateTime) {
     let end = start + Duration::days(1);

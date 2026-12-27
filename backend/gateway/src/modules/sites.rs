@@ -211,27 +211,28 @@ const SITE_SELECT: &str =
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/platform/sites", get(list_sites).post(create_site))
+        .route("/platform/sites", get(list_sites).post(create_site))
+        .route("/platform/sites/{id}", put(update_site).delete(delete_site))
         .route(
-            "/api/platform/sites/{id}",
-            put(update_site).delete(delete_site),
-        )
-        .route(
-            "/api/platform/sites/{id}/deploy",
+            "/platform/sites/{id}/deploy",
             post(deploy_archive).layer(DefaultBodyLimit::max(MAX_ARCHIVE_BYTES + 2 * 1024 * 1024)),
         )
         .route(
-            "/api/platform/sites/{id}/files",
+            "/platform/sites/{id}/files",
             get(list_site_files)
                 .post(upload_single_file)
                 .delete(delete_site_file)
                 .layer(DefaultBodyLimit::max(MAX_SITE_FILE_BYTES)),
         )
-        .route("/api/platform/sites/{id}/releases", get(list_releases))
+        .route("/platform/sites/{id}/releases", get(list_releases))
         .route(
-            "/api/platform/sites/{id}/releases/{version}/restore",
+            "/platform/sites/{id}/releases/{version}/restore",
             post(restore_release),
         )
+}
+
+pub(crate) fn public_router() -> Router<Arc<AppState>> {
+    Router::new()
         .route("/s/{slug}", get(serve_site_root))
         .route("/s/{slug}/", get(serve_site_root))
         .route("/s/{slug}/{*rest}", get(serve_site_path))

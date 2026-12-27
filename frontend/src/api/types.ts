@@ -44,7 +44,7 @@ export interface SiteConfig {
   updated_at: string | null
 }
 
-/** 关于页内容（对应 GET /api/home/about 的 data）。 */
+/** 关于页内容（对应 GET /api/v1/home/about 的 data）。 */
 export interface AboutContent {
   about_content: string
   updated_at: string | null

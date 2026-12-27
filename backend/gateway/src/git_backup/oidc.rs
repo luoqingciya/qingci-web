@@ -226,11 +226,7 @@ mod tests {
             github_repo: "wrong/project".into(),
             epoch: issuance_policy().unwrap().1.epoch,
             token_hash: Some(sha256_hex("fixture")),
-            pending_since: None,
-            retry_after: None,
-            receiving: false,
-            refs_hash: None,
-            status: Status::default(),
+            ..Repo::default()
         };
         repo.save(&dir).unwrap();
         assert_eq!(

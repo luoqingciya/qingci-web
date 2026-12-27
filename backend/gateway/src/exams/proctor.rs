@@ -125,7 +125,7 @@ pub(super) async fn events(
 }
 
 fn url(id: i64) -> String {
-    format!("/api/exam/proctor/snapshots/{id}/file")
+    format!("{}/exam/proctor/snapshots/{id}/file", crate::API_V1)
 }
 fn missing() -> Error {
     err(33010, "抓拍记录不存在")

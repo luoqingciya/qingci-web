@@ -14,7 +14,7 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, pool: &MySqlPool) {
     .await
     .unwrap()
     .last_insert_id();
-    let path = format!("/api/blog/admin/posts/{post}/revisions");
+    let path = format!("/api/v1/blog/admin/posts/{post}/revisions");
     for uri in [&path, &format!("{path}/1")] {
         let (status, body) = req_json(app, Method::GET, uri, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -49,7 +49,7 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, pool: &MySqlPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(detail["data"], snapshot);
 
-    let other = format!("/api/blog/admin/posts/{}/revisions/{id}", post + 1);
+    let other = format!("/api/v1/blog/admin/posts/{}/revisions/{id}", post + 1);
     let (status, err) = req_json(app, Method::GET, &other, auth, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(err["code"], 30001);

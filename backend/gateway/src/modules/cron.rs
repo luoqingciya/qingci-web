@@ -174,13 +174,10 @@ struct CronUpdate {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/platform/cron", get(list_jobs).post(create_job))
-        .route(
-            "/api/platform/cron/{id}",
-            put(update_job).delete(delete_job),
-        )
-        .route("/api/platform/cron/{id}/run", post(run_job_now))
-        .route("/api/platform/cron/{id}/logs", get(list_job_logs))
+        .route("/platform/cron", get(list_jobs).post(create_job))
+        .route("/platform/cron/{id}", put(update_job).delete(delete_job))
+        .route("/platform/cron/{id}/run", post(run_job_now))
+        .route("/platform/cron/{id}/logs", get(list_job_logs))
 }
 
 const JOB_SELECT: &str =

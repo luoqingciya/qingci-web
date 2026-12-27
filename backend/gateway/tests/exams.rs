@@ -34,7 +34,7 @@ impl Client<'_> {
     ) -> (HeaderMap, Vec<u8>) {
         let req = Request::builder()
             .method(method)
-            .uri(format!("/api/exam{path}"))
+            .uri(format!("/api/v1/exam{path}"))
             .header(header::COOKIE, &self.cookie)
             .header(header::CONTENT_TYPE, mime)
             .header("x-real-ip", "203.0.113.9")
@@ -335,6 +335,7 @@ async fn exam_lifecycle() {
         )
         .await;
     let capture = format!("/proctor/snapshots/{}/file", snapshot["id"]);
+    assert_eq!(snapshot["url"], format!("/api/v1/exam{capture}"));
     guest.call("GET", &capture, Value::Null, 401).await;
     let (_, data) = admin
         .request("GET", &capture, vec![], "application/json", 200)
@@ -392,7 +393,7 @@ async fn exam_lifecycle() {
 
     // Two tabs trying to start at once must not acquire independent sessions.
     let other_start = || async {
-        let req = Request::post(format!("/api/exam{start}"))
+        let req = Request::post(format!("/api/v1/exam{start}"))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
                 json!({"name":"李四","student_no":"002","consent":true}).to_string(),

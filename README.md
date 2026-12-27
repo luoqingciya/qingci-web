@@ -43,7 +43,7 @@ bash allinone-manage.sh init
 | 个人工具公开入口 | `/go/{code}`、`/p/{slug}`、`/d/{token}` | 同左 | 短链毫秒级 302、AES-256-GCM 加密剪贴板（阅后即焚）、带提取码文件中转 |
 | 三阶魔方复原 | `www.<域名>/cube` | `/cube` | 拍照识别、六面填色、多方案求解与立体分步动画 |
 | 后台 & 运维平台 | `admin.<域名>` | `/admin` | 分为「概览 / 门户与内容 / 个人工具 / 服务托管 / 基础设施」5 大域 |
-| [Git 仓库备份](docs/git-backup.md) | `git.<域名>` 接收推送 | `/admin/git-backup` 管理 | 全站选择 GitHub Actions 或本机推送，暂存后按仓库定时打包到 S3 |
+| [Git 仓库备份](docs/git-backup.md) | `git.<域名>` 接收推送 | `/admin/git-backup` 管理 | 全站选择 GitHub Actions 或本机推送，定时仅将有变更的仓库打包到 S3，每仓库一个文件 |
 | 考试 & 刷题 | `exam.<域名>/{token}` | `/exam/:token` | 刷题、错题本、正式考试、切屏与截屏监考、统计与多格式导出 |
 
 ### 首页挂件
@@ -121,14 +121,14 @@ cargo run --locked -- migrate
 cargo run --locked -- serve
 ```
 
-后端只需启动一次。通过 `http://127.0.0.1:8001/api/health` 和 `/api/health/db` 核对进程及数据库。开发时通过下方 Vite 入口访问前后台。
+后端只需启动一次。通过 `http://127.0.0.1:8001/api/v1/health` 和 `/api/v1/health/db` 核对进程及数据库。开发时通过下方 Vite 入口访问前后台。
 
 ### 3. 启动前端
 
 ```bash
 cd frontend
 npm ci                                   # 推荐 Node 22.12+
-npm run dev                              # 监听 127.0.0.1:5173 并代理 /api 与 /uploads
+npm run dev                              # 监听 127.0.0.1:5173 并代理 /api/v1/ 与 /uploads
 ```
 
 > Passkey 的来源与域名必须匹配。使用 `RP_ID=localhost` 和 `RP_ORIGIN=http://localhost:5173` 时，浏览器也请访问 `http://localhost:5173`。

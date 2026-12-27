@@ -116,15 +116,15 @@ fn default_true() -> bool {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/platform/shortlinks", get(list_links).post(create_link))
         .route(
-            "/api/platform/shortlinks",
-            get(list_links).post(create_link),
-        )
-        .route(
-            "/api/platform/shortlinks/{id}",
+            "/platform/shortlinks/{id}",
             put(update_link).delete(delete_link),
         )
-        .route("/go/{code}", get(redirect_shortlink))
+}
+
+pub(crate) fn public_router() -> Router<Arc<AppState>> {
+    Router::new().route("/go/{code}", get(redirect_shortlink))
 }
 
 async fn list_links(

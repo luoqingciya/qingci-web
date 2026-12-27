@@ -86,15 +86,15 @@ struct DropDownloadQuery {
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route(
-            "/api/platform/drops",
+            "/platform/drops",
             get(list_drops)
                 .post(upload_drop)
                 .layer(DefaultBodyLimit::max(MAX_DROP_BYTES + 1024 * 1024)),
         )
-        .route("/api/platform/drops/{id}", delete(delete_drop))
-        .route("/api/platform/drops/s/{token}", get(get_drop_meta))
+        .route("/platform/drops/{id}", delete(delete_drop))
+        .route("/platform/drops/s/{token}", get(get_drop_meta))
         .route(
-            "/api/platform/drops/s/{token}/download",
+            "/platform/drops/s/{token}/download",
             get(download_drop_get).post(download_drop_post),
         )
 }

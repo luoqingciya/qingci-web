@@ -10,7 +10,7 @@ use sqlx::mysql::MySqlPoolOptions;
 use tokio::net::TcpListener;
 
 fn params(query: &str) -> Result<SearchQuery, ApiError> {
-    let uri: Uri = format!("/api/search?{query}").parse().unwrap();
+    let uri: Uri = format!("/api/v1/search?{query}").parse().unwrap();
     let Query(mut value) = Query::<SearchQuery>::try_from_uri(&uri)
         .map_err(|_| ApiError::param_invalid("bad query"))?;
     value.validate()?;

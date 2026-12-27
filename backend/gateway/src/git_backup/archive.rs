@@ -33,8 +33,46 @@ pub(super) struct Settings {
     #[serde(flatten)]
     plan: Plan,
     credentials_encrypted: Option<String>,
+    // Also identifies the destination of an in-flight PUT. Changing the
+    // interval, enabled flag or credentials does not invalidate receipts.
+    target_changed_at: Option<DateTime<Utc>>,
 }
 impl Settings {
+    fn next_target_at(&self, plan: &Plan, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        if self.credentials_encrypted.is_some()
+            && (self.plan.target != plan.target || self.plan.prefix != plan.prefix)
+        {
+            Some(now)
+        } else {
+            self.target_changed_at
+        }
+    }
+    pub(super) fn same_target(&self, repo: &Repo) -> bool {
+        repo.archived_target_at == self.target_changed_at
+    }
+    pub(super) fn pending_since(&self, repo: &Repo) -> Option<DateTime<Utc>> {
+        repo.refs_hash.as_ref()?;
+        let changed = repo.sending_since.or(repo.pending_since);
+        if repo.status.last_backup_at.is_some() && !self.same_target(repo) {
+            // A new destination needs one full snapshot even without a push.
+            return changed
+                .into_iter()
+                .chain(self.target_changed_at)
+                .min()
+                .or(repo.status.last_push_at);
+        }
+        if repo.refs_hash == repo.archived_refs_hash {
+            return None;
+        }
+        changed.or(repo.status.last_push_at)
+    }
+    fn due(&self, repo: &Repo, now: DateTime<Utc>) -> bool {
+        self.plan.enabled
+            && self.pending_since(repo).is_some_and(|t| {
+                now.signed_duration_since(t) >= TimeDelta::hours(self.plan.interval_hours)
+            })
+            && repo.retry_after.is_none_or(|t| now >= t)
+    }
     pub(super) fn public(&self) -> Value {
         let mut v = json!(&self.plan);
         v["configured"] = json!(self.credentials_encrypted.is_some());
@@ -78,6 +116,7 @@ pub(super) fn settings() -> Result<Settings> {
                 interval_hours: 24,
             },
             credentials_encrypted: None,
+            target_changed_at: None,
         }),
     )
 }
@@ -95,6 +134,7 @@ pub(super) async fn configure(_: AuthUser, Json(input): Json<Input>) -> Result {
     directory(&root())?;
     let _guard = lock(&root().join("storage.lock"))?;
     let old = settings()?;
+    let target_changed_at = old.next_target_at(&plan, Utc::now());
     let credentials_encrypted = if !access_key.is_empty() && !secret_key.is_empty() {
         Some(encrypt(&json!([access_key, secret_key]).to_string())?)
     } else if access_key.is_empty() && secret_key.is_empty() && old.plan.target == plan.target {
@@ -105,6 +145,7 @@ pub(super) async fn configure(_: AuthUser, Json(input): Json<Input>) -> Result {
     let config = Settings {
         plan,
         credentials_encrypted,
+        target_changed_at,
     };
     config.storage()?;
     save(&root().join("storage.json"), &config)?;
@@ -124,23 +165,21 @@ pub(super) async fn manual(
         let repo = run(&slug, false)
             .await?
             .ok_or_else(|| bad("此仓库暂无推送"))?;
-        Ok(private_response(repo.public(&policy()?, &host(&s), &slug)))
+        Ok(private_response(repo.public(
+            &policy()?,
+            &host(&s),
+            &slug,
+            &settings()?,
+        )))
     })
     .await
     .map_err(io)?
-}
-fn due(plan: &Plan, repo: &Repo, now: DateTime<Utc>) -> bool {
-    plan.enabled
-        && repo
-            .pending_since
-            .is_some_and(|t| now.signed_duration_since(t) >= TimeDelta::hours(plan.interval_hours))
-        && repo.retry_after.is_none_or(|t| now >= t)
 }
 pub(super) async fn tick() -> Result<()> {
     let cfg = settings()?;
     for slug in slugs()? {
         match Repo::load(&repo_dir(&slug)?) {
-            Ok(repo) if repo.receiving || due(&cfg.plan, &repo, Utc::now()) => {
+            Ok(repo) if repo.receiving || cfg.due(&repo, Utc::now()) => {
                 if let Err(error) = run(&slug, true).await {
                     tracing::warn!(%slug,?error,"Git 定时备份未完成")
                 }
@@ -165,10 +204,9 @@ async fn run(slug: &str, scheduled: bool) -> Result<Option<Repo>> {
     if repo.receiving {
         transport::reconcile(&dir, &mut repo).await?;
     }
-    if repo.status.last_push_at.is_none() || (scheduled && !due(&config.plan, &repo, Utc::now())) {
+    if repo.refs_hash.is_none() || (scheduled && !config.due(&repo, Utc::now())) {
         return Ok(None);
     }
-    let push = repo.status.last_push_at;
     let prefix = &config.plan.prefix;
     let file = format!(
         "{slug}/{}-{}.bundle",
@@ -203,6 +241,7 @@ async fn run(slug: &str, scheduled: bool) -> Result<Option<Repo>> {
             return Err(error);
         }
     };
+    begin_upload(&dir, &mut repo)?;
     drop(guard);
     let outcome = storage.put(&key, &stage.path().join("backup.bundle")).await;
     // A push or token change may have happened during the transfer. Wait for
@@ -218,27 +257,184 @@ async fn run(slug: &str, scheduled: bool) -> Result<Option<Repo>> {
     .map_err(io)?;
     let mut latest = Repo::load(&dir)?;
     if let Err(message) = outcome {
-        failure(&dir, &mut latest, &message)?;
+        // A concurrent push may already have restored the previous snapshot.
+        if latest.refs_hash == repo.refs_hash || config.pending_since(&latest).is_some() {
+            failure(&dir, &mut latest, &message)?;
+        }
         return Err(bad(message));
     }
+    record_success(&mut latest, &repo, &config, key, bytes);
+    latest.save(&dir)?;
+    Ok(Some(latest))
+}
+
+fn begin_upload(dir: &FsPath, repo: &mut Repo) -> Result<()> {
+    repo.sending_since = repo.sending_since.or(repo.pending_since.take());
+    repo.save(dir)
+}
+
+fn record_success(latest: &mut Repo, snapshot: &Repo, config: &Settings, key: String, bytes: u64) {
     latest.status.last_key = Some(key);
     latest.status.last_bytes = Some(bytes);
     latest.status.last_backup_at = Some(Utc::now());
     latest.status.last_error = None;
     latest.retry_after = None;
-    let current = settings()?.plan;
-    if latest.status.last_push_at == push
-        && current.target == config.plan.target
-        && current.prefix == config.plan.prefix
-    {
+    latest.archived_refs_hash.clone_from(&snapshot.refs_hash);
+    latest.archived_target_at = config.target_changed_at;
+    latest.sending_since = None;
+    if latest.refs_hash == snapshot.refs_hash || latest.refs_hash.is_none() {
         latest.pending_since = None;
+    } else {
+        latest.pending_since = latest.pending_since.or(latest.status.last_push_at);
     }
-    latest.save(&dir)?;
-    Ok(Some(latest))
 }
 
 fn failure(dir: &FsPath, repo: &mut Repo, message: &str) -> Result<()> {
+    repo.pending_since = repo.sending_since.take().or(repo.pending_since);
     repo.status.last_error = Some(message.to_owned());
     repo.retry_after = Some(Utc::now() + TimeDelta::minutes(15));
     repo.save(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hourly() -> Settings {
+        let mut cfg = settings().unwrap();
+        cfg.plan.enabled = true;
+        cfg.plan.interval_hours = 1;
+        cfg.credentials_encrypted = Some("configured".into());
+        cfg
+    }
+
+    fn at(minutes: i64) -> DateTime<Utc> {
+        DateTime::UNIX_EPOCH + TimeDelta::minutes(minutes)
+    }
+
+    fn delivered(cfg: &Settings) -> Repo {
+        let mut snapshot = Repo::default();
+        snapshot.record_refs(Some("a".into()), at(0));
+        let mut repo = Repo::default();
+        repo.record_refs(Some("a".into()), at(0));
+        record_success(&mut repo, &snapshot, cfg, "a.bundle".into(), 128);
+        repo
+    }
+
+    #[test]
+    fn scheduled_upload_requires_net_ref_changes() {
+        let cfg = hourly();
+        let mut repo = Repo::default();
+        assert!(!cfg.due(&repo, at(60)));
+        repo.record_refs(Some("a".into()), at(0));
+        repo.record_refs(Some("a".into()), at(10));
+        assert_eq!(repo.status.last_push_at, Some(at(0)));
+        repo.record_refs(Some("b".into()), at(20));
+        assert!(!cfg.due(&repo, at(59)));
+        assert!(cfg.due(&repo, at(60)));
+
+        let mut repo = delivered(&cfg);
+        repo.record_refs(Some("a".into()), at(80));
+        assert!(!cfg.due(&repo, at(170)));
+        repo.record_refs(Some("b".into()), at(180));
+        repo.record_refs(Some("a".into()), at(230));
+        assert_eq!(cfg.pending_since(&repo), None);
+        assert!(!cfg.due(&repo, at(240)));
+        repo.record_refs(None, at(250));
+        assert_eq!(cfg.pending_since(&repo), None);
+        repo.record_refs(Some("a".into()), at(260));
+        assert!(!cfg.due(&repo, at(340)));
+        assert_eq!(repo.status.last_key.as_deref(), Some("a.bundle"));
+    }
+
+    #[test]
+    fn failed_put_keeps_baseline_and_reverting_cancels_retry() {
+        let cfg = hourly();
+        let mut repo = delivered(&cfg);
+        repo.record_refs(Some("b".into()), at(90));
+        begin_upload(&root(), &mut repo).unwrap();
+        failure(&root(), &mut repo, "503").unwrap();
+        let mut repo = Repo::load(&root()).unwrap();
+        let retry = repo.retry_after.unwrap();
+        assert_eq!(cfg.pending_since(&repo), Some(at(90)));
+        assert!(!cfg.due(&repo, retry - TimeDelta::seconds(1)));
+        assert!(cfg.due(&repo, retry));
+        repo.record_refs(Some("a".into()), retry);
+        assert_eq!(cfg.pending_since(&repo), None);
+        assert!(repo.status.last_error.is_none() && repo.retry_after.is_none());
+    }
+
+    #[test]
+    fn receipt_only_covers_the_snapshot_sent_even_after_restart() {
+        let cfg = hourly();
+        let mut snapshot = delivered(&cfg);
+        snapshot.record_refs(Some("b".into()), at(90));
+        begin_upload(&root(), &mut snapshot).unwrap();
+        let mut latest = Repo::load(&root()).unwrap();
+        assert!(cfg.due(&latest, at(150)));
+        latest.record_refs(Some("c".into()), at(151));
+        latest.record_refs(Some("d".into()), at(152));
+        record_success(&mut latest, &snapshot, &cfg, "b.bundle".into(), 256);
+        latest.save(&root()).unwrap();
+        let mut snapshot = Repo::load(&root()).unwrap();
+        assert_eq!(cfg.pending_since(&snapshot), Some(at(151)));
+        assert!(!cfg.due(&snapshot, at(210)));
+        assert!(cfg.due(&snapshot, at(211)));
+
+        begin_upload(&root(), &mut snapshot).unwrap();
+        let mut latest = Repo::load(&root()).unwrap();
+        latest.record_refs(Some("e".into()), at(212));
+        latest.record_refs(Some("d".into()), at(213));
+        record_success(&mut latest, &snapshot, &cfg, "d.bundle".into(), 512);
+        assert_eq!(cfg.pending_since(&latest), None);
+    }
+
+    #[test]
+    fn destination_changes_require_a_fresh_snapshot_but_schedule_changes_do_not() {
+        let old = hourly();
+        let mut new = hourly();
+        new.plan.enabled = false;
+        new.plan.interval_hours = 2;
+        assert_eq!(old.next_target_at(&new.plan, at(70)), None);
+        new.plan.prefix = "another".into();
+        new.target_changed_at = old.next_target_at(&new.plan, at(71));
+        assert_eq!(new.target_changed_at, Some(at(71)));
+        let mut latest = delivered(&old);
+        assert_eq!(new.pending_since(&latest), Some(at(71)));
+        assert!(!new.due(&latest, at(191)));
+        new.plan.enabled = true;
+        assert!(new.due(&latest, at(191)));
+        save(&root().join("storage.json"), &new).unwrap();
+        latest.record_refs(Some("b".into()), at(192));
+        failure(&root(), &mut latest, "503").unwrap();
+        latest.record_refs(Some("a".into()), at(193));
+        assert!(latest.retry_after.is_some());
+        assert_eq!(new.pending_since(&latest), Some(at(71)));
+        let snapshot = delivered(&old);
+        record_success(&mut latest, &snapshot, &new, "another/a.bundle".into(), 128);
+        assert_eq!(new.pending_since(&latest), None);
+        let mut next = settings().unwrap();
+        next.plan.target.bucket = "new-bucket".into();
+        assert_eq!(new.next_target_at(&next.plan, at(200)), Some(at(200)));
+    }
+
+    #[test]
+    fn legacy_receipts_only_establish_a_baseline_for_clean_repositories() {
+        let mut data = json!({
+            "github_repo":"", "epoch":"epoch", "receiving":false, "refs_hash":"a",
+            "status":{"last_backup_at":at(60), "last_push_at":at(0)}
+        });
+        let path = root().join("repo.json");
+        save(&path, &data).unwrap();
+        let cfg = hourly();
+        let mut clean = Repo::load(&root()).unwrap();
+        assert_eq!(cfg.pending_since(&clean), None);
+        clean.record_refs(Some("b".into()), at(80));
+        clean.record_refs(Some("a".into()), at(90));
+        assert_eq!(cfg.pending_since(&clean), None);
+        data["pending_since"] = json!(at(80));
+        save(&path, &data).unwrap();
+        let dirty = Repo::load(&root()).unwrap();
+        assert!(cfg.due(&dirty, at(140)));
+    }
 }

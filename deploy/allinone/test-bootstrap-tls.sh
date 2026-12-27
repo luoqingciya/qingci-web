@@ -50,7 +50,7 @@ compose up -d --no-build --pull never --wait --wait-timeout 180
 bash allinone-manage.sh status | grep '内置 HTTPS 正常'
 port=$(compose port qingci 443)
 curl --noproxy '*' --resolve "admin.example.test:${port##*:}:127.0.0.1" --cacert ca.crt \
-  -fsS "https://admin.example.test:${port##*:}/api/auth/setup/status" | grep '"requires_token":true'
+  -fsS "https://admin.example.test:${port##*:}/api/v1/auth/setup/status" | grep '"requires_token":true'
 
 # A multi-domain certificate can serve the default app, static sites and a proxy.
 # Exercise reload twice to catch stale and duplicate 443 vhosts.
@@ -86,9 +86,9 @@ client=(curl -q --noproxy '*' -fsS --cacert ca.crt --resolve "admin.example.test
   -H "Origin: $admin" -H 'Content-Type: application/json')
 printf '{"username":"backupcheck","display_name":"Test","password":"Jv!5%s","setup_token":"%s"}' \
   "$(openssl rand -hex 18)" "$(sed -n 's/^SETUP_TOKEN=//p' "$ENV_FILE")" >setup.json
-"${client[@]}" -c cookies -d @setup.json "$admin/api/auth/setup" -o /dev/null
-"${client[@]}" -b cookies -X PUT -d '{"mode":"local"}' "$admin/api/git-backup/mode" -o /dev/null
-"${client[@]}" -b cookies -d '{"mode":"local","slug":"sample"}' "$admin/api/git-backup/repos" |
+"${client[@]}" -c cookies -d @setup.json "$admin/api/v1/auth/setup" -o /dev/null
+"${client[@]}" -b cookies -X PUT -d '{"mode":"local"}' "$admin/api/v1/git-backup/mode" -o /dev/null
+"${client[@]}" -b cookies -d '{"mode":"local","slug":"sample"}' "$admin/api/v1/git-backup/repos" |
   jq -er '.data.token | select(startswith("qgit_"))' >credential
 printf '#!/bin/sh\ncat "$TEST_CREDENTIAL"\n' >askpass
 chmod 700 askpass
@@ -101,6 +101,6 @@ git -C source -c user.name=Test -c user.email=test@example.invalid commit -qm in
 git -C source -c credential.helper= -c http.proxy= -c http.followRedirects=false \
   -c "http.curloptResolve=git.example.test:${port##*:}:127.0.0.1" \
   push -q "https://git@git.example.test:${port##*:}/sample.git" main
-"${client[@]}" -b cookies "$admin/api/git-backup/status" | jq -e '.data.repos[0] | .has_data and .pending' >/dev/null
+"${client[@]}" -b cookies "$admin/api/v1/git-backup/status" | jq -e '.data.repos[0] | .has_data and .pending' >/dev/null
 test "$(git -C source rev-parse main)" = "$(compose exec -T -u appuser qingci git -C /data/git-backups/repos/sample/mirror.git rev-parse main)"
 echo 'Git HTTPS 推送通过'

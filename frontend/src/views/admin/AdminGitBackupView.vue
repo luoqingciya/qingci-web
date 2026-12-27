@@ -127,7 +127,7 @@ onMounted(() => {
     <header class="head">
       <div>
         <h1 class="title">Git 备份</h1>
-        <p class="hint">服务器暂存推送，按计划将每个仓库打包成一个 .bundle 文件。</p>
+        <p class="hint">服务器暂存推送，定时只上传有变化的仓库，每个仓库生成一个 .bundle 文件。</p>
       </div>
       <div class="head__actions">
         <button class="button" :disabled="busy" @click="refresh"><RefreshCw :size="16" />刷新状态</button>
@@ -198,7 +198,7 @@ onMounted(() => {
             <button v-else-if="!repo.has_token" class="link" :disabled="busy" @click="action = { kind: 'rotate', repo }">生成凭据</button>
             <button v-else class="link" :disabled="busy" @click="action = { kind: 'guide', repo }">接入说明</button>
             <button class="button button--sm" :disabled="busy || !storage.configured || !repo.has_data"
-              :title="!storage.configured ? '请先配置对象存储' : !repo.has_data ? '请先推送代码' : ''"
+              :title="!storage.configured ? '请先配置对象存储' : !repo.has_data ? '请先推送代码' : '即使分支和标签没有变化，也会上传一份备份'"
               @click="run(repo)">
               <CloudUpload :size="16" />{{ running === repo.slug ? '备份中…' : '立即备份' }}
             </button>

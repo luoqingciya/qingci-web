@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Search, X, BookOpen, CalendarDays } from '@lucide/vue'
 /**
- * 搜索页（规划书第十二章：`/api/search?q=xxx`，结果按类型分组）。
+ * 搜索页（规划书第十二章：`/api/v1/search?q=xxx`，结果按类型分组）。
  *
  * 安全要点：命中片段里的 `<em>` 是**搜索引擎**插入的高亮标记，
  * 而片段原文来自用户内容，**没有被转义**。因此不能直接 `v-html`——

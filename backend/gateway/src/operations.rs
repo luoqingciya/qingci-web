@@ -42,10 +42,7 @@ pub fn router() -> Router<Shared> {
         .merge(logbook::router())
         .merge(nginx::router())
         .merge(status::router())
-        .route(
-            "/api/ops/runtime-settings",
-            get(settings).put(save_settings),
-        )
+        .route("/ops/runtime-settings", get(settings).put(save_settings))
 }
 
 pub fn start(state: Shared) {

@@ -15,7 +15,7 @@
 import { onUnmounted, ref, type Ref } from 'vue'
 import { UAParser } from 'ua-parser-js'
 
-import { ApiError, NETWORK_ERROR_CODE } from '../api/client'
+import { API_BASE, ApiError, NETWORK_ERROR_CODE } from '../api/client'
 import { reportClientInfo, reportProctorEvents, uploadProctorSnapshot } from '../api/exam'
 import {
   PROCTOR_EVENT,
@@ -222,12 +222,9 @@ export function useProctor(options: UseProctorOptions): UseProctorReturn {
   let tabCaptureTimer: number | undefined
   let stopped = false
 
-  /**
-   * `sendBeacon` 不走 axios，因此必须自己拼上 API 基址——
-   * 硬编码 `/api/...` 在设置了 `VITE_API_BASE`（前后端不同源）时会打到前端域名上。
-   */
+  // sendBeacon 与常规请求使用相同的网关地址。
   const eventsUrl = (): string =>
-    `${import.meta.env.VITE_API_BASE ?? '/api'}/exam/take/${encodeURIComponent(options.token)}/events`
+    `${API_BASE}/exam/take/${encodeURIComponent(options.token)}/events`
 
   function clearTimer(timer: number | undefined): undefined {
     if (timer !== undefined) window.clearTimeout(timer)

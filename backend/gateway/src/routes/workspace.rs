@@ -23,17 +23,17 @@ pub(super) use todos::{day_bounds, todo_payload, TodoRow, TODO_FIELDS};
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/ws/todos", get(todos::list).post(todos::create))
+        .route("/ws/todos", get(todos::list).post(todos::create))
         .route(
-            "/api/ws/todos/{id}",
+            "/ws/todos/{id}",
             get(todos::detail)
                 .patch(todos::update)
                 .delete(todos::delete),
         )
-        .route("/api/ws/todos/{id}/status", patch(todos::status))
-        .route("/api/ws/notes", get(notes::list).post(notes::create))
+        .route("/ws/todos/{id}/status", patch(todos::status))
+        .route("/ws/notes", get(notes::list).post(notes::create))
         .route(
-            "/api/ws/notes/{id}",
+            "/ws/notes/{id}",
             get(notes::detail)
                 .patch(notes::update)
                 .delete(notes::delete),

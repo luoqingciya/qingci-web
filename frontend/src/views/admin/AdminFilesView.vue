@@ -3,7 +3,7 @@ import { computed, ref, watch, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowUp, ChevronRight, Download, File, FileText, Folder, FolderOpen, HardDrive, Image, LockKeyhole, RefreshCw, Search, X } from '@lucide/vue'
 import ContentPage from '../../components/ContentPage.vue'
-import { http } from '../../api/client'
+import { API_BASE, http } from '../../api/client'
 
 type Entry = { name: string; dir: boolean; modified: number; size: number }
 type Listing = { entries: Entry[]; roots: { id: string; name: string }[]; limited: boolean }
@@ -35,7 +35,7 @@ function navigate(id: string, dir='') {
 const child = (name: string) => [...parts.value,name].join('/')
 const image = (e: Entry) => /\.(png|jpe?g|gif|webp|ico)$/i.test(e.name)
 const readable = (e: Entry) => /\.(txt|log|toml|csv|md|json|ya?ml|css|m?js|ts|html?|xml|svg|rs|vue|conf|ini|sh)$/i.test(e.name)
-const address = (e: Entry, inline=false) => (import.meta.env.VITE_API_BASE ?? '/api') + '/platform/files/content?' +
+const address = (e: Entry, inline=false) => API_BASE + '/platform/files/content?' +
   new URLSearchParams({root:root.value,path:child(e.name),preview:String(inline)})
 const size = (n: number) => {
   const i = Math.min(4,Math.floor(Math.log(Math.max(n,1))/Math.log(1024)))

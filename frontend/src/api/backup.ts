@@ -1,5 +1,5 @@
 /** 后台 WebDAV 全量/增量备份与恢复 API。 */
-import { http } from './client'
+import { API_BASE, http } from './client'
 
 export type BackupMode = 'full' | 'incremental'
 
@@ -184,7 +184,7 @@ export function exportRecoveryBundle(password: string): Promise<RecoveryBundleRe
 }
 
 export async function downloadLocalSnapshot(includeUploads = true): Promise<string> {
-  const resp = await fetch('/api/backup/local-export', {
+  const resp = await fetch(`${API_BASE}/backup/local-export`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },

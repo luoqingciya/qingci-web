@@ -37,7 +37,7 @@ case "$host" in
     0.0.0.0) host=127.0.0.1 ;;
     '[::]') host='[::1]' ;;
 esac
-url="http://$host:$port/api/health/db"
+url="http://$host:$port/api/v1/health/db"
 health() { curl --noproxy '*' -fsS --max-time 3 "$url" >/dev/null 2>&1; }
 
 # 核对程序、工作目录和 Linux 启动时间戳，避免旧 PID 文件误停其他进程。

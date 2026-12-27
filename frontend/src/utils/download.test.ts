@@ -38,7 +38,7 @@ describe('downloadAuthenticatedFile', () => {
       })),
     )
 
-    await downloadAuthenticatedFile('/api/exam/exams/1/export/json', 'fallback.json')
+    await downloadAuthenticatedFile('/api/v1/exam/exams/1/export/json', 'fallback.json')
 
     expect(anchor.download).toBe('测试.json')
     expect(anchor.href).toBe('blob:mock')
@@ -61,7 +61,7 @@ describe('downloadAuthenticatedFile', () => {
     )
 
     await expect(
-      downloadAuthenticatedFile('/api/exam/exams/1/export/xlsx', 'fallback.xlsx'),
+      downloadAuthenticatedFile('/api/v1/exam/exams/1/export/xlsx', 'fallback.xlsx'),
     ).rejects.toThrow('未登录')
   })
 })

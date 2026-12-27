@@ -147,15 +147,18 @@ pub(super) async fn isolate_host(State(s): State<Shared>, req: Request, next: Ne
 }
 pub fn router() -> Router<Shared> {
     Router::new()
-        .route("/api/git-backup/mode", put(switch))
-        .route("/api/git-backup/status", get(status))
-        .route("/api/git-backup/storage", put(archive::configure))
-        .route("/api/git-backup/test", post(archive::test))
-        .route("/api/git-backup/repos", post(create))
-        .route("/api/git-backup/repos/{slug}", put(change))
-        .route("/api/git-backup/repos/{slug}/rotate", post(rotate))
-        .route("/api/git-backup/repos/{slug}/revoke", post(revoke))
-        .route("/api/git-backup/repos/{slug}/run", post(archive::manual))
+        .route("/git-backup/mode", put(switch))
+        .route("/git-backup/status", get(status))
+        .route("/git-backup/storage", put(archive::configure))
+        .route("/git-backup/test", post(archive::test))
+        .route("/git-backup/repos", post(create))
+        .route("/git-backup/repos/{slug}", put(change))
+        .route("/git-backup/repos/{slug}/rotate", post(rotate))
+        .route("/git-backup/repos/{slug}/revoke", post(revoke))
+        .route("/git-backup/repos/{slug}/run", post(archive::manual))
+}
+pub(crate) fn push_router() -> Router<Shared> {
+    Router::new()
         .route(REFS, get(transport::advertise))
         .route(RECEIVE, post(transport::receive))
         .route(ACTIONS, put(transport::actions))
@@ -272,17 +275,22 @@ struct Status {
     last_bytes: Option<u64>,
     last_error: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct Repo {
     github_repo: String,
     epoch: String,
     token_hash: Option<String>,
     pending_since: Option<DateTime<Utc>>,
+    // Keep the original clock across retries and restarts, while new pushes
+    // during a PUT start a separate clock for the next snapshot.
+    sending_since: Option<DateTime<Utc>>,
     retry_after: Option<DateTime<Utc>>,
     // Persist the intent before Git moves any ref. Reconcile after a restart
     // even if the process died before writing the delivery receipt.
     receiving: bool,
     refs_hash: Option<String>,
+    archived_refs_hash: Option<String>,
+    archived_target_at: Option<DateTime<Utc>>,
     status: Status,
 }
 fn random() -> String {
@@ -324,18 +332,49 @@ fn slugs() -> Result<Vec<String>> {
 }
 impl Repo {
     fn load(dir: &FsPath) -> Result<Self> {
-        load(&dir.join("repo.json"))?.ok_or_else(|| ApiError::not_found("仓库不存在"))
+        let mut repo: Self =
+            load(&dir.join("repo.json"))?.ok_or_else(|| ApiError::not_found("仓库不存在"))?;
+        // Only a clean legacy repository can prove which refs were archived.
+        // Capture that baseline before the next push changes refs_hash.
+        if repo.archived_refs_hash.is_none()
+            && repo.status.last_backup_at.is_some()
+            && repo.pending_since.is_none()
+            && repo.sending_since.is_none()
+        {
+            repo.archived_refs_hash.clone_from(&repo.refs_hash);
+        }
+        Ok(repo)
     }
     fn save(&self, dir: &FsPath) -> Result<()> {
         save(&dir.join("repo.json"), self)
     }
-    fn public(&self, p: &Policy, host: &str, slug: &str) -> Value {
+    fn record_refs(&mut self, hash: Option<String>, now: DateTime<Utc>) {
+        if self.refs_hash == hash {
+            return;
+        }
+        self.refs_hash = hash;
+        self.status.last_push_at = self.refs_hash.as_ref().map(|_| now);
+        if self.refs_hash.is_none()
+            || (self.refs_hash == self.archived_refs_hash
+                && archive::settings().is_ok_and(|cfg| cfg.same_target(self)))
+        {
+            // Git cannot bundle an empty repository. Also cancel a pending
+            // retry if changes were reverted to the last successful snapshot.
+            self.pending_since = None;
+            self.sending_since = None;
+            self.status.last_error = None;
+            self.retry_after = None;
+        } else {
+            self.pending_since.get_or_insert(now);
+        }
+    }
+    fn public(&self, p: &Policy, host: &str, slug: &str, settings: &archive::Settings) -> Value {
         let url = format!("https://{host}/actions/{slug}.bundle");
         let workflow = include_str!("workflow.yml").replace("__PUSH_URL__", &url);
         let mut v = json!({
             "slug": slug, "mode": p.mode, "github_repo": self.github_repo,
             "has_token": self.token_hash.is_some() && self.epoch == p.epoch && !p.epoch.is_empty(),
-            "has_data": self.status.last_push_at.is_some(), "pending": self.pending_since.is_some(),
+            "has_data": self.status.last_push_at.is_some(), "pending": settings.pending_since(self).is_some(),
             "local_url": format!("https://git@{host}/{slug}.git"),
             "actions_url": url, "workflow": workflow
         });
@@ -349,23 +388,25 @@ impl Repo {
             return Err(bad("请先绑定 GitHub 仓库"));
         }
         self.epoch.clone_from(&p.epoch);
+        let settings = archive::settings()?;
         let token = format!("qgit_{}", random());
         self.token_hash = Some(sha256_hex(&token));
         self.save(dir)?;
         Ok(private_response(
-            json!({"token":token,"repo":self.public(p,host,slug)}),
+            json!({"token":token,"repo":self.public(p,host,slug,&settings)}),
         ))
     }
 }
 async fn status(_: AuthUser, State(s): State<Shared>) -> Result {
     let p = policy()?;
     let host = host(&s);
+    let settings = archive::settings()?;
     let repos = slugs()?
         .into_iter()
-        .map(|slug| Ok(Repo::load(&repo_dir(&slug)?)?.public(&p, &host, &slug)))
+        .map(|slug| Ok(Repo::load(&repo_dir(&slug)?)?.public(&p, &host, &slug, &settings)))
         .collect::<Result<Vec<_>>>()?;
     Ok(private_response(
-        json!({"mode":p.mode,"host":host,"storage":archive::settings()?.public(),"repos":repos}),
+        json!({"mode":p.mode,"host":host,"storage":settings.public(),"repos":repos}),
     ))
 }
 #[derive(Deserialize)]
@@ -388,13 +429,7 @@ async fn create(_: AuthUser, State(s): State<Shared>, Json(input): Json<Create>)
     }
     Repo {
         github_repo: source.github_repo,
-        epoch: String::new(),
-        token_hash: None,
-        pending_since: None,
-        retry_after: None,
-        receiving: false,
-        refs_hash: None,
-        status: Status::default(),
+        ..Repo::default()
     }
     .issue(&p, &dir, &host(&s), &input.slug)
 }
@@ -430,7 +465,12 @@ async fn revoke(_: AuthUser, State(s): State<Shared>, Path(slug): Path<String>) 
     let (_guard, dir, mut repo) = edit(&slug)?;
     repo.token_hash = None;
     repo.save(&dir)?;
-    Ok(private_response(repo.public(&policy()?, &host(&s), &slug)))
+    Ok(private_response(repo.public(
+        &policy()?,
+        &host(&s),
+        &slug,
+        &archive::settings()?,
+    )))
 }
 
 pub fn start() {

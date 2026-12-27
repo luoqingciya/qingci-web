@@ -1,4 +1,4 @@
-//! WebSSH 网关模块（`GET /api/shell/ws`）。
+//! WebSSH 网关模块（`GET /api/v1/shell/ws`）。
 //!
 //! 1. 校验 Origin 与并发会话上限；
 //! 2. 校验登录会话并单次消费绑定该会话的 AES-256-GCM 票据；
@@ -854,7 +854,7 @@ pub(crate) fn issue(
     }
     pending.insert(jti, exp);
     Ok(
-        serde_json::json!({"ticket":URL_SAFE_NO_PAD.encode(token),"expires_in":60,"ws_path":"/api/shell/ws"}),
+        serde_json::json!({"ticket":URL_SAFE_NO_PAD.encode(token),"expires_in":60,"ws_path":format!("{}/shell/ws",crate::API_V1)}),
     )
 }
 

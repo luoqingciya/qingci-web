@@ -19,13 +19,15 @@ use tokio_util::io::ReaderStream;
 type StateRef = State<Arc<AppState>>;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/platform/files", get(list))
-        .route("/api/platform/files/content", get(content))
-        .route("/uploads/{*path}", get(public))
+        .route("/platform/files", get(list))
+        .route("/platform/files/content", get(content))
         .route(
-            "/api/upload",
+            "/upload",
             post(upload).layer(DefaultBodyLimit::max(13 * 1024 * 1024)),
         )
+}
+pub(crate) fn public_router() -> Router<Arc<AppState>> {
+    Router::new().route("/uploads/{*path}", get(public))
 }
 fn roots(s: &AppState) -> Vec<(&'static str, &'static str, PathBuf)> {
     let mut all = vec![

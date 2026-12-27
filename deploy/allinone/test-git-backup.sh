@@ -128,7 +128,7 @@ request() {
 admin_request() {
   local method=$1 path=$2
   shift 2
-  request "$method" "$admin/api/$path" -H @session -H "Origin: $admin" -H 'Content-Type: application/json' "$@"
+  request "$method" "$admin/api/v1/$path" -H @session -H "Origin: $admin" -H 'Content-Type: application/json' "$@"
 }
 api() {
   admin_request "$@"
@@ -152,7 +152,7 @@ issued() {
   no_secrets "$meta"
 }
 
-request GET "$admin/api/git-backup/status"
+request GET "$admin/api/v1/git-backup/status"
 [[ $status == 401 ]]
 touch session
 printf '{"username":"releasecheck","display_name":"Git backup test","password":"Qx!9%s","setup_token":"%s"}' \
@@ -160,7 +160,7 @@ printf '{"username":"releasecheck","display_name":"Git backup test","password":"
 api POST auth/setup --data-binary @setup.json
 sed -nE 's/^[Ss]et-[Cc]ookie: (qingci_session=[^;]+);.*/Cookie: \1/p' headers >session
 [[ -s session ]]
-request GET "$host/api/git-backup/status" -H @session
+request GET "$host/api/v1/git-backup/status" -H @session
 [[ $status == 404 ]]
 request GET "$admin/demo.git/info/refs?service=git-receive-pack"
 [[ $status == 404 ]]
@@ -253,6 +253,20 @@ rm fail
 api POST "$repo/run" -d '{}'
 verify_backup manual
 
+# 同一个周期中先添加再删除标签，最终与上一次成功备份完全一致。
+# 以短暂的分支/标签变更验证真实 Git 接收链路，不需要等待一小时。
+previous_key=$(cat latest.key)
+remote_git local1 push -q "$remote" main:refs/tags/transient
+check_status '.data.repos[0].pending'
+remote_git local1 push -q "$remote" :refs/tags/transient
+check_status '.data.repos[0] | .has_data and (.pending | not)'
+push local1
+stop_process "$gateway"
+gateway=
+start_gateway
+check_status '.data.repos[0] | .has_data and (.pending | not)'
+[[ $(jq -r '.data.repos[0].last_key' body) == "$previous_key" && $(grep -cx PUT requests) == 1 ]]
+
 echo updated >>src/note
 git -C src commit -qam updated
 api POST "$repo/rotate" -d '{}'
@@ -310,6 +324,7 @@ for _ in {1..100}; do
   sleep 0.1
 done
 verify_backup scheduled "$snapshot" true
+jq -e '.pending_since != null and .pending_since != "2000-01-01T00:00:00Z" and .sending_since == null' "$meta" >/dev/null
 cmp src/random.bin scheduled/random.bin
 api POST "$repo/run" -d '{}'
 [[ $(grep -cx PUT requests) == 3 && $(cat latest.key) != "$scheduled_key" ]]

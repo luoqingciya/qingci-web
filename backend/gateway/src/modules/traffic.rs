@@ -172,7 +172,10 @@ pub async fn traffic_middleware(
     next: Next,
 ) -> Response {
     let path = req.uri().path().to_string();
-    let skip = path == "/health" || path == "/api/gateway/auth/verify" || path == "/api/health";
+    let skip = matches!(
+        path.strip_prefix(crate::API_V1),
+        Some("/gateway/health" | "/gateway/auth/verify" | "/health" | "/health/db")
+    );
     let start = Instant::now();
     let mut resp = next.run(req).await;
     resp.headers_mut().insert(
@@ -190,8 +193,8 @@ pub async fn traffic_middleware(
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/platform/traffic/summary", get(get_summary))
-        .route("/api/platform/traffic/reset", post(reset_summary))
+        .route("/platform/traffic/summary", get(get_summary))
+        .route("/platform/traffic/reset", post(reset_summary))
 }
 
 async fn get_summary(_user: AuthUser, State(state): State<Arc<AppState>>) -> Json<Value> {

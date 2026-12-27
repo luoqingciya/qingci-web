@@ -36,12 +36,16 @@ cargo run --locked -- migrate
 cargo run --locked -- serve
 ```
 
-另开终端运行 `curl -fsS http://127.0.0.1:8001/api/health/db`。随后按 [README](../README.md) 启动 Vite，在 `http://localhost:5173/admin/setup` 初始化账号。
+另开终端运行 `curl -fsS http://127.0.0.1:8001/api/v1/health/db`。随后按 [README](../README.md) 启动 Vite，在 `http://localhost:5173/admin/setup` 初始化账号。
 
 <a id="rust-routes"></a>
 ### 2. 请求如何分配
 
 网站对外只有一套后端服务。Nginx 或 Vite 将 API 和 WebSocket 统一代理至 8001。`src/main.rs` 创建连接池、HTTP 客户端和后台任务，`src/lib.rs` 的 `build_router` 合并各模块并安装中间件。新增请求应明确是否要求管理员会话，核对生产反代和本地代理均能到达同一处理函数。
+
+网站接口统一挂在 `/api/v1/`。Rust 模块注册相对路径，由 `build_router` 用 `API_V1` 挂载一次。新增接口时同步更新 `backend/gateway/tests/contracts.json`。前端通过 `src/api/client.ts` 发起相对请求，下载、预览和离开页面时的上报等直接访问使用 `API_BASE`。构建参数 `VITE_API_BASE` 可填写网关地址，已有的 `/api` 后缀会自动补齐版本。
+
+终端 WebSocket 使用 `/api/v1/shell/ws`。公开资源、SEO、短链接、静态托管和独立 Git 接收端保留各自的 URL，分别注册在版本路由之外。
 
 | 路径或功能 | `backend/gateway/src` 下的入口 |
 | --- | --- |
@@ -51,6 +55,7 @@ cargo run --locked -- serve
 | 上传与只读文件浏览 | `files.rs` |
 | 工作台扩展、提醒与规整 | `workspace_extra.rs`、`workspace_extra/` |
 | 备份、恢复与 WebDAV | `backup/` |
+| Git 接收、暂存、定时归档与 S3 上传 | `git_backup/` |
 | 证书、运维和通知 | `operations.rs`、`operations/` |
 | SSH 和 SFTP | `shell.rs`、`webssh.rs`、`sftp.rs` |
 | 个人服务平台 | `modules/` |
@@ -130,9 +135,9 @@ cargo test --locked -- --test-threads=1
 
 ### 2. 上传与文件浏览
 
-`POST /api/upload` 按用途校验上传文件，位图转换、SVG 处理由 `qingci_accel` 完成。`/uploads/` 只提供允许公开的资源，监考抓拍必须通过专用鉴权接口访问。
+`POST /api/v1/upload` 按用途校验上传文件，位图转换、SVG 处理由 `qingci_accel` 完成。`/uploads/` 只提供允许公开的资源，监考抓拍必须通过专用鉴权接口访问。
 
-管理员通过 `GET /api/platform/files` 列出目录，`GET /api/platform/files/content` 读取预览或下载。路径按所选根目录逐段校验，拒绝隐藏路径、上级目录、符号链接和特殊文件。宿主机目录通过可选只读挂载提供，详见[部署说明](deploy-guide.md#host-files)。其他服务器使用「终端」内的 SFTP。
+管理员通过 `GET /api/v1/platform/files` 列出目录，`GET /api/v1/platform/files/content` 读取预览或下载。路径按所选根目录逐段校验，拒绝隐藏路径、上级目录、符号链接和特殊文件。宿主机目录通过可选只读挂载提供，详见[部署说明](deploy-guide.md#host-files)。其他服务器使用「终端」内的 SFTP。
 
 ### 3. 工作台与 AI
 
@@ -146,13 +151,13 @@ cargo test --locked -- --test-threads=1
 
 ### 1. 考试和练习
 
-- `src/exams/mod.rs` 注册 `/api/exam` 路由，`admin.rs` 管理考试和名单，`questions.rs` 处理题目和批量导入。练习模式允许题库浏览、答案核对和错题本。正式考试在服务端检查开放状态、名单和答题期限，不能通过练习接口或公开搜索读取题库。
+- `src/exams/mod.rs` 注册 `/api/v1/exam` 路由，`admin.rs` 管理考试和名单，`questions.rs` 处理题目和批量导入。练习模式允许题库浏览、答案核对和错题本。正式考试在服务端检查开放状态、名单和答题期限，不能通过练习接口或公开搜索读取题库。
 - `submission.rs` 处理开考、续答、保存、交卷和人工阅卷。签名答卷令牌与考试和答卷绑定，设备限制使用会话随机值。服务端以数据库状态和截止时间为准，并发交卷以答卷行锁和唯一约束防止重复写入。若启用 `NOTIFY_EXAM_SUBMIT`，提交后异步通知。
 - 题库导入、客观题判分、统计和表格导出调用 `backend/rust/src/` 中的 `importers.rs`、`grading.rs`、`stats.rs` 和 `exporter.rs`。`report.rs` 组织统计、个人报告和导出，`pdf.rs` 生成 PDF。CSV 和 Excel 处理公式前缀，前端按下载响应头区分附件和 JSON 报错。
 
 ### 2. 监考
 
-`proctor.rs` 负责事件、心跳、抓拍和监控面板。抓拍压缩为 WebP 后保存至 `uploads/proctor/`，管理员使用 `/api/exam/proctor/snapshots/{id}/file` 访问。反代需阻止通过静态上传路径直接访问抓拍目录。登录设备及监考的来源 IP 依赖入口代理正确重写来源头，部署时应防止外部绕过反代直连网关。可选 `IP2REGION_XDB` 指定本地 IPv4 区域数据文件。
+`proctor.rs` 负责事件、心跳、抓拍和监控面板。抓拍压缩为 WebP 后保存至 `uploads/proctor/`，管理员使用 `/api/v1/exam/proctor/snapshots/{id}/file` 访问。反代需阻止通过静态上传路径直接访问抓拍目录。登录设备及监考的来源 IP 依赖入口代理正确重写来源头，部署时应防止外部绕过反代直连网关。可选 `IP2REGION_XDB` 指定本地 IPv4 区域数据文件。
 
 ### 3. 搜索
 
@@ -179,7 +184,7 @@ cargo test --locked -- --test-threads=1
 
 - **四层结构与设计系统规范**：`src/styles/global.css` `:root` 语义变量（8pt/4pt 间距 `--space-1`~`--space-12`、12 列响应式栅格 `.grid-12`/`.col-span-*` 与 `--grid-gutter`、5 级深度阴影 `--shadow-inset`/`--shadow-canvas`/`--shadow-card`/`--shadow-popover`/`--shadow-modal` + 顶部内高光 `--color-hairline`、同心圆角尺度 `--radius-xs(6px)`/`--radius-sm(8px)`/`--radius-md(12px)`/`--radius-lg(16px)`/`--radius-xl(20px)`/`--radius-pill`、`--z-nav: 30` 到 `--z-toast: 90` 单调递增层级、`--color-input` 输入框凹槽底色）→ `.app-bg` 背景层 → `global.css` 基础组件层（含 `.card--interactive`、`.button--sm/md/lg`、`.mono`、`@media print`）→ 各 `.vue` `<style scoped>` 仅写布局不覆写 `.link`/输入底色，`.item` 刻意保留组件语义不全局抽离。
 - **阅读与交互增强**：博客详情页在桌面端展示右侧吸顶目录、正文图片接入 `ImageLightbox`、分类与标签可点击筛选跳转；非后台内容页右下角提供遵循系统动效偏好的 `BackToTop`；`DialogHost` 统一支持 `optional`、`requireAnyField` 与纯化确认状态判断；后台评卷支持已评题目「修改评分」与 `?filter=pending` 入 URL。
-- **运行时主题**（`utils/theme.ts` `buildThemeVars`）：写入前先清空全部 `MANAGED_THEME_VARS`；三段渐变仅限默认金配色；主色上文字颜色按相对亮度（阈值 `0.179`）自动计算 `--color-on-accent`；后端 `PUT /api/home/config` 对 `theme` 做字段合并而非整对象覆盖；`useEcharts.ts` 提供 `readChartTheme()` 运行时读取 `:root` CSS 变量，使 ECharts 随自定义主色联动（同时保留 `CHART_THEME` 兜底与导出）。
+- **运行时主题**（`utils/theme.ts` `buildThemeVars`）：写入前先清空全部 `MANAGED_THEME_VARS`；三段渐变仅限默认金配色；主色上文字颜色按相对亮度（阈值 `0.179`）自动计算 `--color-on-accent`；后端 `PUT /api/v1/home/config` 对 `theme` 做字段合并而非整对象覆盖；`useEcharts.ts` 提供 `readChartTheme()` 运行时读取 `:root` CSS 变量，使 ECharts 随自定义主色联动（同时保留 `CHART_THEME` 兜底与导出）。
 
 ### 4. 安全渲染、UA 解析与前端测试
 
@@ -209,14 +214,14 @@ cargo test --locked -- --test-threads=1
 `qingci-gateway`（Axum + SQLx + Tokio）直接处理公开内容、全部后台读写、WebSSH/SFTP 和个人 Web 服务平台请求。
 
 - **共享基础设施**：
-  - `src/auth.rs`：`AuthUser` / `OptionalAuthUser` 提取器直接校验 `qingci_session` Cookie 的 SHA-256 摘要（查询 `sessions` / `users` 表）；`GET /api/gateway/auth/verify` 供 Nginx `auth_request` 子请求完成全站统一 SSO 鉴权并返回 `X-Qingci-User`。
+  - `src/auth.rs`：`AuthUser` / `OptionalAuthUser` 提取器直接校验 `qingci_session` Cookie 的 SHA-256 摘要（查询 `sessions` / `users` 表）；`GET /api/v1/gateway/auth/verify` 供 Nginx `auth_request` 子请求完成全站统一 SSO 鉴权并返回 `X-Qingci-User`。
   - `src/crypto.rs`：基于 `SECRET_KEY` 的用途隔离密钥派生（HMAC-SHA256）、AES-256-GCM 文本加解密（加密剪贴板）及加盐 SHA-256 提取码哈希。
 - **模块化子系统（`src/modules/`）**：
   - `sites.rs`：静态网站 CRUD、`.zip` / `.tar.gz` 原子发布（严格校验 Zip-Slip / 符号链接、限 5000 文件与 200 MB 解压上限、支持 `strip_root` 与 `replace`/`merge`）、单文件管理及 `/s/{slug}/` 子路径直服；变更同步 `.static-sites.tsv` 并触发 `CERT_RELOAD_CMD`。
   - `gateway_rules.rs`：自定义 301/302 重定向规则（同步 `.redirects.tsv`）与服务健康探针（60s 巡检反代与门户卡片，状态跃迁写入 `ops_audit_logs`）。
   - `portal.rs`：个人服务导航门户（公开访客仅见 `public`，管理员登录态可见 `admin` 与实时状态）、一键同步静态站/反代，以及模块开关与首页模式（`ops_kv_state.platform_modules`）。
   - `shortlinks.rs`：短链 CRUD 与 `/go/{code}` 毫秒级 302 跳转（支持过期时间与原子最大点击计数）。
-  - `pastes.rs`：AES-256-GCM 加密剪贴板（`GET /api/platform/pastes/s/{slug}` 对密码/阅后即焚仅返回元数据防预抓取误销毁，`POST .../unlock` 校验并消费）。
+  - `pastes.rs`：AES-256-GCM 加密剪贴板（`GET /api/v1/platform/pastes/s/{slug}` 对密码/阅后即焚仅返回元数据防预抓取误销毁，`POST .../unlock` 校验并消费）。
   - `fileshare.rs`：文件中转站（流式下载、SHA-256、提取码、过期清理与原子最大下载次数）。
   - `cron.rs`：HTTP 定时任务 / Webhook 自动化（15s 调度器，拦截 `169.254.169.254` 等云元数据地址，每任务保留最近 50 条日志）。
   - `traffic.rs`：全网关中间件实时统计总请求、状态码分布、平均延迟、热门路径与 24 小时滚动分桶。

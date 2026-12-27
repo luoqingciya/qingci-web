@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { API_PREFIX } from './src/api/base'
 
 const gateway = { target: 'http://127.0.0.1:8001', changeOrigin: false }
 
@@ -15,10 +16,12 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '^/(sitemap\\.xml|feed\\.xml|robots\\.txt|social-card/)': gateway,
-      '/api/shell/ws': { ...gateway, ws: true },
+      [`${API_PREFIX}/shell/ws`]: { ...gateway, ws: true },
       '/s/': gateway,
       '/go/': gateway,
-      '/api': gateway,
+      [`${API_PREFIX}/`]: gateway,
+      // 旧路径和未知版本直接返回 404，避免回落到 SPA 的 index.html。
+      '^/api(?:/|[?]|$)': { ws: true, bypass: () => false },
       '/uploads': gateway,
     },
   },

@@ -32,36 +32,33 @@ pub use password::{reset_password, verify_password};
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/auth/setup", post(password::setup))
-        .route("/api/auth/password/login", post(password::login))
-        .route("/api/auth/password/change", post(password::change))
+        .route("/auth/setup", post(password::setup))
+        .route("/auth/password/login", post(password::login))
+        .route("/auth/password/change", post(password::change))
         .route(
-            "/api/auth/sessions",
+            "/auth/sessions",
             get(sessions::list).delete(sessions::revoke_others),
         )
-        .route("/api/auth/sessions/{id}", delete(sessions::revoke))
-        .route("/api/auth/totp/setup", post(second::setup))
-        .route("/api/auth/totp/confirm", post(second::confirm))
-        .route("/api/auth/totp/disable", post(second::disable))
-        .route("/api/auth/totp/verify", post(second::verify))
-        .route("/api/auth/recovery/regenerate", post(second::regenerate))
-        .route("/api/auth/recovery/verify", post(second::recover))
+        .route("/auth/sessions/{id}", delete(sessions::revoke))
+        .route("/auth/totp/setup", post(second::setup))
+        .route("/auth/totp/confirm", post(second::confirm))
+        .route("/auth/totp/disable", post(second::disable))
+        .route("/auth/totp/verify", post(second::verify))
+        .route("/auth/recovery/regenerate", post(second::regenerate))
+        .route("/auth/recovery/verify", post(second::recover))
         .route(
-            "/api/auth/passkey/register/begin",
+            "/auth/passkey/register/begin",
             post(passkeys::begin_register),
         )
         .route(
-            "/api/auth/passkey/register/finish",
+            "/auth/passkey/register/finish",
             post(passkeys::finish_register),
         )
-        .route("/api/auth/passkey/login/begin", post(passkeys::begin_login))
+        .route("/auth/passkey/login/begin", post(passkeys::begin_login))
+        .route("/auth/passkey/login/finish", post(passkeys::finish_login))
+        .route("/auth/passkey/credentials", get(passkeys::list))
         .route(
-            "/api/auth/passkey/login/finish",
-            post(passkeys::finish_login),
-        )
-        .route("/api/auth/passkey/credentials", get(passkeys::list))
-        .route(
-            "/api/auth/passkey/credentials/{id}",
+            "/auth/passkey/credentials/{id}",
             patch(passkeys::rename).delete(passkeys::remove),
         )
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))

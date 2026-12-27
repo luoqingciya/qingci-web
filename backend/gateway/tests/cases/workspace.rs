@@ -6,8 +6,8 @@ use chrono::{Duration, NaiveTime, Timelike, Utc};
 use serde_json::{json, Value};
 use sqlx::MySqlPool;
 
-const TODOS: &str = "/api/ws/todos";
-const NOTES: &str = "/api/ws/notes";
+const TODOS: &str = "/api/v1/ws/todos";
+const NOTES: &str = "/api/v1/ws/notes";
 
 async fn success(
     app: &Router,
@@ -31,15 +31,15 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
     for (method, path) in [
         (Method::GET, TODOS),
         (Method::POST, TODOS),
-        (Method::GET, "/api/ws/todos/1"),
-        (Method::PATCH, "/api/ws/todos/1"),
-        (Method::PATCH, "/api/ws/todos/1/status"),
-        (Method::DELETE, "/api/ws/todos/1"),
+        (Method::GET, "/api/v1/ws/todos/1"),
+        (Method::PATCH, "/api/v1/ws/todos/1"),
+        (Method::PATCH, "/api/v1/ws/todos/1/status"),
+        (Method::DELETE, "/api/v1/ws/todos/1"),
         (Method::GET, NOTES),
         (Method::POST, NOTES),
-        (Method::GET, "/api/ws/notes/1"),
-        (Method::PATCH, "/api/ws/notes/1"),
-        (Method::DELETE, "/api/ws/notes/1"),
+        (Method::GET, "/api/v1/ws/notes/1"),
+        (Method::PATCH, "/api/v1/ws/notes/1"),
+        (Method::DELETE, "/api/v1/ws/notes/1"),
     ] {
         let (status, body) = req_json(app, method, path, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
@@ -47,13 +47,13 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
     }
 
     for path in [
-        "/api/ws/todos?status=3",
-        "/api/ws/todos?tz_offset_minutes=-841",
-        "/api/ws/todos?page=0",
-        "/api/ws/notes?order=unknown",
-        "/api/ws/notes?page_size=0",
-        "/api/ws/notes?page=9223372036854775807",
-        "/api/ws/notes/bad-id",
+        "/api/v1/ws/todos?status=3",
+        "/api/v1/ws/todos?tz_offset_minutes=-841",
+        "/api/v1/ws/todos?page=0",
+        "/api/v1/ws/notes?order=unknown",
+        "/api/v1/ws/notes?page_size=0",
+        "/api/v1/ws/notes?page=9223372036854775807",
+        "/api/v1/ws/notes/bad-id",
     ] {
         let (status, body) = req_json(app, Method::GET, path, Some(cookie), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");

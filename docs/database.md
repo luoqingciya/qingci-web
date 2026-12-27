@@ -86,8 +86,8 @@ pk_<表名>
 | --- | --- |
 | `site_config` | 单行表（默认主键 `id=1` 由迁移写入）：站点名、签名、`hero_images` JSON、`about_content`、`footer`、`social_links` JSON、ICP/公安备案字段、`favicon_url`、`theme` JSON |
 
-- `theme` JSON 含 `background_image`、`blur`、`dim`（仅在有背景图时生效）、`fixed`、`accent`、`accent_secondary`；`PUT /api/home/config` 对 `theme` 做字段合并，读接口缺失行时回退内存默认值。
-- `about_content` 不随 `/api/home/config` 下发，由 `/api/home/about` 单独返回。
+- `theme` JSON 含 `background_image`、`blur`、`dim`（仅在有背景图时生效）、`fixed`、`accent`、`accent_secondary`；`PUT /api/v1/home/config` 对 `theme` 做字段合并，读接口缺失行时回退内存默认值。
+- `about_content` 不随 `/api/v1/home/config` 下发，由 `/api/v1/home/about` 单独返回。
 
 ### 3. 博客与分享（`blog` / `share`）
 

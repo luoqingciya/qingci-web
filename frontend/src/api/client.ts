@@ -9,6 +9,7 @@
  * 因此组件与 store 里不需要判断 code，也不需要 try/catch 解包。
  */
 import axios, { type AxiosError, type AxiosRequestConfig } from 'axios'
+import { apiBase } from './base'
 
 export interface ApiEnvelope<T> {
   code: number
@@ -63,8 +64,10 @@ export class ApiError extends Error {
   }
 }
 
+export const API_BASE = apiBase(import.meta.env.VITE_API_BASE)
+
 const instance = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE ?? '/api',
+  baseURL: API_BASE,
   timeout: DEFAULT_TIMEOUT_MS,
   // 会话依赖 HttpOnly Cookie，必须携带凭证
   withCredentials: true,

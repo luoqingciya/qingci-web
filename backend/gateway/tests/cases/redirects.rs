@@ -3,7 +3,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::json;
 use std::path::Path;
 
-const RULES: &str = "/api/platform/redirects";
+const RULES: &str = "/api/v1/platform/redirects";
 
 pub(super) async fn verify(
     app: &axum::Router,
@@ -33,7 +33,7 @@ pub(super) async fn verify(
         json!({"domain":"a.-b.test"}),
         json!({"status_code":308}),
         json!({"source_path":"/a/../old"}),
-        json!({"source_path":"/api/auth"}),
+        json!({"source_path":"/api/v1/auth"}),
         json!({"source_path":"/old?x=a"}),
         json!({"source_path":"/.well-known/test"}),
         json!({"source_path":"/old%2F"}),

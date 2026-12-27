@@ -21,7 +21,7 @@ use tower::ServiceExt;
 async fn call(app: &Router, method: &str, url: &str, body: Value, expected: u16) -> Value {
     let mut req = Request::builder()
         .method(method)
-        .uri(format!("/api/{url}"))
+        .uri(format!("/api/v1/{url}"))
         .header(header::CONTENT_TYPE, "application/json");
     if expected != 401 {
         req = req.header(header::COOKIE, "qingci_session=ops-test")

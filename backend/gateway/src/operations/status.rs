@@ -3,8 +3,8 @@ use qingci_accel::sysinfo_ops::*;
 use std::{collections::HashMap, time::Instant};
 pub(super) fn router() -> Router<Shared> {
     Router::new()
-        .route("/api/system/status", get(status))
-        .route("/api/system/history", get(history))
+        .route("/system/status", get(status))
+        .route("/system/history", get(history))
 }
 #[derive(Deserialize)]
 struct Limits {
@@ -78,6 +78,6 @@ async fn status(_: AuthUser, State(s): State<Shared>) -> ResultJson {
         .map(|n| n * 1024);
     let version = env!("CARGO_PKG_VERSION");
     host["app"] = json!({"name":s.config.app_name,"env":s.config.app_env,"version":version,"runtime":"Rust","process_rss_bytes":rss,"accel":{"backend":"rust","version":version,"enabled":true}});
-    host["gateway"] = json!({"status":"up","latency_ms":null,"url":format!("http://{}/health",s.config.bind_addr)});
+    host["gateway"] = json!({"status":"up","latency_ms":null,"url":format!("http://{}{}/gateway/health", s.config.bind_addr, crate::API_V1)});
     Ok(ok(host))
 }

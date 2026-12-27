@@ -14,6 +14,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { API_BASE } from '../../api/client'
 import { fetchStudentReport, snapshotFileUrl } from '../../api/exam'
 import type { StudentReport } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
@@ -42,7 +43,7 @@ const downloadError = ref<string | null>(null)
 const knowledge = computed(() => report.value?.knowledge ?? [])
 const radarReady = computed(() => knowledge.value.length >= MIN_RADAR_AXES)
 const reportPdfUrl = computed(
-  () => `/api/exam/exams/${examId.value}/report/${submissionId.value}/pdf`,
+  () => `${API_BASE}/exam/exams/${examId.value}/report/${submissionId.value}/pdf`,
 )
 const pendingCount = computed(
   () => report.value?.answers.filter((item) => item.needs_manual_review).length ?? 0,

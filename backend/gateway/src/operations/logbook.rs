@@ -14,10 +14,10 @@ use tokio_util::io::ReaderStream;
 
 pub(super) fn router() -> Router<Shared> {
     Router::new()
-        .route("/api/ops/audit", get(audits))
-        .route("/api/ops/alerts/history", get(history))
-        .route("/api/ops/logs", get(logs))
-        .route("/api/ops/logs/download", get(download))
+        .route("/ops/audit", get(audits))
+        .route("/ops/alerts/history", get(history))
+        .route("/ops/logs", get(logs))
+        .route("/ops/logs/download", get(download))
 }
 pub async fn audit(
     state: &AppState,

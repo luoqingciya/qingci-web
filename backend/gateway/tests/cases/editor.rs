@@ -4,8 +4,8 @@ use qingci_gateway::{routes::release_scheduled, AppState};
 use serde_json::json;
 use std::sync::Arc;
 
-const POSTS: &str = "/api/blog/admin/posts";
-const TERMS: &str = "/api/blog/admin/categories";
+const POSTS: &str = "/api/v1/blog/admin/posts";
+const TERMS: &str = "/api/v1/blog/admin/categories";
 
 pub(super) async fn verify(app: &axum::Router, cookie: &str, state: &Arc<AppState>) {
     let auth = Some(cookie);
@@ -86,7 +86,7 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, state: &Arc<AppStat
 
     let publish = format!("{path}/publish");
     let future = json!({"status":1,"published_at":"2099-01-01T00:00:00Z","auto_share":true});
-    let shares = format!("/api/share/shares?keyword={suffix}");
+    let shares = format!("/api/v1/share/shares?keyword={suffix}");
     post(&publish, future.clone()).await;
     release_scheduled(state).await.unwrap();
     assert_eq!(get(&shares).await["total"], 0);
@@ -101,10 +101,10 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, state: &Arc<AppStat
     let result = get(&shares).await;
     assert_eq!(result["total"], 1);
     delete(&path).await;
-    let share = format!("/api/share/admin/shares/{}", result["items"][0]["id"]);
+    let share = format!("/api/v1/share/admin/shares/{}", result["items"][0]["id"]);
     let mood = format!("Mood{suffix}");
     call(Method::PATCH, &share, Some(json!({"mood":mood}))).await;
-    let mood_query = format!("/api/share/shares?keyword={mood}");
+    let mood_query = format!("/api/v1/share/shares?keyword={mood}");
     assert_eq!(get(&mood_query).await["total"], 1);
     assert_eq!(get(&format!("{mood_query}&mood=other")).await["total"], 0);
     delete(&share).await;
@@ -127,7 +127,7 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, state: &Arc<AppStat
     let result = get(&shares).await;
     assert_eq!(result["total"], 1);
     delete(&format!(
-        "/api/share/admin/shares/{}",
+        "/api/v1/share/admin/shares/{}",
         result["items"][0]["id"]
     ))
     .await;

@@ -48,16 +48,16 @@ fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>> {
 }
 pub fn router() -> Router<S> {
     Router::new()
-        .route("/api/backup/status", get(status))
-        .route("/api/backup/config", put(configure))
-        .route("/api/backup/test", post(test))
-        .route("/api/backup/run", post(run))
-        .route("/api/backup/sync", post(sync))
-        .route("/api/backup/local-export", post(export))
-        .route("/api/backup/recovery-bundle", post(bundle))
-        .route("/api/backup/records/{id}/preview", get(preview))
-        .route("/api/backup/records/{id}/restore", post(restore))
-        .route("/api/backup/records/{id}", delete(remove))
+        .route("/backup/status", get(status))
+        .route("/backup/config", put(configure))
+        .route("/backup/test", post(test))
+        .route("/backup/run", post(run))
+        .route("/backup/sync", post(sync))
+        .route("/backup/local-export", post(export))
+        .route("/backup/recovery-bundle", post(bundle))
+        .route("/backup/records/{id}/preview", get(preview))
+        .route("/backup/records/{id}/restore", post(restore))
+        .route("/backup/records/{id}", delete(remove))
 }
 #[derive(Serialize, sqlx::FromRow)]
 struct Config {

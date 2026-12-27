@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { fetchPublicFileDrop, type FileDropMeta } from '../../api/platform'
-import { ApiError } from '../../api/client'
+import { API_BASE, ApiError } from '../../api/client'
 import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
@@ -44,7 +44,7 @@ async function handleDownload(): Promise<void> {
   downloading.value = true
   errorMsg.value = ''
   try {
-    const resp = await fetch(`/api/platform/drops/s/${encodeURIComponent(token)}/download`, {
+    const resp = await fetch(`${API_BASE}/platform/drops/s/${encodeURIComponent(token)}/download`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: password.value }),

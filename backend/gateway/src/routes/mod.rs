@@ -22,49 +22,52 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .merge(editor::router())
         // Health checks
-        .route("/health", get(health::gateway_health))
-        .route("/api/health", get(health::api_health))
-        .route("/api/health/db", get(health::api_health_db))
-        .route("/api/auth/setup/status", get(account::setup_status))
-        .route("/api/auth/me", get(account::me))
-        .route("/api/auth/logout", post(account::logout))
-        .route("/api/search", get(search::search))
-        .route("/api/search/status", get(search::index_status))
-        .route("/api/ws/dashboard", get(dashboard::dashboard))
+        .route("/gateway/health", get(health::gateway_health))
+        .route("/health", get(health::api_health))
+        .route("/health/db", get(health::api_health_db))
+        .route("/auth/setup/status", get(account::setup_status))
+        .route("/auth/me", get(account::me))
+        .route("/auth/logout", post(account::logout))
+        .route("/search", get(search::search))
+        .route("/search/status", get(search::index_status))
+        .route("/ws/dashboard", get(dashboard::dashboard))
         .merge(workspace::router())
         // Home
         .route(
-            "/api/home/config",
+            "/home/config",
             get(home::get_config).put(home::update_config),
         )
-        .route("/api/home/about", get(home::get_about))
+        .route("/home/about", get(home::get_about))
         // Blog (public read) — /archive/all MUST precede /archive/{year}
-        .route("/api/blog/posts", get(blog::list_posts))
-        .route("/api/blog/posts/{slug}", get(blog::get_post))
-        .route("/api/blog/categories", get(blog::list_categories))
-        .route("/api/blog/tags", get(blog::list_tags))
-        .route("/api/blog/archive", get(blog::list_archive))
-        .route("/api/blog/archive/all", get(blog::list_archive_grouped))
-        .route("/api/blog/archive/{year}", get(blog::list_archive_year))
+        .route("/blog/posts", get(blog::list_posts))
+        .route("/blog/posts/{slug}", get(blog::get_post))
+        .route("/blog/categories", get(blog::list_categories))
+        .route("/blog/tags", get(blog::list_tags))
+        .route("/blog/archive", get(blog::list_archive))
+        .route("/blog/archive/all", get(blog::list_archive_grouped))
+        .route("/blog/archive/{year}", get(blog::list_archive_year))
         .route(
-            "/api/blog/admin/posts/{post_id}/revisions",
+            "/blog/admin/posts/{post_id}/revisions",
             get(revisions::list_revisions),
         )
         .route(
-            "/api/blog/admin/posts/{post_id}/revisions/{revision_id}",
+            "/blog/admin/posts/{post_id}/revisions/{revision_id}",
             get(revisions::get_revision),
         )
-        // SEO & RSS (root paths)
+        // Share
+        .route("/share/admin/shares", post(share::create_share))
+        .route(
+            "/share/admin/shares/{share_id}",
+            patch(share::update_share).delete(share::delete_share),
+        )
+        .route("/share/shares", get(share::list_shares))
+        .route("/share/shares/{share_id}", get(share::get_share))
+}
+
+pub(crate) fn public_router() -> Router<Arc<AppState>> {
+    Router::new()
         .route("/sitemap.xml", get(seo::sitemap))
         .route("/robots.txt", get(seo::robots))
         .route("/feed.xml", get(seo::feed))
         .route("/social-card/{slug}", get(seo::social_card))
-        // Share
-        .route("/api/share/admin/shares", post(share::create_share))
-        .route(
-            "/api/share/admin/shares/{share_id}",
-            patch(share::update_share).delete(share::delete_share),
-        )
-        .route("/api/share/shares", get(share::list_shares))
-        .route("/api/share/shares/{share_id}", get(share::get_share))
 }

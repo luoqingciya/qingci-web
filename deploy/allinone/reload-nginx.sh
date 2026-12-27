@@ -307,7 +307,7 @@ if [ -r "$PROXY_SRC" ]; then
       if [ "$p_auth" = "1" ]; then
         printf '    location = /_qingci_auth {\n'
         printf '        internal;\n'
-        printf '        proxy_pass http://127.0.0.1:8001/api/gateway/auth/verify;\n'
+        printf '        proxy_pass http://127.0.0.1:8001/api/v1/gateway/auth/verify;\n'
         printf '        proxy_pass_request_body off;\n'
         printf '        proxy_set_header Content-Length "";\n'
         printf '        proxy_set_header Cookie $http_cookie;\n'
@@ -395,7 +395,7 @@ if [ -r "$SITES_SRC" ]; then
       if [ "$s_auth" = "1" ]; then
         printf '    location = /_qingci_auth {\n'
         printf '        internal;\n'
-        printf '        proxy_pass http://127.0.0.1:8001/api/gateway/auth/verify;\n'
+        printf '        proxy_pass http://127.0.0.1:8001/api/v1/gateway/auth/verify;\n'
         printf '        proxy_pass_request_body off;\n'
         printf '        proxy_set_header Content-Length "";\n'
         printf '        proxy_set_header Cookie $http_cookie;\n'

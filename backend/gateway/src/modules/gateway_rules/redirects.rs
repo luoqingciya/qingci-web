@@ -25,8 +25,8 @@ use crate::AppState;
 
 pub(super) fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/platform/redirects", get(list).post(create))
-        .route("/api/platform/redirects/{id}", put(update).delete(delete))
+        .route("/platform/redirects", get(list).post(create))
+        .route("/platform/redirects/{id}", put(update).delete(delete))
 }
 
 fn default_true() -> bool {

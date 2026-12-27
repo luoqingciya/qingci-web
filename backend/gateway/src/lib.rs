@@ -31,6 +31,9 @@ use crate::config::GatewayConfig;
 use crate::modules::traffic::{traffic_middleware, TrafficTracker};
 use crate::webssh::WebSshState;
 
+/// All website API routes, including WebSockets, are relative to this mount.
+pub const API_V1: &str = "/api/v1";
+
 pub struct AppState {
     pub config: GatewayConfig,
     pub db: MySqlPool,
@@ -40,7 +43,7 @@ pub struct AppState {
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let mut app = Router::new()
+    let api = Router::new()
         .merge(routes::router())
         .merge(identity::router())
         .merge(workspace_extra::router())
@@ -50,9 +53,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(git_backup::router())
         .merge(operations::router())
         .merge(exams::router())
-        .route("/api/search/rebuild", axum::routing::post(indexer::rebuild))
+        .route("/search/rebuild", axum::routing::post(indexer::rebuild))
         .merge(modules::router())
-        .route("/api/shell/ws", get(webssh::ws_handler))
+        .route("/shell/ws", get(webssh::ws_handler));
+
+    // Public links and Git's wire protocol have their own stable URL schemes.
+    let mut app = Router::new()
+        .nest(API_V1, api)
+        .merge(routes::public_router())
+        .merge(files::public_router())
+        .merge(modules::sites::public_router())
+        .merge(modules::shortlinks::public_router())
+        .merge(git_backup::push_router())
         .layer(middleware::from_fn_with_state(state.clone(), auth::guard))
         .layer(middleware::from_fn_with_state(
             state.clone(),

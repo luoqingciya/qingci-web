@@ -13,6 +13,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { API_BASE } from '../../api/client'
 import { fetchExamStats } from '../../api/exam'
 import type { ExamStatistics } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
@@ -61,7 +62,7 @@ const OPTIONS: ExportOption[] = [
 ]
 
 function exportUrl(key: string): string {
-  return `/api/exam/exams/${examId.value}/export/${key}`
+  return `${API_BASE}/exam/exams/${examId.value}/export/${key}`
 }
 
 const downloading = ref<string | null>(null)

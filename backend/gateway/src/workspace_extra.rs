@@ -29,11 +29,11 @@ type Result<T = Response> = std::result::Result<T, ApiError>;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/ws/ai/status", get(ai::status))
-        .route("/api/ws/ai/parse-todo", post(ai::parse_todo))
-        .route("/api/ws/ai/summarize", post(ai::summarize))
-        .route("/api/ws/maintenance", get(maintenance::status))
-        .route("/api/ws/maintenance/run", post(maintenance::run))
+        .route("/ws/ai/status", get(ai::status))
+        .route("/ws/ai/parse-todo", post(ai::parse_todo))
+        .route("/ws/ai/summarize", post(ai::summarize))
+        .route("/ws/maintenance", get(maintenance::status))
+        .route("/ws/maintenance/run", post(maintenance::run))
 }
 
 pub async fn remind(state: &AppState) -> Result<Value> {

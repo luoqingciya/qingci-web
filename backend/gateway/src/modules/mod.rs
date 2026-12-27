@@ -19,7 +19,7 @@ use crate::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/gateway/auth/verify", get(auth::verify_auth_request))
+        .route("/gateway/auth/verify", get(auth::verify_auth_request))
         .merge(sites::router())
         .merge(gateway_rules::router())
         .merge(portal::router())

@@ -54,12 +54,8 @@ services:
       options:
         max-size: "20m"
         max-file: "5"
+    # 继承镜像内置的探活命令，回滚时自动使用对应版本的 API 路径。
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "curl -fsS http://127.0.0.1/nginx-health >/dev/null && curl -fsS http://127.0.0.1:8001/api/health/db >/dev/null",
-        ]
       interval: 30s
       timeout: 5s
       retries: 3

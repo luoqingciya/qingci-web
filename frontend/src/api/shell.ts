@@ -1,5 +1,6 @@
 /** 后台远程终端（WebSSH）API：主机书签、TOFU 指纹管理与 Rust 网关一次性加密票据。 */
-import { http } from './client'
+import { API_PREFIX } from './base'
+import { API_BASE, http } from './client'
 
 export type SshAuthType = 'password' | 'key'
 
@@ -79,10 +80,13 @@ export function issueSshTicket(payload: SshTicketPayload): Promise<SshTicketResu
   return http.post<SshTicketResult>('/shell/ticket', payload)
 }
 
-/** 构造同源 WebSSH WebSocket 地址（自动适配 http/https -> ws/wss）。 */
-export function shellWsUrl(wsPath = '/api/shell/ws'): string {
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}${wsPath}`
+/** WebSSH 使用与票据请求相同的网关，按页面或网关协议选择 ws / wss。 */
+export function shellWsUrl(wsPath = API_PREFIX + '/shell/ws'): string {
+  const url = new URL(API_BASE, window.location.origin)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  if (!wsPath.startsWith(API_PREFIX + '/')) throw new Error('终端票据的 WebSocket 路径无效')
+  url.pathname += wsPath.slice(API_PREFIX.length)
+  return url.href
 }
 
 export interface ShellSnippetRecord {

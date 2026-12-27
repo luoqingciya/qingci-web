@@ -10,7 +10,7 @@ use axum::{
 use http_body_util::BodyExt;
 use qingci_gateway::{
     auth::sha256_hex,
-    backup,
+    build_router,
     config::{normalize_database_url, GatewayConfig},
     modules::traffic::TrafficTracker,
     webssh::WebSshState,
@@ -59,7 +59,7 @@ async fn dav(State(store): State<Store>, method: Method, uri: Uri, body: Bytes) 
 async fn call(app: &Router, method: &str, url: &str, body: Value, status: u16) -> Value {
     let req = Request::builder()
         .method(method)
-        .uri(format!("/api/backup/{url}"))
+        .uri(format!("/api/v1/backup/{url}"))
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, "qingci_session=backup-test")
         .body(Body::from(body.to_string()))
@@ -144,7 +144,7 @@ async fn backup_roundtrip_one_connection() {
     let store = Store::default();
     let remote = Router::new().fallback(dav).with_state(store.clone());
     let server = tokio::spawn(async move { axum::serve(listener, remote).await.unwrap() });
-    let app = backup::router().with_state(Arc::new(AppState {
+    let app = build_router(Arc::new(AppState {
         webssh: Arc::new(WebSshState::new(&config.secret_key, vec![], 1, 600)),
         config,
         db: db.clone(),

@@ -78,13 +78,13 @@ async function submit(task: 'save' | 'test') {
     </div>
     <div class="schedule">
       <label class="control-row">
-        <span>定时上传<small>关闭后仍可手动备份。</small></span>
+        <span>定时上传<small>手动备份始终上传当前快照。</small></span>
         <input v-model="form.enabled" class="admin-switch" type="checkbox" role="switch" />
       </label>
       <label class="field">间隔小时数（1 至 720）
         <input v-model.number="form.interval_hours" type="number" min="1" max="720" step="1" class="input" required />
       </label>
-      <p v-if="form.enabled" class="hint">从每个仓库首次待备份的推送开始计时。期间多次推送合并为一个最新快照，失败后 15 分钟重试。</p>
+      <p v-if="form.enabled" class="hint">从每个仓库首次变更开始计时。到期时，分支和标签与上次成功备份一致就跳过，包括期间变更后又恢复原状的情况。否则仅上传最新快照，失败后 15 分钟重试。</p>
     </div>
     <p v-if="error" class="hint hint--error" role="alert">{{ error }}</p>
     <p v-else-if="tested && !dirty" class="hint hint--ok" role="status">可访问存储桶。写入权限请通过手动备份确认。</p>

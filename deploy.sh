@@ -107,4 +107,4 @@ else
 fi
 manage migrate
 manage restart
-echo '部署完成。请确认前端静态目录和 /api 反向代理已指向本机网关。'
+echo '部署完成。请确认前端静态目录和 /api/v1/ 反向代理已指向本机网关。'

@@ -1,5 +1,5 @@
 /** 后台域名 SSL 证书、DNS 账户与 ACME 账户 API。 */
-import { http } from './client'
+import { API_BASE, http } from './client'
 
 export type DnsProviderCode = 'huawei' | 'webhook' | 'cloudflare' | 'aliyun' | 'dnspod'
 export type AcmeProviderCode =
@@ -338,5 +338,5 @@ export function fetchNginxSnippet(id: number): Promise<NginxSnippetResult> {
 }
 
 export function certificateDownloadUrl(id: number, part: 'fullchain' | 'privkey'): string {
-  return `/api/ssl/certificates/${id}/download?part=${part}`
+  return `${API_BASE}/ssl/certificates/${id}/download?part=${part}`
 }

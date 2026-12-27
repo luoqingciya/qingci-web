@@ -238,8 +238,8 @@ async fn test_platform_modules_end_to_end() {
     let invalid: Value =
         serde_json::from_str(include_str!("fixtures/invalid_public_content.json")).unwrap();
     for (group, method, path) in [
-        ("home", Method::PUT, "/api/home/config"),
-        ("share", Method::POST, "/api/share/admin/shares"),
+        ("home", Method::PUT, "/api/v1/home/config"),
+        ("share", Method::POST, "/api/v1/share/admin/shares"),
     ] {
         for (case, input) in invalid[group].as_object().unwrap() {
             let (status, body) = req_json(
@@ -266,7 +266,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, _, _) = req_raw(
         &app,
         Method::GET,
-        "/api/gateway/auth/verify",
+        "/api/v1/gateway/auth/verify",
         None,
         None,
         Body::empty(),
@@ -276,7 +276,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, hdrs, _) = req_raw(
         &app,
         Method::GET,
-        "/api/gateway/auth/verify",
+        "/api/v1/gateway/auth/verify",
         Some(&cookie),
         None,
         Body::empty(),
@@ -289,7 +289,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, val) = req_json(
         &app,
         Method::POST,
-        "/api/platform/sites",
+        "/api/v1/platform/sites",
         Some(&cookie),
         Some(json!({ "name": "Demo Docs", "slug": "demo-docs", "spa_fallback": true })),
     )
@@ -304,7 +304,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, _, _) = req_raw(
         &app,
         Method::POST,
-        &format!("/api/platform/sites/{site_id}/deploy"),
+        &format!("/api/v1/platform/sites/{site_id}/deploy"),
         Some(&cookie),
         Some(&format!("multipart/form-data; boundary={b}")),
         Body::from(body),
@@ -328,7 +328,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, _, bytes) = req_raw(
         &app,
         Method::POST,
-        &format!("/api/platform/sites/{site_id}/deploy"),
+        &format!("/api/v1/platform/sites/{site_id}/deploy"),
         Some(&cookie),
         Some(&format!("multipart/form-data; boundary={b2}")),
         Body::from(body2),
@@ -362,7 +362,7 @@ async fn test_platform_modules_end_to_end() {
     assert!(String::from_utf8_lossy(&html).contains("Hello Static"));
 
     // Merge retains untouched assets. Repeated replacements only keep five snapshots.
-    let releases = format!("/api/platform/sites/{site_id}/releases");
+    let releases = format!("/api/v1/platform/sites/{site_id}/releases");
     for i in 1..=7 {
         let text = format!("release {i}");
         let archive = make_zip(&[("index.html", text.as_str())]);
@@ -377,7 +377,7 @@ async fn test_platform_modules_end_to_end() {
         let (status, _, result) = req_raw(
             &app,
             Method::POST,
-            &format!("/api/platform/sites/{site_id}/deploy"),
+            &format!("/api/v1/platform/sites/{site_id}/deploy"),
             Some(&cookie),
             Some(&format!("multipart/form-data; boundary={b2}")),
             Body::from(body),
@@ -448,7 +448,7 @@ async fn test_platform_modules_end_to_end() {
     let (status, _, result) = req_raw(
         &app,
         Method::POST,
-        &format!("/api/platform/sites/{site_id}/deploy"),
+        &format!("/api/v1/platform/sites/{site_id}/deploy"),
         Some(&cookie),
         Some(&format!("multipart/form-data; boundary={b2}")),
         Body::from(body),
@@ -475,7 +475,7 @@ async fn test_platform_modules_end_to_end() {
     let (status, _, result) = req_raw(
         &app,
         Method::POST,
-        &format!("/api/platform/sites/{site_id}/files"),
+        &format!("/api/v1/platform/sites/{site_id}/files"),
         Some(&cookie),
         Some(&format!("multipart/form-data; boundary={b2}")),
         Body::from(body),
@@ -519,7 +519,7 @@ async fn test_platform_modules_end_to_end() {
     let _ = req_json(
         &app,
         Method::POST,
-        "/api/platform/portal/items",
+        "/api/v1/platform/portal/items",
         Some(&cookie),
         Some(json!({ "name": "Public App", "url": "https://example.com", "visibility": "public" })),
     )
@@ -527,17 +527,17 @@ async fn test_platform_modules_end_to_end() {
     let _ = req_json(
         &app,
         Method::POST,
-        "/api/platform/portal/items",
+        "/api/v1/platform/portal/items",
         Some(&cookie),
         Some(json!({ "name": "Secret Panel", "url": "https://secret.example.com", "visibility": "admin" })),
     )
     .await;
-    let (_, pub_portal) = req_json(&app, Method::GET, "/api/platform/portal", None, None).await;
+    let (_, pub_portal) = req_json(&app, Method::GET, "/api/v1/platform/portal", None, None).await;
     assert_eq!(pub_portal["data"]["items"].as_array().unwrap().len(), 1);
     let (_, adm_portal) = req_json(
         &app,
         Method::GET,
-        "/api/platform/portal",
+        "/api/v1/platform/portal",
         Some(&cookie),
         None,
     )
@@ -547,7 +547,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, mods) = req_json(
         &app,
         Method::PUT,
-        "/api/platform/modules",
+        "/api/v1/platform/modules",
         Some(&cookie),
         Some(json!({
             "home_mode": "portal",
@@ -568,7 +568,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, sl) = req_json(
         &app,
         Method::POST,
-        "/api/platform/shortlinks",
+        "/api/v1/platform/shortlinks",
         Some(&cookie),
         Some(json!({ "code": "gh", "target_url": "https://github.com", "max_clicks": 2 })),
     )
@@ -582,7 +582,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, p) = req_json(
         &app,
         Method::POST,
-        "/api/platform/pastes",
+        "/api/v1/platform/pastes",
         Some(&cookie),
         Some(json!({
             "title": "Secret",
@@ -599,7 +599,7 @@ async fn test_platform_modules_end_to_end() {
     let (_, locked) = req_json(
         &app,
         Method::GET,
-        &format!("/api/platform/pastes/s/{slug}"),
+        &format!("/api/v1/platform/pastes/s/{slug}"),
         None,
         None,
     )
@@ -609,7 +609,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, _) = req_json(
         &app,
         Method::POST,
-        &format!("/api/platform/pastes/s/{slug}/unlock"),
+        &format!("/api/v1/platform/pastes/s/{slug}/unlock"),
         None,
         Some(json!({ "password": "wrong" })),
     )
@@ -619,7 +619,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, unlocked) = req_json(
         &app,
         Method::POST,
-        &format!("/api/platform/pastes/s/{slug}/unlock"),
+        &format!("/api/v1/platform/pastes/s/{slug}/unlock"),
         None,
         Some(json!({ "password": "s3cr3t" })),
     )
@@ -630,7 +630,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, _) = req_json(
         &app,
         Method::GET,
-        &format!("/api/platform/pastes/s/{slug}"),
+        &format!("/api/v1/platform/pastes/s/{slug}"),
         None,
         None,
     )
@@ -649,7 +649,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, _, _) = req_raw(
         &app,
         Method::POST,
-        "/api/platform/drops",
+        "/api/v1/platform/drops",
         Some(&cookie),
         Some(&format!("multipart/form-data; boundary={bd}")),
         Body::from(invalid_tail),
@@ -668,7 +668,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, _, raw) = req_raw(
         &app,
         Method::POST,
-        "/api/platform/drops",
+        "/api/v1/platform/drops",
         Some(&cookie),
         Some(&format!("multipart/form-data; boundary={bd}")),
         Body::from(drop_body),
@@ -681,7 +681,7 @@ async fn test_platform_modules_end_to_end() {
     assert_eq!(drop_val["data"]["filename"], "中文 说明.txt");
     assert_eq!(drop_val["data"]["size_bytes"], "drop-payload".len());
     assert_eq!(drop_val["data"]["sha256"], sha256_hex("drop-payload"));
-    let uri = format!("/api/platform/drops/s/{token}/download");
+    let uri = format!("/api/v1/platform/drops/s/{token}/download");
     let download = || {
         req_raw(
             &app,
@@ -744,13 +744,13 @@ async fn test_platform_modules_end_to_end() {
     let (st, job) = req_json(
         &app,
         Method::POST,
-        "/api/platform/cron",
+        "/api/v1/platform/cron",
         Some(&cookie),
         Some(json!({ "name": "test probe", "url": target, "enabled": false })),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{job}");
-    let job = format!("/api/platform/cron/{}", job["data"]["id"]);
+    let job = format!("/api/v1/platform/cron/{}", job["data"]["id"]);
     let (st, ran) = req_json(
         &app,
         Method::POST,
@@ -785,7 +785,7 @@ async fn test_platform_modules_end_to_end() {
     let (st, tr) = req_json(
         &app,
         Method::GET,
-        "/api/platform/traffic/summary",
+        "/api/v1/platform/traffic/summary",
         Some(&cookie),
         None,
     )

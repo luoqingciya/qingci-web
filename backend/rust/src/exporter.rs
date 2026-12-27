@@ -190,7 +190,7 @@ fn build_behavior_rows(payload: &Value, site_url: &str) -> Vec<Vec<Value>> {
                     ids.iter()
                         .map(|id| {
                             format!(
-                                "{base}/api/exam/proctor/snapshots/{}/file",
+                                "{base}/api/v1/exam/proctor/snapshots/{}/file",
                                 format_number(Some(id))
                             )
                         })

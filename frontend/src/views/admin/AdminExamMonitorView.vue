@@ -9,7 +9,7 @@
  *
  * - **页面不可见时暂停轮询**：监考老师切走标签页时继续拉取纯属浪费，回来立刻补拉一次。
  * - **抓拍缩略图走鉴权接口**：`/uploads/proctor/**` 被后端拦掉，只能带 Cookie 请求
- *   `/api/exam/proctor/snapshots/{id}/file`，因此直接用 `<img src>`（同源自动带 Cookie）。
+ *   `/api/v1/exam/proctor/snapshots/{id}/file`，因此直接用 `<img src>`（同源自动带 Cookie）。
  * - **不做自动刷新动画**：每次轮询直接替换数据，避免行高跳动导致看错人。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'

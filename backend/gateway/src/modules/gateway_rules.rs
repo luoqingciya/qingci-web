@@ -16,8 +16,8 @@ mod redirects;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .merge(redirects::router())
-        .route("/api/platform/probes", get(list_probes))
-        .route("/api/platform/probes/run", post(run_probes_now))
+        .route("/platform/probes", get(list_probes))
+        .route("/platform/probes/run", post(run_probes_now))
 }
 
 const NOT_RELOADED: &str = "规则已保存，未配置 CERT_RELOAD_CMD，请在服务器应用配置";

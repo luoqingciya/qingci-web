@@ -46,7 +46,7 @@ async fn call(
     };
     let req = Request::builder()
         .method(method)
-        .uri(format!("/api/auth/{name}"))
+        .uri(format!("/api/v1/auth/{name}"))
         .header(header::COOKIE, cookie)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))

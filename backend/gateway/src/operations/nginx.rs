@@ -8,15 +8,15 @@ use tokio::fs;
 
 pub(super) fn router() -> Router<Shared> {
     Router::new()
-        .route("/api/ssl/runtime-config", get(config).put(set_config))
-        .route("/api/ssl/proxy-rules", get(proxies).post(create_proxy))
+        .route("/ssl/runtime-config", get(config).put(set_config))
+        .route("/ssl/proxy-rules", get(proxies).post(create_proxy))
         .route(
-            "/api/ssl/proxy-rules/{id}",
+            "/ssl/proxy-rules/{id}",
             put(edit_proxy).delete(delete_proxy),
         )
-        .route("/api/ops/login-protection", get(protection).put(set_policy))
-        .route("/api/ops/ip-ban", post(ban))
-        .route("/api/ops/ip-unban", post(unban))
+        .route("/ops/login-protection", get(protection).put(set_policy))
+        .route("/ops/ip-ban", post(ban))
+        .route("/ops/ip-unban", post(unban))
 }
 const ADV: &str = "nginx_advanced_config";
 const POLICY: &str = "auth_ip_policy_v1";

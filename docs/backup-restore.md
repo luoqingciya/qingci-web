@@ -80,7 +80,7 @@ tar -tzf site-files.tar.gz >/dev/null
 
 ## 四、恢复核验
 
-1. 等待容器健康，检查 `/api/health/db`。分容器使用 `docker compose exec -T api qingci-gateway check-db`，一体化可核对启动迁移日志和数据库 `alembic_version` 表。
+1. 等待容器健康，检查 `/api/v1/health/db`。分容器使用 `docker compose exec -T api qingci-gateway check-db`，一体化可核对启动迁移日志和数据库 `alembic_version` 表。
 2. 核对关键表 `COUNT(*)`、后台登录、文章及历史版本、动态图片、考试与证书。InnoDB 估算行数不适合验收。
 3. 启用了搜索时，在后台重建索引，或一体化使用 `bash allinone-manage.sh reindex`，分容器使用 `docker compose exec -T api qingci-gateway rebuild-search`。用一篇已发布文章的标题确认命中，用草稿确认不会公开。
 4. 确认业务无误后再切换流量。升级与回退流程见[部署指南第五节](deploy-guide.md)。

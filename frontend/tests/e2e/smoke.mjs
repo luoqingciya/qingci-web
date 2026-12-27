@@ -350,7 +350,7 @@ async function checkBackground(sessionId) {
 
   // Reuse the actual upload, so this checks image conversion, listing and authenticated preview.
   const background = await evaluate(sessionId,
-    "(async () => (await (await fetch('/api/home/config')).json()).data.theme.background_image)()",
+    "(async () => (await (await fetch('/api/v1/home/config')).json()).data.theme.background_image)()",
   )
   if (!background?.startsWith('/uploads/')) throw new Error('找不到刚上传的背景图')
   const parts = background.slice('/uploads/'.length).split('/')
@@ -922,7 +922,7 @@ async function main() {
         const csv = '姓名,学号\\n张三,20260001\\n';
         const form = new FormData();
         form.append('file', new File([csv], 'participants.csv', { type: 'text/csv' }));
-        const res = await fetch('/api/exam/exams/${examId}/import/participants', {
+        const res = await fetch('/api/v1/exam/exams/${examId}/import/participants', {
           method: 'POST',
           body: form,
         });
@@ -1140,7 +1140,7 @@ async function main() {
     const submissionId = await evaluate(
       sessionId,
       `(async () => {
-        const res = await fetch('/api/exam/exams/${examId}/submissions');
+        const res = await fetch('/api/v1/exam/exams/${examId}/submissions');
         const body = await res.json();
         return body.data.items[0].submission_id;
       })()`,
@@ -1217,7 +1217,7 @@ async function main() {
     const xlsx = await evaluate(
       sessionId,
       `(async () => {
-        const res = await fetch('/api/exam/exams/${examId}/export/xlsx');
+        const res = await fetch('/api/v1/exam/exams/${examId}/export/xlsx');
         const buf = new Uint8Array(await res.arrayBuffer());
         return {
           status: res.status,
@@ -1236,7 +1236,7 @@ async function main() {
     const csvHead = await evaluate(
       sessionId,
       `(async () => {
-        const res = await fetch('/api/exam/exams/${examId}/export/csv');
+        const res = await fetch('/api/v1/exam/exams/${examId}/export/csv');
         const buf = new Uint8Array(await res.arrayBuffer());
         return { status: res.status, bom: buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf };
       })()`,
@@ -1252,7 +1252,7 @@ async function main() {
     const pdf = await evaluate(
       sessionId,
       `(async () => {
-        const res = await fetch('/api/exam/exams/${examId}/report/${submissionId}/pdf');
+        const res = await fetch('/api/v1/exam/exams/${examId}/report/${submissionId}/pdf');
         const buf = new Uint8Array(await res.arrayBuffer());
         return {
           status: res.status,
@@ -1273,12 +1273,12 @@ async function main() {
     await evaluate(
       sessionId,
       `(async () => {
-        await fetch('/api/exam/exams/${examId}', {
+        await fetch('/api/v1/exam/exams/${examId}', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: 2 }),
         });
-        await fetch('/api/exam/exams/${examId}', { method: 'DELETE' });
+        await fetch('/api/v1/exam/exams/${examId}', { method: 'DELETE' });
         return true;
       })()`,
     )
@@ -1326,9 +1326,9 @@ async function main() {
       const post = async (url, body) => (await fetch(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       })).json()
-      const created = await post('/api/blog/admin/posts', { title: '端到端搜索测试', content: '端到端正文' })
+      const created = await post('/api/v1/blog/admin/posts', { title: '端到端搜索测试', content: '端到端正文' })
       if (created.code !== 0) return false
-      const result = await post('/api/blog/admin/posts/' + created.data.id + '/publish', { status: 1 })
+      const result = await post('/api/v1/blog/admin/posts/' + created.data.id + '/publish', { status: 1 })
       return result.code === 0
     })()`)
     if (!seeded) throw new Error('无法发布测试文章')
@@ -1360,7 +1360,7 @@ async function main() {
       '搜索页给出结果或可读错误',
     )
     const searchRequests = await evaluate(sessionId, `performance.getEntriesByType('resource')
-      .filter(entry => new URL(entry.name).pathname === '/api/search').length`)
+      .filter(entry => new URL(entry.name).pathname === '/api/v1/search').length`)
     if (searchRequests !== 1) throw new Error('按一次回车触发了 ' + searchRequests + ' 次搜索请求')
     const blogSearchState = await evaluate(
       sessionId,

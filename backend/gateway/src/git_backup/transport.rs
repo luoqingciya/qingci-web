@@ -209,21 +209,7 @@ pub(super) async fn upload(
 pub(super) async fn reconcile(dir: &FsPath, repo: &mut Repo) -> Result<()> {
     let refs = git::refs(&dir.join("mirror.git")).await?;
     let hash = (!refs.is_empty()).then(|| hex::encode(openssl::sha::sha256(&refs)));
-    if repo.refs_hash != hash {
-        let now = Utc::now();
-        if hash.is_some() {
-            repo.pending_since.get_or_insert(now);
-            repo.status.last_push_at = Some(now);
-        } else {
-            // The last branch/tag was deleted. Keep the last S3 receipt but
-            // don't schedule an empty bundle that Git would refuse to create.
-            repo.pending_since = None;
-            repo.status.last_push_at = None;
-            repo.status.last_error = None;
-            repo.retry_after = None;
-        }
-        repo.refs_hash = hash;
-    }
+    repo.record_refs(hash, Utc::now());
     repo.receiving = false;
     repo.save(dir)
 }

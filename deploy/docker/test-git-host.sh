@@ -15,7 +15,7 @@ cat >/etc/nginx/conf.d/test-upstream.conf <<'NGINX'
 server {
     listen 127.0.0.1:8001;
     access_log off;
-    location = /api/git-backup/repos/demo/run {
+    location = /api/v1/git-backup/repos/demo/run {
         if ($host != admin.localhost) { return 400; }
         if ($http_cookie != "test-session=1") { return 401; }
         return 200 "archive";
@@ -36,9 +36,12 @@ request() {
 }
 url=http://127.0.0.1
 test "$(wget -q -O- --post-data=x --header='Host: admin.localhost' --header='Cookie: test-session=1' \
-    "$url/api/git-backup/repos/demo/run")" = archive
+    "$url/api/v1/git-backup/repos/demo/run")" = archive
+for path in /api /api/health /api/v2/health; do
+    wget -S -O /dev/null --header='Host: admin.localhost' "$url$path" 2>&1 | grep -q '404 Not Found'
+done
 test "$(request --header='X-Forwarded-Proto: https' "$url/healthz")" = https
-if request --header='X-Forwarded-Proto: https' "$url/api/" 2>/dev/null; then exit 1; fi
+if request --header='X-Forwarded-Proto: https' "$url/api/v1/" 2>/dev/null; then exit 1; fi
 if [ "$APP_ENV" = development ]; then
     test "$(request "$url/healthz")" = http
     if request --header='X-Forwarded-For: 203.0.113.40' "$url/healthz" 2>/dev/null; then exit 1; fi

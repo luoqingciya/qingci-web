@@ -1,4 +1,4 @@
-/** 个人 Web 服务平台 API（全部直连 Rust qingci-gateway /api/platform/*）。 */
+/** 个人 Web 服务平台 API（全部直连 Rust qingci-gateway /api/v1/platform/*）。 */
 
 import { http } from './client'
 

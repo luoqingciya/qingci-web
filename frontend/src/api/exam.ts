@@ -1,5 +1,5 @@
 /** 考试 API（规划书第十一章）。 */
-import { http, LONG_TIMEOUT_MS, toParams } from './client'
+import { API_BASE, http, LONG_TIMEOUT_MS, toParams } from './client'
 import type {
   ClientInfoPayload,
   Exam,
@@ -318,9 +318,9 @@ export function fetchWrongSolution(
 }
 
 /** 题目模板下载地址（浏览器直接下载）。 */
-export const QUESTION_TEMPLATE_JSON = '/api/exam/questions/template.json'
-export const QUESTION_TEMPLATE_XLSX = '/api/exam/questions/template.xlsx'
-export const PARTICIPANT_TEMPLATE_XLSX = '/api/exam/participants/template.xlsx'
+export const QUESTION_TEMPLATE_JSON = `${API_BASE}/exam/questions/template.json`
+export const QUESTION_TEMPLATE_XLSX = `${API_BASE}/exam/questions/template.xlsx`
+export const PARTICIPANT_TEMPLATE_XLSX = `${API_BASE}/exam/participants/template.xlsx`
 
 // ---------------- 防作弊监控（规划书 11.5 / 11.6） ----------------
 
@@ -385,7 +385,7 @@ export function fetchSubmissionSnapshots(
 
 /** 抓拍图片的鉴权访问地址（`<img src>` 直接用，Cookie 由浏览器自动带上）。 */
 export function snapshotFileUrl(snapshotId: number): string {
-  return `/api/exam/proctor/snapshots/${snapshotId}/file`
+  return `${API_BASE}/exam/proctor/snapshots/${snapshotId}/file`
 }
 
 // ---------------- 统计分析（规划书 11.7） ----------------

@@ -20,5 +20,5 @@ USER appuser
 ENV FILE_BROWSER_HOST_DIR=/mnt/host-files GIT_BACKUP_DIR=/app/git-backups
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 EXPOSE 8001
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD curl -fsS http://127.0.0.1:8001/api/health/db >/dev/null
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD curl -fsS http://127.0.0.1:8001/api/v1/health/db >/dev/null
 ENTRYPOINT ["/usr/local/bin/qingci-entrypoint"]

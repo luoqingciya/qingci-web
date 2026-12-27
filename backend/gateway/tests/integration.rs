@@ -133,30 +133,30 @@ async fn test_public_read_only_gateway_endpoints() {
     }));
 
     // 1. Health endpoints
-    let (status, val) = get_json(&app, "/health").await;
+    let (status, val) = get_json(&app, "/api/v1/gateway/health").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["service"], "qingci-gateway");
 
-    let (status, val) = get_json(&app, "/api/health").await;
+    let (status, val) = get_json(&app, "/api/v1/health").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["code"], 0);
     assert_eq!(val["data"]["server"], "rust");
     assert_eq!(val["data"]["accel"]["backend"], "rust");
     assert_eq!(val["data"]["version"], env!("CARGO_PKG_VERSION"));
 
-    let (status, val) = get_json(&app, "/api/health/db").await;
+    let (status, val) = get_json(&app, "/api/v1/health/db").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["database"], "up");
 
     // 2. Home config & about (empty table defaults -> populated row with partial theme merge)
-    let (status, val) = get_json(&app, "/api/home/config").await;
+    let (status, val) = get_json(&app, "/api/v1/home/config").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["site_name"], "清辞");
     assert_eq!(val["data"]["hero_images"], json!([]));
     assert_eq!(val["data"]["theme"]["background_blur"], 6);
     assert!(val["data"]["updated_at"].is_null());
 
-    let (status, val) = get_json(&app, "/api/home/about").await;
+    let (status, val) = get_json(&app, "/api/v1/home/about").await;
     assert_eq!(status, StatusCode::OK);
     assert!(val["data"]["about_content"]
         .as_str()
@@ -177,14 +177,14 @@ async fn test_public_read_only_gateway_endpoints() {
     .await
     .expect("insert site_config");
 
-    let (status, val) = get_json(&app, "/api/home/config").await;
+    let (status, val) = get_json(&app, "/api/v1/home/config").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["site_name"], "测试站点");
     assert_eq!(val["data"]["theme"]["accent"], "#ff88aa");
     assert_eq!(val["data"]["theme"]["background_blur"], 6);
     assert_eq!(val["data"]["icp_enabled"], true);
 
-    let (status, val) = get_json(&app, "/api/home/about").await;
+    let (status, val) = get_json(&app, "/api/v1/home/about").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["about_content"], "你好世界");
 
@@ -237,46 +237,46 @@ async fn test_public_read_only_gateway_endpoints() {
         .expect("insert post_tags");
 
     // Blog categories & tags
-    let (status, val) = get_json(&app, "/api/blog/categories").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/categories").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"][0]["slug"], "tech");
 
-    let (status, val) = get_json(&app, "/api/blog/tags").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/tags").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"].as_array().expect("arr").len(), 2);
     assert_eq!(val["data"][0]["slug"], "axum");
 
     // Blog list filtering, pagination, validation
-    let (status, val) = get_json(&app, "/api/blog/posts?page=1&page_size=200").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts?page=1&page_size=200").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["total"], 3);
     assert_eq!(val["data"]["page_size"], 100);
     assert_eq!(val["data"]["items"][0]["slug"], "post-new");
     assert!(val["data"]["items"][0].get("content").is_none());
 
-    let (status, val) = get_json(&app, "/api/blog/posts?tag=axum&category=tech").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts?tag=axum&category=tech").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["total"], 2);
 
-    let (status, val) = get_json(&app, "/api/blog/posts?keyword=最新").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts?keyword=最新").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["total"], 1);
     assert_eq!(val["data"]["items"][0]["slug"], "post-new");
 
-    let (status, val) = get_json(&app, "/api/blog/posts?category=missing").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts?category=missing").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(val["code"], 30003);
 
-    let (status, val) = get_json(&app, "/api/blog/posts?tag=missing").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts?tag=missing").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(val["code"], 30004);
 
-    let (status, val) = get_json(&app, "/api/blog/posts?order=sideways").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts?order=sideways").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(val["code"], 10001);
 
     // Blog detail + atomic views increment + prev/next + related
-    let (status, val) = get_json(&app, "/api/blog/posts/post-mid").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts/post-mid").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["views"], 1);
     assert_eq!(val["data"]["content"], "mid body");
@@ -284,28 +284,28 @@ async fn test_public_read_only_gateway_endpoints() {
     assert_eq!(val["data"]["next"]["slug"], "post-old");
     assert_eq!(val["data"]["related"][0]["slug"], "post-old");
 
-    let (_, val2) = get_json(&app, "/api/blog/posts/post-mid").await;
+    let (_, val2) = get_json(&app, "/api/v1/blog/posts/post-mid").await;
     assert_eq!(val2["data"]["views"], 2);
 
-    let (status, val) = get_json(&app, "/api/blog/posts/post-draft").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts/post-draft").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(val["code"], 30001);
 
-    let (status, val) = get_json(&app, "/api/blog/posts/post-future").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/posts/post-future").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(val["code"], 30001);
 
     // Blog archive endpoints
-    let (status, val) = get_json(&app, "/api/blog/archive").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/archive").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"].as_array().expect("arr").len(), 2);
 
-    let (status, val) = get_json(&app, "/api/blog/archive/all").await;
+    let (status, val) = get_json(&app, "/api/v1/blog/archive/all").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"][0]["total"], 2);
 
     let year_now = chrono::Datelike::year(&t_new);
-    let (status, val) = get_json(&app, &format!("/api/blog/archive/{year_now}")).await;
+    let (status, val) = get_json(&app, &format!("/api/v1/blog/archive/{year_now}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"].as_array().expect("arr").len(), 2);
 
@@ -413,7 +413,7 @@ async fn test_public_read_only_gateway_endpoints() {
     .await
     .expect("insert shares");
 
-    let (status, val) = get_json(&app, "/api/share/shares?mood=开心").await;
+    let (status, val) = get_json(&app, "/api/v1/share/shares?mood=开心").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["total"], 1);
     assert_eq!(
@@ -421,25 +421,25 @@ async fn test_public_read_only_gateway_endpoints() {
         json!(["/uploads/s1.webp"])
     );
 
-    let (status, val) = get_json(&app, "/api/share/shares?keyword=第二").await;
+    let (status, val) = get_json(&app, "/api/v1/share/shares?keyword=第二").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["total"], 1);
     assert_eq!(val["data"]["items"][0]["images"], json!([]));
 
-    let (status, val) = get_json(&app, "/api/share/shares/1").await;
+    let (status, val) = get_json(&app, "/api/v1/share/shares/1").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["mood"], "开心");
 
-    let (status, val) = get_json(&app, "/api/share/shares/99999").await;
+    let (status, val) = get_json(&app, "/api/v1/share/shares/99999").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(val["code"], 31001);
 
     reset_tables(&pool).await;
 }
 
-/// Preserve all 187 operations in the v1.3.9 API even when no database is available.
+/// Check the public mount without needing credentials or a database.
 #[tokio::test]
-async fn legacy_methods_still_registered() {
+async fn website_api_is_registered_only_under_v1() {
     let db_url = String::from("mysql://localhost/unused");
     let pool = MySqlPoolOptions::new().connect_lazy(&db_url).unwrap();
     let mut config = test_config(db_url);
@@ -453,12 +453,30 @@ async fn legacy_methods_still_registered() {
     }));
     let contracts: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("contracts.json")).unwrap();
+    for path in ["/health", "/api/v2/health", "/api/v1/api/v1/health"] {
+        assert_eq!(
+            send(&app, path, None).await.0,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
     for (template, methods) in contracts {
         let path = template
             .split('/')
             .map(|p| if p.starts_with('{') { "1" } else { p })
             .collect::<Vec<_>>()
             .join("/");
+        let suffix = path.strip_prefix("/api/v1/").expect("versioned API path");
+        let legacy = Request::builder()
+            .method("OPTIONS")
+            .uri(format!("/api/{suffix}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(legacy).await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+            "unexpected unversioned route for {template}"
+        );
         let req = Request::builder()
             .method("OPTIONS")
             .uri(&path)
