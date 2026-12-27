@@ -20,11 +20,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
-import { findSolution } from './engine'
+import { findOptions } from './engine'
 
 self.onmessage = ({ data }: MessageEvent<string>) => {
   try {
-    self.postMessage(findSolution(data))
+    const paths = findOptions(data, partial => self.postMessage({ paths: partial, pending: true }))
+    self.postMessage({ paths })
   } catch {
     self.postMessage(null)
   }

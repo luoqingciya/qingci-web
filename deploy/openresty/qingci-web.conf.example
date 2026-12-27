@@ -25,7 +25,7 @@ server {
 # ---------------- 各子域名：反代后端 + 直服前端 ----------------
 #
 # 下面是 1Panel 生成骨架的示意（以 admin 为例；www / blog / share / exam 同理，
-# 只需替换 server_name 与证书路径）。
+# 替换 server_name 与证书路径，主站还需更新 qingci-locations.conf 中的相机域名）。
 #
 # 注意：1Panel 的 OpenResty 是 **host 网络**，故 proxy_pass 的 127.0.0.1 就是宿主机。
 # 后端容器需将 8001 映射到宿主机 127.0.0.1 的同名端口。

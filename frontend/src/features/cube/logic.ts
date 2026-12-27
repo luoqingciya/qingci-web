@@ -54,6 +54,12 @@ export function applyMove(state: string, move: string): string {
   return result
 }
 
+// Worker 结果和本地进度都要按贴纸顺序重放核验。
+export function verifiedSolution(state: string, moves: unknown): moves is string[] {
+  return Array.isArray(moves) && moves.length > 0 && moves.length <= 100 &&
+    moves.every(m => typeof m === 'string' && turns.has(m)) && moves.reduce(applyMove, state) === SOLVED
+}
+
 export function reverseMove(move: string): string {
   if (move.endsWith('2')) return move
   return move.length === 1 ? move + "'" : move[0]

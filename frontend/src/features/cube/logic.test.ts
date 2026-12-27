@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Cube, initSolver } from 'rubik-solver'
 import { applyMove, FACES, reverseMove, scramble, SOLVED, validateCube } from './logic'
-import { findSolution } from './engine'
-import { solveCube } from './solver'
+import { findOptions, findSolution } from './engine'
+import { demo } from './model'
+import { solveCube, solveOptions } from './solver'
 
 function cycle(...indices: number[]): string {
   const result = [...SOLVED]
@@ -62,7 +63,40 @@ describe('转动与复原', () => {
   it('简单状态避免给出冗长公式', () => {
     expect(findSolution(perform("U'"))).toEqual(['U'])
     expect(findSolution(perform("R U R' U'"))).toEqual(['U', 'R', "U'", "R'"])
+    expect(findOptions(perform("U'"))).toEqual([['U']])
+    expect(findOptions(perform("R U R' U'"))).toEqual([['U', 'R', "U'", "R'"]])
   })
+
+  it('示例与复杂打乱返回不同方案，按步数排序、逐步复原且不重复经过同一状态', () => {
+    for (const state of [demo, perform("R2 B D2 U L' D F2 R' D B' U2 L D F2 R' F R' B2 U")]) {
+      const original = findSolution(state)!
+      const choices = findOptions(state)
+      expect(choices).toHaveLength(3)
+      expect(choices[0].length).toBeLessThanOrEqual(original.length)
+      expect(new Set(choices.map(path => path.join(' '))).size).toBe(choices.length)
+      if (state !== demo) expect(new Set(choices.map(path => path[0][0])).size).toBeGreaterThan(1)
+      for (const [i, path] of choices.entries()) {
+        if (i > 0) expect(path.length).toBeGreaterThanOrEqual(choices[i - 1].length)
+        const seen = new Set([state])
+        let current = state
+        for (const [step, move] of path.entries()) {
+          if (step > 0) expect(move[0]).not.toBe(path[step - 1][0])
+          current = applyMove(current, move)
+          expect(seen.has(current)).toBe(false)
+          seen.add(current)
+        }
+        expect(current).toBe(SOLVED)
+      }
+    }
+  }, 15000)
+
+  it('用收尾短解替换两阶段算法的绕路', () => {
+    const state = perform("R U R' U' R U R' U'")
+    const [best] = findOptions(state)
+    expect(best.length).toBeLessThanOrEqual(8)
+    expect(best.length).toBeLessThan(findSolution(state)!.length)
+    expect(best.reduce(applyMove, state)).toBe(SOLVED)
+  }, 15000)
 
   it('只凭打乱后的贴纸复原多个复杂状态，包括所有棱块都翻转的情况', () => {
     for (const seq of [
@@ -86,9 +120,36 @@ describe('异步计算', () => {
   })
 
   it('对已完成、错误或已取消的输入不启动 Worker', async () => {
+    await expect(solveOptions(SOLVED)).resolves.toEqual([])
     await expect(solveCube(SOLVED)).resolves.toEqual([])
     await expect(solveCube(cycle(10, 19))).rejects.toThrow(/位置无法匹配/)
     await expect(solveCube(scramble(), AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('逐一检查备选解，继续优化超时时保留已验证方案，取消仍立即中断', async () => {
+    const stop = vi.fn()
+    class FakeWorker {
+      terminate = stop
+      onmessage!: (event: { data: { paths: string[][]; pending?: boolean } }) => void
+      postMessage(state: string) {
+        const data = state === perform('R')
+          ? { paths: [["R'"], ['F']] }
+          : { paths: [["U'"]], pending: true }
+        this.onmessage({ data })
+      }
+    }
+    vi.stubGlobal('Worker', FakeWorker)
+    vi.useFakeTimers()
+    await expect(solveOptions(perform('R'))).rejects.toThrow(/验证/)
+    const task = solveOptions(perform('U'))
+    vi.advanceTimersByTime(501)
+    await expect(task).resolves.toEqual([["U'"]])
+    const abort = new AbortController()
+    const cancelled = solveOptions(perform('U'), abort.signal)
+    abort.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    expect(stop).toHaveBeenCalledTimes(3)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('拒绝错误步骤，并在计算结束、取消和超时时释放线程', async () => {

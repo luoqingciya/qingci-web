@@ -16,7 +16,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
   -keyout test/privkey.pem -out test/fullchain.pem
 echo "site" >/data/sites/site/index.html
 echo "site|static.example.test|0|0|0|index.html|0" >.static-sites.tsv
-echo "server { listen 127.0.0.1:8090; return 200 proxy; }" >/etc/nginx/conf.d/test-upstream.conf
+echo "server { listen 127.0.0.1:8090; listen 127.0.0.1:8001; return 200 proxy; }" >/etc/nginx/conf.d/test-upstream.conf
 echo "proxy.example.test|http://127.0.0.1:8090|0|20|0" >.proxy-rules.tsv
 cat >.redirects.tsv <<'RULES'
 www.example.test|/Old|/new|301
@@ -59,6 +59,21 @@ expect() {
   echo "$1 应返回 $2 ${3:-}，实际 $actual" >&2
   return 1
 }
+expect_camera() {
+  local host=${1#*://} headers policy
+  host=${host%%/*}
+  headers=$(curl -sSI --max-time 3 --noproxy '*' --cacert test/fullchain.pem \
+    --resolve "$host:80:127.0.0.1" --resolve "$host:443:127.0.0.1" "$1")
+  policy=$(grep -i '^permissions-policy:' <<<"$headers")
+  if [[ $policy != *"camera=($2)"* || $policy != *"microphone=()"* || $policy == *$'\n'* ]]; then
+    echo "$1 应返回 camera=($2) 和 microphone=()，实际 $policy" >&2
+    return 1
+  fi
+  if [[ $2 == self ]]; then
+    grep -Eq '^HTTP/[^ ]+ 200' <<<"$headers"
+    grep -Eiq '^content-security-policy:.*img-src [^;]*blob:' <<<"$headers"
+  fi
+}
 
 qingci-reload-nginx
 nginx -t >/tmp/test.log 2>&1
@@ -85,6 +100,15 @@ for scheme in http https; do
   expect "$scheme://static.example.test/" 200
   expect "$scheme://proxy.example.test/old" 302 https://docs.test/proxy
   expect "$scheme://proxy.example.test/" 200
+  for path in / /portal '/cube?from=home' /index.html; do
+    expect_camera "$scheme://www.example.test$path" self
+  done
+  for host in admin blog share exam other static proxy; do
+    expect_camera "$scheme://$host.example.test/" ''
+  done
+  for path in /s/example/ /uploads/example.svg /assets/example.js /api/health; do
+    expect_camera "$scheme://www.example.test$path" ''
+  done
   expect "$scheme://legacy.test/start" 302 https://docs.test/legacy
   expect "$scheme://legacy.test/" 404
 done
@@ -98,8 +122,9 @@ expect http://plain.test/unmatched 404
 expect http://127.0.0.1/nginx-health 200
 
 # 配置校验失败时继续使用旧规则，随后可清空规则并热重载。
-sha256sum /etc/nginx/conf.d/redirects-auto.conf >/tmp/previous.sha256
+sha256sum /etc/nginx/conf.d/{redirects-auto,camera-policy}.conf >/tmp/previous.sha256
 : >.redirects.tsv
+echo 'SITE_DOMAIN=WWW.EXAMPLE.TEST:443' >>.runtime.env
 echo 'invalid;' >/etc/nginx/conf.d/test-broken.conf
 if qingci-reload-nginx >/tmp/test.log 2>&1; then exit 1; fi
 unlink /etc/nginx/conf.d/test-broken.conf
@@ -107,6 +132,8 @@ sha256sum -c /tmp/previous.sha256
 expect https://www.example.test/Old 301 https://www.example.test/new
 qingci-reload-nginx
 expect https://www.example.test/Old 200
+expect_camera https://www.example.test/cube self
+expect_camera https://example.test/cube ''
 nginx -s quit
 echo "重定向规则验证通过"
 CHECK

@@ -1,7 +1,7 @@
 import { reactive, computed, onScopeDispose, ref, watch } from 'vue'
 import { FACES, SOLVED, reverseMove, validateCube, type Face } from './logic'
 import { framesFrom, readProgress } from './model'
-import { solveCube } from './solver'
+import { solveOptions } from './solver'
 
 const cacheKey = 'qingci:cube:v1'
 
@@ -13,7 +13,9 @@ export function useCube() {
   // 拖动时仅预览整笔颜色，松手才写入历史和本地存储。
   const draft = ref('')
   const visible = computed(() => draft.value || input.value)
-  const moves = ref<string[]>(start.moves)
+  const solutions = ref(start.solutions ?? (start.moves.length ? [start.moves] : []))
+  const selected = ref(start.solutions?.findIndex(s => s.join(' ') === start.moves.join(' ')) ?? 0)
+  const moves = computed(() => solutions.value[selected.value] ?? [])
   const step = ref(start.step)
   const face = ref<Face>('F')
   const brush = ref<Face>('U')
@@ -37,7 +39,10 @@ export function useCube() {
 
   watch([input, moves, step], () => {
     try {
-      localStorage.setItem(cacheKey, JSON.stringify({ input: input.value, moves: moves.value, step: step.value }))
+      localStorage.setItem(cacheKey, JSON.stringify({
+        input: input.value, moves: moves.value, step: step.value,
+        solutions: solutions.value.length > 1 ? solutions.value : undefined,
+      }))
     } catch { /* 隐私模式或存储已满 */ }
   })
 
@@ -77,8 +82,8 @@ export function useCube() {
     const { signal } = pending
     computing.value = true
     try {
-      const result = await solveCube(input.value, signal)
-      if (!signal.aborted) moves.value = result
+      const result = await solveOptions(input.value, signal)
+      if (!signal.aborted) solutions.value = result
     } catch (e) {
       if (!signal.aborted) error.value = e instanceof Error ? e.message : '求解失败，请重试。'
     } finally {
@@ -100,7 +105,14 @@ export function useCube() {
 
   function rewind() {
     jump(0)
-    moves.value = []
+    solutions.value = []
+    selected.value = 0
+  }
+
+  function selectSolution(index: number) {
+    if (direction.value || !solutions.value[index] || selected.value === index) return
+    jump(0)
+    selected.value = index
   }
 
   function advance(delta: -1 | 1) {
@@ -135,7 +147,7 @@ export function useCube() {
 
   return reactive({
     input: visible, draft, face, brush, state, computing, error, moves, step, finished, playing, speed, duration,
-    remaining, counts, turning, undoStack, redoStack,
+    remaining, counts, turning, undoStack, redoStack, solutions, selected, selectSolution,
     edit, paint, history, solve, cancel, pause, rewind, advance, togglePlay, jump, landed,
   })
 }

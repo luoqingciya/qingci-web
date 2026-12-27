@@ -40,20 +40,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.13。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.14。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.13-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.13-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.13-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.14-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.14-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.14-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.13
+version=v1.3.14
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -104,6 +104,15 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 ```
 
 外部 Nginx 应保留 `Host` 和 WebSocket 升级头，按连接实际协议重写 `X-Forwarded-Proto`，请求体限制与内部配置协调。仅对可信反向代理开放内部监听端口。
+
+### 魔方工具的相机权限
+
+在 HTTPS 主站打开 `/cube` 时，浏览器会在用户启动相机后请求授权。单页应用沿用初次加载的响应头，因此主站首页、`/portal` 和 `/cube` 的 HTML 都应返回 `camera=(self)`。后台、其他子域和托管站应返回 `camera=()`，各站均保留 `microphone=()`。
+
+- Docker 部署请同步升级镜像和 Compose 文件。若 `SITE_DOMAIN=example.com`，主站可使用根域名及 `www.example.com`。若填 `www.example.com`，仅匹配该主机名。分容器部署需重建 `web`，让它读取 `SITE_DOMAIN`。
+- 自建 OpenResty 直接提供前端文件时，同步更新整个 `deploy/openresty/` 目录，包括[基础响应头](../deploy/openresty/qingci-base-headers.conf)、[安全响应头](../deploy/openresty/qingci-security-headers.conf) 和各站的 [location 片段](../deploy/openresty/qingci-locations.conf)。只在前台主站的 `location = /index.html` 中把 `www.example.com` 换成实际主机名，再执行 `nginx -t && nginx -s reload`。外层反向代理应透传 `Permissions-Policy`，避免额外追加 `camera=()`。
+
+用 `curl -sSI https://www.example.com/cube | grep -i '^permissions-policy:'` 检查响应头。升级后请刷新已经打开的首页，再跳转到魔方工具验证。
 
 <a id="redirect-rules"></a>
 ### 域名和路径重定向

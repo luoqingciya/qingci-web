@@ -1,4 +1,4 @@
-import { applyMove, FACES, SOLVED, type Face } from './logic'
+import { applyMove, FACES, SOLVED, verifiedSolution, type Face } from './logic'
 
 // 白顶绿前的常用配色。每一面的坐标均以正对该面观察为准。
 export const faces: Record<Face, { side: string; color: string; top: Face }> = {
@@ -43,6 +43,7 @@ export function framesFrom(input: string, moves: string[]) {
 export interface Progress {
   input: string
   moves: string[]
+  solutions?: string[][]
   step: number
 }
 
@@ -51,13 +52,18 @@ export function readProgress(raw: string | null): Progress {
   const fallback = { input: demo, moves: [], step: 0 }
   try {
     if (!raw) return fallback
-    const { input, moves, step } = JSON.parse(raw)
+    const { input, moves, step, solutions } = JSON.parse(raw)
     if (typeof input !== 'string' || !/^[URFDLB?]{54}$/.test(input) ||
         FACES.some((face, i) => input[9 * i + 4] !== face)) return fallback
-    if (Array.isArray(moves) && moves.length > 0 && moves.length <= 100 &&
-        moves.every(m => typeof m === 'string' && /^[URFDLB]['2]?$/.test(m)) &&
-        Number.isInteger(step) && step >= 0 && step <= moves.length &&
-        moves.reduce(applyMove, input) === SOLVED) return { input, moves, step }
+    if (verifiedSolution(input, moves) && Number.isInteger(step) && step >= 0 && step <= moves.length) {
+      // 兼容旧版进度。其他方案损坏时也保留当前已核验的步骤。
+      if (Array.isArray(solutions) && solutions.length >= 2 && solutions.length <= 3 &&
+          solutions.every(s => verifiedSolution(input, s))) {
+        const keys = new Set(solutions.map(s => s.join(' ')))
+        if (keys.size === solutions.length && keys.has(moves.join(' '))) return { input, moves, step, solutions }
+      }
+      return { input, moves, step }
+    }
     return { input, moves: [], step: 0 }
   } catch {
     return fallback

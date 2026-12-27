@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BookOpen, Box, Brush, Grid2x2, Keyboard, Move3d, RotateCcw, Scan, Shuffle, X } from '@lucide/vue'
+import { BookOpen, Box, Brush, Grid2x2, Keyboard, Move3d, RotateCcw, Scan, ScanLine, Shuffle, X } from '@lucide/vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import SiteFooter from '../../components/SiteFooter.vue'
 import { useSiteStore } from '../../stores/site'
@@ -9,6 +9,7 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import CubeStage from '../../features/cube/CubeStage.vue'
 import CubeEditor from '../../features/cube/CubeEditor.vue'
 import CubePlayback from '../../features/cube/CubePlayback.vue'
+import CubeScanner from '../../features/cube/CubeScanner.vue'
 import { FACES, SOLVED, scramble } from '../../features/cube/logic'
 import { colors, faces, fromAlgorithm, stickerName } from '../../features/cube/model'
 import { useCube } from '../../features/cube/useCube'
@@ -22,6 +23,7 @@ const paint3d = ref(false)
 const stage = ref<InstanceType<typeof CubeStage>>()
 const bench = ref<HTMLDivElement>()
 const guide = ref<HTMLDialogElement>()
+const scanning = ref(false)
 const flat = ref(false)
 const playback = computed(() => cube.moves.length > 0)
 
@@ -72,7 +74,7 @@ watch(playback, async active => {
 })
 
 onMounted(() => {
-  setPageMeta({ title: '三阶魔方复原', description: '按实物录入六面颜色，在浏览器内计算三阶魔方的复原步骤，跟随立体动画逐步还原。' })
+  setPageMeta({ title: '三阶魔方复原', description: '拍照识别或手动填入六面颜色，在浏览器内比较复原方案，跟随立体动画逐步还原。' })
   window.addEventListener('keydown', keyboard)
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
@@ -84,7 +86,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
     <main>
       <header class="head">
         <h1>三阶魔方复原</h1>
-        <button class="bare help" @click="cube.pause(); guide?.showModal()"><BookOpen :size="17" />使用说明</button>
+        <button v-if="!playback" class="bare recognize" :disabled="cube.computing || !!cube.draft"
+          @click="scanning = true"><ScanLine :size="17" />图像识别</button>
+        <button class="bare help" aria-label="使用说明" @click="cube.pause(); guide?.showModal()"><BookOpen :size="17" /><span>使用说明</span></button>
       </header>
       <div ref="bench" class="bench" v-bind="strokeEvents">
         <section class="scene" aria-label="魔方预览">
@@ -142,6 +146,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
       </div>
     </main>
     <SiteFooter :config="site.config" landscape />
+    <CubeScanner v-if="scanning" :cube="cube" @close="scanning = false" />
     <dialog ref="guide" class="guide" aria-labelledby="guide-title" @click.self="guide?.close()">
       <article>
         <header><h2 id="guide-title">使用说明</h2><button class="bare icon" aria-label="关闭说明" @click="guide?.close()"><X :size="18" /></button></header>
@@ -150,6 +155,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
         <h3>照着实物填色</h3>
         <p>选「录入实物」或「清空颜色」，再选要填的面。正对该面，四个侧面都让白色在上。录入顶面时让蓝色在上，底面则让绿色在上。</p>
         <p>选好颜色，在九宫格或展开图上按住拖动即可连涂。立体视图先打开「拖动填色」。每笔可一次撤销，单点同色格可擦除。色板上的数字是各色已填格数。</p>
+        <h3>拍照识别</h3>
+        <p>点「图像识别」，按提示正对一面拍摄或选择照片，让整面贴合九宫格。可以拖动、缩放、旋转照片。请核对带问号的格子，选色后点格子校正。每确认一面可撤销一次。</p>
+        <h3>选择方案</h3>
+        <p>最多显示三套经验证的方案，优先推荐步数较少的路线。每转一层算一步，半圈也算一步。切换方案将回到录入时的状态。</p>
         <h3>跟着步骤转动</h3>
         <p>回到白顶绿前，按「生成复原步骤」。U、D、L、R、F、B 分别指上、下、左、右、前、后面。正对要转的面看，R 是顺时针，R′ 是逆时针，R2 是半圈。左右键可前后步进，聚焦立体魔方时方向键用来旋转视角。</p>
         <p>颜色和进度仅保存在当前浏览器。若只是想试试，直接用示例或随机打乱即可。</p>
@@ -164,8 +173,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
 main { width:min(100% - 3rem, 69rem); margin:auto; flex:1; padding:clamp(1.2rem,3.5vh,3rem) 0 3rem; }
 .head,.toolbar,.toolbar div,.prepare,.grip,.guide header,.scene-hint { display:flex; align-items:center; }
 .head,.toolbar,.guide header { justify-content:space-between; }
-.head { margin-bottom:1.4rem; }
-.head h1 { margin:0; }
+.head { margin-bottom:1.4rem; gap:.4rem; flex-wrap:nowrap; }
+.head h1 { margin:0 auto 0 0; }
+.head .recognize { color:var(--color-accent); background:var(--color-accent-soft); margin-right:.4rem; }
 :where(.cube-page) :deep(:where(.bare)) {
   background-color:transparent; border:1px solid transparent; border-radius:var(--radius-sm);
   cursor:pointer; min-height:2.75rem; color:var(--color-text-muted);
@@ -235,9 +245,11 @@ main { width:min(100% - 3rem, 69rem); margin:auto; flex:1; padding:clamp(1.2rem,
 }
 @media (max-width:32rem) {
   main { width:calc(100% - 1.3rem); padding-top:.65rem; }
-  .head { margin:0 .25rem .85rem; }
-  .head h1 { font-size:1.4rem; }
-  .head .help { padding-inline:.25rem; }
+  .head { margin:0 .25rem .85rem; gap:.2rem; }
+  .cube-page .head h1 { font-size:clamp(1.18rem,5.9vw,1.45rem); }
+  .head .help { width:2.75rem; padding-inline:.25rem; }
+  .head .help span { display:none; }
+  .head .recognize { margin-right:0; padding-inline:.55rem; font-size:.82rem; gap:.35rem; }
   .scene { padding:.5rem .6rem .25rem; }
   .toolbar .bare, .prepare .bare { padding-inline:.55rem; font-size:.8rem; gap:.34rem; }
   .prepare { gap:0; justify-content:space-around; }
@@ -248,8 +260,7 @@ main { width:min(100% - 3rem, 69rem); margin:auto; flex:1; padding:clamp(1.2rem,
   .bench > section:not(.scene) { padding:.65rem .8rem 1rem; }
 }
 @media (max-width:23rem) {
-  .head { gap:.25rem; flex-wrap:nowrap; }
-  .head h1 { font-size:1.25rem; }
+  .head .recognize { padding-inline:.3rem; }
   .toolbar .bare { padding-inline:.3rem; gap:.2rem; }
 }
 </style>

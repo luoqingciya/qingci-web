@@ -46,6 +46,16 @@ describe('魔方进度恢复', () => {
     }
   })
 
+  it('保留已选方案和合法备选，丢弃重复、不能复原或缺少当前步骤的方案组', () => {
+    const alt = ['B', 'B2']
+    const solutions = [alt, valid.moves]
+    expect(restore({ solutions })).toEqual({ ...valid, solutions })
+    for (const invalid of [[alt, alt], [valid.moves, ['F']], [valid.moves, null],
+      [valid.moves, valid.moves], [alt, ['B2', 'B']], [...solutions, ['B2', 'B'], ['B', 'B', 'B']]]) {
+      expect(restore({ solutions: invalid })).toEqual(valid)
+    }
+  })
+
   it('损坏的存储、无效字符或中心异常回退到示例', () => {
     const fallback = { input: demo, moves: [], step: 0 }
     for (const raw of [null, '{', 'null', '[]']) expect(readProgress(raw)).toEqual(fallback)

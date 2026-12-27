@@ -2,12 +2,31 @@
 import { computed } from 'vue'
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, Copy, Pause, Play, RotateCcw, RotateCw, SkipBack } from '@lucide/vue'
 import { useToast } from '../../composables/useToast'
+import { useDialog } from '../../composables/useDialog'
 import { colors, describeMove } from './model'
 import type { CubeSession } from './useCube'
 
 const { cube } = defineProps<{ cube: CubeSession }>()
 const toast = useToast()
+const dialog = useDialog()
 const next = computed(() => cube.turning || cube.moves[cube.step])
+const choices = computed(() => cube.solutions.map((moves, i) => ({
+  title: ['推荐', '方案二', '方案三'][i],
+  steps: moves.length,
+  half: moves.filter(m => m.endsWith('2')).length,
+  first: moves[0].replace("'", '′'),
+})))
+async function choose(index: number) {
+  if (index === cube.selected || cube.turning) return
+  cube.pause()
+  if (cube.step && !await dialog.confirm({
+    title: '从头开始新方案？',
+    message: '切换会回到最初录入的状态。如果你在跟着转实物，请先按原方案退回开头。',
+    confirmText: '切换方案', cancelText: '保留进度',
+  })) return
+  cube.selectSolution(index)
+}
+
 async function copy() {
   try {
     await navigator.clipboard.writeText(cube.moves.join(' '))
@@ -26,6 +45,13 @@ async function copy() {
       <button class="bare edit" @click="cube.rewind"><ArrowLeft :size="16" />返回填色</button>
     </header>
     <progress :value="cube.step" :max="cube.moves.length" aria-label="已完成步数"></progress>
+    <div v-if="choices.length > 1" class="choices" role="group" aria-label="选择复原方案">
+      <button v-for="(option, i) in choices" :key="i" class="bare choice" :aria-pressed="i === cube.selected"
+        :disabled="!!cube.turning" @click="choose(i)">
+        <strong>{{ option.title }} · {{ option.steps }} 步</strong>
+        <span>{{ option.first }}<span class="start"> 起手</span> · {{ option.half }} 次半圈</span>
+      </button>
+    </div>
     <div class="instruction" aria-live="polite">
       <template v-if="next">
         <strong class="badge" :style="{ '--face': colors[next[0]] }">{{ next }}</strong>
@@ -83,6 +109,13 @@ progress { width:100%; height:4px; display:block; border:0; margin-top:.7rem; bo
 progress::-webkit-progress-bar { background:var(--color-surface-strong); }
 progress::-webkit-progress-value { background:var(--gradient-accent); }
 progress::-moz-progress-bar { background:var(--gradient-accent); }
+.choices { display:flex; gap:.5rem; margin-top:1.1rem; }
+.choice { flex:1; flex-direction:column; gap:.25rem; padding:.68rem .1rem; border-color:var(--color-border-soft); }
+.choice strong { color:var(--color-text); font-weight:500; }
+.choice span { font-size:.74rem; }
+.choice[aria-pressed=true] { border-color:var(--color-accent-border); background:var(--color-accent-soft); }
+.choice[aria-pressed=true] strong { color:var(--color-accent); }
+.choices + .instruction { margin:1.3rem 0; }
 .instruction { gap:1rem; margin:1.9rem 0; }
 .badge { display:grid; place-items:center; background:var(--face,var(--color-ok)); color:var(--color-bg-deep); font-size:1.8rem; border-radius:var(--radius-md); height:4rem; width:4rem; flex:none; }
 h3 { gap:.35rem; font-size:1.03rem; line-height:1.6; margin:0; }
@@ -102,6 +135,10 @@ ol { list-style:none; margin:.4rem 0 1rem; padding:0; display:flex; flex-wrap:wr
 .token.done { color:var(--color-text-dim); background:var(--color-input); }
 .token[aria-current] { background:var(--gradient-accent); color:var(--color-on-accent); }
 @media (max-width:32rem) {
+  .choices { gap:.3rem; margin-top:.8rem; }
+  .choice { padding:.5rem .05rem; font-size:.79rem; }
+  .choice span { font-size:.7rem; }
+  .choices + .instruction { margin:.9rem 0; }
   .controls { gap:.38rem; }
   .controls .button { font-size:.84rem; padding-inline:.25rem; gap:0; }
   .instruction { margin:1.15rem 0; gap:.7rem; }
@@ -109,5 +146,15 @@ ol { list-style:none; margin:.4rem 0 1rem; padding:0; display:flex; flex-wrap:wr
   h3 { font-size:.93rem; }
   .options .bare { padding-inline:.12rem; }
   .rate { min-width:2.4rem; }
+}
+@media (max-width:24rem) {
+  .start { display:none; }
+}
+@media (max-width:22rem) {
+  .choice { font-size:.72rem; }
+  .choice span { font-size:.68rem; }
+  .instruction { gap:.5rem; }
+  .instruction h3 { font-size:.83rem; gap:.2rem; }
+  .instruction p { display:none; }
 }
 </style>

@@ -56,6 +56,7 @@ fi
 SSL_CONF="/etc/nginx/conf.d/ssl-auto.conf"
 PROXY_CONF="/etc/nginx/conf.d/proxy-auto.conf"
 SITES_CONF="/etc/nginx/conf.d/sites-auto.conf"
+CAMERA_CONF="/etc/nginx/conf.d/camera-policy.conf"
 REDIRECTS_AUTO_CONF="/etc/nginx/conf.d/redirects-auto.conf"
 REDIRECT_CONF="/etc/nginx/snippets/http-redirect.conf"
 IP_BLACKLIST_CONF="/etc/nginx/snippets/ip-blacklist.conf"
@@ -79,6 +80,7 @@ SITE_HOST="${SITE_DOMAIN%%:*}"
 TMP_SSL="$(mktemp /tmp/ssl-auto.conf.XXXXXX)"
 TMP_PROXY="$(mktemp /tmp/proxy-auto.conf.XXXXXX)"
 TMP_SITES="$(mktemp /tmp/sites-auto.conf.XXXXXX)"
+TMP_CAMERA="$(mktemp /tmp/camera-policy.conf.XXXXXX)"
 TMP_RD_AUTO="$(mktemp /tmp/redirects-auto.conf.XXXXXX)"
 TMP_REDIRECT="$(mktemp /tmp/http-redirect.conf.XXXXXX)"
 TMP_BL="$(mktemp /tmp/ip-blacklist.conf.XXXXXX)"
@@ -89,6 +91,7 @@ TMP_MAX_BODY="$(mktemp /tmp/client-max-body.conf.XXXXXX)"
 BAK_SSL="$(mktemp /tmp/ssl-auto.bak.XXXXXX)"
 BAK_PROXY="$(mktemp /tmp/proxy-auto.bak.XXXXXX)"
 BAK_SITES="$(mktemp /tmp/sites-auto.bak.XXXXXX)"
+BAK_CAMERA="$(mktemp /tmp/camera-policy.bak.XXXXXX)"
 BAK_RD_AUTO="$(mktemp /tmp/redirects-auto.bak.XXXXXX)"
 BAK_REDIRECT="$(mktemp /tmp/http-redirect.bak.XXXXXX)"
 BAK_BL="$(mktemp /tmp/ip-blacklist.bak.XXXXXX)"
@@ -97,10 +100,13 @@ BAK_HSTS="$(mktemp /tmp/hsts.bak.XXXXXX)"
 BAK_MAX_BODY="$(mktemp /tmp/client-max-body.bak.XXXXXX)"
 
 cleanup() {
+  rm -f "$TMP_CAMERA" "$BAK_CAMERA"
   rm -f "$TMP_SSL" "$TMP_PROXY" "$TMP_SITES" "$TMP_RD_AUTO" "$TMP_REDIRECT" "$TMP_BL" "$TMP_BLOCK_IP" "$TMP_HSTS" "$TMP_MAX_BODY" \
         "$BAK_SSL" "$BAK_PROXY" "$BAK_SITES" "$BAK_RD_AUTO" "$BAK_REDIRECT" "$BAK_BL" "$BAK_BLOCK_IP" "$BAK_HSTS" "$BAK_MAX_BODY"
 }
 trap cleanup EXIT
+
+SITE_DOMAIN="$SITE_DOMAIN" sh /usr/local/bin/qingci-camera-policy "$TMP_CAMERA"
 
 extract_domains() {
   cert_file="$1"
@@ -267,6 +273,7 @@ if [ -r "$PROXY_SRC" ]; then
     emit_proxy_loc() {
       emit_redirects
       printf '    include /etc/nginx/snippets/ip-blacklist.conf;\n'
+      printf '    add_header Permissions-Policy "microphone=(), camera=()" always;\n'
       printf '    client_max_body_size %sm;\n' "$p_mb"
       if [ "$p_auth" = "1" ]; then
         printf '    location = /_qingci_auth {\n'
@@ -352,6 +359,7 @@ if [ -r "$SITES_SRC" ]; then
     emit_site_loc() {
       emit_redirects
       printf '    include /etc/nginx/snippets/ip-blacklist.conf;\n'
+      printf '    add_header Permissions-Policy "microphone=(), camera=()" always;\n'
       printf '    root %s/%s;\n' "$SITES_DIR" "$s_slug"
       printf '    index %s;\n' "$s_index"
       if [ "$s_auth" = "1" ]; then
@@ -375,6 +383,7 @@ if [ -r "$SITES_SRC" ]; then
         fi
         printf '        expires 1y;\n'
         printf '        add_header Cache-Control "public, immutable";\n'
+        printf '        add_header Permissions-Policy "microphone=(), camera=()" always;\n'
         printf '        access_log off;\n'
         printf '    }\n'
       fi
@@ -588,6 +597,7 @@ restore_file() {
 backup_file "$SSL_CONF" "$BAK_SSL"
 backup_file "$PROXY_CONF" "$BAK_PROXY"
 backup_file "$SITES_CONF" "$BAK_SITES"
+backup_file "$CAMERA_CONF" "$BAK_CAMERA"
 backup_file "$REDIRECTS_AUTO_CONF" "$BAK_RD_AUTO"
 backup_file "$REDIRECT_CONF" "$BAK_REDIRECT"
 backup_file "$IP_BLACKLIST_CONF" "$BAK_BL"
@@ -598,6 +608,7 @@ backup_file "$MAX_BODY_CONF" "$BAK_MAX_BODY"
 cp -f "$TMP_SSL" "$SSL_CONF"
 cp -f "$TMP_PROXY" "$PROXY_CONF"
 cp -f "$TMP_SITES" "$SITES_CONF"
+cp -f "$TMP_CAMERA" "$CAMERA_CONF"
 cp -f "$TMP_RD_AUTO" "$REDIRECTS_AUTO_CONF"
 cp -f "$TMP_REDIRECT" "$REDIRECT_CONF"
 cp -f "$TMP_BL" "$IP_BLACKLIST_CONF"
@@ -618,6 +629,7 @@ rollback_configs() {
   restore_file "$BAK_SSL" "$SSL_CONF"
   restore_file "$BAK_PROXY" "$PROXY_CONF"
   restore_file "$BAK_SITES" "$SITES_CONF"
+  restore_file "$BAK_CAMERA" "$CAMERA_CONF"
   restore_file "$BAK_RD_AUTO" "$REDIRECTS_AUTO_CONF"
   restore_file "$BAK_REDIRECT" "$REDIRECT_CONF"
   restore_file "$BAK_BL" "$IP_BLACKLIST_CONF"
