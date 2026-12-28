@@ -18,17 +18,8 @@ const QuickNoteDialog = defineAsyncComponent(() => import('./components/QuickNot
 // （拿到后会顺便把外观变量写进根元素，见 stores/site.ts 的 applyTheme）
 const site = useSiteStore()
 const route = useRoute()
-const adminArea = computed(() => Boolean(route.meta.requiresAuth))
-
-// 公开页挂载前确认模块状态，深链接与导航使用同一份配置。
-const publicModule = computed(() => {
-  const name = String(route.name)
-  if (name === 'portal') return 'enable_portal'
-  if (name === 'cube') return 'enable_tools'
-  if (name === 'share') return 'enable_share'
-  if (name === 'blog' || name.startsWith('blog-')) return 'enable_blog'
-  return null
-})
+const adminArea = computed(() => route.meta.access === 'admin')
+const publicModule = computed(() => route.meta.platformModule)
 
 const offline = ref(!navigator.onLine)
 const toast = useToast()
@@ -41,11 +32,10 @@ function networkChanged() {
   }
 }
 watch(() => site.config?.site_name, name => { if (name) updateBrand(name) })
-const indexableRoutes = new Set(['home', 'about', 'portal', 'cube', 'share', 'blog', 'blog-post', 'blog-archive', 'blog-archive-year'])
 const moduleClosed = computed(() => Boolean(publicModule.value && site.modulesReady && !site.modules[publicModule.value]))
 // 首次导航到子域根路径时，路径始终为 /，需要同时观察路由名称。
 watch([() => route.path, () => route.name, moduleClosed], () => {
-  beginPage(!moduleClosed.value && indexableRoutes.has(String(route.name)))
+  beginPage(!moduleClosed.value && route.meta.indexable === true)
   if (moduleClosed.value) setPageMeta({ title: '该板块暂未开放' })
 }, { immediate:true })
 watch(() => route.query, refreshPageMeta)
@@ -66,7 +56,7 @@ onMounted(() => {
 
 <template>
   <AppBackground
-    v-if="!adminArea && route.name !== 'exam-take' && route.name !== 'exam-wrongbook'"
+    v-if="!adminArea && !route.meta.hideBackground"
     :theme="site.config?.theme"
     @status="site.backgroundReady = $event === 'ready'"
   />

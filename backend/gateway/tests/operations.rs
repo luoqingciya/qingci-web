@@ -1,5 +1,7 @@
 //! Run against an isolated schema. TEMPORARY tables shadow the real schema
 //! on one pooled connection for this test's lifetime.
+mod common;
+
 use axum::{
     body::Body,
     http::{header, Request},
@@ -7,12 +9,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use qingci_gateway::{
-    auth::sha256_hex,
-    build_router,
-    config::{normalize_database_url, GatewayConfig},
-    modules::traffic::TrafficTracker,
-    webssh::WebSshState,
-    AppState,
+    auth::sha256_hex, build_router, config::GatewayConfig, modules::traffic::TrafficTracker,
+    webssh::WebSshState, AppState,
 };
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
@@ -39,11 +37,9 @@ async fn call(app: &Router, method: &str, url: &str, body: Value, expected: u16)
 }
 #[tokio::test]
 async fn ops_roundtrip() {
-    let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+    let Some(url) = common::database_url() else {
         return;
     };
-    let url = normalize_database_url(&url);
-    assert!(url.ends_with("_test"));
     let root = tempfile::tempdir().unwrap();
     std::env::set_var("DATABASE_URL", &url);
     std::env::set_var("FERNET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
@@ -98,6 +94,7 @@ async fn ops_roundtrip() {
         "system/status",
         "ops/runtime-settings",
         "ops/login-protection",
+        "ops/request-protection",
     ] {
         call(&app, "GET", route, Value::Null, 401).await;
     }
@@ -127,6 +124,54 @@ async fn ops_roundtrip() {
     assert_eq!(a["has_webhook_url"], true);
     assert!(!a.to_string().contains("example.test"));
     call(&app, "GET", "ops/alerts/history", Value::Null, 200).await;
+    let protection = "ops/request-protection";
+    let release = "ops/request-protection/release";
+    call(&app, "PUT", protection, json!({}), 401).await;
+    call(&app, "POST", release, json!({"ip":"127.0.0.1"}), 401).await;
+    let defaults = call(&app, "GET", protection, Value::Null, 200).await;
+    let mut policy = defaults["rules"].clone();
+    policy["content_burst"] = json!(0);
+    call(&app, "PUT", protection, policy.clone(), 400).await;
+    policy["content_burst"] = json!(5);
+    policy["content_per_minute"] = json!(10);
+    policy["strike_limit"] = json!(3);
+    call(&app, "PUT", protection, policy.clone(), 200).await;
+    let restored = Arc::new(AppState {
+        webssh: state.webssh.clone(),
+        config: GatewayConfig::from_env(),
+        db: db.clone(),
+        http_client: state.http_client.clone(),
+        traffic: Arc::new(TrafficTracker::new()),
+    });
+    qingci_gateway::operations::load_protection(&restored).await;
+    let restarted = build_router(restored);
+    assert_eq!(
+        call(&restarted, "GET", protection, Value::Null, 200).await["rules"],
+        policy
+    );
+    for i in 0..8 {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/blog/posts/article-{i}?page={i}"))
+            .header("x-real-ip", format!("192.0.2.{i}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), if i < 5 { 405 } else { 429 });
+        if i == 7 {
+            assert_eq!(response.headers()[header::RETRY_AFTER], "300");
+        }
+    }
+    let report = call(&app, "GET", protection, Value::Null, 200).await;
+    assert_eq!(report["bans"][0]["ip"], "127.0.0.1");
+    assert_eq!(report["throttled"], 3);
+    assert_eq!(report["bans"][0]["reason"], "公开内容请求持续超限");
+    call(&app, "POST", release, json!({"ip":"127.0.0.1"}), 200).await;
+    assert_eq!(
+        call(&app, "GET", protection, Value::Null, 200).await["total"],
+        0
+    );
+    call(&app, "PUT", protection, defaults["rules"].clone(), 200).await;
     let p = json!({"requests_per_minute":80,"burst":8,"failure_limit":4,"window_minutes":11,"ban_minutes":10});
     call(&app, "PUT", "ops/login-protection", p.clone(), 200).await;
     call(

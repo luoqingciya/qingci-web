@@ -147,7 +147,8 @@ pub async fn robots(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         "User-agent: *\nDisallow: /\n".to_string()
     } else {
         format!(
-            "User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\n\nSitemap: {}/sitemap.xml\n",
+            "{}User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /exam/\nDisallow: /d/\nDisallow: /p/\n\nSitemap: {}/sitemap.xml\n",
+            state.traffic.protection.robots(),
             sitemap_base(&state, &sub)
         )
     };

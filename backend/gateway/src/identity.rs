@@ -119,16 +119,20 @@ impl Client {
     }
 }
 
+pub(crate) fn client_ip(extensions: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
+    static PROXIES: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| env("FORWARDED_ALLOW_IPS", "127.0.0.1,::1"));
+    let peer = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip().to_canonical());
+    guard::address(peer, headers, &PROXIES)
+}
+
 impl FromRequestParts<Arc<AppState>> for Client {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self> {
-        let ip = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip().to_canonical());
-        let proxy = env("FORWARDED_ALLOW_IPS", "127.0.0.1,::1");
         Ok(Self {
-            ip: guard::address(ip, &parts.headers, &proxy).to_string(),
+            ip: client_ip(&parts.extensions, &parts.headers).to_string(),
             agent: parts
                 .headers
                 .get(header::USER_AGENT)

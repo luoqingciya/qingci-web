@@ -1,4 +1,4 @@
-/* 站点设置中心共享布局与控件样式（供 5 个分栏组件复用） */
+/* 站点设置和系统维护共享布局与控件样式 */
 
 .st-stack {
   display: flex;
@@ -256,4 +256,14 @@
   .st-grid-3 {
     grid-template-columns: 1fr;
   }
+}
+
+.empty-box {
+  margin: 0;
+  padding: 1.25rem;
+  border: 1px dashed var(--color-border-soft);
+  border-radius: var(--radius-md);
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--color-text-dim);
 }

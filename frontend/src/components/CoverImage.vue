@@ -30,9 +30,9 @@ const variant = computed(() => Array.from(props.alt).reduce((n,c) => n + c.charC
 const colors = ['#e3c695','#a1c6db','#98c9bb','#c7b3e3']
 function retryOriginal(event: Event) {
   const img = event.currentTarget as HTMLImageElement
-  if (img.srcset && img.currentSrc !== img.src) {
+  if (props.src && img.srcset && img.currentSrc !== img.src) {
     img.removeAttribute('srcset')
-    img.src = img.src
+    img.src = props.src
   } else failed.value = true
 }
 

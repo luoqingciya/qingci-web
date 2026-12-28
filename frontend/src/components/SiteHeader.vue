@@ -4,6 +4,7 @@ import { defineAsyncComponent, computed, onMounted, onUnmounted, ref, watch } fr
 import { ChevronDown } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
 
+import { cubePage } from '../utils/portal'
 import { useSiteStore } from '../stores/site'
 import { areaPath, areaUrl, homeUrl } from '../utils/nav'
 
@@ -73,7 +74,7 @@ const navItems = computed<NavItem[]>(() => {
     { key: 'home', label: '首页', routes: ['home'], ...target('home', '/') },
   ]
   if (m.enable_portal) {
-    items.push({ key: 'portal', label: '导航', routes: ['portal'], ...target('home', '/portal') })
+    items.push({ key: 'portal', label: '导航', routes: ['portal', 'cube'], ...target('home', '/portal') })
   }
   if (m.enable_blog) {
     items.push({
@@ -94,16 +95,14 @@ const navItems = computed<NavItem[]>(() => {
       ...target('blog', '/archive'),
     })
   }
-  if (m.enable_tools) {
-    items.push({ key: 'cube', label: '魔方', routes: ['cube'], ...target('home', '/cube') })
-  }
   items.push({ key: 'about', label: '关于', routes: ['about'], ...target('home', '/about') })
   return items
 })
 
-const searchPages = computed(() => navItems.value.map(item =>
-  item.key === 'cube' ? { ...item, label: '三阶魔方复原' } : item,
-))
+const searchPages = computed(() => {
+  if (!site.modulesReady || !site.modules.enable_tools) return navItems.value
+  return [...navItems.value, { label: cubePage.name, ...target('home', cubePage.url) }]
+})
 
 /** 首页在 www 子域名，始终用绝对地址。 */
 const brandHref = computed(() => homeUrl('/'))

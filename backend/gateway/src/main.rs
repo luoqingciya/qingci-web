@@ -72,6 +72,7 @@ async fn main() {
     ] {
         std::fs::create_dir_all(path).expect("无法创建数据目录");
     }
+    qingci_gateway::operations::load_protection(&state).await;
     qingci_gateway::operations::start(state.clone());
     qingci_gateway::workspace_extra::start(state.clone());
     qingci_gateway::backup::start(state.clone());

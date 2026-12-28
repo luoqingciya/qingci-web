@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowUpRight, BookOpen, Compass, Search, X } from '@lucide/vue'
 import { search } from '../api/search'
 import { fetchPublicPortal, type PortalItem } from '../api/platform'
-import { areaUrl } from '../utils/nav'
+import { areaUrl, homeUrl } from '../utils/nav'
+import { isCubeLink } from '../utils/portal'
 import { useSiteStore } from '../stores/site'
 
 const props = defineProps<{ pages: { label:string; href:string }[] }>()
@@ -31,8 +32,10 @@ onMounted(async () => {
   dialog.value?.showModal()
   input.value?.focus()
   if (site.modules.enable_portal) {
-    try { entries.value = (await fetchPublicPortal()).items }
-    catch { serviceError.value = true }
+    try {
+      const homeOrigin = new URL(homeUrl('/'), window.location.origin).origin
+      entries.value = (await fetchPublicPortal()).items.filter(item => !isCubeLink(item.url, homeOrigin))
+    } catch { serviceError.value = true }
   }
 })
 

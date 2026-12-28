@@ -2,10 +2,11 @@
 import AdminTabBar from '../../components/AdminTabBar.vue'
 import {
   Bell, TriangleAlert, Check, Save, ScrollText, Settings2, Activity, ShieldCheck, CloudUpload, Cpu, ListChecks, MonitorSmartphone,
-  HeartPulse, SlidersHorizontal, Mail, Webhook, History, ChartNoAxesCombined,
+  ShieldBan, HeartPulse, SlidersHorizontal, Mail, Webhook, History, ChartNoAxesCombined,
 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import LoginProtection from '../../components/ops/LoginProtection.vue'
+import RequestProtection from '../../components/ops/RequestProtection.vue'
 import RuntimeLogViewer from '../../components/ops/RuntimeLogViewer.vue'
 import { downloadLog } from '../../utils/download'
 import { moveTabFocus } from '../../utils/tabKeys'
@@ -14,7 +15,7 @@ import ConfigReview from '../../components/ConfigReview.vue'
 /**
  * 后台运维中心页：
  * 1. 主动告警与定时任务（SMTP + 多平台 Webhook + 证书/备份/资源阈值 + 每日待办提醒）；
- * 2. 运行日志查看器（FastAPI / Rust 网关 / Nginx 错误与访问日志，支持搜索与级别筛选）；
+ * 2. 运行日志查看器（Rust 网关 / Nginx 错误与访问日志，支持搜索与级别筛选）；
  * 3. 安全与运维操作审计日志（登录、证书、备份恢复、SSH 票据等关键记录）。
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
@@ -57,6 +58,7 @@ const router = useRouter()
 const tabs = [
   ['alerts', '告警设置', '告警', Bell],
   ['protection', '登录保护', '防护', ShieldCheck],
+  ['requests', '访问防护', '反爬', ShieldBan],
   ['logs', '运行日志', '日志', ScrollText],
   ['audit', '操作审计', '审计', History],
   ['runtime', '动态参数', '参数', Settings2],
@@ -472,6 +474,7 @@ onMounted(() => {
 
     <KeepAlive>
       <LoginProtection v-if="activeTab === 'protection'" />
+      <RequestProtection v-else-if="activeTab === 'requests'" />
     </KeepAlive>
 
     <!-- ============ Tab 1: 告警与定时任务 ============ -->

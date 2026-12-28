@@ -1,5 +1,7 @@
 //! Run against a schema-initialized TEST_DATABASE_URL ending in _test.
 //! Each connection shadows all business tables with session-local empty copies.
+mod common;
+
 use axum::{
     body::{Body, Bytes},
     extract::State,
@@ -9,12 +11,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use qingci_gateway::{
-    auth::sha256_hex,
-    build_router,
-    config::{normalize_database_url, GatewayConfig},
-    modules::traffic::TrafficTracker,
-    webssh::WebSshState,
-    AppState,
+    auth::sha256_hex, build_router, config::GatewayConfig, modules::traffic::TrafficTracker,
+    webssh::WebSshState, AppState,
 };
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
@@ -74,12 +72,9 @@ async fn call(app: &Router, method: &str, url: &str, body: Value, status: u16) -
 
 #[tokio::test]
 async fn backup_roundtrip_one_connection() {
-    let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+    let Some(url) = common::database_url() else {
         return;
     };
-    let url = normalize_database_url(&url);
-    let parsed = reqwest::Url::parse(&url).unwrap();
-    assert!(parsed.scheme() == "mysql" && parsed.path().ends_with("_test"));
     let root = tempfile::tempdir().unwrap();
     std::env::set_var("DATABASE_URL", &url);
     std::env::set_var("MEILI_ENABLED", "false");

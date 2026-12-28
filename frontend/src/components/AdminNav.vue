@@ -5,13 +5,13 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
   Wrench, Globe, FolderOpen, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, GitBranch, Settings, LockKeyhole,
-  Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, History, Plus, ArrowUpRight, LogOut,
+  Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, Database, Plus, ArrowUpRight, LogOut,
 } from '@lucide/vue'
 import AdminSearch from './AdminSearch.vue'
 import AdminNotifications from './AdminNotifications.vue'
 import { areaPath, homeUrl } from '../utils/nav'
 import { useAuthStore } from '../stores/auth'
-import { useAdminPreference } from '../composables/useAdminPreference'
+import { removeAdminPreference, useAdminPreference } from '../composables/useAdminPreference'
 import { useDialog } from '../composables/useDialog'
 import { useToast } from '../composables/useToast'
 
@@ -41,8 +41,11 @@ const groups = [
     { path: '/shell', label: '终端', icon: Terminal },
     { path: '/backup', label: '备份', icon: DatabaseBackup },
     { path: '/git-backup', label: 'Git 备份', icon: GitBranch },
+  ] },
+  { title: '系统管理', links: [
     { path: '/settings', label: '站点设置', icon: Settings },
-    { path: '/security', label: '安全', icon: LockKeyhole },
+    { path: '/security', label: '账号安全', icon: LockKeyhole, keywords: '安全设置 密码 动态码 两步验证 登录设备 TOTP Passkey' },
+    { path: '/maintenance', label: '系统维护', icon: Database, keywords: '数据库 规整 全文搜索 索引 Meilisearch' },
   ] },
 ]
 const route = useRoute()
@@ -57,7 +60,6 @@ const mobile = ref(small.matches)
 const slim = useAdminPreference('slim', false)
 const closed = useAdminPreference<string[]>('groups', [])
 const stars = useAdminPreference<string[]>('stars', [])
-const recent = useAdminPreference<string[]>('recent', [])
 const compact = computed(() => slim.value && !mobile.value)
 const all = groups.flatMap(g => g.links)
 const parent = computed(() => all.find(link => {
@@ -73,7 +75,6 @@ const menu = computed(() => {
   const favorites = all.filter(item => stars.value.includes(item.path))
   return favorites.length && !compact.value ? [{ title: '收藏', links: favorites }, ...groups] : groups
 })
-const history = computed(() => recent.value.flatMap(path => all.filter(l => l.path === path && l !== parent.value)))
 function toggle(list: string[], key: string) {
   const index = list.indexOf(key)
   if (index === -1) list.push(key)
@@ -107,15 +108,12 @@ async function logout() {
     await router.replace(areaPath('admin', '/login'))
   } catch { toast.error('退出失败，请重试') }
 }
-watch(parent, link => {
-  if (!link) return
-  recent.value = [link.path, ...recent.value.filter(p => p !== link.path)].slice(0, 5)
-}, { immediate: true })
 watch(() => route.fullPath, () => {
   if (mobile.value) drawer.value?.close()
   else reveal()
 }, { flush: 'post' })
 onMounted(() => {
+  removeAdminPreference('recent')
   window.addEventListener('resize', reveal)
   small.addEventListener('change', resize)
   if (!mobile.value) reveal()
@@ -168,11 +166,6 @@ onUnmounted(() => {
               </div>
             </div>
           </section>
-          <details v-if="!compact && history.length">
-            <summary><History /> 最近访问</summary>
-            <RouterLink v-for="link in history" :key="link.path" :to="areaPath('admin', link.path)"
-              @click="mobile && drawer?.close()">{{ link.label }}</RouterLink>
-          </details>
         </nav>
         <footer>
           <a :href="homeUrl()" title="返回前台"><ArrowUpRight /><span v-if="!compact">返回前台</span></a>
@@ -193,12 +186,12 @@ onUnmounted(() => {
   min-height: 0; padding-inline: calc(var(--admin-nav-w) + var(--space-6)) var(--space-6);
   background:var(--color-canvas-admin); font-size: var(--text-sm); color: var(--color-text-muted); }
 .admin-chrome :deep(svg) { flex: none; width: 1.12rem; height: 1.12rem; stroke-width: 1.7; }
-button, a, summary, strong, header, .entry, .account, .admin-top { display: flex; align-items: center; gap: .55rem; }
-button, a, summary {
+button, a, strong, header, .entry, .account, .admin-top { display: flex; align-items: center; gap: .55rem; }
+button, a {
   min-height: 2.1rem; padding: .3rem .55rem; background: transparent; border: none; border-radius: var(--radius-sm);
   color: inherit; cursor: pointer; font: inherit; text-align: left;
 }
-button:hover, a:hover, summary:hover { color: var(--color-text); background: var(--color-hover); }
+button:hover, a:hover { color: var(--color-text); background: var(--color-hover); }
 .admin-top {
   width: 100%; max-width: var(--content-admin-max); padding: .45rem var(--space-4); margin: 0 auto;
   border-bottom: 1px solid var(--color-border-soft); background: var(--color-canvas-admin);
@@ -264,7 +257,7 @@ section + section { margin-top:.95rem; }
   .crumb { gap:.2rem; }
   .admin-top .crumb a { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block; line-height:2rem; }
 }
-.group, summary { width: 100%; justify-content: space-between; color: var(--color-text-dim); font-size: .8rem; }
+.group { width: 100%; justify-content: space-between; color: var(--color-text-dim); font-size: .8rem; }
 .group svg, .star svg { width: .83rem; height: .83rem; }
 .group[aria-expanded=false] svg { transform: rotate(-90deg); }
 .entry { border-radius: var(--radius-sm); margin-block: .12rem; }
@@ -282,7 +275,7 @@ footer { border-top: 1px solid var(--color-border-soft); }
 @media (max-width: 60rem) {
   .admin-chrome.shell--admin { padding-inline: 0; }
   .admin-top { padding: .4rem .75rem; gap: .25rem; background: var(--color-glass-nav-strong); }
-  button, a, summary { min-height: 2.6rem; }
+  button, a { min-height: 2.6rem; }
   .admin-top :deep(.trigger) { padding: .45rem; margin: 0; box-shadow: none; min-height: 2.4rem; }
   .admin-top :deep(.trigger span), .admin-top :deep(kbd) { display: none; }
   .star { padding-inline: .85rem; }

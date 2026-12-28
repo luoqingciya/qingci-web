@@ -117,6 +117,8 @@
   "/api/v1/ops/login-protection": ["get","put"],
   "/api/v1/ops/logs": ["get"],
   "/api/v1/ops/logs/download": ["get"],
+  "/api/v1/ops/request-protection": ["get","put"],
+  "/api/v1/ops/request-protection/release": ["post"],
   "/api/v1/ops/runtime-settings": ["get","put"],
   "/api/v1/platform/cron": ["get","post"],
   "/api/v1/platform/cron/{id}": ["delete","put"],

@@ -1,4 +1,6 @@
 //! Exercises the real HTTP router and MySQL constraints. Only touches an explicit test DB.
+mod common;
+
 use axum::{
     body::Body,
     http::{header, HeaderMap, Request},
@@ -6,13 +8,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use qingci_gateway::{
-    auth::sha256_hex,
-    build_router,
-    config::{normalize_database_url, GatewayConfig},
-    crypto::random_code,
-    modules::traffic::TrafficTracker,
-    webssh::WebSshState,
-    AppState,
+    auth::sha256_hex, build_router, config::GatewayConfig, crypto::random_code,
+    modules::traffic::TrafficTracker, webssh::WebSshState, AppState,
 };
 use serde_json::{json, Value};
 use sqlx::MySqlPool;
@@ -113,18 +110,9 @@ async fn exam_lifecycle() {
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::ERROR)
         .try_init();
-    let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+    let Some(url) = common::database_url() else {
         return;
     };
-    let url = normalize_database_url(&url);
-    assert!(url
-        .rsplit('/')
-        .next()
-        .unwrap()
-        .split('?')
-        .next()
-        .unwrap()
-        .contains("_test"));
     let db = MySqlPool::connect(&url).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let cfg = GatewayConfig {

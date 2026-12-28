@@ -11,7 +11,7 @@
 | Nginx | [Nginx 许可文本](https://nginx.org/LICENSE)、[发行源代码](https://nginx.org/en/download.html) |
 | rubik-solver 0.1.2 | [三阶魔方两阶段求解器](https://www.npmjs.com/package/rubik-solver/v/0.1.2)。[MIT 许可声明](#rubik-solver)随求解器工作线程一同分发 |
 
-完整依赖版本见源码的 `frontend/package-lock.json`、`backend/gateway/Cargo.lock` 和 `backend/rust/Cargo.lock`。镜像内的操作系统组件还提供各自的软件包记录和版权说明。分发修改版时请同步更新页脚的源码地址和部署包中的许可文件。
+完整依赖版本见源码的 `frontend/package-lock.json` 和 `backend/Cargo.lock`。镜像内的操作系统组件还提供各自的软件包记录和版权说明。分发修改版时请同步更新页脚的源码地址和部署包中的许可文件。
 
 ## rubik-solver
 

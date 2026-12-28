@@ -30,6 +30,7 @@
  * 需要子组件 DOM 时让子组件自己测量，或由子组件 `defineExpose` 根元素。
  */
 import { computed } from 'vue'
+import { useRoute } from 'vue-router'
 
 import BackToTop from './BackToTop.vue'
 import SiteFooter from './SiteFooter.vue'
@@ -39,12 +40,14 @@ type Area = 'blog' | 'share' | 'admin'
 
 const props = withDefaults(defineProps<{ area?: Area }>(), { area: 'blog' })
 
+// App 按路径重新挂载页面，离场动画期间保留旧列表自己的路径。
+const pagePath = useRoute().path
 const site = useSiteStore()
 const isAdmin = computed(() => props.area === 'admin')
 </script>
 
 <template>
-  <div class="shell" :class="{ 'shell--admin': isAdmin, 'public-site': !isAdmin }">
+  <div class="shell" :data-page-path="pagePath" :class="{ 'shell--admin': isAdmin, 'public-site': !isAdmin }">
     <!-- 后台的 AdminNav 位于工作区外 -->
     <SiteHeader v-if="!isAdmin" :area="props.area" />
 

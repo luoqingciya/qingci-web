@@ -16,7 +16,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { Terminal, type ITheme } from '@xterm/xterm'
+import { Terminal } from '@xterm/xterm'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 
@@ -38,6 +38,8 @@ import ShellSftpPanel, {
   type SftpClientApi,
   type SftpEntry,
 } from '../../components/shell/ShellSftpPanel.vue'
+import { TERMINAL_THEMES } from '../../components/shell/terminalThemes'
+import { useShellPreferences } from '../../composables/useShellPreferences'
 import ShellSnippetsDrawer from '../../components/shell/ShellSnippetsDrawer.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -169,244 +171,22 @@ const authOptions: SelectOption[] = [
 ]
 
 // ---------------- 主题与偏好 ----------------
-interface TerminalPreset {
-  id: string
-  label: string
-  stageBg: string
-  swatch: string
-  theme: ITheme
-}
-
-const TERMINAL_THEMES: TerminalPreset[] = [
-  {
-    id: 'arch',
-    label: 'Arch 极客蓝',
-    stageBg: '#0c1017',
-    swatch: '#1793d1',
-    theme: {
-      background: '#0c1017',
-      foreground: '#d8dee9',
-      cursor: '#1793d1',
-      cursorAccent: '#0c1017',
-      selectionBackground: 'rgba(23, 147, 209, 0.32)',
-      black: '#161b26',
-      red: '#f7768e',
-      green: '#4ade80',
-      yellow: '#facc15',
-      blue: '#1793d1',
-      magenta: '#c084fc',
-      cyan: '#22d3ee',
-      white: '#d8dee9',
-      brightBlack: '#5c6a82',
-      brightRed: '#ff899d',
-      brightGreen: '#86efac',
-      brightYellow: '#fde047',
-      brightBlue: '#38bdf8',
-      brightMagenta: '#d8b4fe',
-      brightCyan: '#67e8f9',
-      brightWhite: '#f8fafc',
-    },
-  },
-  {
-    id: 'obsidian',
-    label: '暗夜曜金',
-    stageBg: '#09090b',
-    swatch: '#d9a441',
-    theme: {
-      background: '#09090b',
-      foreground: '#ececf0',
-      cursor: '#d9a441',
-      cursorAccent: '#09090b',
-      selectionBackground: 'rgba(217, 164, 65, 0.28)',
-      black: '#18181b',
-      red: '#ef4444',
-      green: '#22c55e',
-      yellow: '#eab308',
-      blue: '#3b82f6',
-      magenta: '#a855f7',
-      cyan: '#06b6d4',
-      white: '#e4e4e7',
-      brightBlack: '#71717a',
-      brightRed: '#f87171',
-      brightGreen: '#4ade80',
-      brightYellow: '#facc15',
-      brightBlue: '#60a5fa',
-      brightMagenta: '#c084fc',
-      brightCyan: '#22d3ee',
-      brightWhite: '#fafafa',
-    },
-  },
-  {
-    id: 'matrix',
-    label: '赛博矩阵',
-    stageBg: '#020a04',
-    swatch: '#39ff14',
-    theme: {
-      background: '#020a04',
-      foreground: '#39ff14',
-      cursor: '#39ff14',
-      cursorAccent: '#020a04',
-      selectionBackground: 'rgba(57, 255, 20, 0.25)',
-      black: '#051408',
-      red: '#ff4d6d',
-      green: '#39ff14',
-      yellow: '#d4ff00',
-      blue: '#00e5ff',
-      magenta: '#c77dff',
-      cyan: '#00f5d4',
-      white: '#b7f7c2',
-      brightBlack: '#2b5936',
-      brightRed: '#ff758f',
-      brightGreen: '#70ff54',
-      brightYellow: '#eeff41',
-      brightBlue: '#5ce1ff',
-      brightMagenta: '#e0aaff',
-      brightCyan: '#64ffda',
-      brightWhite: '#e6ffea',
-    },
-  },
-  {
-    id: 'dracula',
-    label: '德古拉',
-    stageBg: '#282a36',
-    swatch: '#bd93f9',
-    theme: {
-      background: '#282a36',
-      foreground: '#f8f8f2',
-      cursor: '#ff79c6',
-      cursorAccent: '#282a36',
-      selectionBackground: 'rgba(68, 71, 90, 0.75)',
-      black: '#21222c',
-      red: '#ff5555',
-      green: '#50fa7b',
-      yellow: '#f1fa8c',
-      blue: '#bd93f9',
-      magenta: '#ff79c6',
-      cyan: '#8be9fd',
-      white: '#f8f8f2',
-      brightBlack: '#6272a4',
-      brightRed: '#ff6e6e',
-      brightGreen: '#69ff94',
-      brightYellow: '#ffffa5',
-      brightBlue: '#d6acff',
-      brightMagenta: '#ff92df',
-      brightCyan: '#a4ffff',
-      brightWhite: '#ffffff',
-    },
-  },
-  {
-    id: 'tokyo',
-    label: '东京霓虹',
-    stageBg: '#1a1b26',
-    swatch: '#7aa2f7',
-    theme: {
-      background: '#1a1b26',
-      foreground: '#c0caf5',
-      cursor: '#7dcfff',
-      cursorAccent: '#1a1b26',
-      selectionBackground: 'rgba(122, 162, 247, 0.28)',
-      black: '#15161e',
-      red: '#f7768e',
-      green: '#9ece6a',
-      yellow: '#e0af68',
-      blue: '#7aa2f7',
-      magenta: '#bb9af7',
-      cyan: '#7dcfff',
-      white: '#a9b1d6',
-      brightBlack: '#414868',
-      brightRed: '#ff899d',
-      brightGreen: '#b9f27c',
-      brightYellow: '#ff9e64',
-      brightBlue: '#8db0ff',
-      brightMagenta: '#c7a9ff',
-      brightCyan: '#a4daff',
-      brightWhite: '#c0caf5',
-    },
-  },
-  {
-    id: 'solarized-light',
-    label: '日光羊皮',
-    stageBg: '#fdf6e3',
-    swatch: '#eee8d5',
-    theme: {
-      background: '#fdf6e3',
-      foreground: '#073642',
-      cursor: '#d33682',
-      cursorAccent: '#fdf6e3',
-      selectionBackground: 'rgba(38, 139, 210, 0.22)',
-      black: '#073642',
-      red: '#dc322f',
-      green: '#859900',
-      yellow: '#b58900',
-      blue: '#268bd2',
-      magenta: '#d33682',
-      cyan: '#2aa198',
-      white: '#eee8d5',
-      brightBlack: '#586e75',
-      brightRed: '#cb4b16',
-      brightGreen: '#586e75',
-      brightYellow: '#657b83',
-      brightBlue: '#839496',
-      brightMagenta: '#6c71c4',
-      brightCyan: '#93a1a1',
-      brightWhite: '#fdf6e3',
-    },
-  },
-]
-
-const THEME_KEY = 'qingci_shell_theme'
-const FONT_SIZE_KEY = 'qingci_shell_font_size'
-const AUTO_COLOR_KEY = 'qingci_shell_auto_color'
-const SIDEBAR_KEY = 'qingci_shell_sidebar_open'
-const WEBGL_KEY = 'qingci_shell_webgl'
-const COPY_ON_SELECT_KEY = 'qingci_shell_copy_on_select'
-const AUTO_RECONNECT_KEY = 'qingci_shell_auto_reconnect'
-const DANGER_GUARD_KEY = 'qingci_shell_danger_guard'
 const DANGER_CMD_RE =
   /rm\s+-[^\n]*r[^\n]*f\s+\/(\s|$|\*)|\bmkfs(\.[a-z0-9]+)?\b|\bdd\s+if=|\b(shutdown|reboot|poweroff|init\s+0)\b|:\(\)\s*\{/i
 
-function readPref(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-
-function savePref(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value)
-  } catch {
-    // 忽略无痕模式或存储配额限制
-  }
-}
-
-const savedThemeId = readPref(THEME_KEY)
-const activeThemeId = ref(
-  TERMINAL_THEMES.some((t) => t.id === savedThemeId) ? (savedThemeId as string) : 'arch',
-)
-const savedFontSize = Number(readPref(FONT_SIZE_KEY))
-const fontSize = ref(
-  Number.isFinite(savedFontSize) && savedFontSize >= 12 && savedFontSize <= 20 ? savedFontSize : 14,
-)
-const autoColorShell = ref(readPref(AUTO_COLOR_KEY) !== '0')
-const sidebarOpen = ref(readPref(SIDEBAR_KEY) === '1' && window.innerWidth > 1024)
+const {
+  activeThemeId, activePreset, fontSize, autoColorShell, webglEnabled,
+  copyOnSelect, autoReconnect, dangerGuard, sidebarOpen, toggleSidebarPreference,
+  openSidebarByDefault,
+} = useShellPreferences()
 const configOpen = ref(false)
 const preferencesOpen = ref(false)
-const webglEnabled = ref(readPref(WEBGL_KEY) !== '0')
-const copyOnSelect = ref(readPref(COPY_ON_SELECT_KEY) === '1')
-const autoReconnect = ref(readPref(AUTO_RECONNECT_KEY) !== '0')
-const dangerGuard = ref(readPref(DANGER_GUARD_KEY) !== '0')
 const broadcastMode = ref(false)
 const sidePanel = ref<'none' | 'sftp' | 'snippets' | 'events'>('none')
 const themeMenuOpen = ref(false)
 const themeMenuRef = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
 const termStageRef = ref<HTMLDivElement | null>(null)
-
-const activePreset = computed(
-  () => TERMINAL_THEMES.find((t) => t.id === activeThemeId.value) ?? TERMINAL_THEMES[0]!,
-)
 
 // ---------------- 终端内搜索 ----------------
 const searchOpen = ref(false)
@@ -423,8 +203,8 @@ const SHELL_COLOR_INIT_CMD = [
   ' if [ "$(id -u)" = "0" ]; then PS1=\'\\[\\e[38;2;23;147;209m\\]╭─[\\[\\e[1;31m\\]\\u\\[\\e[0m\\]@\\[\\e[1;38;2;23;147;209m\\]\\h\\[\\e[38;2;23;147;209m\\]]─[\\[\\e[1;36m\\]\\w\\[\\e[38;2;23;147;209m\\]]\\n╰─\\[\\e[1;31m\\]#\\[\\e[0m\\] \';',
   ' else PS1=\'\\[\\e[38;2;23;147;209m\\]╭─[\\[\\e[1;38;2;56;189;248m\\]\\u\\[\\e[0m\\]@\\[\\e[1;38;2;23;147;209m\\]\\h\\[\\e[38;2;23;147;209m\\]]─[\\[\\e[1;33m\\]\\w\\[\\e[38;2;23;147;209m\\]]\\n╰─\\[\\e[1;38;2;23;147;209m\\]$\\[\\e[0m\\] \'; fi;',
   ' elif [ -n "$ZSH_VERSION" ]; then',
-  ' if [ "$(id -u)" = "0" ]; then PROMPT=\'%F{32}╭─[%B%F{196}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{51}%~%f%b%F{32}]%f\'$\'\\n\'\"%F{32}╰─%B%F{196}#%f%b \";',
-  ' else PROMPT=\'%F{32}╭─[%B%F{39}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{220}%~%f%b%F{32}]%f\'$\'\\n\'\"%F{32}╰─%B%F{39}$%f%b \"; fi; fi;',
+  ' if [ "$(id -u)" = "0" ]; then PROMPT=\'%F{32}╭─[%B%F{196}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{51}%~%f%b%F{32}]%f\'$\'\\n\'"%F{32}╰─%B%F{196}#%f%b ";',
+  ' else PROMPT=\'%F{32}╭─[%B%F{39}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{220}%~%f%b%F{32}]%f\'$\'\\n\'"%F{32}╰─%B%F{39}$%f%b "; fi; fi;',
   " clear; printf '\\033[1;38;2;23;147;209m   /\\\\\\033[0m     \\033[1;36m%s@%s\\033[0m\\n\\033[1;38;2;23;147;209m  /  \\\\\\033[0m    \\033[90mKernel:\\033[0m %s\\n\\033[1;38;2;23;147;209m /\\\\   \\\\\\033[0m   \\033[90mUptime:\\033[0m %s\\n\\n' \"$(whoami)\" \"$(hostname)\" \"$(uname -sr)\" \"$(uptime -p 2>/dev/null || uptime | sed 's/.*up //;s/,.*//')\"\n",
 ].join('')
 
@@ -1241,7 +1021,6 @@ function reconnectActive(): void {
 function selectTheme(id: string): void {
   activeThemeId.value = id
   themeMenuOpen.value = false
-  savePref(THEME_KEY, id)
   for (const tab of tabs) {
     const rt = getRuntime(tab.id)
     if (rt?.term) rt.term.options.theme = activePreset.value.theme
@@ -1253,7 +1032,6 @@ function adjustFontSize(delta: number): void {
   const next = Math.min(20, Math.max(12, fontSize.value + delta))
   if (next === fontSize.value) return
   fontSize.value = next
-  savePref(FONT_SIZE_KEY, String(next))
   for (const tab of tabs) {
     const rt = getRuntime(tab.id)
     if (rt?.term) rt.term.options.fontSize = next
@@ -1265,8 +1043,7 @@ function adjustFontSize(delta: number): void {
 }
 
 function toggleSidebar(): void {
-  sidebarOpen.value = !sidebarOpen.value
-  savePref(SIDEBAR_KEY, sidebarOpen.value ? '1' : '0')
+  toggleSidebarPreference()
   window.setTimeout(() => {
     if (activeTab.value) syncTabSize(activeTab.value)
   }, 60)
@@ -1288,13 +1065,11 @@ function toggleSidePanel(panel: 'sftp' | 'snippets' | 'events'): void {
 
 function toggleAutoColorShell(): void {
   autoColorShell.value = !autoColorShell.value
-  savePref(AUTO_COLOR_KEY, autoColorShell.value ? '1' : '0')
   if (activeTab.value) getRuntime(activeTab.value.id)?.term?.focus()
 }
 
 function toggleWebgl(): void {
   webglEnabled.value = !webglEnabled.value
-  savePref(WEBGL_KEY, webglEnabled.value ? '1' : '0')
   for (const tab of tabs) {
     if (webglEnabled.value) loadWebgl(tab.id)
     else unloadWebgl(tab.id)
@@ -1304,17 +1079,14 @@ function toggleWebgl(): void {
 
 function toggleCopyOnSelect(): void {
   copyOnSelect.value = !copyOnSelect.value
-  savePref(COPY_ON_SELECT_KEY, copyOnSelect.value ? '1' : '0')
 }
 
 function toggleAutoReconnect(): void {
   autoReconnect.value = !autoReconnect.value
-  savePref(AUTO_RECONNECT_KEY, autoReconnect.value ? '1' : '0')
 }
 
 function toggleDangerGuard(): void {
   dangerGuard.value = !dangerGuard.value
-  savePref(DANGER_GUARD_KEY, dangerGuard.value ? '1' : '0')
   toast.success(dangerGuard.value ? '已开启高危命令确认保护' : '已关闭高危命令确认保护')
 }
 
@@ -1501,7 +1273,7 @@ async function requestPaste(text: string, tab: ShellTab | null): Promise<void> {
   const rt = getRuntime(tab.id)
   if (!rt?.ws || rt.ws.readyState !== WebSocket.OPEN) return
   if (!(await confirmIfDangerous(text, '粘贴内容'))) return
-  if (!/[\r\n\x1b]/.test(text) && text.length <= 500) {
+  if (!/[\r\n]/.test(text) && !text.includes('\x1b') && text.length <= 500) {
     rt.term?.paste(text)
     rt.term?.focus()
     return
@@ -1777,7 +1549,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', beforeUnload)
   await loadHosts()
-  if (hosts.value.length && !readPref(SIDEBAR_KEY) && window.innerWidth > 1024) sidebarOpen.value = true
+  if (hosts.value.length) openSidebarByDefault()
 })
 
 onUnmounted(() => {
@@ -1785,7 +1557,7 @@ onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', beforeUnload)
-  for (const tab of [...tabs]) disposeTab(tab)
+  for (const tab of tabs) disposeTab(tab)
 })
 
 onBeforeRouteLeave(async () => {

@@ -72,7 +72,18 @@ cargo run --locked -- serve
 <a id="backend-tests"></a>
 ### 4. 检查与测试
 
-推荐在仓库根目录运行以下脚本。需要 Cargo、Docker、Git 和 OpenSSL。脚本创建仅监听本机随机端口的临时 MySQL 8.4.11 容器，使用临时密钥和独立数据目录。迁移后分别运行两个 Rust 项目的测试，退出时清理测试实例。首次使用请确保 Docker 能拉取 `mysql:8.4.11`，或预先导入镜像。
+本地和 CI 共用仓库根目录下的检查脚本。完整检查需要 Linux、Bash、带 rustfmt 和 Clippy 的 Rust 稳定版、Git、Docker 与 Compose v2、OpenSSL、Node.js（推荐 22.12 及以上的 22.x 或 24.x）、npm、curl、jq 和 timeout。依赖初次安装或前端锁文件变动后执行 `npm --prefix frontend ci`。
+
+```bash
+bash scripts/check.sh           # 顺序执行下面三组检查
+bash scripts/check.sh repo      # 版本、脚本语法和四组 Compose 配置
+bash scripts/check.sh backend   # 格式、Clippy、Rust 测试和 Git 备份集成测试
+bash scripts/check.sh frontend  # Oxlint、vue-tsc、Vitest 和生产构建
+```
+
+Compose 检查在临时目录读取配置模板。浏览器冒烟在常规检查之外单独运行，环境准备见[浏览器测试](#browser-tests)。网关和计算库共用 `backend/Cargo.toml` 和 `backend/Cargo.lock`，默认编译目录为 `backend/target`。指定其他目录时建议将 `CARGO_TARGET_DIR` 设为绝对路径。
+
+单独运行 Rust 测试可使用以下脚本。脚本创建仅监听本机随机端口的临时 MySQL 8.4.11 容器，使用临时密钥和独立数据目录。迁移后分别运行两个 Rust 项目的测试，退出时清理测试实例。首次使用请确保 Docker 能拉取 `mysql:8.4.11`，或预先导入镜像。
 
 ```bash
 bash backend/test-parallel.sh
@@ -82,27 +93,21 @@ bash backend/test-parallel.sh --test exams
 
 验证 [Git 仓库备份](git-backup.md) 时，先执行上述全量测试以构建网关，再运行 `bash deploy/allinone/test-git-backup.sh`。另需 Node.js、curl、jq 和 timeout。脚本用临时 MySQL、独立 `GIT_BACKUP_DIR` 和本机模拟 S3 验证分块推送、凭据隔离、失败重试、并发写入和实际克隆恢复。开发环境可直连 `http://git.localhost:8001/healthz` 检查网关的 Git 入口。
 
-若需手动运行，注意集成测试会清空部分业务表。请准备单独的、可随时销毁的 MySQL 8.4 实例，创建数据库 `qingci_web_test` 和仅有该库权限的用户。将 `TEST_DATABASE_URL` 指向这个测试库，并为测试进程显式设置相同的 `DATABASE_URL`。不要指向开发库、生产库或业务搜索实例。
+若需手动运行，注意集成测试会清空部分业务表。测试套件按 SQLx 解析后的库名检查 `_test` 后缀。请准备单独的、可随时销毁的 MySQL 8.4 实例，创建数据库 `qingci_web_test` 和仅有该库权限的用户。将 `TEST_DATABASE_URL` 指向这个测试库，并为测试进程显式设置相同的 `DATABASE_URL`。不要指向开发库、生产库或业务搜索实例。
 
 ```bash
 # 仓库根目录，已配置独立测试库、测试密钥及 TEST_DATABASE_URL
 set -eu
 : "${TEST_DATABASE_URL:?请设置测试库连接}"
 export DATABASE_URL="$TEST_DATABASE_URL" MEILI_ENABLED=false
-(
-  cd backend/rust
-  cargo fmt --check
-  cargo clippy --locked --all-targets -- -D warnings
-  cargo test --locked
-)
-cd backend/gateway
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo run --locked -- migrate
-cargo test --locked -- --test-threads=1
+cd backend
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo run --locked -p qingci-gateway -- migrate
+cargo test --workspace --locked -- --test-threads=1
 ```
 
-快速定位可执行 `cargo test --locked --lib` 或只运行 `cargo test --locked --test exams`。数据库用例需要真实的测试库，缺少测试连接时部分用例会跳过。前端端到端测试另用独立的空库和本机浏览器。
+在 `backend/gateway` 中快速定位可执行 `cargo test --locked --lib` 或只运行 `cargo test --locked --test exams`。数据库用例需要真实的测试库，缺少测试连接时部分用例会跳过。前端端到端测试另用独立的空库和本机浏览器。
 
 ## 二、认证、安全与运维命令
 
@@ -162,7 +167,7 @@ cargo test --locked -- --test-threads=1
 
 ### 3. 搜索
 
-内置 Meilisearch 的入口脚本按需要初始化索引。外部实例需在「站点设置 → 备案与维护 → 全文搜索」手动重建，或调用 `rebuild-search`。重建会改写项目索引，务必使用专用实例。只有公开内容可进入公开搜索，动态由 `SEARCH_INDEX_SHARES` 控制，题库查询校验考试令牌和开放状态。关闭搜索引擎或引擎不可用时，文章查询降级至 SQL。
+内置 Meilisearch 的入口脚本按需要初始化索引。外部实例需在「系统管理 → 系统维护 → 全文搜索」手动重建，或调用 `rebuild-search`。重建会改写项目索引，务必使用专用实例。只有公开内容可进入公开搜索，动态由 `SEARCH_INDEX_SHARES` 控制，题库查询校验考试令牌和开放状态。关闭搜索引擎或引擎不可用时，文章查询降级至 SQL。
 
 ---
 
@@ -171,8 +176,10 @@ cargo test --locked -- --test-threads=1
 ### 1. 目录、客户端与路由
 
 - **分层**：`src/api/` 封装请求（组件不直接调用 axios）；`api/client.ts` 统一解包 `{code, message, data}`、导出 `toParams()` 过滤空查询参数并将非 0 或网络错误转为 `ApiError`，开启 `withCredentials` 携带 HttpOnly Cookie；视图与 store 只处理 `ApiError`。
-- **两套路由表**（`src/router/index.ts`）：开发环境按路径前缀（`/`、`/blog`、`/share`、`/admin`、`/exam/:token`），生产按 `window.location.hostname` 分发子域路由，因此单份构建产物服务全子域；同子域页面优先 `<RouterLink>`，跨板块链接由 `utils/nav.ts` 的 `areaUrl()` 生成。
-- **后台守卫**：按路由名判断；`/setup` 仅未初始化或刚完成第 1 步创建账号正在绑定首枚 Passkey 的已登录态可访问；本地开发必须打开 `http://localhost:5173`。
+- 公开页面在 `src/router/routes.ts` 注册。开发时按路径前缀分发，生产按子域名加载同一份定义。同域页面使用 `RouterLink`，跨板块地址使用 `utils/nav.ts` 的 `areaUrl()` 或 `homeUrl()`。
+- 在路由 `meta` 中声明页面策略。允许收录的页面设置 `indexable`，由模块开关控制的页面指定 `platformModule`。令牌链接、搜索结果和后台页面保持默认禁止收录。需要恢复滚动位置的列表设置 `restoreList`，并在 `ContentPage` 上绑定 `:data-list-ready`，等待列表渲染后再恢复位置。
+- 后台业务页通过 `src/router/admin.ts` 的 `adminPage()` 注册。登录及初始化入口单独声明，守卫与登录回跳逻辑位于 `src/router/access.ts`。所有后台请求仍由网关校验权限。新增页面时运行 `src/router/routes.test.ts` 覆盖的路径和权限测试。
+- 站点外观与开关由 `stores/site.ts` 管理。公开页面读取模块使用 `loadModules()`，失败时保留已有开关。管理表单使用 `refreshModules()` 确认原值，失败时提供重试，避免以默认开关覆盖线上设置。
 
 ### 2. 依赖、性能与构建约束
 
@@ -191,7 +198,16 @@ cargo test --locked -- --test-threads=1
 
 - **Markdown 渲染**（`composables/useMarkdown.ts`）：`markdown-it({ html: false })` + `DOMPurify.sanitize()` 双层 XSS 防护。
 - **设备 UA 解析**（`utils/device.ts`）：不引入百 KB 级三方库；按「品牌标识（含 PC/iOS 变体）→ 应用内浏览器 → `; wv)` WebView → `ArkWeb`/`HarmonyOS` → `Chrome`/`Safari` 内核」5 档顺序识别，`HarmonyOS` 判在 `Android` 之前；悬停 `title` 展示原始 UA。
-- **测试**：`npm run test` 用 Vitest 跑纯函数、工具与 composable 单测（`base64url`、`client`、`device`、`download`、`scroll`、`theme`、`useDialog`、`useEcharts` 等）；`npm run test:e2e` 用无头 Chrome + CDP 虚拟认证器在空库下跑通全流程（mock `navigator.mediaDevices.getDisplayMedia` 拒绝分支防止无头挂起，用结构选择器定位提交按钮防文本包含误点）。
+- 在 `frontend` 目录运行 `npm test`，用 Vitest 检查路由、状态管理、接口和工具函数。涉及真实页面、会话与 DOM 的场景使用下方浏览器测试。
+
+<a id="browser-tests"></a>
+### 5. 浏览器测试
+
+在仓库根目录运行 `bash scripts/check.sh e2e`。需先安装前端依赖、后端构建工具、Docker、Chrome 或 Chromium 和 `ss`。可设置 `CHROME` 指定浏览器可执行文件的绝对路径。请预留本机 5173、8001 端口，端口已占用时脚本会退出。
+
+脚本启动一次性 MySQL、网关和 Vite，浏览器使用独立配置目录和虚拟认证器。测试覆盖初始化、Passkey、TOTP、设置加载与分组保存失败、全局背景、考试和监考等流程。退出时清理临时服务、浏览器配置和测试数据库。后台截图默认写入 `_smoke/visual/`，可通过 `E2E_SHOT_DIR` 指定独立目录。
+
+直接运行 `npm run test:e2e` 会连接已经启动的服务并写入数据，仅限手工准备的一次性空库环境。
 
 ---
 
@@ -201,11 +217,19 @@ cargo test --locked -- --test-threads=1
 
 前台通过快捷键 Ctrl/⌘ + K 或 / 打开搜索。文章分享链接走 `/social-card/{slug}`，由 Rust 网关输出公开文章元数据。关停博客会同步关闭 RSS 和分享预览。页脚链接指向当前版本的源代码，发布修改版时应让链接指向实际运行版本。
 
+正式发布前将下列命令中的 `vX.Y.Z` 换成目标版本。同步脚本更新工作区版本、前端版本、锁文件、安装脚本及部署示例。手动编写 `docs/release-notes.md`，首行以 `## vX.Y.Z` 开头。检查通过后再提交并打标签。
+
+```bash
+node scripts/version.mjs --set vX.Y.Z
+# 写好发版说明后
+bash scripts/check.sh repo vX.Y.Z
+bash scripts/check.sh
+```
 
 | 产物 / 脚本 | 运行位置 | 职责 | 详情 |
 | --- | --- | --- | --- |
-| `.github/workflows/ci.yml` | GitHub Actions | 校验两份 Rust crate、隔离 MySQL 8.4 集成测试及前端构建 | [`deploy-guide.md`](deploy-guide.md) |
-| `.github/workflows/docker-publish.yml` | GitHub Actions | 校验两份 Compose，推送 api、web、allinone 到 GHCR，正式版本标签另打包离线镜像并发布到 GitHub Release | [`deploy-guide.md`](deploy-guide.md) |
+| `.github/workflows/ci.yml` | GitHub Actions | 并行运行 repo、backend、frontend 三组检查 | [`deploy-guide.md`](deploy-guide.md) |
+| `.github/workflows/docker-publish.yml` | GitHub Actions | 检查版本和部署配置，推送 api、web、allinone 到 GHCR，正式发布时核对镜像提交号后打包离线镜像并上传到 GitHub Release | [`deploy-guide.md`](deploy-guide.md) |
 | `docker-compose.yml` | 生产宿主 | 编排 `api`（Rust 网关）与 `web`（Nginx + `dist`），可选 `db` / `search` profile | [`deploy-guide.md`](deploy-guide.md) |
 | `backend/docker-entrypoint.sh` | `api` 容器内 | 按 `RUN_MIGRATIONS` 自动执行 `qingci-gateway migrate`，按配置初始化搜索并启动网关 | [`deploy-guide.md`](deploy-guide.md) |
 ---

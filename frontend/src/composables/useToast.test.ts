@@ -5,7 +5,7 @@ import { activeToasts, dismissToast, useToast } from './useToast'
 const toast = useToast()
 
 beforeEach(() => {
-  for (const item of [...activeToasts.value]) dismissToast(item.id)
+  for (const item of activeToasts.value) dismissToast(item.id)
 })
 
 describe('Toast 队列裁剪', () => {

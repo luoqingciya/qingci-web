@@ -2,10 +2,14 @@
 import { Compass, ArrowUpRight } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { fetchPublicPortal, type PortalItem } from '../api/platform'
+import { useSiteStore } from '../stores/site'
+import { directoryItems } from '../utils/portal'
 import PageState from './PageState.vue'
 
 const props = defineProps<{ compact?: boolean }>()
-const items = ref<PortalItem[]>([])
+const site = useSiteStore()
+const services = ref<PortalItem[]>([])
+const items = computed(() => directoryItems(services.value, site.modulesReady && site.modules.enable_tools, window.location.origin))
 const authenticated = ref(false)
 const loading = ref(true)
 const failed = ref(false)
@@ -35,7 +39,7 @@ async function load() {
   failed.value = false
   try {
     const result = await fetchPublicPortal()
-    items.value = result.items.map(item => ({ ...item, category: item.category || '常用服务' }))
+    services.value = result.items.map(item => ({ ...item, category: item.category || '常用服务' }))
     authenticated.value = result.authenticated
   } catch {
     failed.value = true
@@ -71,7 +75,7 @@ onMounted(load)
       :description="authenticated ? '可在后台的「导航门户」添加服务。' : '公开的服务入口会显示在这里。'" />
     <PageState v-else-if="!visible.length" kind="empty" :icon="Compass" title="没有匹配的服务"
       description="试试其他关键词，或清除筛选条件。" action-label="清除筛选" @action="reset" />
-    <section v-else class="portal-grid" aria-label="服务列表">
+    <section v-if="!loading && visible.length" class="portal-grid" aria-label="服务列表">
       <a v-for="(item,i) in visible" :key="item.id" class="portal-card" :style="{ '--row': i }" :href="item.url"
         :target="item.open_in_new_tab ? '_blank' : undefined"
         :rel="item.open_in_new_tab ? 'noopener noreferrer' : undefined">

@@ -16,14 +16,18 @@ docs/*.md
 **/.vite
 
 # Rust build cache
+backend/target/
 backend/rust/target
 backend/gateway/target
 
 # Runtime state & secrets (never bake into images)
 **/.env
 **/.env.*
-**/fullchain.pem
-**/privkey.pem
+**/secrets.env
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12
 !backend/.env.example
 backend/uploads
 backend/certs

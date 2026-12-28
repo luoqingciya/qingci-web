@@ -82,6 +82,7 @@ impl Counters {
 
 pub struct TrafficTracker {
     inner: Mutex<Counters>,
+    pub(crate) protection: crate::protection::Protection,
 }
 
 impl Default for TrafficTracker {
@@ -94,6 +95,7 @@ impl TrafficTracker {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Counters::new()),
+            protection: Default::default(),
         }
     }
 
@@ -153,7 +155,15 @@ pub async fn traffic_middleware(
             Some("/gateway/health" | "/gateway/auth/verify" | "/health" | "/health/db")
         );
     let start = Instant::now();
-    let mut resp = next.run(req).await;
+    let ip = crate::identity::client_ip(req.extensions(), req.headers());
+    let mut resp = match state
+        .traffic
+        .protection
+        .check(path, req.uri().query(), req.headers(), ip)
+    {
+        Some(rejection) => rejection,
+        None => next.run(req).await,
+    };
     resp.headers_mut().insert(
         "x-qingci-runtime",
         axum::http::HeaderValue::from_static("rust"),

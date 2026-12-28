@@ -1,12 +1,13 @@
 FROM rust:1-slim-bookworm AS backend-builder
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev build-essential cmake && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
 COPY rust/ ./rust/
 COPY gateway/ ./gateway/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/build/gateway/target,sharing=locked \
-    cargo build --manifest-path gateway/Cargo.toml --locked --release --bin qingci-gateway && \
-    install -m 755 gateway/target/release/qingci-gateway /usr/local/bin/qingci-gateway
+    --mount=type=cache,target=/build/target,sharing=locked \
+    cargo build -p qingci-gateway --locked --release --bin qingci-gateway && \
+    install -m 755 target/release/qingci-gateway /usr/local/bin/qingci-gateway
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git openssl && rm -rf /var/lib/apt/lists/* && \

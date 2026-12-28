@@ -17,21 +17,31 @@ concurrency:
 env:
   REGISTRY: ghcr.io
 
+permissions:
+  contents: read
+
 jobs:
   compose-validate:
-    name: Validate Docker Compose
+    name: Validate version, scripts and Compose
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - run: |
-          cp .env.example .env
-          docker compose config -q
-          docker compose -f docker-compose.allinone.yml config -q
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            bash scripts/check.sh repo "$GITHUB_REF_NAME"
+          else
+            bash scripts/check.sh repo
+          fi
 
   build-and-push:
     name: Build & Push (${{ matrix.component }})
     needs: compose-validate
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -93,6 +103,7 @@ jobs:
     needs: build-and-push
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       packages: read
@@ -108,7 +119,10 @@ jobs:
         run: |
           set -euo pipefail
           for part in allinone api web; do
-            docker pull --platform linux/amd64 "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qingci-web-$part:$GITHUB_REF_NAME"
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qingci-web-$part:$GITHUB_REF_NAME"
+            docker pull --platform linux/amd64 "$image"
+            revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+            [[ "$revision" == "$GITHUB_SHA" ]] || { echo "Image revision mismatch for $part" >&2; exit 1; }
           done
           bash deploy/allinone/test-rust-routes.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qingci-web-allinone:$GITHUB_REF_NAME"
           bash deploy/allinone/test-bootstrap-tls.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qingci-web-allinone:$GITHUB_REF_NAME"

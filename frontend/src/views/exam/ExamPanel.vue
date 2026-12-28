@@ -271,9 +271,9 @@ async function begin(): Promise<void> {
     revisions = { ...data.saved_revisions }
     name.value = data.name
     studentNo.value = data.student_no
-    answers.value = { ...(data.saved_answers ?? {}) }
+    answers.value = { ...data.saved_answers }
     // 回填已累计用时：服务端是**覆盖写**，不先回填就会把刷新前的时长冲掉
-    timeSpent.value = { ...(data.saved_times ?? {}) }
+    timeSpent.value = { ...data.saved_times }
     // 先校准时钟再开倒计时：否则设备时钟偏快时第一帧就判定「已超时」
     syncServerClock(data.server_now)
     phase.value = 'answering'
@@ -462,7 +462,7 @@ function flushQuestion(questionId: number, forceIfAnswered = false): Promise<voi
 /** 等所有在途保存结束（含切题时 fire-and-forget 发出的那些）。 */
 async function waitForSaves(): Promise<void> {
   while (inFlight.size > 0) {
-    await Promise.allSettled([...inFlight])
+    await Promise.allSettled(inFlight)
   }
 }
 

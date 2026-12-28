@@ -1,56 +1,43 @@
 <script setup lang="ts">
-import type { PlatformModules } from '../../api/platform'
+import type { ModuleBoolKey, PlatformModules } from '../../api/platform'
+import { moduleLabels } from './moduleLabels'
 
 defineProps<{
   modules: PlatformModules
 }>()
 
-type ModuleBoolKey =
-  | 'enable_portal'
-  | 'enable_blog'
-  | 'enable_share'
-  | 'enable_exam'
-  | 'enable_tools'
-  | 'enable_sites'
-
 const emit = defineEmits<{
   toggleModule: [key: ModuleBoolKey, value: boolean]
 }>()
 
-const ITEMS: { key: ModuleBoolKey; title: string; desc: string; routeHint: string }[] = [
+const ITEMS: { key: ModuleBoolKey; desc: string; routeHint: string }[] = [
   {
     key: 'enable_portal',
-    title: '服务导航',
     desc: '个人服务 Launchpad 卡片门户，支持公开/私有分级与状态灯。',
     routeHint: '/portal',
   },
   {
     key: 'enable_blog',
-    title: '博客文章',
     desc: '文章列表、分类标签、归档与全站全文搜索入口。',
     routeHint: '/blog',
   },
   {
     key: 'enable_share',
-    title: '生活动态',
     desc: '轻量图文碎片与心情时间线展示。',
     routeHint: '/share',
   },
   {
     key: 'enable_exam',
-    title: '在线考试',
     desc: '题库刷题、错题本、正式监考与统计导出能力。',
     routeHint: '/exam',
   },
   {
     key: 'enable_tools',
-    title: '个人工具箱',
     desc: '三阶魔方复原、短链接、加密剪贴板、文件中转与 HTTP 定时任务。',
     routeHint: '/cube · /go · /p · /d',
   },
   {
     key: 'enable_sites',
-    title: '静态网站托管',
     desc: '上传压缩包发布独立站点或子路径静态产物。',
     routeHint: '/s/<slug>/',
   },
@@ -82,7 +69,7 @@ function onToggle(key: ModuleBoolKey, event: Event): void {
       >
         <div class="mod-card__top">
           <div>
-            <h3 class="mod-card__title">{{ item.title }}</h3>
+            <h3 class="mod-card__title">{{ moduleLabels[item.key] }}</h3>
             <code class="mod-card__route">{{ item.routeHint }}</code>
           </div>
           <label class="st-switch">
@@ -90,7 +77,7 @@ function onToggle(key: ModuleBoolKey, event: Event): void {
               :checked="modules[item.key]"
               class="st-switch__input"
               type="checkbox"
-              :aria-label="`启用${item.title}`"
+              :aria-label="`启用${moduleLabels[item.key]}`"
               @change="onToggle(item.key, $event)"
             />
             <span class="st-switch__track"><span class="st-switch__thumb" /></span>

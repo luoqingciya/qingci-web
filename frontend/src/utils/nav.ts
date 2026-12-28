@@ -26,8 +26,8 @@ export function resolveArea(hostname: string): Area {
 /**
  * 同板块内跳转用的路由路径。
  *
- * ⚠️ **`home` 区域在本地也**不带前缀：`router/index.ts` 的 `devRoutes()` 把
- * `HOME_ROUTES` 直接挂在根上（首页是 `/`、关于是 `/about`），只有 blog/share/
+ * ⚠️ **`home` 区域在本地也**不带前缀：`router/routes.ts` 的 `devRoutes()` 把
+ * `routes.home` 直接挂在根上（首页是 `/`、关于是 `/about`），只有 blog/share/
  * admin/exam 才加 `/xxx` 前缀。早期版本对 home 也加前缀，会得到 `/home` —— 那是
  * 不存在的路由。
  */

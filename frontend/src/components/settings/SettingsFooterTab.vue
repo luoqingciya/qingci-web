@@ -1,16 +1,13 @@
 <script setup lang="ts">
-import SearchMaintenance from './SearchMaintenance.vue'
-import type { MaintenanceStatus } from '../../api/workspace'
 import FileUploader from '../FileUploader.vue'
 
 defineProps<{
-  active: boolean
+  form: { footer_text: string }
+  socialLinks: { name: string; url: string }[]
   icp: { enabled: boolean; number: string; link: string }
   police: { enabled: boolean; number: string; link: string; icon: string }
   iconUploading: boolean
   iconError: boolean
-  maintenance: MaintenanceStatus | null
-  runningMaintenance: boolean
 }>()
 
 const emit = defineEmits<{
@@ -18,18 +15,81 @@ const emit = defineEmits<{
   uploadPoliceIcon: [files: File[]]
   policeIconInput: []
   policeIconError: []
-  triggerMaintenance: []
+  addSocial: []
+  removeSocial: [index: number]
+  socialChange: []
 }>()
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
 </script>
 
 <template>
   <div class="st-stack">
+    <section class="st-card">
+      <div class="st-card__head">
+        <div class="st-card__head-info">
+          <h2 class="st-card__title">页脚内容</h2>
+          <p class="st-card__desc">所有页面共用文案与社交链接。</p>
+        </div>
+      </div>
+
+      <label class="st-field">
+        <span class="st-label">页脚文案</span>
+        <input
+          v-model="form.footer_text"
+          class="field__input"
+          type="text"
+          maxlength="255"
+          placeholder="例如：© 2026 清辞 · 个人 Web 服务平台"
+          @input="emit('mark', 'footer_text')"
+        />
+      </label>
+
+      <div class="links-head">
+        <div>
+          <h3 class="st-label">社交链接 · {{ socialLinks.length }} / 10</h3>
+          <p class="st-hint">支持 http://、https:// 和 mailto: 链接。</p>
+        </div>
+        <button
+          class="button button--sm"
+          type="button"
+          :disabled="socialLinks.length >= 10"
+          @click="emit('addSocial')"
+        >
+          + 添加链接
+        </button>
+      </div>
+      <div v-if="socialLinks.length" class="social-list">
+        <div v-for="(link, index) in socialLinks" :key="index" class="social-row">
+          <input
+            v-model="link.name"
+            :aria-label="`链接 ${index + 1} 名称`"
+            class="field__input social-row__name"
+            type="text"
+            maxlength="32"
+            placeholder="名称，如 GitHub"
+            @input="emit('socialChange')"
+          />
+          <input
+            v-model="link.url"
+            :aria-label="`链接 ${index + 1} 地址`"
+            class="field__input"
+            type="text"
+            maxlength="255"
+            placeholder="https://… 或 mailto:…"
+            @input="emit('socialChange')"
+          />
+          <button
+            class="button button--sm social-row__del"
+            :aria-label="`移除链接 ${index + 1}`"
+            type="button"
+            @click="emit('removeSocial', index)"
+          >
+            移除
+          </button>
+        </div>
+      </div>
+      <p v-else class="empty-box">尚未添加社交链接。</p>
+    </section>
+
     <div class="st-grid-2">
       <!-- ICP 备案 -->
       <section class="st-card">
@@ -155,60 +215,6 @@ function formatBytes(bytes: number): string {
         </div>
       </section>
     </div>
-
-    <SearchMaintenance :active="active" />
-    <!-- 数据库自我规整 -->
-    <section v-if="maintenance" class="st-card">
-      <div class="st-card__head">
-        <div class="st-card__head-info">
-          <h2 class="st-card__title">数据库自我规整</h2>
-          <p class="st-card__desc">
-            {{
-              maintenance.enabled
-                ? `内置调度已启用（每 ${maintenance.interval_hours} 小时自动运行），自动清理过期会话/令牌/挑战、过期抓拍与孤儿文件并刷新 InnoDB 统计。`
-                : '内置自动巡检已关闭（DB_MAINTENANCE_INTERVAL_HOURS=0），仍可随时手动触发。'
-            }}
-          </p>
-        </div>
-        <button
-          class="button button--sm button--primary"
-          type="button"
-          :disabled="runningMaintenance"
-          @click="emit('triggerMaintenance')"
-        >
-          {{ runningMaintenance ? '规整中…' : '立即规整' }}
-        </button>
-      </div>
-
-      <div class="maint-stats">
-        <div class="maint-stat">
-          <span class="maint-val">{{ maintenance.table_count }}</span>
-          <span class="maint-label">数据表</span>
-        </div>
-        <div class="maint-stat">
-          <span class="maint-val">{{ maintenance.total_rows }}</span>
-          <span class="maint-label">估算行数</span>
-        </div>
-        <div class="maint-stat">
-          <span class="maint-val">{{ formatBytes(maintenance.data_bytes + maintenance.index_bytes) }}</span>
-          <span class="maint-label">数据 + 索引</span>
-        </div>
-        <div class="maint-stat">
-          <span class="maint-val">{{ formatBytes(maintenance.free_bytes) }}</span>
-          <span class="maint-label">可复用空洞</span>
-        </div>
-      </div>
-
-      <p v-if="maintenance.last_run && !maintenance.last_run.skipped" class="st-hint">
-        最近一次规整（{{ maintenance.last_run.trigger === 'manual' ? '手动' : '自动' }}）：
-        清理过期会话 {{ maintenance.last_run.expired_sessions ?? 0 }}、2FA 令牌
-        {{ maintenance.last_run.expired_pending_tokens ?? 0 }}、Passkey 挑战
-        {{ maintenance.last_run.expired_passkey_challenges ?? 0 }}、抓拍
-        {{ maintenance.last_run.purged_snapshots ?? 0 }}、孤儿文件
-        {{ maintenance.last_run.purged_orphan_files ?? 0 }}，刷新
-        {{ maintenance.last_run.analyzed_tables ?? 0 }} 张表统计。
-      </p>
-    </section>
   </div>
 </template>
 
@@ -240,38 +246,37 @@ function formatBytes(bytes: number): string {
   margin-top: 0.35rem;
 }
 
-.maint-stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.75rem;
+.links-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .6rem 1rem;
 }
-
-.maint-stat {
+.links-head h3 { margin: 0 0 .35rem; }
+.social-list {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.8rem 0.95rem;
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--color-input);
+  gap: 0.6rem;
 }
 
-.maint-val {
-  font-family: var(--font-mono);
-  font-size: 1.15rem;
-  font-weight: 600;
-  color: var(--color-text);
-  font-variant-numeric: tabular-nums;
+.social-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.55rem;
 }
 
-.maint-label {
-  font-size: 0.72rem;
-  color: var(--color-text-dim);
+.social-row__del {
+  color: var(--color-danger);
 }
 
-@media (max-width: 48rem) {
-  .maint-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 40rem) {
+  .social-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .social-row__name {
+    grid-column: 1 / -1;
   }
 }
 </style>

@@ -349,7 +349,9 @@ pub async fn restore(
     .map_err(io)??;
     let certs = rows.contains_key("ssl_certificates") && !preserve;
     let (tables, n) = if db {
-        restore_db(s, rows, schema, preserve, &mut replacement).await?
+        let result = restore_db(s, rows, schema, preserve, &mut replacement).await?;
+        crate::operations::load_protection(s).await;
+        result
     } else {
         if let Some(files) = &mut replacement {
             files.apply()?;

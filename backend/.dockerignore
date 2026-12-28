@@ -1,10 +1,15 @@
 *
+!Cargo.toml
+!Cargo.lock
 !gateway/
 !rust/
 !docker-entrypoint.sh
 **/target
 **/.env*
+**/secrets.env
 **/*.pem
 **/*.key
+**/*.p12
+**/*.pfx
 
 **/git-backups

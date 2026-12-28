@@ -13,6 +13,8 @@ export interface PlatformModules {
   enable_sites: boolean
 }
 
+export type ModuleBoolKey = Extract<keyof PlatformModules, `enable_${string}`>
+
 export function fetchPlatformModules(): Promise<PlatformModules> {
   return http.get<PlatformModules>('/platform/modules')
 }

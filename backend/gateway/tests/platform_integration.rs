@@ -1,3 +1,5 @@
+mod common;
+
 #[path = "cases/account.rs"]
 mod account;
 #[path = "cases/dashboard.rs"]
@@ -21,7 +23,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use qingci_gateway::auth::sha256_hex;
-use qingci_gateway::config::{normalize_database_url, GatewayConfig};
+use qingci_gateway::config::GatewayConfig;
 use qingci_gateway::modules::traffic::TrafficTracker;
 use qingci_gateway::webssh::WebSshState;
 use qingci_gateway::{build_router, AppState};
@@ -153,15 +155,9 @@ async fn seed_session(pool: &MySqlPool) -> String {
 
 #[tokio::test]
 async fn test_platform_modules_end_to_end() {
-    let Ok(raw) = std::env::var("TEST_DATABASE_URL") else {
+    let Some(db_url) = common::database_url() else {
         return;
     };
-    let db_url = normalize_database_url(&raw);
-    let url = reqwest::Url::parse(&db_url).expect("valid test URL");
-    assert!(
-        url.path().ends_with("_test"),
-        "use a disposable _test database"
-    );
     let pool = MySqlPoolOptions::new()
         .max_connections(4)
         .connect(&db_url)
@@ -255,13 +251,21 @@ async fn test_platform_modules_end_to_end() {
         }
     }
 
-    account::verify(&app, &cookie, &pool).await;
-    dashboard::verify(&app, &cookie, &pool).await;
-    workspace::verify(&app, &cookie, &pool).await;
-    revisions::verify(&app, &cookie, &pool).await;
-    editor::verify(&app, &cookie, &state).await;
-    share_cases::verify(&app, &cookie, &upload_dir).await;
+    // Independently exercise each workload from its own address, sharing the same database and state.
+    let visitor = |n: u8| {
+        app.clone()
+            .layer(axum::Extension(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([192, 0, 2, n], 443)),
+            )))
+    };
+    account::verify(&visitor(1), &cookie, &pool).await;
+    dashboard::verify(&visitor(2), &cookie, &pool).await;
+    workspace::verify(&visitor(3), &cookie, &pool).await;
+    revisions::verify(&visitor(4), &cookie, &pool).await;
+    editor::verify(&visitor(5), &cookie, &state).await;
+    share_cases::verify(&visitor(6), &cookie, &upload_dir).await;
 
+    let app = visitor(7);
     // 1. Nginx auth_request verify endpoint
     let (st, _, _) = req_raw(
         &app,

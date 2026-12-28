@@ -4,7 +4,10 @@
 set -Eeuo pipefail
 umask 077
 source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+target="${CARGO_TARGET_DIR:-}"
+if [[ -n "$target" ]]; then target=$(realpath -m "$target"); fi
 cd "${QINGCI_APP_DIR:-$source_dir}"
+target="${target:-$PWD/target}"
 pidfile="$PWD/app.pid"
 log="${LOG_DIR:-$PWD/logs}/gateway.log"
 timeout="${QINGCI_HEALTH_TIMEOUT:-30}"
@@ -12,12 +15,12 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 bin="${QINGCI_BIN:-}"
 if [[ -z "$bin" ]]; then
-    for f in bin/qingci-gateway gateway/target/release/qingci-gateway gateway/target/debug/qingci-gateway; do
-        if [[ -x "$f" ]]; then bin="$PWD/$f"; break; fi
+    for f in "$PWD/bin/qingci-gateway" "$target/release/qingci-gateway" "$target/debug/qingci-gateway"; do
+        if [[ -x "$f" ]]; then bin="$f"; break; fi
     done
 fi
 require_binary() {
-    [[ -n "$bin" && -x "$bin" ]] || fail '请先在 backend 下执行 cargo build --locked --manifest-path gateway/Cargo.toml，或使用原生发布包'
+    [[ -n "$bin" && -x "$bin" ]] || fail '请先在 backend 下执行 cargo build --locked -p qingci-gateway，或使用原生发布包'
 }
 
 bind="${GATEWAY_BIND:-}"

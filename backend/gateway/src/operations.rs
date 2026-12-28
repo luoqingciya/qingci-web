@@ -4,6 +4,8 @@ mod alerts;
 mod certificates;
 mod logbook;
 mod nginx;
+mod protection;
+pub use protection::load_protection;
 mod status;
 
 use crate::{
@@ -41,6 +43,7 @@ pub fn router() -> Router<Shared> {
         .merge(certificates::router())
         .merge(logbook::router())
         .merge(nginx::router())
+        .merge(protection::router())
         .merge(status::router())
         .route("/ops/runtime-settings", get(settings).put(save_settings))
 }

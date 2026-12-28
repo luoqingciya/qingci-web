@@ -53,42 +53,12 @@ export const useSiteStore = defineStore('site', () => {
     }
   }
 
-  /**
-   * 把外观设置写进根元素的 CSS 变量。
-   *
-   * 放在 store 里而不是组件里：主题是全站的，任何组件都可能先挂载；
-   * 而且后台改完设置后只需要重新调用一次 `load(true)` 就能即时生效。
-   */
-  function applyTheme(next: SiteConfig): void {
+  function applyAppearance(next: SiteConfig): void {
     applyThemeVars(buildThemeVars(next.theme))
-  }
-
-  /**
-   * 把站点图标写进 `<head>` 的 `link[rel="icon"]`。
-   *
-   * 用 JS 而不是 `index.html` 里的静态标签：图标由后台配置、随站点数据一起到达，
-   * 静态标签只能写死一个文件路径。配置未设图标时**指回静态兜底**
-   * （`public/favicon.svg`），不能移除标签——移除会让标签页图标在配置到达后
-   * 从「有」变「没有」，正是「图标丢失」的来源。
-   */
-  function applyFavicon(url: string | null | undefined): void {
-    let link = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]')
-    if (!url) {
-      // 回落到静态兜底；链接不存在（旧构建）就补一个，404 无害
-      if (!link) {
-        link = document.createElement('link')
-        link.rel = 'icon'
-        document.head.appendChild(link)
-      }
-      link.href = '/favicon.svg'
-      return
-    }
-    if (!link) {
-      link = document.createElement('link')
-      link.rel = 'icon'
-      document.head.appendChild(link)
-    }
-    link.href = url
+    const link = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]') ?? document.createElement('link')
+    link.rel = 'icon'
+    link.href = next.favicon || '/favicon.svg'
+    if (!link.isConnected) document.head.appendChild(link)
   }
 
   /**
@@ -99,13 +69,11 @@ export const useSiteStore = defineStore('site', () => {
     const cached = readCache()
     if (!cached) return false
     config.value = cached
-    if (cached.site_name) document.title = cached.site_name
-    applyTheme(cached)
-    applyFavicon(cached.favicon)
+    applySiteName(cached.site_name)
+    applyAppearance(cached)
     return true
   }
 
-  /** 加载站点配置；已有数据时直接复用，force 为 true 则强制刷新。 */
   /**
    * 上一次写进 `document.title` 的站点名。
    *
@@ -122,59 +90,81 @@ export const useSiteStore = defineStore('site', () => {
     appliedSiteName = name
   }
 
+  // 读请求可共享。后台写入成功会使在途读取失效，迟到的响应不能回滚配置。
   let pending: Promise<SiteConfig | null> | undefined
+  let pendingModules: Promise<PlatformModules> | undefined
+
   async function load(force = false): Promise<SiteConfig | null> {
     if (config.value && !force) return config.value
-
     if (pending) return pending
-    pending = refreshConfig().finally(() => { pending = undefined })
-    return pending
-  }
-
-  async function refreshConfig(): Promise<SiteConfig | null> {
     loading.value = true
     error.value = null
-    try {
-      const data = await fetchSiteConfig()
-      config.value = data
-      writeCache(data)
-      applySiteName(data.site_name)
-      applyTheme(data)
-      applyFavicon(data.favicon)
-      return data
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : '站点配置加载失败'
-      return null
-    } finally {
-      loading.value = false
-    }
+    const request = fetchSiteConfig()
+      .then(data => {
+        if (pending === request) setConfig(data)
+        return config.value
+      })
+      .catch(err => {
+        if (pending !== request) return config.value
+        error.value = err instanceof Error ? err.message : '站点配置加载失败'
+        return null
+      })
+      .finally(() => {
+        if (pending === request) {
+          pending = undefined
+          loading.value = false
+        }
+      })
+    pending = request
+    return request
   }
 
-  /** 后台保存设置后直接更新本地状态，省掉一次请求。 */
   function setConfig(next: SiteConfig): void {
+    pending = undefined
+    loading.value = false
+    error.value = null
     config.value = next
-    // 写回缓存：不写的话，保存外观后刷新会先按**旧**缓存渲染一帧，
-    // 再被接口结果纠正——用户看到的是「保存没生效，刷新一下才变」。
     writeCache(next)
     applySiteName(next.site_name)
-    applyTheme(next)
-    applyFavicon(next.favicon)
+    applyAppearance(next)
+  }
+
+  // 编辑器必须取得服务器原值才能提交完整模块配置；公开页可在断网时保留上次结果。
+  async function refreshModules(): Promise<PlatformModules> {
+    if (pendingModules) return pendingModules
+    const request = fetchPlatformModules()
+      .then(data => {
+        if (pendingModules === request) setModules(data)
+        return modules.value
+      })
+      .catch(err => {
+        if (pendingModules === request) throw err
+        return modules.value
+      })
+      .finally(() => {
+        if (pendingModules === request) pendingModules = undefined
+        modulesReady.value = true
+      })
+    pendingModules = request
+    return request
   }
 
   async function loadModules(): Promise<PlatformModules> {
     try {
-      setModules(await fetchPlatformModules())
+      return await refreshModules()
     } catch {
-      // 网关暂不可用时，仍可按默认配置浏览经典首页。
-      modulesReady.value = true
+      return modules.value
     }
-    return modules.value
   }
 
   function setModules(next: PlatformModules): void {
+    pendingModules = undefined
     modules.value = { ...DEFAULT_MODULES, ...next }
     modulesReady.value = true
   }
 
-  return { config, backgroundReady, modules, modulesReady, loading, error, load, loadModules, setModules, hydrateFromCache, setConfig }
+  return {
+    config, backgroundReady, modules, modulesReady, loading, error,
+    load, loadModules, refreshModules, setModules, hydrateFromCache, setConfig,
+  }
 })

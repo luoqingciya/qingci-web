@@ -1,41 +1,35 @@
 <script setup lang="ts">
 import AdminTabBar from '../../components/AdminTabBar.vue'
-import { Globe2, Palette, PanelsTopLeft, Blocks, Wrench, Check, Save } from '@lucide/vue'
+import { Globe2, Palette, PanelsTopLeft, Blocks, BookOpen, PanelBottom, Check, Save } from '@lucide/vue'
 import { moveTabFocus } from '../../utils/tabKeys'
 import ConfigReview from '../../components/ConfigReview.vue'
 /**
- * 站点设置中心（5 大分栏）：
- * 基础与品牌 / 外观与主题 / 首页与页脚 / 平台模块 / 备案与维护。
- *
- * 所有分栏共享同一套 dirty 追踪、顶部与吸底保存栏及 Ctrl/⌘+S 快捷键：
+ * 所有分栏共享改动追踪、顶部保存栏及 Ctrl/⌘+S 快捷键：
  * - 外观修改即时预览（离开页面或放弃改动时自动回滚到已保存主题）；
- * - 平台模块与首页形态由 Rust 网关持久化，其余配置由 FastAPI 持久化；
+ * - 站点配置与模块开关分别保存，失败时保留对应草稿；
  * - Tab 与 `?tab=` 查询参数双向同步，刷新页面保持当前位置。
  */
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
-import { fetchSiteConfig, updateSiteConfig } from '../../api/home'
+import { fetchAbout, updateSiteConfig } from '../../api/home'
 import {
-  fetchPlatformModules,
   updatePlatformModules,
+  type ModuleBoolKey,
   type PlatformModules,
 } from '../../api/platform'
 import { homeWidgets, WIDGET_LABELS } from '../../utils/homeWidgets'
 import type { SiteConfig, SiteTheme } from '../../api/types'
 import { uploadFile } from '../../api/upload'
-import {
-  fetchMaintenanceStatus,
-  runMaintenanceNow,
-  type MaintenanceStatus,
-} from '../../api/workspace'
 import ContentPage from '../../components/ContentPage.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
+import { settingsSections as TABS, settingsTab, type SettingsTab } from '../../components/settings/sections'
+import SettingsAboutTab from '../../components/settings/SettingsAboutTab.vue'
 import SettingsAppearanceTab from '../../components/settings/SettingsAppearanceTab.vue'
-import SettingsComplianceTab from '../../components/settings/SettingsComplianceTab.vue'
+import SettingsFooterTab from '../../components/settings/SettingsFooterTab.vue'
 import SettingsGeneralTab from '../../components/settings/SettingsGeneralTab.vue'
-import SettingsHomeFooterTab from '../../components/settings/SettingsHomeFooterTab.vue'
+import SettingsHomeTab from '../../components/settings/SettingsHomeTab.vue'
 import SettingsModulesTab from '../../components/settings/SettingsModulesTab.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -50,26 +44,7 @@ import {
   buildThemeVars,
 } from '../../utils/theme'
 
-type SettingsTab = 'general' | 'appearance' | 'home' | 'modules' | 'compliance'
-
-type ModuleBoolKey =
-  | 'enable_portal'
-  | 'enable_blog'
-  | 'enable_share'
-  | 'enable_exam'
-  | 'enable_tools'
-  | 'enable_sites'
-
-const TABS: { key: SettingsTab; label: string; short: string; fields: string[] }[] = [
-  { key: 'general', label: '基础与品牌', short: '品牌', fields: ['site_name', 'tagline', 'favicon', 'footer_text', 'about_content'] },
-  { key: 'appearance', label: '外观与主题', short: '主题', fields: ['theme'] },
-  { key: 'home', label: '首页与页脚', short: '首页', fields: ['home_mode', 'home_widgets', 'hero_images', 'social_links'] },
-  { key: 'modules', label: '平台模块', short: '模块', fields: ['modules'] },
-  { key: 'compliance', label: '备案与维护', short: '维护', fields: ['icp', 'police'] },
-]
-
-const tabIcons = { general: Globe2, appearance: Palette, home: PanelsTopLeft, modules: Blocks, compliance: Wrench }
-const VALID_TABS = new Set<SettingsTab>(TABS.map((t) => t.key))
+const tabIcons = { general: Globe2, appearance: Palette, home: PanelsTopLeft, about: BookOpen, footer: PanelBottom, modules: Blocks }
 
 const route = useRoute()
 const router = useRouter()
@@ -78,27 +53,11 @@ const toast = useToast()
 const dialog = useDialog()
 const review = ref<InstanceType<typeof ConfigReview>>()
 
-function parseInitialTab(): SettingsTab {
-  const q = String(route.query.tab ?? '')
-  return VALID_TABS.has(q as SettingsTab) ? (q as SettingsTab) : 'general'
-}
-
-const activeTab = ref<SettingsTab>(parseInitialTab())
+const activeTab = computed(() => settingsTab(route.query.tab))
 
 function selectTab(tab: SettingsTab): void {
-  activeTab.value = tab
-  void router.replace({ query: { ...route.query, tab } })
+  void router.replace({ query: { ...route.query, tab }, hash: route.hash })
 }
-
-watch(
-  () => route.query.tab,
-  (val) => {
-    const t = String(val ?? '')
-    if (VALID_TABS.has(t as SettingsTab) && t !== activeTab.value) {
-      activeTab.value = t as SettingsTab
-    }
-  },
-)
 
 const loading = ref(true)
 const loadError = ref<string | null>(null)
@@ -114,8 +73,7 @@ const heroUploading = ref(false)
 const iconUploading = ref(false)
 const iconError = ref(false)
 const faviconUploading = ref(false)
-const maintenance = ref<MaintenanceStatus | null>(null)
-const runningMaintenance = ref(false)
+const hasUpload = computed(() => uploading.value || heroUploading.value || iconUploading.value || faviconUploading.value)
 
 const form = reactive({
   site_name: '',
@@ -140,15 +98,7 @@ const socialLinks = ref<{ name: string; url: string }[]>([])
 const icp = reactive({ enabled: false, number: '', link: '' })
 const police = reactive({ enabled: false, number: '', link: '', icon: '' })
 
-const platformMods = reactive<PlatformModules>({
-  home_mode: 'classic',
-  enable_blog: true,
-  enable_share: true,
-  enable_exam: true,
-  enable_portal: true,
-  enable_tools: true,
-  enable_sites: true,
-})
+const platformMods = reactive<PlatformModules>({ ...site.modules })
 const savedModulesSnapshot = ref<PlatformModules>({ ...platformMods })
 
 const dirty = ref(new Set<string>())
@@ -313,51 +263,6 @@ function onToggleModule(key: ModuleBoolKey, value: boolean): void {
   mark('modules')
 }
 
-async function loadMaintenance(): Promise<void> {
-  try {
-    maintenance.value = await fetchMaintenanceStatus()
-  } catch {
-    // non-blocking
-  }
-}
-
-async function loadPlatformMods(): Promise<void> {
-  try {
-    const mods = await fetchPlatformModules()
-    Object.assign(platformMods, mods)
-    savedModulesSnapshot.value = { ...mods }
-    site.setModules(mods)
-  } catch {
-    // non-blocking
-  }
-}
-
-async function triggerMaintenance(): Promise<void> {
-  if (!await dialog.confirm({ title:'运行数据库规整', message:'将清理过期会话、过期快照与孤立文件，已清理的内容无法撤销。', tone:'danger', confirmText:'开始规整' })) return
-  runningMaintenance.value = true
-  try {
-    const res = await runMaintenanceNow()
-    if (res.skipped) {
-      toast.success(res.reason || '已有规整任务正在运行')
-    } else {
-      const cleaned =
-        (res.expired_sessions ?? 0) +
-        (res.expired_pending_tokens ?? 0) +
-        (res.expired_passkey_challenges ?? 0) +
-        (res.purged_snapshots ?? 0) +
-        (res.purged_orphan_files ?? 0)
-      toast.success(
-        `数据库规整完成：清理 ${cleaned} 项过期/孤儿数据，刷新 ${res.analyzed_tables ?? 0} 张表索引统计`,
-      )
-    }
-    await loadMaintenance()
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '数据库规整失败')
-  } finally {
-    runningMaintenance.value = false
-  }
-}
-
 function fill(config: SiteConfig): void {
   form.site_name = config.site_name
   form.tagline = config.tagline ?? ''
@@ -390,32 +295,32 @@ function snapshot() {
 }
 let savedSite: Record<string,unknown> = {}
 
-async function load(silent = false): Promise<void> {
-  if (!silent) loading.value = true
+async function load(): Promise<void> {
+  loading.value = true
   loadError.value = null
   try {
-    const [config, about] = await Promise.all([
-      fetchSiteConfig(),
-      import('../../api/home').then((mod) => mod.fetchAbout()),
+    const [config, about, mods] = await Promise.all([
+      site.load(true),
+      fetchAbout(),
+      site.refreshModules(),
     ])
+    if (!config) throw new Error(site.error || '站点配置加载失败')
     fill(config)
     form.about_content = about.about_content
+    Object.assign(platformMods, mods)
+    savedModulesSnapshot.value = { ...mods }
     savedSite = snapshot()
     dirty.value = new Set()
+    saveFailed.value = false
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '加载失败'
-    if (silent) {
-      toast.error(msg)
-    } else {
-      loadError.value = msg
-    }
+    loadError.value = err instanceof Error ? err.message : '加载失败'
   } finally {
     loading.value = false
   }
 }
 
 async function save(): Promise<void> {
-  if (saving.value) return
+  if (saving.value || loading.value || loadError.value || hasUpload.value) return
   const fields = dirty.value
   if (!fields.size) {
     toast.success('没有需要保存的改动')
@@ -475,6 +380,7 @@ async function save(): Promise<void> {
   saveFailed.value = false
   saving.value = true
   try {
+    const remaining = new Set(fields)
     const tasks: Promise<void>[] = []
     if (needSiteSave) {
       tasks.push(
@@ -482,6 +388,9 @@ async function save(): Promise<void> {
           site.setConfig(next)
           fill(next)
           savedSite = snapshot()
+          for (const key of fields) {
+            if (key !== 'modules' && key !== 'home_mode') remaining.delete(key)
+          }
         }),
       )
     }
@@ -491,11 +400,16 @@ async function save(): Promise<void> {
           Object.assign(platformMods, saved)
           savedModulesSnapshot.value = { ...saved }
           site.setModules(saved)
+          remaining.delete('modules')
+          remaining.delete('home_mode')
         }),
       )
     }
-    await Promise.all(tasks)
-    if (dirty.value === fields) dirty.value = new Set()
+    // 两个接口独立提交。等全部结束后再开放编辑，只重试尚未保存的分组。
+    const results = await Promise.allSettled(tasks)
+    if (dirty.value === fields) dirty.value = remaining
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure) throw failure.reason
     justSaved.value = true
     clearTimeout(savedTimer)
     savedTimer = setTimeout(() => { justSaved.value = false }, 2000)
@@ -518,9 +432,8 @@ async function discardChanges(): Promise<void> {
     cancelText: '继续编辑',
   })
   if (!confirmed) return
-  Object.assign(platformMods, savedModulesSnapshot.value)
-  await load(true)
-  toast.success('已恢复为已保存的配置')
+  await load()
+  if (!loadError.value) toast.success('已恢复为已保存的配置')
 }
 
 function beforeUnload(event: BeforeUnloadEvent): void {
@@ -533,8 +446,6 @@ onMounted(() => {
   setPageMeta({ title: '站点设置' })
   window.addEventListener('beforeunload', beforeUnload)
   void load()
-  void loadPlatformMods()
-  void loadMaintenance()
 })
 
 onBeforeRouteLeave(async () => {
@@ -578,7 +489,7 @@ onUnmounted(() => {
                   : `${dirty.size} 项未保存`
           }}
         </span>
-        <button v-if="dirty.size" class="button button--sm" type="button" :disabled="saving" @click="discardChanges">
+        <button v-if="dirty.size" class="button button--sm" type="button" :disabled="saving || loading || hasUpload" @click="discardChanges">
           放弃改动
         </button>
         <button
@@ -588,7 +499,7 @@ onUnmounted(() => {
           type="button"
           aria-keyshortcuts="Control+s Meta+s"
           title="保存（Ctrl / ⌘ + S）"
-          :disabled="saving || !dirty.size || loading || !!loadError"
+          :disabled="saving || !dirty.size || loading || !!loadError || hasUpload"
           @click="save"
         >
           <component :is="justSaved && !dirty.size ? Check : Save" :size="16" aria-hidden="true" />
@@ -604,14 +515,16 @@ onUnmounted(() => {
       title="设置加载失败"
       :description="loadError"
       action-label="重试"
-      @action="load(false)"
+      @action="load"
     />
 
     <template v-else>
-      <AdminTabBar class="form-tabs--compact" role="tablist" @keydown="moveTabFocus" aria-label="站点设置分组">
+      <AdminTabBar class="form-tabs--compact settings-tabs" role="tablist" @keydown="moveTabFocus" aria-label="站点设置分组">
         <button
           v-for="tab in TABS"
           :key="tab.key"
+          :id="'settings-tab-' + tab.key"
+          aria-controls="settings-panel"
           class="form-tab"
           :aria-label="tab.label + (tabHasDirty(tab) ? '，有未保存改动' : '')"
           type="button"
@@ -627,7 +540,7 @@ onUnmounted(() => {
         </button>
       </AdminTabBar>
 
-      <div class="settings-panel">
+      <div id="settings-panel" class="settings-panel" role="tabpanel" :aria-labelledby="'settings-tab-' + activeTab" :inert="saving" :aria-busy="saving">
         <SettingsGeneralTab
           v-show="activeTab === 'general'"
           :form="form"
@@ -650,18 +563,33 @@ onUnmounted(() => {
           @accent-picked="onAccentPicked"
         />
 
-        <SettingsHomeFooterTab
+        <SettingsHomeTab
           v-show="activeTab === 'home'"
           :home-mode="platformMods.home_mode"
           :widgets="widgets"
           @update-widgets="widgets = $event; mark('home_widgets')"
           :hero-images="heroImages"
           :hero-uploading="heroUploading"
-          :social-links="socialLinks"
           @update-home-mode="onUpdateHomeMode"
           @upload-hero="onHeroUpload"
           @move-hero="moveHeroImage"
           @remove-hero="removeHeroImage"
+        />
+
+        <SettingsAboutTab v-show="activeTab === 'about'" :form="form" @mark="mark" />
+
+        <SettingsFooterTab
+          v-show="activeTab === 'footer'"
+          :form="form"
+          :social-links="socialLinks"
+          :icp="icp"
+          :police="police"
+          :icon-uploading="iconUploading"
+          :icon-error="iconError"
+          @mark="mark"
+          @upload-police-icon="onUploadPoliceIcon"
+          @police-icon-input="onPoliceIconInput"
+          @police-icon-error="iconError = true"
           @add-social="addSocialLink"
           @remove-social="removeSocialLink"
           @social-change="mark('social_links')"
@@ -671,22 +599,6 @@ onUnmounted(() => {
           v-show="activeTab === 'modules'"
           :modules="platformMods"
           @toggle-module="onToggleModule"
-        />
-
-        <SettingsComplianceTab
-          :active="activeTab === 'compliance'"
-          v-show="activeTab === 'compliance'"
-          :icp="icp"
-          :police="police"
-          :icon-uploading="iconUploading"
-          :icon-error="iconError"
-          :maintenance="maintenance"
-          :running-maintenance="runningMaintenance"
-          @mark="mark"
-          @upload-police-icon="onUploadPoliceIcon"
-          @police-icon-input="onPoliceIconInput"
-          @police-icon-error="iconError = true"
-          @trigger-maintenance="triggerMaintenance"
         />
       </div>
     </template>
@@ -733,6 +645,8 @@ onUnmounted(() => {
   .tab-dot { position:absolute; top:.45rem; right:.35rem; }
 }
 @media(max-width:34rem) {
+  .settings-tabs.form-tabs.form-tabs--compact { grid-template-columns:repeat(3,minmax(0,1fr)); grid-auto-flow:row; }
+  .settings-tabs.form-tabs--compact .form-tab { flex-direction:row; gap:.45rem; }
   .head__status:not(.is-err) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   .head__actions .button { padding-inline:.7rem; }
 }

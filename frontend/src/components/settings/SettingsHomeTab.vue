@@ -15,7 +15,6 @@ const props = defineProps<{
   homeMode: 'classic' | 'portal'
   heroImages: string[]
   heroUploading: boolean
-  socialLinks: { name: string; url: string }[]
 }>()
 
 const emit = defineEmits<{
@@ -24,9 +23,6 @@ const emit = defineEmits<{
   uploadHero: [files: File[]]
   moveHero: [index: number, delta: number]
   removeHero: [index: number]
-  addSocial: []
-  removeSocial: [index: number]
-  socialChange: []
 }>()
 
 function toggleWidget(key: HomeWidget) {
@@ -174,53 +170,6 @@ function toggleWidget(key: HomeWidget) {
           @select="emit('uploadHero', $event)"
         />
       </div>
-    </section>
-
-    <!-- 页脚社交链接 -->
-    <section class="st-card">
-      <div class="st-card__head">
-        <div class="st-card__head-info">
-          <h2 class="st-card__title">页脚社交链接</h2>
-          <p class="st-card__desc">展示在全站每一页底部，仅允许 <code>http://</code>、<code>https://</code> 或 <code>mailto:</code>。</p>
-        </div>
-        <button
-          class="button button--sm"
-          type="button"
-          :disabled="socialLinks.length >= 10"
-          @click="emit('addSocial')"
-        >
-          + 添加链接
-        </button>
-      </div>
-
-      <div v-if="socialLinks.length" class="social-list">
-        <div v-for="(link, index) in socialLinks" :key="index" class="social-row">
-          <input
-            v-model="link.name"
-            class="field__input social-row__name"
-            type="text"
-            maxlength="32"
-            placeholder="名称，如 GitHub"
-            @input="emit('socialChange')"
-          />
-          <input
-            v-model="link.url"
-            class="field__input"
-            type="text"
-            maxlength="255"
-            placeholder="https://… 或 mailto:…"
-            @input="emit('socialChange')"
-          />
-          <button
-            class="button button--sm social-row__del"
-            type="button"
-            @click="emit('removeSocial', index)"
-          >
-            移除
-          </button>
-        </div>
-      </div>
-      <p v-else class="empty-box">还没有配置社交链接，点击右上角「+ 添加链接」开始。</p>
     </section>
   </div>
 </template>
@@ -396,41 +345,5 @@ function toggleWidget(key: HomeWidget) {
 
 .op-btn--danger {
   color: var(--color-danger);
-}
-
-.social-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.social-row {
-  display: grid;
-  grid-template-columns: minmax(7rem, 11rem) 1fr auto;
-  align-items: center;
-  gap: 0.55rem;
-}
-
-.social-row__del {
-  color: var(--color-danger);
-}
-
-.empty-box {
-  margin: 0;
-  padding: 1.25rem;
-  border: 1px dashed var(--color-border-soft);
-  border-radius: var(--radius-md);
-  text-align: center;
-  font-size: 0.8rem;
-  color: var(--color-text-dim);
-}
-
-@media (max-width: 40rem) {
-  .social-row {
-    grid-template-columns: 1fr auto;
-  }
-  .social-row__name {
-    grid-column: 1 / -1;
-  }
 }
 </style>

@@ -267,3 +267,34 @@ export function saveProtection(rules: LoginPolicy) {
 export function releaseBan({ip, kind}: IpBan) {
   return http.post('/ops/ip-unban', {ip, kind})
 }
+
+export interface RequestPolicy {
+  block_collectors: boolean
+  content_per_minute: number
+  content_burst: number
+  search_per_minute: number
+  api_per_second: number
+  strike_limit: number
+  cooldown_minutes: number
+}
+
+export interface RequestProtection {
+  rules: RequestPolicy
+  defaults: RequestPolicy
+  collectors: string[]
+  denied: number
+  throttled: number
+  total: number
+  bans: { ip: string; remaining: number; reason: string }[]
+}
+
+const protectionUrl = '/ops/request-protection'
+export function fetchRequestProtection(ip: string) {
+  return http.get<RequestProtection>(protectionUrl, { params: { ip } })
+}
+export function saveRequestProtection(policy: RequestPolicy) {
+  return http.put<RequestPolicy>(protectionUrl, policy)
+}
+export function releaseContentBan(ip: string) {
+  return http.post(protectionUrl + '/release', { ip })
+}

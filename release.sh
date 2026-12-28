@@ -33,17 +33,16 @@ if (( frontend )); then
     (
         cd frontend
         npm ci
-        if (( checks )); then npm run type-check; npm test; fi
-        npm run build:only
+        if (( checks )); then npm run check; else npm run build:only; fi
     )
 fi
 [[ -s frontend/dist/index.html ]] || fail '缺少 frontend/dist/index.html，无法生成完整部署包'
 
-target="${CARGO_TARGET_DIR:-$root/backend/gateway/target}"
+target="${CARGO_TARGET_DIR:-$root/backend/target}"
 cargo build --manifest-path backend/gateway/Cargo.toml --bin qingci-gateway --locked --release --target-dir "$target"
 binary="$target/release/qingci-gateway"
 "$binary" --help >/dev/null
-version=$(git describe --tags --always --dirty 2>/dev/null || sed -n 's/^version = "\(.*\)"/\1/p' backend/gateway/Cargo.toml)
+version=$(git describe --tags --always --dirty 2>/dev/null || sed -n 's/^version = "\(.*\)"/\1/p' backend/Cargo.toml)
 [[ "$version" =~ ^[A-Za-z0-9_.+-]+$ ]] || fail '版本号不可用于文件名'
 package="qingci-web-$version-$(date -u +%Y%m%d_%H%M%S)"
 stage=$(mktemp -d)

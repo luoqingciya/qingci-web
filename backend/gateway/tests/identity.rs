@@ -1,5 +1,7 @@
 //! Test with TEST_DATABASE_URL pointing to a schema-initialized disposable MySQL 8 test database.
 //! The single pool connection uses TEMPORARY tables, not the account of another test suite.
+mod common;
+
 use axum::{
     body::Body,
     http::{header, Request},
@@ -9,12 +11,8 @@ use chrono::Utc;
 use data_encoding::BASE32_NOPAD;
 use http_body_util::BodyExt;
 use qingci_gateway::{
-    build_router,
-    config::{normalize_database_url, GatewayConfig},
-    identity::verify_password,
-    modules::traffic::TrafficTracker,
-    webssh::WebSshState,
-    AppState,
+    build_router, config::GatewayConfig, identity::verify_password,
+    modules::traffic::TrafficTracker, webssh::WebSshState, AppState,
 };
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
@@ -68,11 +66,9 @@ async fn call(
 
 #[tokio::test]
 async fn identity_flow() {
-    let Ok(raw) = std::env::var("TEST_DATABASE_URL") else {
+    let Some(url) = common::database_url() else {
         return;
     };
-    let url = normalize_database_url(&raw);
-    assert!(url.ends_with("_test"));
     std::env::set_var("DATABASE_URL", &url);
     std::env::set_var("SETUP_TOKEN", "integration-token");
     std::env::set_var("FERNET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");

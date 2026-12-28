@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
+import { moduleLabels } from './settings/moduleLabels'
 
 const labels: Record<string,string> = {
+  ...moduleLabels,
   site_name:'站点名称', tagline:'站点简介', favicon:'站点图标', footer_text:'页脚', about_content:'关于页',
   home_widgets:'首页挂件', hero_images:'首页图片', social_links:'社交链接', icp:'ICP备案', police:'公安备案', theme:'主题',
   modules:'功能模块', home_mode:'首页模式', enabled:'是否启用', domain:'域名', name:'名称', visibility:'可见性', require_auth:'登录保护',

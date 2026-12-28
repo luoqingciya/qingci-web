@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RefreshCw } from '@lucide/vue'
 import { fetchSearchStatus, rebuildSearch, type SearchStatus } from '../../api/search'
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
 
-const props = defineProps<{ active: boolean }>()
 const dialog = useDialog()
 const toast = useToast()
 const status = ref<SearchStatus>()
@@ -43,7 +42,7 @@ async function rebuild() {
   } catch { toast.error('未能确认重建完成，请稍后刷新索引状态。') }
   finally { busy.value = undefined; await refresh() }
 }
-watch(() => props.active, active => { if (active) void refresh() }, { immediate: true })
+onMounted(refresh)
 </script>
 
 <template>
@@ -71,6 +70,10 @@ watch(() => props.active, active => { if (active) void refresh() }, { immediate:
 
 <style scoped src="./settings-shared.css"></style>
 <style scoped>
+.st-card__head:only-child { border: 0; padding: 0; }
+@media (max-width: 34rem) {
+  .st-card__head { flex-direction: column; }
+}
 .tools, .counts { display:flex; flex-wrap:wrap; gap:.6rem; }
 .counts { gap:1.6rem; color:var(--color-text-secondary); font-size:.9rem; }
 strong { color:var(--color-accent); margin-left:.3rem; font-variant-numeric:tabular-nums; }

@@ -6,7 +6,8 @@ for tool in git docker curl node openssl jq timeout cmp; do
   command -v "$tool" >/dev/null || { echo "缺少 $tool" >&2; exit 1; }
 done
 root=$(cd "$(dirname "$0")/../.." && pwd)
-binary=$(realpath "${1:-$root/backend/gateway/target/debug/qingci-gateway}")
+target=${CARGO_TARGET_DIR:-$root/backend/target}
+binary=$(realpath -m "${1:-$target/debug/qingci-gateway}")
 [[ -x $binary ]] || { echo "请先编译 Rust 网关或传入可执行文件路径" >&2; exit 1; }
 work=$(mktemp -d)
 work=$(realpath "$work")

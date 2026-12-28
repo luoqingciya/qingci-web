@@ -20,7 +20,8 @@
  * 以及导出文件的真实字节特征（xlsx 的 PK 头、CSV 的 UTF-8 BOM、PDF 的 %PDF-）——
  * 这些都无法用后端单测覆盖。
  *
- * 前置条件（缺一不可）：
+ * 推荐从仓库根目录运行 bash scripts/check.sh e2e，自动创建和清理测试环境。
+ * 单独执行此文件的前置条件：
  *   1. 后端已在 127.0.0.1:8001 运行，前端 dev server 已在 localhost:5173 运行；
  *   2. **数据库 users 表为空**（脚本走的是首次初始化流程）；
  *   3. 环境变量 CHROME 指向 Chrome 可执行文件。
@@ -33,7 +34,7 @@
  */
 import { spawn } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,7 +43,6 @@ const CHROME = process.env.CHROME
 // 必须用 localhost：RP_ID / RP_ORIGIN 配置为 localhost，
 // 用 127.0.0.1 访问时 rp.id 与 origin 不匹配，navigator.credentials 会抛 SecurityError。
 const APP = 'http://localhost:5173'
-const PORT = 9333
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -65,7 +65,7 @@ const NEW_PASSWORD = 'e2etest-renamed-2026'
  * 分析结果里后台页面全部消失）。
  */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-const SHOT_DIR = join(REPO_ROOT, '_smoke', 'visual')
+const SHOT_DIR = process.env.E2E_SHOT_DIR || join(REPO_ROOT, '_smoke', 'visual')
 const ADMIN_SHOTS = [
   { name: 'admin-dashboard', path: '/admin/dashboard' },
   { name: 'admin-posts', path: '/admin/posts' },
@@ -74,7 +74,10 @@ const ADMIN_SHOTS = [
   { name: 'admin-notes', path: '/admin/notes' },
   { name: 'admin-exams', path: '/admin/exams' },
   { name: 'admin-git-backup', path: '/admin/git-backup' },
-  { name: 'admin-settings', path: '/admin/settings' },
+  { name: 'admin-settings', path: '/admin/settings', width: 1440 },
+  { name: 'admin-footer', path: '/admin/settings?tab=footer', width: 1440 },
+  { name: 'admin-footer-mobile', path: '/admin/settings?tab=footer', width: 375 },
+  { name: 'admin-maintenance', path: '/admin/maintenance', width: 1440 },
   { name: 'admin-security', path: '/admin/security' },
 ]
 
@@ -315,7 +318,155 @@ async function checkAdminForms(sessionId) {
   await waitFor(sessionId, '!' + field, '离开登录防护')
   await evaluate(sessionId, clickSelector('[role=tab][aria-label=登录保护]'))
   await waitFor(sessionId, `${field}?.value === '${draft}' && !!document.querySelector('.protection footer .button--primary:enabled')`, '登录防护保留未保存的草稿')
+  await checkRequestProtection(sessionId)
   console.log('证书弹窗提示、站点表单校验与运维草稿：OK')
+}
+
+async function checkRequestProtection(sessionId) {
+  await evaluate(sessionId, clickSelector('[role=tab][aria-label=访问防护]'))
+  const inputs = '.access-guard input[type=number]'
+  const button = '.access-guard footer .button--primary'
+  await waitFor(sessionId, `document.querySelectorAll('${inputs}').length === 6`, '读取访问防护规则')
+  const save = async () => {
+    await waitFor(sessionId, `document.querySelector('${button}:enabled')`, '允许保存防护规则')
+    await evaluate(sessionId, clickSelector(button))
+    await waitFor(sessionId, `document.querySelector('${button}:disabled') &&
+      document.querySelector('${inputs}:enabled')`, '应用防护规则')
+  }
+  for (const [index, value] of [[0, 10], [1, 5], [4, 3]]) {
+    await evaluate(sessionId, `(() => {
+      const el = document.querySelectorAll('${inputs}')[${index}]
+      el.value = '${value}'
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+  }
+  await save()
+  const statuses = await evaluate(sessionId, `Promise.all(Array.from({ length: 8 }, async (_, i) => {
+    const response = await fetch('/api/v1/home/about?page=' + i)
+    return [response.status, Number(response.headers.get('Retry-After'))]
+  }))`)
+  if (statuses.filter(([code]) => code === 200).length !== 5 ||
+      statuses.filter(([code, wait]) => code === 429 && wait > 0).length !== 3) {
+    throw new Error('公开内容突发限流未按规则生效')
+  }
+  await evaluate(sessionId, clickSelector('.access-guard header button'))
+  await waitFor(sessionId, "document.querySelector('.access-guard article button')", '显示临时受限地址')
+  await evaluate(sessionId, clickSelector('.access-guard article button'))
+  await waitFor(sessionId, clickProbe('确认解除'), '确认解除限制')
+  await evaluate(sessionId, clickByText('确认解除'))
+  await waitFor(sessionId, "!document.querySelector('.access-guard article')", '手动解除内容访问限制')
+  if (await evaluate(sessionId, "fetch('/api/v1/home/about').then(r => r.status)") !== 200) {
+    throw new Error('手动解除后仍无法访问')
+  }
+  await evaluate(sessionId, clickSelector('.access-guard footer button[type=button]'))
+  await save()
+  console.log('访问防护规则、429 等待时间、自动限制与手动解除：OK')
+}
+
+async function checkSettingsNavigation(sessionId) {
+  const recent = await evaluate(sessionId, `(async () => {
+    const { data } = await (await fetch('/api/v1/auth/me')).json()
+    const key = 'qingci:admin:' + data.id + ':recent'
+    localStorage.setItem(key, '["/posts"]')
+    return key
+  })()`)
+  await send('Page.navigate', { url: APP + '/admin/settings?tab=compliance' }, sessionId)
+  await waitFor(sessionId, `document.querySelector('#settings-tab-footer[aria-selected=true]') &&
+    document.querySelector('[aria-label="收藏站点设置"]') &&
+    !document.querySelector('.admin-nav').textContent.includes('最近访问') &&
+    !localStorage.getItem(${JSON.stringify(recent)}) &&
+    ['页脚文案','社交链接','ICP 备案','公安'].every(t => document.querySelector('#settings-panel').innerText.includes(t)) &&
+    !document.querySelector('.maint-stats')`, '旧备案链接进入页脚，保留收藏并清理旧记录')
+
+  try {
+    for (const width of [320, 375]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 812, deviceScaleFactor: 1, mobile: false }, sessionId)
+      await waitFor(sessionId, `document.documentElement.scrollWidth <= innerWidth &&
+        document.querySelectorAll('.settings-tabs button').length === 6 &&
+        [...document.querySelectorAll('.settings-tabs button')].every(el =>
+          el.getBoundingClientRect().right <= innerWidth && el.offsetHeight >= 44)`, width + 'px 设置分组可见且无横向溢出')
+    }
+  } finally {
+    await send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
+  }
+  const footer = '#settings-panel input[placeholder*="©"]'
+  await evaluate(sessionId, setInputBySelector(footer, '页脚草稿'))
+  await evaluate(sessionId, clickSelector('#settings-tab-about'))
+  await waitFor(sessionId, `location.search === '?tab=about' && document.querySelector('.about-editor').offsetWidth &&
+    document.querySelector('#settings-tab-footer .tab-dot') && document.querySelectorAll('.tab-dot').length === 1`, '切换到关于页后保留页脚改动提示')
+  const search = async (term, path) => {
+    await evaluate(sessionId, clickSelector('button[aria-label=全局搜索]'))
+    await evaluate(sessionId, setInputBySelector('[aria-label=搜索功能和内容]', term))
+    const link = 'dialog[open] a.shortcut[href="/admin/' + path + '"]'
+    await waitFor(sessionId, `document.querySelector(${JSON.stringify(link)})`, '搜索功能 ' + term)
+    await evaluate(sessionId, clickSelector(link))
+  }
+  await search('社交链接', 'settings?tab=footer')
+  await waitFor(sessionId, `location.search === '?tab=footer' && document.querySelector('${footer}').value === '页脚草稿'`, '搜索切换分组后草稿仍在')
+  await send('Network.enable', {}, sessionId)
+  try {
+    await send('Network.setBlockedURLs', { urls: ['*/api/v1/ws/maintenance*'] }, sessionId)
+    await search('数据库', 'maintenance')
+    await waitFor(sessionId, clickProbe('放弃并离开'), '离开设置页前确认')
+    await evaluate(sessionId, clickByText('放弃并离开'))
+    await waitFor(sessionId, "document.body.innerText.includes('数据库状态加载失败') && document.body.innerText.includes('全文搜索')", '数据库状态失败时仍展示搜索维护')
+  } finally {
+    await send('Network.setBlockedURLs', { urls: [] }, sessionId)
+    await send('Network.disable', {}, sessionId)
+  }
+  await evaluate(sessionId, clickByText('重试'))
+  await waitFor(sessionId, `document.querySelector('.maint-stats') && document.body.innerText.includes('全文搜索') &&
+    !localStorage.getItem(${JSON.stringify(recent)})`, '独立维护页和导航不再记录最近访问')
+  console.log('设置分组、跨栏草稿、导航搜索和系统维护通过')
+}
+
+// 模块读取失败时禁止提交默认值，恢复网络后原地重试。
+async function checkSettingsFailure(sessionId) {
+  await send('Network.enable', {}, sessionId)
+  try {
+    await send('Network.setBlockedURLs', { urls: ['*/api/v1/platform/modules*'] }, sessionId)
+    await send('Page.navigate', { url: APP + '/admin/settings?tab=modules' }, sessionId)
+    await waitFor(sessionId, `document.body.innerText.includes('设置加载失败') &&
+      document.querySelector('.settings-head button[aria-keyshortcuts]')?.disabled &&
+      !document.querySelector('.mod-card')`, '无法读取模块时禁止覆盖原配置')
+  } finally {
+    await send('Network.setBlockedURLs', { urls: [] }, sessionId)
+    await send('Network.disable', {}, sessionId)
+  }
+  await evaluate(sessionId, clickByText('重试'))
+  await waitFor(sessionId, "document.querySelector('.mod-card input[aria-label=启用博客文章]')", '重试获取模块配置')
+
+  // 同时修改两组设置，模拟其中一个接口失败。重试时阻断之前已成功的接口。
+  const tagline = '.brand-fields input[maxlength="255"]'
+  const toggle = '.mod-card input[aria-label=启用博客文章]'
+  const original = await evaluate(sessionId, `document.querySelector('${tagline}').value`)
+  const save = async () => {
+    await evaluate(sessionId, clickByText('保存设置'))
+    await waitFor(sessionId, "document.querySelector('dialog[open][aria-label=核对配置变更]')", '核对修改')
+    await evaluate(sessionId, clickByText('确认保存'))
+  }
+  const saved = "document.querySelector('.settings-head [role=status]')?.innerText.includes('全部已保存')"
+  await evaluate(sessionId, setInputBySelector(tagline, original === 'test' ? 'test2' : 'test'))
+  await evaluate(sessionId, clickSelector(toggle))
+  await send('Network.enable', {}, sessionId)
+  try {
+    await send('Network.setBlockedURLs', { urls: ['*/api/v1/platform/modules*'] }, sessionId)
+    await save()
+    await waitFor(sessionId, `document.querySelector('.settings-head .is-err') &&
+      document.querySelector('[role=tab][aria-label=基础与品牌]') &&
+      document.querySelector('[role=tab][aria-label^=平台模块] .tab-dot')`, '只保留失败的模块改动')
+    await send('Network.setBlockedURLs', { urls: ['*/api/v1/home/config*'] }, sessionId)
+    await save()
+    await waitFor(sessionId, saved, '重试仅提交尚未保存的模块')
+  } finally {
+    await send('Network.setBlockedURLs', { urls: [] }, sessionId)
+    await send('Network.disable', {}, sessionId)
+  }
+  await evaluate(sessionId, setInputBySelector(tagline, original))
+  await evaluate(sessionId, clickSelector(toggle))
+  await save()
+  await waitFor(sessionId, saved, '恢复测试前的站点设置')
+  console.log('站点设置加载失败、部分保存与重试：OK')
 }
 
 /** 实际读取合成后的像素，单测 CSS 变量或检查图片请求无法发现 body 遮挡。 */
@@ -506,8 +657,8 @@ async function main() {
     [
       '--headless',
       '--disable-gpu',
-      '--no-sandbox',
-      `--remote-debugging-port=${PORT}`,
+      ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+      '--remote-debugging-port=0',
       `--user-data-dir=${profileDir}`,
       'about:blank',
     ],
@@ -515,20 +666,24 @@ async function main() {
   )
 
   try {
-    // 等 CDP 端口就绪
-    let version
+    // 只连接本次 Chrome 实例生成的调试端口，不复用其他浏览器会话。
+    let address
     for (let i = 0; i < 40; i += 1) {
+      if (chrome.exitCode !== null) throw new Error('Chrome 启动失败')
       try {
-        const res = await fetch(`http://127.0.0.1:${PORT}/json/version`)
-        version = await res.json()
-        break
-      } catch {
-        await sleep(300)
+        const [port, path] = readFileSync(join(profileDir, 'DevToolsActivePort'), 'utf8').split('\n')
+        if (/^\d+$/.test(port) && path?.startsWith('/devtools/browser/')) {
+          address = 'ws://127.0.0.1:' + port + path
+          break
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
       }
+      await sleep(300)
     }
-    if (!version) throw new Error('无法连接 CDP')
+    if (!address) throw new Error('无法连接 CDP')
 
-    ws = new WebSocket(version.webSocketDebuggerUrl)
+    ws = new WebSocket(address)
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true })
       ws.addEventListener('error', reject, { once: true })
@@ -634,7 +789,7 @@ async function main() {
     await send('Page.navigate', { url: `${APP}/admin/security` }, sessionId)
     await waitFor(
       sessionId,
-      `document.body.innerText.includes('安全设置') && document.querySelectorAll('.device').length > 0`,
+      `document.querySelector('.shell--admin .head')?.innerText.includes('账号安全') && document.querySelectorAll('.device').length > 0`,
       '安全设置页展示已注册设备',
     )
     const deviceCount = await evaluate(
@@ -734,6 +889,8 @@ async function main() {
     console.log('步骤 10 发布动态并在时间线可见：OK')
 
     await checkAdminForms(sessionId)
+    await checkSettingsNavigation(sessionId)
+    await checkSettingsFailure(sessionId)
     await checkBackground(sessionId)
     console.log('全局背景上传、预览、显示、滚动与清除：OK')
 
@@ -1545,6 +1702,9 @@ async function main() {
       mkdirSync(SHOT_DIR, { recursive: true })
       const shots = []
       for (const page of ADMIN_SHOTS) {
+        if (page.width) {
+          await send('Emulation.setDeviceMetricsOverride', { width: page.width, height: 960, deviceScaleFactor: 1, mobile: false }, sessionId)
+        }
         await send('Page.navigate', { url: `${APP}${page.path}` }, sessionId)
         await sleep(1600)
         const probe = await evaluate(sessionId, SHOT_PROBE)
@@ -1553,6 +1713,7 @@ async function main() {
           { format: 'png', captureBeyondViewport: false },
           sessionId,
         )
+        if (page.width) await send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
         writeFileSync(join(SHOT_DIR, `${page.name}.png`), Buffer.from(shot.data, 'base64'))
         shots.push({ ...page, ...probe })
       }
@@ -1564,11 +1725,12 @@ async function main() {
 
     console.log('RESULT: PASS')
   } finally {
-    try {
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      const exited = new Promise(resolve => chrome.once('exit', resolve))
       chrome.kill()
-    } catch {
-      /* 忽略 */
+      await exited
     }
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 

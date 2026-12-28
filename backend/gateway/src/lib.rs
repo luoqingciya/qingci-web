@@ -9,6 +9,7 @@ pub mod identity;
 pub mod indexer;
 pub mod modules;
 pub mod operations;
+mod protection;
 pub mod response;
 pub mod routes;
 pub mod schema;

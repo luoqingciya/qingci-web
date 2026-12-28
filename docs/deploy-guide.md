@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.19。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.20。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.19-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.19-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.19-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.20-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.20-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.20-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.19
+version=v1.3.20
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -170,6 +170,26 @@ docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --n
 
 终端仅支持直连。旧中转书签不会自动连接，核对直连地址后更新书签。旧密钥丢失时请重新填写 SSH 密码或私钥。
 
+<a id="request-protection"></a>
+### 反爬与高频请求限制
+
+在「后台 → 基础设施 → 运维 → 访问防护」修改规则。默认启用已知采集器拦截，保存后当前网关立即生效。登录失败封禁和 Nginx 手动黑名单继续在「登录保护」中管理。
+
+| 同一来源 IP 的请求 | 默认速率 | 突发容量 |
+| --- | --- | --- |
+| 文章、归档、动态、服务导航、关于、RSS、站点地图、分享图等公开内容 | 每分钟 180 次 | 30 次 |
+| 站内搜索及文章、动态列表的非空 `keyword` 查询 | 每分钟 30 次，同时消耗公开内容额度 | 6 次 |
+| 其他常规网关接口、短链接、子路径托管和直连网关的上传资源 | 每秒 30 次 | 每秒速率的 3 倍 |
+| 站点外观和模块配置 | 每秒 120 次 | 480 次 |
+
+各组额度随时间连续恢复。普通请求超限返回 HTTP 429 和 `Retry-After` 等待秒数。公开内容和搜索从第一次超限起 60 秒内合计超限 12 次，暂停该 IP 的内容和搜索访问 5 分钟。等待期间重复请求不会延长暂停时间。可按 IP 搜索，查看原因、剩余时间并手动解除。访问防护只显示当前 Rust 进程的统计，Nginx 提前拒绝的请求不计入。后台修改及手动解除写入操作审计。
+
+开启采集器拦截时，`robots.txt` 声明拒绝名单中的采集器，网关对匹配其 User-Agent 的公开内容和搜索请求返回 403。后台列出完整名单。普通搜索引擎仍受相同频率限制。请求标识可以伪装，低速分布式抓取和大规模流量攻击还需在上游 CDN 或防火墙处理。
+
+一体化和分容器 Web 的内置 Nginx 另设入口上限，每 IP 每秒 120 次、额外突发 480 次。`/assets/` 和 `/uploads/` 使用每秒 300 次、额外突发 2000 次的独立额度。原有登录和终端连接入口仍有专用规则。考生作答与上报路径 `/api/v1/exam/take/`、独立 Git 推送和服务探活不占用上述普通接口额度。共享公网出口的用户共用 IP 额度，部署前请按上节核对可信代理和真实 IP。
+
+规则保存在 `ops_kv_state`。请求计数和临时限制仅存内存，重启后清空。网关最多独立跟踪 16,384 个地址，到达上限时新地址共享备用额度，不对备用额度自动封禁。多实例部署需在各网关重启加载相同配置，计数和解除操作仅作用于当前实例。
+
 <a id="host-files"></a>
 ### 在后台浏览上传文件、托管站点和宿主机目录
 
@@ -220,7 +240,7 @@ FILE_BROWSER_SOURCE=/srv/共享目录 docker compose \
 | `MEILI_MAX_INDEXING_MEMORY`、`MEILI_MAX_INDEXING_THREADS` | 内置服务索引作业默认 `128MiB` 和 1 线程。内存紧张时可关闭搜索。这是建索引预算，并非容器内存硬上限 |
 | `SEARCH_INDEX_SHARES=false` | 默认不检索动态。改为 true 后重建。题库按考试令牌和开放状态隔离 |
 
-不要对公网暴露 7700，也不要将主密钥下发给浏览器。项目自带实例在首次缺少索引时运行 `rebuild-search --if-missing`。日常发布、编辑和删除由后台任务同步。迁移、恢复、启用外部引擎、变更动态开关或同步异常时，在**站点设置 → 备案与维护 → 全文搜索**刷新状态，必要时重建。重建会清空并重写项目索引，请用专用实例，在低峰期执行。命令行任选一种方式。
+不要对公网暴露 7700，也不要将主密钥下发给浏览器。项目自带实例在首次缺少索引时运行 `rebuild-search --if-missing`。日常发布、编辑和删除由后台任务同步。迁移、恢复、启用外部引擎、变更动态开关或同步异常时，在**系统管理 → 系统维护 → 全文搜索**刷新状态，必要时重建。重建会清空并重写项目索引，请用专用实例，在低峰期执行。命令行任选一种方式。
 
 ```bash
 bash allinone-manage.sh reindex

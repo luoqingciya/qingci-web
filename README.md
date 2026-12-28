@@ -20,7 +20,7 @@ bash allinone-manage.sh init
 
 **WebDAV 迁移**前请在后台导出密钥灾备包。缺少旧密钥时可选择[保留本站账号与凭据](docs/backup-restore.md#丢失旧密钥时恢复业务数据)，恢复文章等业务数据。
 
-**搜索**可在“站点设置 → 备案与维护 → 全文搜索”查看引擎状态与重建索引。默认只索引公开文章和按考试隔离的题目。生活动态由 `SEARCH_INDEX_SHARES` 单独控制。关闭引擎后文章仍可用数据库检索。
+**搜索**可在“系统管理 → 系统维护 → 全文搜索”查看引擎状态与重建索引。默认只索引公开文章和按考试隔离的题目。生活动态由 `SEARCH_INDEX_SHARES` 单独控制。关闭引擎后文章仍可用数据库检索。
 
 ## 技术栈
 
@@ -42,17 +42,23 @@ bash allinone-manage.sh init
 | 托管静态站点 | 独立域名或 `/s/<slug>/` | `/s/:slug/` | 列表与卡片视图、访问入口预览、Rust 解压与防越界校验，支持 SPA 回退、自动匹配 SSL、目录浏览与 SSO 保护 |
 | 个人工具公开入口 | `/go/{code}`、`/p/{slug}`、`/d/{token}` | 同左 | 短链毫秒级 302、AES-256-GCM 加密剪贴板（阅后即焚）、带提取码文件中转 |
 | 三阶魔方复原 | `www.<域名>/cube` | `/cube` | 拍照识别、六面填色、多方案求解与立体分步动画 |
-| 后台 & 运维平台 | `admin.<域名>` | `/admin` | 分为「概览 / 门户与内容 / 个人工具 / 服务托管 / 基础设施」5 大域 |
+| 后台 & 运维平台 | `admin.<域名>` | `/admin` | 分为「概览 / 门户与内容 / 个人工具 / 服务托管 / 基础设施 / 系统管理」六组 |
 | [Git 仓库备份](docs/git-backup.md) | `git.<域名>` 接收推送 | `/admin/git-backup` 管理 | 全站选择 GitHub Actions 或本机推送，定时仅将有变更的仓库打包到 S3，每仓库一个文件 |
 | 考试 & 刷题 | `exam.<域名>/{token}` | `/exam/:token` | 刷题、错题本、正式考试、切屏与截屏监考、统计与多格式导出 |
 
+### 后台系统管理
+
+- **站点设置**分为基础与品牌、外观与主题、首页布局、关于页、页脚与备案、平台模块。切换分栏会保留草稿，可按 Ctrl / ⌘ + S 统一核对并保存。旧的 `?tab=compliance` 链接会打开页脚与备案。
+- **账号安全**管理密码、动态码、Passkey 和登录设备。
+- **系统维护**提供全文搜索索引状态、重建操作和数据库规整。也可以在后台全局搜索中输入“索引”或“数据库”直接进入。
+
 ### 首页挂件
 
-在「后台 → 站点设置 → 首页与页脚」分别开关时钟、每日一言和随机文章，点击保存并确认。旧站点默认显示三个挂件，全部关闭后首页不保留挂件栏。时钟和短句按访客本地时间更新，访客可手动换一句或收起挂件。收起偏好保存在当前浏览器。随机文章只从公开文章中选择，关闭文章模块或没有公开文章时会隐藏。
+在「后台 → 系统管理 → 站点设置 → 首页布局」分别开关时钟、每日一言和随机文章，点击保存并确认。旧站点默认显示三个挂件，全部关闭后首页不保留挂件栏。时钟和短句按访客本地时间更新，访客可手动换一句或收起挂件。收起偏好保存在当前浏览器。随机文章只从公开文章中选择，关闭文章模块或没有公开文章时会隐藏。
 
 ### 三阶魔方复原
 
-在前台导航选择「魔方」，手机上从「更多」进入。该页面随「个人工具箱」模块开关显示或隐藏。首次打开可直接用示例生成步骤，也可随机打乱或输入打乱公式。
+在前台「导航」的「实用工具」分类中打开「三阶魔方复原」，也可通过全站搜索或原地址 `/cube` 进入。该页面随「个人工具箱」模块开关显示或隐藏。首次打开可直接用示例生成步骤，也可随机打乱或输入打乱公式。
 
 复原实物时，先确认白色中心在上、绿色在前、红色在右。正对四个侧面时白色中心朝上，拍顶面时蓝色中心朝上，拍底面时绿色中心朝上。换面时转动整个魔方，保持各层相对位置不变。
 
@@ -67,6 +73,10 @@ bash allinone-manage.sh init
 
 在「后台 → 服务托管 → 重定向」管理整域名和精确路径的 301、302 跳转。建议先用 302 测试，确认后再切换为 301。详见[匹配优先级与部署条件](docs/deploy-guide.md#redirect-rules)。
 
+### 反爬与高频请求限制
+
+在「后台 → 基础设施 → 运维 → 访问防护」配置采集器拦截和每 IP 访问频率，查看临时限制原因、剩余时间并手动解除。详见[访问防护配置](docs/deploy-guide.md#request-protection)。
+
 ### 文件浏览
 
 在「后台 → 基础设施 → 文件浏览」只读浏览上传文件和静态站点。通过[只读挂载宿主机目录](docs/deploy-guide.md#host-files)可增加一个共享目录。其他机器可使用「终端」的 SFTP 面板。
@@ -76,6 +86,7 @@ bash allinone-manage.sh init
 ```text
 qingci-web/
 ├── backend/
+│   ├── Cargo.toml / Cargo.lock          # Rust 工作区与共享依赖锁
 │   ├── gateway/                         # Rust 应用、CLI、SQL 基线与集成测试
 │   ├── rust/                            # qingci_accel 计算库及单元测试
 │   ├── .env.example                     # 本地配置模板
@@ -88,6 +99,7 @@ qingci-web/
 ├── deploy/
 │   ├── docker/                          # Docker Web 容器内置 Nginx 主配置、路由与安全头
 │   └── openresty/                       # 历史 1Panel OpenResty 宿主机模板参考
+├── scripts/                             # 本地与 CI 共用的检查和版本同步脚本
 ├── .github/workflows/                   # GitHub Actions CI 门禁与 GHCR 镜像发布工作流
 ├── docker-compose.yml                   # 生产 Docker 编排（api + web，可选 db / search profile）
 ├── allinone-manage.sh                   # 一体化安装、快照、升级与索引重建
@@ -127,7 +139,7 @@ cargo run --locked -- serve
 
 ```bash
 cd frontend
-npm ci                                   # 推荐 Node 22.12+
+npm ci                                   # 推荐 Node 22.12 以上的 22.x 或 Node 24
 npm run dev                              # 监听 127.0.0.1:5173 并代理 /api/v1/ 与 /uploads
 ```
 
@@ -140,10 +152,12 @@ npm run dev                              # 监听 127.0.0.1:5173 并代理 /api/
 | 场景 | 命令 |
 | --- | --- |
 | 一体化镜像联调 | `bash deploy/allinone/test-rust-routes.sh qingci-web-allinone:local` |
+| 提交前完整检查 | 在仓库根目录执行 `npm --prefix frontend ci`，再运行 `bash scripts/check.sh`，详见[检查环境](docs/dev-guide.md#backend-tests) |
+| 版本、Shell 与 Compose 检查 | `bash scripts/check.sh repo` |
 | 计算库测试与检查 | `cd backend/rust && cargo fmt --check && cargo test --locked && cargo clippy --all-targets -- -D warnings` |
-| 后端测试与检查 | 在仓库根目录执行 `bash backend/test-parallel.sh`。格式与静态检查见 [Rust 测试指南](docs/dev-guide.md#backend-tests) |
-| 前端类型、单测与构建 | `cd frontend && npm run type-check && npm run test -- --run && npm run build` |
-| 浏览器 E2E 冒烟（需空库） | `cd frontend && npm run test:e2e` |
+| 后端测试与检查 | `bash scripts/check.sh backend`（含 Git 备份集成测试） |
+| 前端静态检查、类型、单测与构建 | `bash scripts/check.sh frontend` |
+| 浏览器 E2E 冒烟 | `bash scripts/check.sh e2e`（需 Chrome 或 Chromium，自动创建并清理测试库） |
 | 运维命令 | 在 `backend/gateway` 运行 `cargo run -- status`，容器内使用 `qingci-gateway status`。[完整命令](docs/dev-guide.md#cli) |
 | 生成 Docker 生产配置 | `./docker-setup.sh`（交互式配置 `.env` 与 Docker 外部网络） |
 | 启动生产 Docker 服务 | `docker compose pull && docker compose up -d`（详见 [`docs/deploy-guide.md`](docs/deploy-guide.md)） |

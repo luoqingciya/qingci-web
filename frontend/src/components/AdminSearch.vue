@@ -4,9 +4,11 @@ import { useRoute } from 'vue-router'
 import { fetchAdminPosts } from '../api/blog'
 import { fetchShares } from '../api/share'
 import { fetchNotes, fetchTodos } from '../api/workspace'
+import { settingsSections } from './settings/sections'
 import { areaPath } from '../utils/nav'
 
-const props = defineProps<{ groups: { title: string; links: { label: string; path: string }[] }[] }>()
+type SearchLink = { label: string; path: string; keywords?: string }
+const props = defineProps<{ groups: { title: string; links: SearchLink[] }[] }>()
 const dialog = ref<HTMLDialogElement>()
 const input = ref<HTMLInputElement>()
 const keyword = ref('')
@@ -19,13 +21,25 @@ const sources = [
 ]
 const hits = ref<Record<string, { id: number; label: string }[]>>({})
 const counts = ref<Record<string, string>>({})
-const shortcuts = [
+const shortcuts: SearchLink[] = [
   { label: '写文章', path: '/posts/new' },
   { label: '发动态', path: '/shares/new' },
 ]
-const links = computed(() => [{ title: '快捷操作', links: shortcuts }, ...props.groups]
-  .flatMap(group => group.links.map(link => ({ ...link, group: group.title })))
-  .filter(link => [link.group, link.label, link.path].some(text => text.includes(term.value.toLowerCase()))))
+const settingsLinks = settingsSections.map(tab => ({
+  group: '站点设置', label: tab.label, path: '/settings?tab=' + tab.key, keywords: tab.keywords,
+}))
+const links = computed(() => {
+  const query = term.value.toLowerCase()
+  const navigation = [{ title: '快捷操作', links: shortcuts }, ...props.groups]
+    .flatMap(group => group.links.map(link => ({
+      ...link, group: group.title,
+      keywords: link.keywords ?? '',
+    })))
+  if (query) navigation.push(...settingsLinks)
+  return navigation.filter(link =>
+    [link.group, link.label, link.path, link.keywords].some(text => text.toLowerCase().includes(query)),
+  )
+})
 
 // 导航匹配即时完成，内容检索防抖；任一分组失败不影响其他结果。
 watch(term, (keyword, _, onCleanup) => {

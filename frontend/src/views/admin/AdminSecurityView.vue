@@ -353,7 +353,7 @@ function beforeUnload(event: BeforeUnloadEvent): void {
 }
 
 onMounted(() => {
-  setPageMeta({ title: '安全设置' })
+  setPageMeta({ title: '账号安全' })
   window.addEventListener('beforeunload', beforeUnload)
   void load()
 })
@@ -377,7 +377,7 @@ onBeforeRouteLeave(async () => {
 <template>
   <ContentPage area="admin">
 
-    <PageHeader title="安全设置" />
+    <PageHeader title="账号安全" />
 
     <p v-if="error" class="alert">{{ error }}</p>
 

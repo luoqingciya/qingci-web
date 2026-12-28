@@ -25,7 +25,7 @@ import {
 import { getAssertion, describePasskeyError, isWebAuthnAvailable } from '../../composables/usePasskey'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useAuthStore } from '../../stores/auth'
-import { areaPath } from '../../utils/nav'
+import { afterLogin } from '../../router/access'
 
 const route = useRoute()
 const router = useRouter()
@@ -47,18 +47,7 @@ const codeInput = ref<HTMLInputElement | null>(null)
 const busy = ref(false)
 const error = ref<string | null>(null)
 
-const redirectTarget = computed(() => {
-  const target = route.query.redirect
-  if (
-    typeof target === 'string' &&
-    target.startsWith('/') &&
-    !target.startsWith('//') &&
-    !target.startsWith('/\\')
-  ) {
-    return target
-  }
-  return areaPath('admin')
-})
+const redirectTarget = computed(() => afterLogin(router, route.query.redirect))
 
 const secondFactorLabel = computed(() =>
   useRecoveryCode.value ? '恢复码' : '验证器动态码',

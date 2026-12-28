@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -5,7 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
-use qingci_gateway::config::{normalize_database_url, GatewayConfig};
+use qingci_gateway::config::GatewayConfig;
 use qingci_gateway::modules::traffic::TrafficTracker;
 use qingci_gateway::webssh::WebSshState;
 use qingci_gateway::{build_router, AppState};
@@ -100,15 +102,9 @@ async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn test_public_read_only_gateway_endpoints() {
-    let Ok(raw) = std::env::var("TEST_DATABASE_URL") else {
+    let Some(db_url) = common::database_url() else {
         return;
     };
-    let db_url = normalize_database_url(&raw);
-    let url = reqwest::Url::parse(&db_url).expect("valid test URL");
-    assert!(
-        url.path().ends_with("_test"),
-        "use a disposable _test database"
-    );
     let pool = MySqlPoolOptions::new()
         .max_connections(4)
         .connect(&db_url)
@@ -363,6 +359,8 @@ async fn test_public_read_only_gateway_endpoints() {
     let (status, _, body) = send(&app, "/robots.txt", Some("www.example.com")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("Allow: /"));
+    assert!(body.contains("User-agent: GPTBot"));
+    assert!(body.contains("Disallow: /d/"));
     assert!(body.contains("Sitemap: http://localhost:5173/sitemap.xml"));
 
     let (_, _, admin_robots) = send(&app, "/robots.txt", Some("admin.example.com")).await;
@@ -401,6 +399,10 @@ async fn test_public_read_only_gateway_endpoints() {
     assert_eq!(card_status, StatusCode::NOT_FOUND);
 
     // 5. Share endpoints
+    // 独立访客访问动态，避免与上方的文章、订阅及站点地图测试共用突发额度。
+    let app = app.layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([192, 0, 2, 40], 443)),
+    )));
     sqlx::query(
         "INSERT INTO shares (id, content, images, mood, created_at) VALUES \
          (1, '第一条动态', ?, '开心', ?), \
@@ -487,7 +489,7 @@ async fn website_api_is_registered_only_under_v1() {
             "{path}"
         );
     }
-    for (template, methods) in contracts {
+    for (index, (template, methods)) in contracts.into_iter().enumerate() {
         let path = template
             .split('/')
             .map(|p| if p.starts_with('{') { "1" } else { p })
@@ -507,6 +509,11 @@ async fn website_api_is_registered_only_under_v1() {
         let req = Request::builder()
             .method("OPTIONS")
             .uri(&path)
+            // Probe the complete contract without charging all routes to one test client.
+            .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [192, 0, 2, (index / 32 + 1) as u8],
+                1234,
+            ))))
             .body(Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
@@ -523,5 +530,25 @@ async fn website_api_is_registered_only_under_v1() {
                 "missing {method} {template}"
             );
         }
+    }
+}
+
+#[test]
+fn only_explicit_test_database_names_are_allowed() {
+    for url in [
+        "mysql://localhost/qingci_web_test",
+        "mysql://localhost/qingci_web_test?charset=utf8mb4",
+    ] {
+        assert!(common::is_test_database(url));
+    }
+    for url in [
+        "mysql://localhost",
+        "mysql://localhost/qingci_web?user=_test",
+        "mysql://localhost/app_test_live",
+        "mysql://localhost/app%2Fother_test",
+        "mysql://localhost/app%00_test",
+        "postgres://localhost/qingci_web_test",
+    ] {
+        assert!(!common::is_test_database(url));
     }
 }
