@@ -1,6 +1,6 @@
 /** 首页模块 API（规划书 7.3）。 */
 import { http } from './client'
-import type { AboutContent, SiteConfig, SiteConfigUpdate } from './types'
+import type { AboutContent, SiteConfig, SiteConfigUpdate } from './types/home'
 
 export function fetchSiteConfig(): Promise<SiteConfig> {
   return http.get<SiteConfig>('/home/config')

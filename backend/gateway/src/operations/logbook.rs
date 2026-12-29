@@ -16,7 +16,7 @@ use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
 mod rotation;
-pub(super) use rotation::start_rotation;
+pub(crate) use rotation::rotate_logs;
 
 // 与后台配置的审计保留期一致。即使通知开关关闭也要轮转两类运维记录。
 pub(super) async fn purge_expired(s: &AppState, days: i64) -> Result<(), ApiError> {

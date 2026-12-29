@@ -1,17 +1,16 @@
 /** 博客 API（规划书第八章）。公开接口与后台接口都在这里。 */
 import { http, toParams } from './client'
+import type { ListQuery, Paged } from './types/common'
 import type {
   ArchiveGroup,
   ArchiveYear,
   Category,
-  ListQuery,
-  Paged,
   PostBrief,
   PostDetail,
   PostWritePayload,
   Tag,
   TaxonomyRow,
-} from './types'
+} from './types/blog'
 
 // ---------------- 公开 ----------------
 

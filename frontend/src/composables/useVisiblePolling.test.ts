@@ -41,3 +41,89 @@ describe('useVisiblePolling', () => {
     expect(poll).toHaveBeenCalledTimes(15)
   })
 })
+
+function setup(enabled = true, hidden = false) {
+  vi.useFakeTimers()
+  const doc = Object.assign(new EventTarget(), { hidden })
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('window', globalThis)
+  const visible = (show: boolean) => {
+    doc.hidden = !show
+    doc.dispatchEvent(new Event('visibilitychange'))
+  }
+  const active = ref(enabled)
+  const scope = effectScope()
+  const calls: { signal: AbortSignal; reason: string; finish: () => void }[] = []
+  const controls = scope.run(() => useVisiblePolling(active, 1000, (signal, reason) =>
+    new Promise<void>(finish => calls.push({ signal, reason, finish })),
+  ))!
+  return { scope, visible, calls, active, ...controls }
+}
+
+describe('可见性轮询并发控制', () => {
+  it('慢请求跨过的周期和连续手动刷新不堆积', async () => {
+    const { scope, pending, calls, refresh } = setup()
+    vi.advanceTimersByTime(12_000)
+    refresh()
+    expect(calls).toHaveLength(1)
+    expect(pending.value).toBe(true)
+    calls[0].finish()
+    await nextTick()
+    expect(pending.value).toBe(false)
+    vi.advanceTimersByTime(1000)
+    expect(calls.map(c => c.reason)).toEqual(['resume', 'tick'])
+    scope.stop()
+  })
+
+  it('隐藏后使响应失效，快速切回时旧请求结束后只补一次', async () => {
+    const { scope, visible, calls } = setup()
+    visible(false)
+    expect(calls[0].signal.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    visible(true)
+    visible(true)
+    vi.advanceTimersByTime(5000)
+    expect(calls).toHaveLength(1)
+    calls[0].finish()
+    await nextTick()
+    expect(calls.map(c => c.reason)).toEqual(['resume', 'resume'])
+    scope.stop()
+  })
+
+  it('关闭自动刷新仍能手动查询，日志源切换只取最后一次', async () => {
+    const { scope, visible, calls, restart, refresh } = setup(false, true)
+    refresh()
+    expect(calls).toHaveLength(0)
+    visible(true)
+    expect(calls[0].reason).toBe('manual')
+    restart()
+    restart()
+    expect(calls[0].signal.aborted).toBe(true)
+    calls[0].finish()
+    await nextTick()
+    expect(calls).toHaveLength(2)
+    calls[1].finish()
+    await nextTick()
+    visible(false)
+    visible(true)
+    vi.advanceTimersByTime(10000)
+    expect(calls).toHaveLength(2)
+    expect(vi.getTimerCount()).toBe(0)
+    scope.stop()
+  })
+
+  it('暂停与卸载阻断在途结果，页面销毁后不再补采', async () => {
+    const { scope, active, calls, lifetime, restart, refresh } = setup()
+    active.value = false
+    expect(calls[0].signal.aborted).toBe(true)
+    active.value = true
+    restart()
+    scope.stop()
+    expect(lifetime.aborted).toBe(true)
+    calls[0].finish()
+    await nextTick()
+    refresh()
+    expect(calls).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})

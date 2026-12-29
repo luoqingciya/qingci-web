@@ -8,8 +8,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use qingci_gateway::{
-    auth::sha256_hex, build_router, config::GatewayConfig, crypto::random_code,
-    modules::traffic::TrafficTracker, webssh::WebSshState, AppState,
+    auth::sha256_hex, build_router, config::GatewayConfig, crypto::random_code, AppState,
 };
 use serde_json::{json, Value};
 use sqlx::MySqlPool;
@@ -136,19 +135,7 @@ async fn exam_lifecycle() {
         setup_requires_token: false,
         cert_reload_cmd: String::new(),
     };
-    let webssh = Arc::new(WebSshState::new(
-        &cfg.secret_key,
-        cfg.cors_origins.clone(),
-        2,
-        600,
-    ));
-    let state = Arc::new(AppState {
-        config: cfg,
-        db: db.clone(),
-        webssh,
-        http_client: reqwest::Client::new(),
-        traffic: Arc::new(TrafficTracker::new()),
-    });
+    let state = Arc::new(AppState::new(cfg, db.clone()));
     let app = build_router(state.clone());
     let user = random_code(16);
     let result=sqlx::query("INSERT IGNORE INTO users(username,display_name,created_at) VALUES(?,'Exam test',UTC_TIMESTAMP())").bind(&user).execute(&db).await.unwrap();

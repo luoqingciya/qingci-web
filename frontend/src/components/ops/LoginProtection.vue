@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { ShieldCheck, RefreshCw } from '@lucide/vue'
 import { banIpAddress, fetchProtection, releaseBan, saveProtection, type IpBan, type LoginPolicy } from '../../api/ops'
 import { useDialog } from '../../composables/useDialog'
@@ -29,7 +29,6 @@ const reason = ref('')
 const reload = ref(false)
 const error = ref('')
 const busy = ref(false)
-const pending = ref(false)
 const now = ref(Date.now())
 const received = ref(now.value)
 const elapsed = computed(() => Math.max(0, Math.floor((now.value - received.value) / 1000)))
@@ -41,13 +40,10 @@ const rows = computed(() => {
 function duration(seconds: number) {
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2,'0')).join(':')
 }
-let request = 0
-async function load() {
-  const id = ++request
-  pending.value = true
+async function read(signal: AbortSignal) {
   try {
-    const data = await fetchProtection()
-    if (id !== request) return
+    const data = await fetchProtection(signal)
+    if (signal.aborted) return
     if (!dirty.value) rules.value = {...data.rules}
     saved.value = data.rules
     bans.value = data.bans
@@ -55,9 +51,7 @@ async function load() {
     received.value = now.value = Date.now()
     error.value = ''
   } catch (e) {
-    if (id === request) error.value = e instanceof Error ? e.message : '刷新失败'
-  } finally {
-    if (id === request) pending.value = false
+    if (!signal.aborted) error.value = e instanceof Error ? e.message : '刷新失败'
   }
 }
 async function change(mode: 'rules' | 'add' | 'remove', ban?: IpBan) {
@@ -68,36 +62,33 @@ async function change(mode: 'rules' | 'add' | 'remove', ban?: IpBan) {
       '将永久拦截 ' + ip.value + ' 的站点访问。网段会覆盖其中的所有 IP。',
     tone: 'danger', confirmText: ban ? '确认解封' : '确认封禁',
   })) return
+  if (lifetime.aborted) return
   busy.value = true
-  ++request
   try {
     if (mode === 'rules') {
-      saved.value = await saveProtection({...rules.value})
+      const updated = await saveProtection({...rules.value})
+      if (lifetime.aborted) return
+      saved.value = updated
       toast.success('登录保护规则已生效')
     } else if (ban) {
       await releaseBan(ban)
+      if (lifetime.aborted) return
       toast.success(ban.kind === 'manual' && !reload.value ? '已移除，需手动重载 Nginx' : '已解除封禁')
     } else {
       const result = await banIpAddress(ip.value, reason.value)
+      if (lifetime.aborted) return
       toast.success(result.already_banned ? '已在黑名单中' : reload.value ? '已加入黑名单' : '已保存，需手动重载 Nginx')
       ip.value = reason.value = ''
       manual.value = false
     }
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '操作失败')
+    if (!lifetime.aborted) toast.error(e instanceof Error ? e.message : '操作失败')
   } finally {
-    await load()
-    busy.value = false
+    if (!lifetime.aborted) busy.value = false
   }
 }
-const selected = ref(false)
-const countdown = computed(() => selected.value && active.value.some(b => b.remaining !== null))
-onActivated(() => { selected.value = true })
-onDeactivated(() => { selected.value = false })
-useVisiblePolling(countdown, 1000, () => { now.value = Date.now() })
-useVisiblePolling(selected, 15000, () => {
-  if (!busy.value && !pending.value) void load()
-})
+const { pending, refresh: load, lifetime } = useVisiblePolling(computed(() => !busy.value), 15000, read)
+useVisiblePolling(computed(() => active.value.some(b => b.remaining !== null)), 1000, () => { now.value = Date.now() })
 </script>
 
 <template>

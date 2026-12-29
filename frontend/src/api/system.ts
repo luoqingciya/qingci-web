@@ -232,7 +232,7 @@ export interface BuiltinJob {
 }
 
 export type ScheduledHttpJob = Pick<import('./platform').CronJob,
-  'id' | 'name' | 'enabled' | 'schedule_type' | 'interval_minutes' | 'daily_hour' | 'daily_minute' | 'last_run_at' | 'last_status'>
+  'id' | 'name' | 'enabled' | 'schedule_type' | 'interval_minutes' | 'daily_hour' | 'daily_minute' | 'last_run_at' | 'last_status' | 'running'>
 
 export function fetchJobs(signal?: AbortSignal) {
   return http.get<{ jobs: BuiltinJob[]; custom: ScheduledHttpJob[] }>('/ops/jobs', { signal })

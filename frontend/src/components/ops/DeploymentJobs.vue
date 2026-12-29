@@ -1,31 +1,35 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { CalendarClock, ChevronDown, DownloadCloud, Play, RefreshCw, RotateCcw, Server } from '@lucide/vue'
 import {
   checkRelease, fetchDeployment, fetchJobs, runBuiltin,
   type BuiltinJob, type BuiltinName, type DeploymentInfo, type ReleaseInfo, type ScheduledHttpJob, type JobEntry,
 } from '../../api/system'
-import { fetchCronLogs, runCronJobNow } from '../../api/platform'
+import { runCronJobNow } from '../../api/platform'
 import { useToast } from '../../composables/useToast'
 import { useDialog } from '../../composables/useDialog'
 import { areaPath } from '../../utils/nav'
 import { formatDateTime } from '../../utils/format'
-import { cadence, newer } from './plan'
+import { useVisiblePolling } from '../../composables/useVisiblePolling'
+import { useCronLogs } from './useCronLogs'
+import { cadence, jobState, newer, verifyRetry } from './plan'
 
 const toast = useToast()
 const dialog = useDialog()
-const signal = new AbortController()
-const loading = ref(false)
+const confirming = ref(false)
 const checking = ref(false)
 const error = ref('')
 const busy = ref('')
 const detailKey = ref('')
-const customLoading = ref(false)
 const deployment = shallowRef<DeploymentInfo>()
 const release = shallowRef<ReleaseInfo>()
 const jobs = shallowRef<BuiltinJob[]>([])
 const custom = shallowRef<ScheduledHttpJob[]>([])
-const logs = shallowRef<JobEntry[]>([])
+const httpLogs = useCronLogs(() => custom.value.find(job => key(job) === detailKey.value))
+const logs = computed<JobEntry[]>(() => httpLogs.logs.value.map(e => ({
+  at: e.created_at, trigger: e.trigger, success: e.success,
+  detail: (e.http_code ? 'HTTP ' + e.http_code : '无响应') + ' · ' + e.duration_ms + ' ms',
+})))
 const confirmations: Record<BuiltinName, string> = {
   checks: '检查服务和资源，清理超过保留期的运维日志。已启用的通知可能会发送。',
   certificates: '检查临期证书，符合自动续签条件时会向证书机构发起申请并按配置部署。',
@@ -36,29 +40,26 @@ const confirmations: Record<BuiltinName, string> = {
 type Job = BuiltinJob | ScheduledHttpJob
 function key(job: Job) { return 'id' in job ? 'http-' + job.id : job.name }
 function title(job: Job) { return 'title' in job ? job.title : job.name }
-function latest(job: Job) {
-  if ('history' in job) return job.history[0]
-  if (!job.last_run_at) return
-  return { at: job.last_run_at, success: job.last_status === 'ok' }
-}
-function running(job: Job) { return busy.value === key(job) || ('running' in job && job.running) }
-function failed(job: Job) { return latest(job)?.success === false }
-function successful(job: Job) { return latest(job)?.success === true }
+const rows = computed(() => [...jobs.value, ...custom.value].map(job => ({
+  job, state: jobState(job, busy.value === key(job)),
+})))
 
-async function load() {
-  if (loading.value || signal.signal.aborted) return
-  loading.value = true
-  error.value = ''
-  const [info, plan] = await Promise.allSettled([fetchDeployment(signal.signal), fetchJobs(signal.signal)])
-  loading.value = false
-  if (signal.signal.aborted) return
-  if (info.status === 'fulfilled') deployment.value = info.value
-  if (plan.status === 'fulfilled') {
-    jobs.value = plan.value.jobs
-    custom.value = plan.value.custom
-  }
-  if (info.status === 'rejected' || plan.status === 'rejected') error.value = '部分运维信息暂时无法读取，请刷新重试。'
-}
+const { pending: loading, refresh: load, restart, lifetime } = useVisiblePolling(
+  ref(true), 15000, async (signal, trigger) => {
+    const [info, plan] = await Promise.allSettled([
+      trigger === 'tick' && deployment.value ? deployment.value : fetchDeployment(signal),
+      fetchJobs(signal),
+    ])
+    if (signal.aborted) return
+    if (info.status === 'fulfilled') deployment.value = info.value
+    if (plan.status === 'fulfilled') {
+      jobs.value = plan.value.jobs
+      custom.value = plan.value.custom
+    }
+    error.value = info.status === 'rejected' || plan.status === 'rejected'
+      ? '部分运维信息暂时无法读取，请刷新重试。' : ''
+  },
+)
 
 async function check() {
   if (checking.value) return
@@ -70,57 +71,51 @@ async function check() {
   } finally { checking.value = false }
 }
 
-async function show(job: Job) {
-  const id = key(job)
-  detailKey.value = detailKey.value === id ? '' : id
-  if (!detailKey.value || !('id' in job)) return
-  logs.value = []
-  customLoading.value = true
-  try {
-    const entries = await fetchCronLogs(job.id)
-    if (detailKey.value === id) logs.value = entries.map(e => ({
-      at: e.created_at, trigger: e.trigger, success: e.success,
-      detail: (e.http_code ? 'HTTP ' + e.http_code : '无响应') + ' · ' + e.duration_ms + ' ms',
-    }))
-  } catch {
-    if (detailKey.value === id) toast.error('读取 HTTP 任务记录失败')
-  } finally {
-    if (detailKey.value === id) customLoading.value = false
-  }
+function show(job: Job) {
+  detailKey.value = detailKey.value === key(job) ? '' : key(job)
 }
 
 async function run(job: Job) {
-  if (busy.value || running(job)) return
-  const action = failed(job) ? '重试' : '执行'
+  if (confirming.value || busy.value || job.running || loading.value) return
+  const state = jobState(job)
+  const action = state.retry ? '重试' : '执行'
+  confirming.value = true
   const ok = await dialog.confirm({
     title: action + '「' + title(job) + '」',
-    message: 'id' in job ? '这会重新发送一次 HTTP 请求。请先确认目标服务可以安全地重复处理。' : confirmations[job.name],
+    message: 'id' in job
+      ? (state.uncertain ? verifyRetry : '这会重新发送一次 HTTP 请求。请先确认目标服务可以安全地重复处理。')
+      : confirmations[job.name],
     confirmText: '确认' + action, tone: 'warn',
   })
-  if (!ok || busy.value) return
+  if (lifetime.aborted) return
+  confirming.value = false
+  if (!ok) return
+  const current = rows.value.find(row => key(row.job) === key(job))
+  if (!current || current.state.running || current.state.at !== state.at || current.state.label !== state.label
+      || ('available' in current.job && !current.job.available)) {
+    toast.error('任务状态已变化，请核对后再执行')
+    return
+  }
   busy.value = key(job)
   try {
     if ('id' in job) {
       const result = await runCronJobNow(job.id)
+      if (lifetime.aborted) return
       if (result.success) toast.success('HTTP 任务执行成功')
       else toast.error('HTTP 任务失败，请查看运行记录')
     } else {
-      toast.success((await runBuiltin(job.name)).detail)
+      const result = await runBuiltin(job.name)
+      if (!lifetime.aborted) toast.success(result.detail)
     }
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '请求未完成，请核对运行记录')
+    if (!lifetime.aborted) toast.error(err instanceof Error ? err.message : '请求未完成，请核对运行记录')
   } finally {
-    await load()
-    if ('id' in job && detailKey.value === key(job)) {
-      detailKey.value = ''
-      await show(job)
+    if (!lifetime.aborted) {
+      busy.value = ''
+      restart()
     }
-    busy.value = ''
   }
 }
-
-onMounted(load)
-onUnmounted(() => signal.abort())
 </script>
 
 <template>
@@ -166,31 +161,32 @@ onUnmounted(() => signal.abort())
         </div>
       </header>
       <p v-if="error" role="alert">{{ error }}</p>
-      <article v-for="job in [...jobs, ...custom]" :key="key(job)">
+      <article v-for="{ job, state } in rows" :key="key(job)">
         <div class="row">
           <div class="description">
             <strong>{{ title(job) }}</strong>
             <small>{{ 'id' in job ? 'HTTP · ' : '' }}{{ cadence(job) }}</small>
           </div>
           <div class="last" aria-live="polite">
-            <span :class="{ failed: !running(job) && failed(job), good: !running(job) && successful(job) }">
-              {{ running(job) ? '运行中' : failed(job) ? '上次失败' : successful(job) ? '执行成功' : '暂无记录' }}
+            <span :class="{ failed: state.success === false, good: state.success, uncertain: state.uncertain }">
+              {{ state.label }}
             </span>
-            <small v-if="latest(job)">{{ formatDateTime(latest(job)?.at) }}</small>
+            <small v-if="state.at">{{ formatDateTime(state.at) }}</small>
           </div>
           <div class="actions">
             <button type="button" class="button button--sm" :aria-expanded="detailKey === key(job)" @click="show(job)">
               记录 <ChevronDown :size="14" aria-hidden="true" />
             </button>
-            <button class="button button--sm" type="button" :class="{ 'button--primary': failed(job) }"
-              :disabled="!!busy || running(job) || ('available' in job && !job.available)" @click="run(job)">
-              <component :is="failed(job) ? RotateCcw : Play" :size="13" aria-hidden="true" />
-              {{ failed(job) ? '重试' : '执行' }}
+            <button class="button button--sm" type="button" :class="{ 'button--primary': state.retry }"
+              :disabled="confirming || !!busy || loading || state.running || ('available' in job && !job.available)" @click="run(job)">
+              <component :is="state.retry ? RotateCcw : Play" :size="13" aria-hidden="true" />
+              {{ state.retry ? '重试' : '执行' }}
             </button>
           </div>
         </div>
         <div v-if="detailKey === key(job)" class="history">
-          <p v-if="'id' in job && customLoading">正在读取记录…</p>
+          <p v-if="'id' in job && httpLogs.loading.value">正在读取记录…</p>
+          <p v-else-if="'id' in job && httpLogs.error.value" role="alert">{{ httpLogs.error.value }} <button class="link" type="button" @click="httpLogs.reload">重试</button></p>
           <p v-else-if="!('history' in job ? job.history : logs).length">暂无执行记录</p>
           <div v-for="(entry, i) in ('history' in job ? job.history : logs)" :key="i" class="history-row">
             <time :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
@@ -227,6 +223,7 @@ article:last-child { padding-bottom:0 }
 .history-row { display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .85rem; padding:.4rem 0; font-size:var(--text-xs) }
 [aria-expanded=true] svg { transform:rotate(180deg) }
 .good { color:var(--color-ok) }
+.uncertain { color:var(--color-warn) }
 .failed,[role=alert] { color:var(--color-danger) }
 @media(max-width:650px) {
   dl { grid-template-columns:1fr 1fr }

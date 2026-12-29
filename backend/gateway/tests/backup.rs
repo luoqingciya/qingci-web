@@ -10,10 +10,7 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt;
-use qingci_gateway::{
-    auth::sha256_hex, build_router, config::GatewayConfig, modules::traffic::TrafficTracker,
-    webssh::WebSshState, AppState,
-};
+use qingci_gateway::{auth::sha256_hex, build_router, config::GatewayConfig, AppState};
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
 use std::{
@@ -141,13 +138,7 @@ async fn backup_roundtrip_one_connection() {
     let store = Store::default();
     let remote = Router::new().fallback(dav).with_state(store.clone());
     let server = tokio::spawn(async move { axum::serve(listener, remote).await.unwrap() });
-    let app = build_router(Arc::new(AppState {
-        webssh: Arc::new(WebSshState::new(&config.secret_key, vec![], 1, 600)),
-        config,
-        db: db.clone(),
-        http_client: reqwest::Client::new(),
-        traffic: Arc::new(TrafficTracker::new()),
-    }));
+    let app = build_router(Arc::new(AppState::new(config, db.clone())));
     call(
         &app,
         "PUT",
@@ -166,7 +157,7 @@ async fn backup_roundtrip_one_connection() {
     let check = call(&app, "POST", &format!("{parent}/verify"), json!({}), 200).await;
     assert_eq!(check["files"], 1);
     assert_eq!(check["credentials_readable"], true);
-    sqlx::query("INSERT INTO ops_kv_state(`key`, value_json, updated_at) VALUES ('job_history:webdav','{}',UTC_TIMESTAMP())").execute(&db).await.unwrap();
+
     let idle = call(&app, "POST", "run", json!({"mode":"incremental"}), 200).await;
     assert_eq!(idle["skipped"], true);
     assert_eq!(idle["record"]["backup_id"], first["record"]["backup_id"]);
@@ -200,6 +191,15 @@ async fn backup_roundtrip_one_connection() {
         "records/{}",
         second["record"]["backup_id"].as_str().unwrap()
     );
+    let history: String =
+        sqlx::query_scalar("SELECT value_json FROM ops_kv_state WHERE `key`='job_history:webdav'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let saved: Value = serde_json::from_str(&history).unwrap();
+    assert_eq!(saved["items"].as_array().unwrap().len(), 3);
+    assert_eq!(saved["items"][0]["trigger"], "manual");
+    assert_eq!(saved["items"][1]["detail"], "未检测到变更，沿用现有归档");
     let restore = format!("{node}/restore");
     let verify = format!("{node}/verify");
     let checked = call(&app, "POST", &verify, json!({}), 200).await;
@@ -349,7 +349,7 @@ async fn backup_roundtrip_one_connection() {
         .fetch_one(&db)
         .await
         .unwrap(),
-        "{}"
+        history
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT display_name FROM users")

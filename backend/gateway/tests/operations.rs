@@ -8,10 +8,7 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt;
-use qingci_gateway::{
-    auth::sha256_hex, build_router, config::GatewayConfig, modules::traffic::TrafficTracker,
-    webssh::WebSshState, AppState,
-};
+use qingci_gateway::{auth::sha256_hex, build_router, config::GatewayConfig, AppState};
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
 use std::sync::Arc;
@@ -89,13 +86,7 @@ async fn ops_roundtrip() {
     }
     sqlx::query("INSERT INTO users(id,username,display_name,created_at) VALUES(1,'ops','ops',UTC_TIMESTAMP())").execute(&db).await.unwrap();
     sqlx::query("INSERT INTO sessions(user_id,token_hash,expires_at,created_at) VALUES(1,?,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP())").bind(sha256_hex("ops-test")).execute(&db).await.unwrap();
-    let state = Arc::new(AppState {
-        webssh: Arc::new(WebSshState::new(&cfg.secret_key, vec![], 1, 600)),
-        config: cfg,
-        db: db.clone(),
-        http_client: reqwest::Client::new(),
-        traffic: Arc::new(TrafficTracker::new()),
-    });
+    let state = Arc::new(AppState::new(cfg, db.clone()));
     let app = build_router(state.clone());
     for route in [
         "ops/logs",
@@ -163,13 +154,7 @@ async fn ops_roundtrip() {
     policy["content_per_minute"] = json!(10);
     policy["strike_limit"] = json!(3);
     call(&app, "PUT", protection, policy.clone(), 200).await;
-    let restored = Arc::new(AppState {
-        webssh: state.webssh.clone(),
-        config: GatewayConfig::from_env(),
-        db: db.clone(),
-        http_client: state.http_client.clone(),
-        traffic: Arc::new(TrafficTracker::new()),
-    });
+    let restored = Arc::new(AppState::new(GatewayConfig::from_env(), db.clone()));
     qingci_gateway::operations::load_protection(&restored).await;
     let restarted = build_router(restored);
     assert_eq!(
@@ -294,8 +279,18 @@ async fn ops_roundtrip() {
     assert_eq!(ca["has_account_key"], true);
     let cert=call(&app,"POST","ssl/certificates",json!({"name":"test","dns_account_id":dns["id"],"acme_account_id":ca["id"],"domains":["example.test","*.example.test"]}),200).await;
     assert_eq!(cert["domains"].as_array().unwrap().len(), 2);
-    call(&app, "GET", "ssl/overview", Value::Null, 200).await;
+    let overview = call(&app, "GET", "ssl/overview", Value::Null, 200).await;
     let status = call(&app, "GET", "system/status", Value::Null, 200).await;
+    for field in [
+        "total",
+        "active",
+        "expiring_soon",
+        "expired",
+        "failed",
+        "pending",
+    ] {
+        assert_eq!(status["ssl"][field], overview["summary"][field]);
+    }
     // SHOW GLOBAL STATUS must still provide live counters without Performance Schema.
     let db_status = &status["database"];
     assert!(db_status["threads_connected"].as_u64().unwrap() > 0);
@@ -354,13 +349,7 @@ async fn ops_roundtrip() {
     // A failed reload must restore both the generated files and MySQL state.
     let mut config = state.config.clone();
     config.cert_reload_cmd = "/bin/false".into();
-    let rollback = build_router(Arc::new(AppState {
-        webssh: state.webssh.clone(),
-        config,
-        db: db.clone(),
-        http_client: state.http_client.clone(),
-        traffic: state.traffic.clone(),
-    }));
+    let rollback = build_router(Arc::new(AppState::new(config, db.clone())));
     call(
         &rollback,
         "POST",

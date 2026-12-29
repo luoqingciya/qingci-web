@@ -21,8 +21,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+pub use maintenance::maintain;
 pub(crate) use maintenance::run_maintenance;
-pub use maintenance::{maintain, start};
 pub use orphans::purge_orphans;
 
 type App = State<Arc<AppState>>;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { RefreshCw, ShieldBan } from '@lucide/vue'
 import {
   fetchRequestProtection, releaseContentBan, saveRequestProtection,
@@ -28,38 +28,32 @@ const dirty = computed(() => {
 })
 const error = ref('')
 const busy = ref(false)
-const pending = ref(false)
 const query = ref('')
 const filter = ref('')
-const active = ref(false)
 const elapsed = ref(0)
 let received = 0
-let serial = 0
 const rows = computed(() => snapshot.value?.bans.filter(item => item.remaining > elapsed.value) ?? [])
 function remaining(seconds: number) {
   const left = seconds - elapsed.value
   return Math.floor(left / 60) + ' 分 ' + left % 60 + ' 秒'
 }
-async function load() {
-  const id = ++serial
-  pending.value = true
+async function read(signal: AbortSignal) {
   try {
-    const data = await fetchRequestProtection(filter.value)
-    if (id !== serial) return
+    const data = await fetchRequestProtection(filter.value, signal)
+    if (signal.aborted) return
     if (!dirty.value) rules.value = { ...data.rules }
     snapshot.value = data
     received = Date.now()
     elapsed.value = 0
     error.value = ''
   } catch (e) {
-    if (id === serial) error.value = e instanceof Error ? e.message : '防护状态读取失败'
-  } finally {
-    if (id === serial) pending.value = false
+    if (!signal.aborted) error.value = e instanceof Error ? e.message : '防护状态读取失败'
   }
 }
 function search() {
+  if (busy.value) return
   filter.value = query.value.trim()
-  void load()
+  restart()
 }
 async function update(ip?: string) {
   if (!rules.value || busy.value) return
@@ -68,31 +62,28 @@ async function update(ip?: string) {
     message: ip + ' 将立即恢复内容访问。登录保护和 Nginx 黑名单仍独立生效。',
     confirmText: '确认解除',
   })) return
+  if (lifetime.aborted) return
   busy.value = true
-  ++serial
   try {
     if (ip) {
       await releaseContentBan(ip)
+      if (lifetime.aborted) return
       toast.success('已解除内容访问限制')
     } else {
       const saved = await saveRequestProtection({ ...rules.value })
+      if (lifetime.aborted) return
       rules.value = { ...saved }
       if (snapshot.value) snapshot.value = { ...snapshot.value, rules: saved }
       toast.success('访问防护规则已生效')
     }
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '操作失败')
+    if (!lifetime.aborted) toast.error(e instanceof Error ? e.message : '操作失败')
   } finally {
-    await load()
-    busy.value = false
+    if (!lifetime.aborted) busy.value = false
   }
 }
-onActivated(() => { active.value = true })
-onDeactivated(() => { active.value = false })
-useVisiblePolling(active, 15000, () => {
-  if (!busy.value && !pending.value) void load()
-})
-useVisiblePolling(computed(() => active.value && !!snapshot.value?.bans.length), 1000, () => {
+const { pending, refresh: load, restart, lifetime } = useVisiblePolling(computed(() => !busy.value), 15000, read)
+useVisiblePolling(computed(() => !!snapshot.value?.bans.length), 1000, () => {
   elapsed.value = Math.max(0, Math.floor((Date.now() - received) / 1000))
 })
 </script>

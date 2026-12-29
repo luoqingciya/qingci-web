@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, watch, onScopeDispose, nextTick } from 'vue'
+import { ref, shallowRef, watch, nextTick } from 'vue'
 import { ArrowDownToLine, Copy, Pause, Play, RefreshCw, WrapText } from '@lucide/vue'
 import { fetchRuntimeLogs, logDownloadUrl, type RuntimeLogsResult, type LogSource } from '../../api/ops'
 import { useVisiblePolling } from '../../composables/useVisiblePolling'
@@ -20,7 +20,6 @@ const level = ref('')
 const compact = ref(true)
 const wrap = ref(true)
 const live = ref(false)
-const loading = ref(false)
 const last = ref('')
 const error = ref('')
 const output = ref<HTMLElement>()
@@ -33,12 +32,7 @@ function pauseOnScroll() {
   const el = output.value
   if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 32) live.value = false
 }
-let pending: AbortController | undefined
-async function load() {
-  pending?.abort()
-  pending = new AbortController()
-  const { signal } = pending
-  loading.value = true
+async function read(signal: AbortSignal) {
   try {
     const data = await fetchRuntimeLogs({source:source.value, lines:limit.value}, signal)
     if (signal.aborted) return
@@ -52,8 +46,6 @@ async function load() {
       error.value = e instanceof Error ? e.message : '读取失败'
       live.value = false
     }
-  } finally {
-    if (!signal.aborted) loading.value = false
   }
 }
 function toggleLive() {
@@ -69,16 +61,13 @@ async function original() {
     window.location.assign(url)
   }
 }
+const { pending: loading, refresh: load, restart } = useVisiblePolling(live, 3000, read)
 watch([source,limit], () => {
   result.value = undefined
   last.value = ''
-  void load()
+  restart()
 }, {immediate:true})
 watch([level, query, wrap, compact], () => { void nextTick(bottom) })
-useVisiblePolling(live, 3000, () => {
-  if (!loading.value) void load()
-})
-onScopeDispose(() => pending?.abort())
 </script>
 
 <template>

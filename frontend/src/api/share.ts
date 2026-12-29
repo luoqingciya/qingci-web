@@ -1,6 +1,7 @@
 /** 生活分享 API（规划书第九章）。 */
 import { http, toParams } from './client'
-import type { Paged, Share, ShareListQuery, ShareWritePayload } from './types'
+import type { Paged } from './types/common'
+import type { Share, ShareListQuery, ShareWritePayload } from './types/share'
 
 /** 公开时间线。分享没有草稿态，后台管理界面也复用这个接口。 */
 export function fetchShares(query: ShareListQuery = {}, signal?: AbortSignal): Promise<Paged<Share>> {

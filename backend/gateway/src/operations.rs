@@ -33,8 +33,10 @@ use tokio::sync::Mutex;
 
 pub use alerts::{alert, send_email};
 pub use certificates::{bootstrap_tls, refresh_certs};
-pub use jobs::record_job;
+pub(crate) use jobs::Job;
 pub use logbook::audit;
+pub(crate) use logbook::rotate_logs;
+pub(crate) use status::Sampler;
 
 type Shared = Arc<AppState>;
 type ResultJson = Result<Json<Value>, ApiError>;
@@ -53,12 +55,6 @@ pub fn router() -> Router<Shared> {
         .route("/ops/runtime-settings", get(settings).put(save_settings))
 }
 
-pub fn start(state: Shared) {
-    logbook::start_rotation();
-    status::schedule(state.clone());
-    alerts::schedule(state.clone());
-    certificates::schedule(state);
-}
 fn bad(msg: impl Into<String>) -> ApiError {
     ApiError::param_invalid(msg)
 }

@@ -114,12 +114,13 @@ shutdown() {
   echo "[qingci-allinone] shutting down gracefully..."
   if [ -n "$NGINX_PID" ] && kill -0 "$NGINX_PID" 2>/dev/null; then
     nginx -s quit >/dev/null 2>&1 || kill -TERM "$NGINX_PID" 2>/dev/null || true
-    wait "$NGINX_PID" 2>/dev/null || true
   fi
   if [ -n "$GATEWAY_PID" ] && kill -0 "$GATEWAY_PID" 2>/dev/null; then
     kill -TERM "$GATEWAY_PID" 2>/dev/null || true
     wait "$GATEWAY_PID" 2>/dev/null || true
   fi
+  # An open WebSocket can keep Nginx alive until the gateway closes its end.
+  if [ -n "$NGINX_PID" ]; then wait "$NGINX_PID" 2>/dev/null || true; fi
   if [ -n "$MEILI_PID" ] && kill -0 "$MEILI_PID" 2>/dev/null; then
     kill -TERM "$MEILI_PID" 2>/dev/null || true
     wait "$MEILI_PID" 2>/dev/null || true

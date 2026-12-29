@@ -1,5 +1,5 @@
 import { http } from './client'
-import type { Paged } from './types'
+import type { Paged } from './types/common'
 
 export interface PublicComment {
   id: number

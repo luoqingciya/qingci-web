@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod background;
 pub mod backup;
 pub mod config;
 pub mod crypto;
@@ -19,7 +20,7 @@ pub mod shell;
 pub mod webssh;
 pub mod workspace_extra;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::http::{header, HeaderValue, Method};
 use axum::middleware;
@@ -42,6 +43,31 @@ pub struct AppState {
     pub webssh: Arc<WebSshState>,
     pub http_client: reqwest::Client,
     pub traffic: Arc<TrafficTracker>,
+}
+
+impl AppState {
+    /// Construct the shared services used by HTTP handlers and background tasks.
+    /// The caller owns pool sizing and may supply a single-connection test pool.
+    pub fn new(config: GatewayConfig, db: MySqlPool) -> Self {
+        let webssh = Arc::new(WebSshState::new(
+            &config.secret_key,
+            config.cors_origins.clone(),
+            config.webssh_max_sessions,
+            config.webssh_idle_timeout_secs,
+        ));
+        let http_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .expect("Failed to initialize reqwest client");
+        Self {
+            config,
+            db,
+            webssh,
+            http_client,
+            traffic: Arc::new(TrafficTracker::new()),
+        }
+    }
 }
 
 // API responses may contain session-specific data even when no cookie is renewed.

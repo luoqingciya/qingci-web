@@ -2,6 +2,8 @@ mod common;
 
 #[path = "cases/account.rs"]
 mod account;
+#[path = "cases/cron.rs"]
+mod cron;
 #[path = "cases/dashboard.rs"]
 mod dashboard;
 #[path = "cases/editor.rs"]
@@ -12,10 +14,10 @@ mod redirects;
 mod revisions;
 #[path = "cases/share.rs"]
 mod share_cases;
+#[path = "cases/sites.rs"]
+mod sites;
 #[path = "cases/workspace.rs"]
 mod workspace;
-use std::io::{Cursor, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -24,30 +26,11 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use qingci_gateway::auth::sha256_hex;
 use qingci_gateway::config::GatewayConfig;
-use qingci_gateway::modules::traffic::TrafficTracker;
-use qingci_gateway::webssh::WebSshState;
 use qingci_gateway::{build_router, AppState};
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
 use sqlx::MySqlPool;
 use tower::ServiceExt;
-use zip::write::SimpleFileOptions;
-
-fn make_zip(entries: &[(&str, &str)]) -> Vec<u8> {
-    let mut buf = Cursor::new(Vec::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut buf);
-        let opts =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for (name, content) in entries {
-            writer.start_file(*name, opts).expect("start zip file");
-            writer.write_all(content.as_bytes()).expect("write zip");
-        }
-        writer.finish().expect("finish zip");
-    }
-    buf.into_inner()
-}
-
 fn multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     for (name, filename, data) in parts {
@@ -209,22 +192,10 @@ async fn test_platform_modules_end_to_end() {
         setup_requires_token: false,
         cert_reload_cmd: String::new(),
     };
-    let webssh = Arc::new(WebSshState::new(
-        &cfg.secret_key,
-        cfg.cors_origins.clone(),
-        cfg.webssh_max_sessions,
-        cfg.webssh_idle_timeout_secs,
-    ));
     let make_state = |cmd: &str| {
         let mut config = cfg.clone();
         config.cert_reload_cmd = cmd.into();
-        Arc::new(AppState {
-            config,
-            db: pool.clone(),
-            webssh: webssh.clone(),
-            http_client: reqwest::Client::new(),
-            traffic: Arc::new(TrafficTracker::new()),
-        })
+        Arc::new(AppState::new(config, pool.clone()))
     };
     let build = |cmd: &str| build_router(make_state(cmd));
     let state = make_state("");
@@ -289,235 +260,8 @@ async fn test_platform_modules_end_to_end() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hdrs.get("X-Qingci-User").unwrap(), "qingci");
 
-    // 2. Static sites CRUD + ZIP deploy + Zip-Slip rejection + subpath serving
-    let (st, val) = req_json(
-        &app,
-        Method::POST,
-        "/api/v1/platform/sites",
-        Some(&cookie),
-        Some(json!({ "name": "Demo Docs", "slug": "demo-docs", "spa_fallback": true })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{val}");
-    let site_id = val["data"]["id"].as_i64().unwrap();
-
-    // Zip-Slip must be rejected
-    let evil_zip = make_zip(&[("../evil.txt", "pwn")]);
-    let b = "----qc-evil";
-    let body = multipart_body(b, &[("file", Some("evil.zip"), &evil_zip)]);
-    let (st, _, _) = req_raw(
-        &app,
-        Method::POST,
-        &format!("/api/v1/platform/sites/{site_id}/deploy"),
-        Some(&cookie),
-        Some(&format!("multipart/form-data; boundary={b}")),
-        Body::from(body),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // Valid dist/ ZIP deploys with strip_root=true
-    let good_zip = make_zip(&[
-        ("dist/index.html", "<h1>Hello Static</h1>"),
-        ("dist/assets/app.js", "console.log('ok')"),
-    ]);
-    let b2 = "----qc-good";
-    let body2 = multipart_body(
-        b2,
-        &[
-            ("file", Some("site.zip"), &good_zip),
-            ("strip_root", None, b"true"),
-        ],
-    );
-    let (st, _, bytes) = req_raw(
-        &app,
-        Method::POST,
-        &format!("/api/v1/platform/sites/{site_id}/deploy"),
-        Some(&cookie),
-        Some(&format!("multipart/form-data; boundary={b2}")),
-        Body::from(body2),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
-
-    let (st, _, html) = req_raw(
-        &app,
-        Method::GET,
-        "/s/demo-docs/",
-        None,
-        None,
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(String::from_utf8_lossy(&html).contains("Hello Static"));
-
-    // SPA fallback on unknown nested route
-    let (st, _, html) = req_raw(
-        &app,
-        Method::GET,
-        "/s/demo-docs/guide/intro",
-        None,
-        None,
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(String::from_utf8_lossy(&html).contains("Hello Static"));
-
-    // Merge retains untouched assets. Repeated replacements only keep five snapshots.
-    let releases = format!("/api/v1/platform/sites/{site_id}/releases");
-    for i in 1..=7 {
-        let text = format!("release {i}");
-        let archive = make_zip(&[("index.html", text.as_str())]);
-        let mode = if i == 1 { "merge" } else { "replace" };
-        let body = multipart_body(
-            b2,
-            &[
-                ("file", Some("bundle.zip"), &archive),
-                ("mode", None, mode.as_bytes()),
-            ],
-        );
-        let (status, _, result) = req_raw(
-            &app,
-            Method::POST,
-            &format!("/api/v1/platform/sites/{site_id}/deploy"),
-            Some(&cookie),
-            Some(&format!("multipart/form-data; boundary={b2}")),
-            Body::from(body),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "{}",
-            String::from_utf8_lossy(&result)
-        );
-        let val: Value = serde_json::from_slice(&result).unwrap();
-        assert_eq!(
-            val["data"]["site"]["file_count"],
-            if i == 1 { 2 } else { 1 }
-        );
-    }
-    let (status, versions) = req_json(&app, Method::GET, &releases, Some(&cookie), None).await;
-    assert_eq!(status, StatusCode::OK);
-    let versions = versions["data"]["items"].as_array().unwrap();
-    assert_eq!(versions.len(), 5);
-    let restore = format!("{releases}/{}/restore", versions[0]["version"]);
-    let (status, _) = req_json(&app, Method::POST, &restore, None, None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = req_json(&app, Method::POST, &restore, Some(&cookie), None).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, _, html) = req_raw(
-        &app,
-        Method::GET,
-        "/s/demo-docs/",
-        None,
-        None,
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(html, b"release 6");
-    let (_, versions) = req_json(&app, Method::GET, &releases, Some(&cookie), None).await;
-    let undo = format!(
-        "{releases}/{}/restore",
-        versions["data"]["items"][0]["version"]
-    );
-    let (status, _) = req_json(&app, Method::POST, &undo, Some(&cookie), None).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, _, html) = req_raw(
-        &app,
-        Method::GET,
-        "/s/demo-docs/",
-        None,
-        None,
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(html, b"release 7");
-
-    // A tar.gz requires a second pass after detecting the common dist/ directory.
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
-        Vec::new(),
-        flate2::Compression::fast(),
-    ));
-    let mut file = tar::Header::new_gnu();
-    file.set_size(5);
-    file.set_mode(0o644);
-    file.set_cksum();
-    tar.append_data(&mut file, "dist/index.html", &b"hello"[..])
-        .unwrap();
-    let tgz = tar.into_inner().unwrap().finish().unwrap();
-    let body = multipart_body(b2, &[("file", Some("dist.tar.gz"), &tgz)]);
-    let (status, _, result) = req_raw(
-        &app,
-        Method::POST,
-        &format!("/api/v1/platform/sites/{site_id}/deploy"),
-        Some(&cookie),
-        Some(&format!("multipart/form-data; boundary={b2}")),
-        Body::from(body),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&result)
-    );
-    let site = cfg.sites_dir.join("demo-docs");
-    assert_eq!(std::fs::read(site.join("index.html")).unwrap(), b"hello");
-
-    // The path may follow the file. The public response should arrive in multiple frames.
-    let payload = vec![0x42; 256 * 1024];
-    let body = multipart_body(
-        b2,
-        &[
-            ("file", Some("large.bin"), &payload),
-            ("path", None, b"assets"),
-        ],
-    );
-    let (status, _, result) = req_raw(
-        &app,
-        Method::POST,
-        &format!("/api/v1/platform/sites/{site_id}/files"),
-        Some(&cookie),
-        Some(&format!("multipart/form-data; boundary={b2}")),
-        Body::from(body),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&result)
-    );
-    let meta = std::fs::metadata(site.join("assets/large.bin")).unwrap();
-    assert_ne!(meta.permissions().mode() & 0o004, 0);
-    let request = Request::get("/s/demo-docs/assets/large.bin")
-        .body(Body::empty())
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()[header::CONTENT_LENGTH],
-        payload.len().to_string()
-    );
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "application/octet-stream"
-    );
-    assert_eq!(
-        response.headers()[header::CACHE_CONTROL],
-        "public, max-age=31536000, immutable"
-    );
-    let mut body = response.into_body();
-    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
-    assert!(first.len() < payload.len());
-    assert_eq!(first, &payload[..first.len()]);
-    assert_eq!(
-        body.collect().await.unwrap().to_bytes(),
-        &payload[first.len()..]
-    );
+    // 2. Static site administration, publishing, rollback and streaming.
+    sites::verify(&visitor(8), &cookie, &cfg).await;
 
     // 3. Portal public vs admin visibility & module switches
     let _ = req_json(
@@ -738,53 +482,10 @@ async fn test_platform_modules_end_to_end() {
             .unwrap();
     assert_eq!(downloads, 1);
 
-    // Check both the write and read paths for cron logs on MySQL.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let target = format!("http://{}/ok", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let probe = axum::Router::new().route("/ok", axum::routing::get(|| async { "ready" }));
-        axum::serve(listener, probe).await.unwrap();
-    });
-    let (st, job) = req_json(
-        &app,
-        Method::POST,
-        "/api/v1/platform/cron",
-        Some(&cookie),
-        Some(json!({ "name": "test probe", "url": target, "enabled": false })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{job}");
-    let job = format!("/api/v1/platform/cron/{}", job["data"]["id"]);
-    let (st, ran) = req_json(
-        &app,
-        Method::POST,
-        &format!("{job}/run"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    server.abort();
-    assert_eq!(st, StatusCode::OK, "{ran}");
-    assert_eq!(ran["data"]["success"], true, "{ran}");
-    let (st, logs) = req_json(
-        &app,
-        Method::GET,
-        &format!("{job}/logs"),
-        Some(&cookie),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{logs}");
-    let entry = &logs["data"][0];
-    assert_eq!(entry["trigger"], "manual");
-    assert_eq!(entry["success"], true);
-    assert_eq!(entry["http_code"], 200);
-    assert_eq!(entry["response_snippet"], "ready");
-    let (st, _) = req_json(&app, Method::DELETE, &job, Some(&cookie), None).await;
-    assert_eq!(st, StatusCode::OK);
+    cron::verify(&visitor(9), &cookie, &state).await;
 
     // 7. Redirects CRUD & Traffic summary
-    redirects::verify(&app, &cookie, &cfg.cert_dir, &build, &pool).await;
+    redirects::verify(&visitor(10), &cookie, &cfg.cert_dir, &build, &pool).await;
 
     let (st, tr) = req_json(
         &app,
@@ -797,6 +498,6 @@ async fn test_platform_modules_end_to_end() {
     assert_eq!(st, StatusCode::OK);
     assert!(tr["data"]["total_requests"].as_u64().unwrap() > 0);
 
-    account::close(&app, &cookie, &pool).await;
+    account::close(&visitor(1), &cookie, &pool).await;
     let _ = std::fs::remove_dir_all(&base_tmp);
 }

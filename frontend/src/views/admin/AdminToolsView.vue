@@ -18,18 +18,19 @@ import {
   deletePaste,
   deleteShortLink,
   fetchCronJobs,
-  fetchCronLogs,
   fetchFileDrops,
   fetchPastes,
   fetchShortLinks,
   runCronJobNow,
   uploadFileDrop,
   type CronJob,
-  type CronLog,
   type FileDropMeta,
   type PasteMeta,
   type ShortLink,
 } from '../../api/platform'
+import { cadence, jobState, verifyRetry } from '../../components/ops/plan'
+import { useCronLogs } from '../../components/ops/useCronLogs'
+import { useVisiblePolling } from '../../composables/useVisiblePolling'
 import ContentPage from '../../components/ContentPage.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useRoute, useRouter } from 'vue-router'
@@ -61,12 +62,28 @@ const links = ref<ShortLink[]>([])
 const pastes = ref<PasteMeta[]>([])
 const drops = ref<FileDropMeta[]>([])
 const jobs = ref<CronJob[]>([])
-const jobLogs = ref<CronLog[]>([])
 const logsDialogRef = ref<HTMLDialogElement | null>(null)
-const logsJob = ref<CronJob | null>(null)
-const logsError = ref('')
-const logsBusy = ref(false)
-let logsRequest = 0
+const logsId = ref<number>()
+const logsJob = computed(() => jobs.value.find(job => job.id === logsId.value))
+const { logs: jobLogs, error: logsError, loading: logsBusy, reload: reloadLogs } = useCronLogs(() => logsJob.value)
+const pendingJobs = reactive(new Set<number>())
+const confirmingJob = ref<number>()
+const cronError = ref('')
+const cronRows = computed(() => jobs.value.map(job => ({
+  job, state: jobState(job, pendingJobs.has(job.id)),
+})))
+const { pending: cronLoading, refresh: refreshJobs, restart: reloadJobs, lifetime } = useVisiblePolling(
+  computed(() => tab.value === 'cron'), 15000, async signal => {
+    try {
+      const result = await fetchCronJobs(signal)
+      if (signal.aborted) return
+      jobs.value = result
+      cronError.value = ''
+    } catch (err) {
+      if (!signal.aborted) cronError.value = err instanceof Error ? err.message : '定时任务加载失败'
+    }
+  },
+)
 
 const linkForm = reactive({ code: '', target_url: '', title: '', max_clicks: null as number | null })
 const pasteForm = reactive({ title: '', language: 'text', content: '', password: '', burn_after_read: false, expire_hours: 24 })
@@ -91,13 +108,13 @@ async function copyUrl(path: string): Promise<void> {
 
 async function loadAll(): Promise<void> {
   loading.value = true
-  const result = await Promise.allSettled([fetchShortLinks(), fetchPastes(), fetchFileDrops(), fetchCronJobs()])
-  const [l, p, d, c] = result
+  const result = await Promise.allSettled([fetchShortLinks(), fetchPastes(), fetchFileDrops()])
+  if (lifetime.aborted) return
+  const [l, p, d] = result
   if (l.status === 'fulfilled') links.value = l.value
   if (p.status === 'fulfilled') pastes.value = p.value
   if (d.status === 'fulfilled') drops.value = d.value
-  if (c.status === 'fulfilled') jobs.value = c.value
-  loadFailures.value = ['links','pastes','drops','cron'].filter((_,i) => result[i].status === 'rejected')
+  loadFailures.value = ['links','pastes','drops'].filter((_,i) => result[i].status === 'rejected')
   loading.value = false
 }
 
@@ -193,53 +210,65 @@ async function addCron(): Promise<void> {
     await createCronJob({ ...cronForm })
     Object.assign(cronForm, { name: '', url: '' })
     toast.success('定时任务已创建')
-    jobs.value = await fetchCronJobs()
+    reloadJobs()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '创建失败')
   }
 }
 
 async function runJob(job: CronJob): Promise<void> {
+  if (job.running || pendingJobs.has(job.id) || confirmingJob.value !== undefined || cronLoading.value) return
+  if (jobState(job).uncertain) {
+    confirmingJob.value = job.id
+    const ok = await dialog.confirm({
+      title: '重试「' + job.name + '」', message: verifyRetry, confirmText: '确认重试', tone: 'warn',
+    })
+    if (lifetime.aborted) return
+    confirmingJob.value = undefined
+    if (!ok) return
+    const current = jobs.value.find(item => item.id === job.id)
+    if (!current || !jobState(current).uncertain || current.last_run_at !== job.last_run_at) {
+      toast.error('任务状态已变化，请核对后再执行')
+      return
+    }
+  }
+  pendingJobs.add(job.id)
   try {
     const res = await runCronJobNow(job.id)
+    if (lifetime.aborted) return
     if (res.success) toast.success(`执行成功：HTTP ${res.http_code}（${res.duration_ms}ms）`)
     else toast.error(res.error_message || '执行失败')
-    jobs.value = await fetchCronJobs()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '执行失败')
+    if (!lifetime.aborted) toast.error(err instanceof Error ? err.message : '请求未完成，请核对运行记录')
+  } finally {
+    if (!lifetime.aborted) {
+      pendingJobs.delete(job.id)
+      reloadJobs()
+    }
   }
 }
 
-async function openLogs(job: CronJob): Promise<void> {
-  const request = ++logsRequest
-  logsJob.value = job
-  jobLogs.value = []
-  logsError.value = ''
-  logsBusy.value = true
-  if (!logsDialogRef.value?.open) logsDialogRef.value?.showModal()
-  try {
-    const rows = await fetchCronLogs(job.id)
-    if (request === logsRequest) jobLogs.value = rows
-  } catch (err) {
-    if (request === logsRequest) {
-      logsError.value = err instanceof Error ? err.message : '读取执行日志失败'
-    }
-  } finally {
-    if (request === logsRequest) logsBusy.value = false
-  }
+function openLogs(job: CronJob) {
+  logsId.value = job.id
+  logsDialogRef.value?.showModal()
 }
 
 async function removeCron(id: number): Promise<void> {
   if (!await dialog.confirm({ title: '删除定时任务 #' + id + '？', message: '删除后无法撤销。', confirmText: '删除', tone: 'danger' })) return
+  if (lifetime.aborted || pendingJobs.has(id) || jobs.value.find(job => job.id === id)?.running) return
   try {
     await deleteCronJob(id)
-    jobs.value = await fetchCronJobs()
+    reloadJobs()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '删除失败')
   }
 }
 
-onMounted(loadAll)
+onMounted(() => {
+  void loadAll()
+  // 其他标签页只获取一次任务总数，打开定时任务后再持续更新。
+  if (tab.value !== 'cron') refreshJobs()
+})
 </script>
 
 <template>
@@ -262,7 +291,7 @@ onMounted(loadAll)
         <button class="form-tab" :aria-pressed="tab === 'cron'" type="button" @click="tab = 'cron'"><Timer :size="16" aria-hidden="true" />定时任务<span>{{ jobs.length }}</span></button>
       </AdminTabBar>
 
-      <PageState v-if="loading" kind="loading" title="正在加载记录" />
+      <PageState v-if="tab !== 'cron' && loading" kind="loading" title="正在加载记录" />
       <p v-else-if="loadFailures.includes(tab)" role="alert">记录加载失败，<button class="link" type="button" @click="loadAll">重试</button></p>
       <!-- 短链接 -->
       <section v-show="tab === 'links'" class="tool-section">
@@ -389,28 +418,37 @@ onMounted(loadAll)
             <button class="button button--primary" type="submit" :disabled="submitting">{{ submitting ? '添加中…' : '添加任务' }}</button>
           </div>
         </form>
+        <div class="form-foot">
+          <span class="muted">每 15 秒更新任务状态</span>
+          <button class="button button--sm" type="button" :disabled="cronLoading" @click="refreshJobs">{{ cronLoading ? '刷新中…' : '刷新' }}</button>
+        </div>
+        <p v-if="cronError" role="alert" class="err-line">{{ cronError }}</p>
         <table v-if="jobs.length" class="data-table manage-list">
           <thead><tr><th>名称 / URL</th><th>周期</th><th>最近状态</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="j in jobs" :key="j.id">
+            <tr v-for="{ job: j, state } in cronRows" :key="j.id">
               <td data-label="名称 / URL"><div>{{ j.name }}</div><div class="muted">{{ j.method }} {{ j.url }}</div></td>
-              <td data-label="周期">{{ j.schedule_type === 'daily' ? `每日 ${j.daily_hour}:${String(j.daily_minute).padStart(2, '0')}` : `每 ${j.interval_minutes} 分钟` }}</td>
-              <td data-label="最近状态">{{ j.last_status }}{{ j.last_http_code ? ` (${j.last_http_code})` : '' }}{{ j.last_duration_ms ? ` · ${j.last_duration_ms}ms` : '' }}</td>
+              <td data-label="周期">{{ cadence(j) }}</td>
+              <td data-label="最近状态">
+                <span :class="{ 'err-line': state.success === false, uncertain: state.uncertain }">{{ state.label }}</span>
+                <template v-if="state.success != null">{{ j.last_http_code ? ` (${j.last_http_code})` : '' }}{{ j.last_duration_ms != null ? ` · ${j.last_duration_ms}ms` : '' }}</template>
+                <div v-if="state.at" class="muted">{{ formatDateTime(state.at) }}</div>
+              </td>
               <td data-label="操作" class="actions-cell">
-                <button class="link-btn" type="button" @click="runJob(j)">立即执行</button>
+                <button class="link-btn" type="button" :disabled="state.running || confirmingJob !== undefined || cronLoading" @click="runJob(j)">{{ state.retry ? '重试' : '立即执行' }}</button>
                 <button class="link-btn" type="button" @click="openLogs(j)">日志</button>
-                <button class="link-btn link-btn--danger" type="button" @click="removeCron(j.id)">删除</button>
+                <button class="link-btn link-btn--danger" type="button" :disabled="state.running || confirmingJob !== undefined" @click="removeCron(j.id)">删除</button>
               </td>
             </tr>
           </tbody>
         </table>
-        <p v-else-if="!loading && !loadFailures.includes('cron')" class="tool-empty">
+        <p v-else-if="!cronLoading && !cronError" class="tool-empty">
           <Timer :size="18" aria-hidden="true" />添加任务后可在这里查看运行结果和日志。
         </p>
       </section>
     </div>
 
-    <dialog ref="logsDialogRef" class="modal modal--wide" aria-labelledby="job-log-title" @close="logsJob = null">
+    <dialog ref="logsDialogRef" class="modal modal--wide" aria-labelledby="job-log-title" @close="logsId = undefined">
       <div class="modal__form">
         <div class="form-foot">
           <h2 id="job-log-title" class="modal__title">执行日志：{{ logsJob?.name }}</h2>
@@ -419,7 +457,7 @@ onMounted(loadAll)
         <p v-if="logsBusy" class="muted" role="status">正在读取日志…</p>
         <div v-else-if="logsError" class="form-foot">
           <span class="err-line" role="alert">{{ logsError }}</span>
-          <button v-if="logsJob" class="button button--sm" type="button" @click="openLogs(logsJob)">重新读取</button>
+          <button v-if="logsJob" class="button button--sm" type="button" @click="reloadLogs">重新读取</button>
         </div>
         <p v-else-if="!jobLogs.length" class="muted">暂无执行日志。</p>
         <ul v-else class="log-list">
@@ -444,6 +482,8 @@ onMounted(loadAll)
   background:var(--color-hover); font-size:var(--text-xs); font-variant-numeric:tabular-nums;
 }
 .tool-section { min-width:0; container-type:inline-size; }
+.form-foot { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem; }
+.tool-section > .form-foot { margin-bottom:.75rem; font-size:var(--text-xs); }
 .tool-form {
   display:grid; grid-template-columns:minmax(0,27%) minmax(0,1fr);
   background:var(--color-surface); border:1px solid var(--color-border-soft);
@@ -496,6 +536,8 @@ onMounted(loadAll)
 .data-table th, .data-table td { padding: 0.65rem 0.5rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
 .break-all { overflow-wrap:anywhere; }
 .link-btn { background: none; border: none; padding: 0; color: var(--color-accent); font-size: var(--text-xs); cursor: pointer; }
+.link-btn:disabled { opacity:.5; cursor:not-allowed; }
+.uncertain { color:var(--color-warn); }
 .link-btn--danger { color: var(--color-danger); }
 .modal { width: min(640px, calc(100vw - 2rem)); padding: 0; border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface-modal); color: var(--color-text); }
 .modal::backdrop { background: var(--color-overlay); }

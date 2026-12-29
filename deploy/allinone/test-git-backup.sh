@@ -313,17 +313,29 @@ for _ in {1..100}; do
   sleep 0.1
 done
 [[ -e awaiting-receipt && $(grep -cx PUT requests) == 2 ]]
+api GET ops/jobs
+jq -e '.data.jobs[] | select(.name=="git") | .running == true' body >/dev/null
+for path in ops/jobs/git/run "$repo/run"; do
+  admin_request POST "$path" -d '{}'
+  [[ $status == 409 ]]
+done
 
 # 旧快照已传完但服务还没回复，新推送必须能完成，且不能被旧快照的回执清掉。
 scheduled_key=$(cat latest.key)
 echo concurrent >>src/note
 git -C src commit -qam 'push during upload'
 push local4
+# SIGTERM 停止接收新任务，但正在上传的快照仍须提交回执。
+kill -TERM "$gateway"
+sleep 0.15
+kill -0 "$gateway"
 rm hold
-for _ in {1..100}; do
-  if [[ $(jq -r '.status.last_key' "$meta") == "$scheduled_key" ]]; then break; fi
-  sleep 0.1
-done
+wait "$gateway"
+gateway=
+[[ $(jq -r '.status.last_key' "$meta") == "$scheduled_key" ]]
+start_gateway
+api GET ops/jobs
+jq -e '.data.jobs[] | select(.name=="git") | .history[0] | .trigger=="auto" and .success' body >/dev/null
 verify_backup scheduled "$snapshot" true
 jq -e '.pending_since != null and .pending_since != "2000-01-01T00:00:00Z" and .sending_since == null' "$meta" >/dev/null
 cmp src/random.bin scheduled/random.bin

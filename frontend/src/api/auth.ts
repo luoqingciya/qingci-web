@@ -11,7 +11,7 @@ import type {
   SessionUser,
   SetupStatus,
   TotpSetupResult,
-} from './types'
+} from './types/auth'
 
 // ---------------- 初始化 ----------------
 

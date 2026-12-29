@@ -8,36 +8,19 @@
  *   自定义快捷命令抽屉、实时 RTT 延迟、选即复制/右键粘贴、日志导出、断线自动重连；
  * - 复用 Rust 网关同一 SSH 会话的 SFTP 文件管理器（含拖拽上传）。
  */
-import { SquareTerminal, PanelLeft, Plus, Settings2, FolderOpen, ScrollText, Search, Maximize, Minimize, X, Server, Braces, SlidersHorizontal, ArrowUpRight } from '@lucide/vue'
+import { SquareTerminal, PanelLeft, Plus, Settings2, FolderOpen, ScrollText, Search, Maximize, Minimize, X, Braces, SlidersHorizontal, ArrowUpRight } from '@lucide/vue'
 import { downloadLog } from '../../utils/download'
-import '@xterm/xterm/css/xterm.css'
-
-import { FitAddon } from '@xterm/addon-fit'
-import { SearchAddon } from '@xterm/addon-search'
-import { WebLinksAddon } from '@xterm/addon-web-links'
-import { WebglAddon } from '@xterm/addon-webgl'
-import { Terminal } from '@xterm/xterm'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
-
-import {
-  clearSshFingerprint,
-  createSshHost,
-  deleteSshHost,
-  fetchSshHosts,
-  issueSshTicket,
-  pinSshFingerprint,
-  shellWsUrl,
-  updateSshHost,
-  type SshAuthType,
-  type SshHost,
-} from '../../api/shell'
+import type { SshHost } from '../../api/shell'
+import type { ShellTab } from '../../components/shell/shellConnection'
+import { SHELL_COLOR_INIT_CMD } from '../../components/shell/shellColors'
+import { useShellHosts } from '../../components/shell/useShellHosts'
+import { MAX_TABS, useShellTabs } from '../../components/shell/useShellTabs'
+import ShellHostsPanel from '../../components/shell/ShellHostsPanel.vue'
+import ShellSftpPanel from '../../components/shell/ShellSftpPanel.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import SelectField, { type SelectOption } from '../../components/SelectField.vue'
-import ShellSftpPanel, {
-  type SftpClientApi,
-  type SftpEntry,
-} from '../../components/shell/ShellSftpPanel.vue'
 import { TERMINAL_THEMES } from '../../components/shell/terminalThemes'
 import { useShellPreferences } from '../../composables/useShellPreferences'
 import ShellSnippetsDrawer from '../../components/shell/ShellSnippetsDrawer.vue'
@@ -45,125 +28,9 @@ import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 
-type ConnState = 'idle' | 'connecting' | 'connected'
-
-interface ConnectSnapshot {
-  host_id: number | null
-  host: string
-  port: number
-  username: string
-  auth_type: SshAuthType
-  password?: string
-  private_key?: string
-  passphrase?: string
-  label: string
-}
-
-interface PendingSftpReq {
-  resolve: (value: any) => void
-  reject: (err: Error) => void
-  timer: number
-  chunks?: Uint8Array[]
-  name?: string
-  totalSize?: number
-  onProgress?: (loaded: number, total: number) => void
-}
-
-interface TabRuntime {
-  mountEl: HTMLDivElement | null
-  term: Terminal | null
-  fitAddon: FitAddon | null
-  searchAddon: SearchAddon | null
-  webglAddon: WebglAddon | null
-  resizeObserver: ResizeObserver | null
-  resizeRaf: number | null
-  ws: WebSocket | null
-  pingTimer: number | undefined
-  connectTimer: number | undefined
-  sessionTimer: number | undefined
-  colorTimer: number | undefined
-  reconnectTimer: number | undefined
-  colorInjected: boolean
-  attempt: number
-  userDisconnected: boolean
-  sftpPending: Map<string, PendingSftpReq>
-}
-
-interface ShellTab {
-  id: number
-  label: string
-  state: ConnState
-  target: string
-  fingerprint: string
-  error: string | null
-  elapsed: number
-  rttMs: number | null
-  reconnectCount: number
-  lastConnect: ConnectSnapshot | null
-  sftpApi: SftpClientApi | null
-}
-
-const tabRuntimes = new Map<number, TabRuntime>()
-
-function getRuntime(tabId: number): TabRuntime | undefined {
-  return tabRuntimes.get(tabId)
-}
-
-const MAX_TABS = 5
-const MAX_RECONNECT = 3
-const UPLOAD_CHUNK_BYTES = 192 * 1024
-
 const dialog = useDialog()
 const toast = useToast()
 const utf8Encoder = new TextEncoder()
-
-// ---------------- 主机书签与表单 ----------------
-const hosts = ref<SshHost[]>([])
-const hostSearch = ref('')
-const activeHostGroup = ref('全部')
-const hostError = ref('')
-const loadingHosts = ref(true)
-const savingHost = ref(false)
-const deletingHostId = ref<number | null>(null)
-const resettingFingerprint = ref(false)
-const selectedHostId = ref<number | null>(null)
-const formDirty = ref(false)
-let hydratingForm = false
-
-const hostGroups = computed<string[]>(() => {
-  const set = new Set<string>()
-  for (const h of hosts.value) {
-    set.add((h.group_name || '默认').trim() || '默认')
-  }
-  return ['全部', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN'))]
-})
-
-const visibleHosts = computed(() => {
-  const query = hostSearch.value.trim().toLowerCase()
-  return hosts.value.filter((item) => {
-    const grp = (item.group_name || '默认').trim() || '默认'
-    if (activeHostGroup.value !== '全部' && grp !== activeHostGroup.value) return false
-    if (!query) return true
-    return [item.name, grp, `${item.username}@${item.host}:${item.port}`].some((value) =>
-      value.toLowerCase().includes(query),
-    )
-  })
-})
-
-const form = reactive({
-  name: '',
-  group_name: '默认',
-  host: '',
-  port: 22,
-  username: 'root',
-  auth_type: 'password' as SshAuthType,
-  secret: '',
-  passphrase: '',
-})
-
-const selectedHost = computed(
-  () => hosts.value.find((h) => h.id === selectedHostId.value) ?? null,
-)
 
 const authOptions: SelectOption[] = [
   { value: 'password', label: '密码认证', hint: '口令 / PAM' },
@@ -174,14 +41,14 @@ const authOptions: SelectOption[] = [
 const DANGER_CMD_RE =
   /rm\s+-[^\n]*r[^\n]*f\s+\/(\s|$|\*)|\bmkfs(\.[a-z0-9]+)?\b|\bdd\s+if=|\b(shutdown|reboot|poweroff|init\s+0)\b|:\(\)\s*\{/i
 
+const prefs = useShellPreferences()
 const {
   activeThemeId, activePreset, fontSize, autoColorShell, webglEnabled,
   copyOnSelect, autoReconnect, dangerGuard, sidebarOpen, toggleSidebarPreference,
   openSidebarByDefault,
-} = useShellPreferences()
+} = prefs
 const configOpen = ref(false)
 const preferencesOpen = ref(false)
-const broadcastMode = ref(false)
 const sidePanel = ref<'none' | 'sftp' | 'snippets' | 'events'>('none')
 const themeMenuOpen = ref(false)
 const themeMenuRef = ref<HTMLElement | null>(null)
@@ -195,33 +62,22 @@ const searchCase = ref(false)
 const searchRegex = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 
-// ---------------- Arch 彩显脚本 ----------------
-const SHELL_COLOR_INIT_CMD = [
-  " export COLORTERM=truecolor CLICOLOR=1 LS_COLORS='di=1;36:ln=1;35:so=1;32:pi=33:ex=1;32:bd=1;33:cd=1;33:*.tar=1;31:*.tgz=1;31:*.gz=1;31:*.zip=1;31:*.xz=1;31:*.bz2=1;31:*.log=33:*.conf=36:*.ini=36:*.yml=36:*.yaml=36:*.json=36:*.sh=1;32';",
-  " alias ls='ls --color=auto' ll='ls -alFh --color=auto' la='ls -AF --color=auto' grep='grep --color=auto' egrep='egrep --color=auto' fgrep='fgrep --color=auto' diff='diff --color=auto' 2>/dev/null;",
-  ' if [ -n "$BASH_VERSION" ]; then PROMPT_COMMAND="";',
-  ' if [ "$(id -u)" = "0" ]; then PS1=\'\\[\\e[38;2;23;147;209m\\]╭─[\\[\\e[1;31m\\]\\u\\[\\e[0m\\]@\\[\\e[1;38;2;23;147;209m\\]\\h\\[\\e[38;2;23;147;209m\\]]─[\\[\\e[1;36m\\]\\w\\[\\e[38;2;23;147;209m\\]]\\n╰─\\[\\e[1;31m\\]#\\[\\e[0m\\] \';',
-  ' else PS1=\'\\[\\e[38;2;23;147;209m\\]╭─[\\[\\e[1;38;2;56;189;248m\\]\\u\\[\\e[0m\\]@\\[\\e[1;38;2;23;147;209m\\]\\h\\[\\e[38;2;23;147;209m\\]]─[\\[\\e[1;33m\\]\\w\\[\\e[38;2;23;147;209m\\]]\\n╰─\\[\\e[1;38;2;23;147;209m\\]$\\[\\e[0m\\] \'; fi;',
-  ' elif [ -n "$ZSH_VERSION" ]; then',
-  ' if [ "$(id -u)" = "0" ]; then PROMPT=\'%F{32}╭─[%B%F{196}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{51}%~%f%b%F{32}]%f\'$\'\\n\'"%F{32}╰─%B%F{196}#%f%b ";',
-  ' else PROMPT=\'%F{32}╭─[%B%F{39}%n%f%b@%B%F{32}%m%f%b%F{32}]─[%B%F{220}%~%f%b%F{32}]%f\'$\'\\n\'"%F{32}╰─%B%F{39}$%f%b "; fi; fi;',
-  " clear; printf '\\033[1;38;2;23;147;209m   /\\\\\\033[0m     \\033[1;36m%s@%s\\033[0m\\n\\033[1;38;2;23;147;209m  /  \\\\\\033[0m    \\033[90mKernel:\\033[0m %s\\n\\033[1;38;2;23;147;209m /\\\\   \\\\\\033[0m   \\033[90mUptime:\\033[0m %s\\n\\n' \"$(whoami)\" \"$(hostname)\" \"$(uname -sr)\" \"$(uptime -p 2>/dev/null || uptime | sed 's/.*up //;s/,.*//')\"\n",
-].join('')
-
-// ---------------- 多标签会话管理 ----------------
-let nextTabSeq = 1
-const tabs = reactive<ShellTab[]>([])
-const activeTabId = ref<number | null>(null)
-const connectedTabCount = computed(() => tabs.filter((t) => t.state === 'connected').length)
-watch(connectedTabCount, (count) => {
-  if (count < 2 && broadcastMode.value) broadcastMode.value = false
+const {
+  sidebar, hosts, savingHost, resettingFingerprint, selectedHostId, selectedHost,
+  formDirty, form, loadHosts, connectionFromForm, chooseHost, saveBookmark,
+  resetFingerprint, pinFingerprint,
+} = useShellHosts(configOpen)
+const {
+  tabs, activeTabId, activeTab, connectedTabCount, anyActiveSession, broadcastMode,
+  getRuntime, createTab, selectTab, addNewTab, closeTab, sendTextToTargetTabs,
+  setTabMountRef, disconnectTab, syncTabSize,
+} = useShellTabs(prefs, configOpen, {
+  record: recordEvent,
+  fingerprint: pinFingerprint,
+  paste: pasteToActiveTerminal,
+  search: openSearch,
+  closed: socket => { if (pasteSocket === socket) finishPaste() },
 })
-
-const activeTab = computed<ShellTab | null>(
-  () => tabs.find((t) => t.id === activeTabId.value) ?? null,
-)
-
-const anyActiveSession = computed(() => tabs.some((t) => t.state !== 'idle'))
 
 const statusLabel = computed(() => {
   const t = activeTab.value
@@ -244,777 +100,45 @@ function rttClass(ms: number | null): string {
   return 'rtt-bad'
 }
 
-function createTab(label = '新终端'): ShellTab {
-  const id = nextTabSeq++
-  const runtime: TabRuntime = {
-    mountEl: null,
-    term: null,
-    fitAddon: null,
-    searchAddon: null,
-    webglAddon: null,
-    resizeObserver: null,
-    resizeRaf: null,
-    ws: null,
-    pingTimer: undefined,
-    connectTimer: undefined,
-    sessionTimer: undefined,
-    colorTimer: undefined,
-    reconnectTimer: undefined,
-    colorInjected: false,
-    attempt: 0,
-    userDisconnected: false,
-    sftpPending: new Map(),
-  }
-  tabRuntimes.set(id, runtime)
-  const tab: ShellTab = {
-    id,
-    label,
-    state: 'idle',
-    target: '',
-    fingerprint: '',
-    error: null,
-    elapsed: 0,
-    rttMs: null,
-    reconnectCount: 0,
-    lastConnect: null,
-    sftpApi: null,
-  }
-  recordEvent(tab, '打开终端标签')
-  tabs.push(tab)
-  activeTabId.value = id
-  return tab
-}
-
-function setTabMountRef(tab: ShellTab, el: unknown): void {
-  const rt = getRuntime(tab.id)
-  if (!rt) return
-  const node = el instanceof HTMLDivElement ? el : null
-  rt.mountEl = node
-  if (node && !rt.term) {
-    initTabTerminal(tab)
-  }
-}
-
-function loadWebgl(tabId: number): void {
-  const rt = getRuntime(tabId)
-  if (!rt?.term || !webglEnabled.value || rt.webglAddon) return
-  try {
-    const addon = new WebglAddon()
-    addon.onContextLoss(() => {
-      try {
-        addon.dispose()
-      } catch {
-        // 忽略已释放上下文
-      }
-      if (rt.webglAddon === addon) rt.webglAddon = null
-    })
-    rt.term.loadAddon(addon)
-    rt.webglAddon = addon
-  } catch {
-    rt.webglAddon = null
-  }
-}
-
-function unloadWebgl(tabId: number): void {
-  const rt = getRuntime(tabId)
-  if (!rt?.webglAddon) return
-  const addon = rt.webglAddon
-  rt.webglAddon = null
-  try {
-    addon.dispose()
-  } catch {
-    // 忽略已被 terminal 释放的 addon
-  }
-}
-
-function syncTabSize(tab: ShellTab): void {
-  const rt = getRuntime(tab.id)
-  if (!rt?.term || !rt.fitAddon || !rt.mountEl || tab.id !== activeTabId.value) return
-  if (rt.mountEl.offsetWidth === 0 || rt.mountEl.offsetHeight === 0) return
-  try {
-    rt.fitAddon.fit()
-  } catch {
-    return
-  }
+async function connectFromForm() {
+  const target = connectionFromForm()
+  if (!target) return
+  const tab = activeTab.value ?? createTab(target.label)
   if (tab.state === 'connected') {
-    sendTabWs(tab.id, { type: 'resize', cols: rt.term.cols, rows: rt.term.rows })
-  }
-}
-
-function initTabTerminal(tab: ShellTab): void {
-  const rt = getRuntime(tab.id)
-  if (!rt || rt.term || !rt.mountEl) return
-  const term = new Terminal({
-    cursorBlink: true,
-    fontFamily:
-      'ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
-    fontSize: fontSize.value,
-    lineHeight: 1.35,
-    scrollback: 10000,
-    theme: activePreset.value.theme,
-  })
-  const fitAddon = new FitAddon()
-  const searchAddon = new SearchAddon()
-  term.loadAddon(fitAddon)
-  term.loadAddon(searchAddon)
-  term.loadAddon(new WebLinksAddon())
-  term.open(rt.mountEl)
-  rt.term = term
-  rt.fitAddon = fitAddon
-  rt.searchAddon = searchAddon
-  loadWebgl(tab.id)
-  fitAddon.fit()
-
-  term.onData((data) => {
-    if (broadcastMode.value && connectedTabCount.value >= 2) {
-      const encoded = utf8Encoder.encode(data)
-      for (const other of tabs) {
-        const otherRt = getRuntime(other.id)
-        if (other.state === 'connected' && otherRt?.ws && otherRt.ws.readyState === WebSocket.OPEN) {
-          otherRt.ws.send(encoded)
-        }
-      }
-      return
-    }
-    if (tab.state === 'connected' && rt.ws && rt.ws.readyState === WebSocket.OPEN) {
-      rt.ws.send(utf8Encoder.encode(data))
-    }
-  })
-
-  term.onSelectionChange(() => {
-    if (!copyOnSelect.value) return
-    const sel = term.getSelection()
-    if (sel) {
-      void navigator.clipboard.writeText(sel).catch(() => {})
-    }
-  })
-
-  term.attachCustomKeyEventHandler((event) => {
-    if (event.type !== 'keydown') return true
-    const key = event.key.toLowerCase()
-    if (event.ctrlKey && event.shiftKey && key === 'c') {
-      const sel = term.getSelection()
-      if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
-      return false
-    }
-    if (event.ctrlKey && event.shiftKey && key === 'v') {
-      event.preventDefault()
-      void pasteToActiveTerminal()
-      return false
-    }
-    if (event.ctrlKey && event.shiftKey && key === 'f') {
-      event.preventDefault()
-      openSearch()
-      return false
-    }
-    return true
-  })
-
-  const observer = new ResizeObserver(() => {
-    if (rt.resizeRaf !== null) window.cancelAnimationFrame(rt.resizeRaf)
-    rt.resizeRaf = window.requestAnimationFrame(() => {
-      rt.resizeRaf = null
-      syncTabSize(tab)
-    })
-  })
-  observer.observe(rt.mountEl)
-  rt.resizeObserver = observer
-}
-
-function sendTabWs(tabId: number, payload: Record<string, unknown>): void {
-  const rt = getRuntime(tabId)
-  if (rt?.ws && rt.ws.readyState === WebSocket.OPEN) {
-    rt.ws.send(JSON.stringify(payload))
-  }
-}
-
-function rejectAllSftp(rt: TabRuntime, reason: string): void {
-  for (const [, pending] of rt.sftpPending) {
-    window.clearTimeout(pending.timer)
-    pending.reject(new Error(reason))
-  }
-  rt.sftpPending.clear()
-}
-
-function base64ToUint8(b64: string): Uint8Array {
-  const binary = window.atob(b64)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i)
-  }
-  return out
-}
-
-function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return window.btoa(binary)
-}
-
-function makeReqId(): string {
-  return `sftp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-}
-
-function buildSftpApi(tab: ShellTab): SftpClientApi {
-  function callOp(payload: Record<string, unknown>, timeoutMs = 20_000): Promise<any> {
-    const rt = getRuntime(tab.id)
-    if (!rt?.ws || rt.ws.readyState !== WebSocket.OPEN || tab.state !== 'connected') {
-      return Promise.reject(new Error('SSH 会话未连接'))
-    }
-    const reqId = makeReqId()
-    return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        rt.sftpPending.delete(reqId)
-        reject(new Error('SFTP 请求超时'))
-      }, timeoutMs)
-      rt.sftpPending.set(reqId, { resolve, reject, timer })
-      sendTabWs(tab.id, { ...payload, req_id: reqId })
-    })
-  }
-
-  return {
-    list: async (path: string) => {
-      const res = await callOp({ type: 'sftp_list', path })
-      return res as { path: string; entries: SftpEntry[] }
-    },
-    mkdir: async (path: string) => {
-      await callOp({ type: 'sftp_mkdir', path })
-    },
-    rename: async (oldPath: string, newPath: string) => {
-      await callOp({ type: 'sftp_rename', old_path: oldPath, new_path: newPath })
-    },
-    remove: async (path: string, isDir: boolean) => {
-      await callOp({ type: 'sftp_remove', path, is_dir: isDir })
-    },
-    download: (path: string, onProgress?: (loaded: number, total: number) => void) => {
-      const rt = getRuntime(tab.id)
-      if (!rt?.ws || rt.ws.readyState !== WebSocket.OPEN || tab.state !== 'connected') {
-        return Promise.reject(new Error('SSH 会话未连接'))
-      }
-      const reqId = makeReqId()
-      return new Promise((resolve, reject) => {
-        const timer = window.setTimeout(() => {
-          rt.sftpPending.delete(reqId)
-          reject(new Error('SFTP 下载超时'))
-        }, 180_000)
-        rt.sftpPending.set(reqId, { resolve, reject, timer, chunks: [], onProgress })
-        sendTabWs(tab.id, { type: 'sftp_download', req_id: reqId, path })
-      })
-    },
-    downloadArchive: (path: string, onProgress?: (loaded: number, total: number) => void) => {
-      const rt = getRuntime(tab.id)
-      if (!rt?.ws || rt.ws.readyState !== WebSocket.OPEN || tab.state !== 'connected') {
-        return Promise.reject(new Error('SSH 会话未连接'))
-      }
-      const reqId = makeReqId()
-      return new Promise((resolve, reject) => {
-        const timer = window.setTimeout(() => {
-          rt.sftpPending.delete(reqId)
-          reject(new Error('SFTP 目录打包下载超时'))
-        }, 240_000)
-        rt.sftpPending.set(reqId, { resolve, reject, timer, chunks: [], onProgress })
-        sendTabWs(tab.id, { type: 'sftp_download_archive', req_id: reqId, path })
-      })
-    },
-    readText: async (path: string) => {
-      const res = await callOp({ type: 'sftp_read_text', path }, 30_000)
-      return res as { path: string; content: string; size: number; mode_octal: number }
-    },
-    writeText: async (path: string, content: string) => {
-      await callOp({ type: 'sftp_write_text', path, content }, 30_000)
-    },
-    chmod: async (path: string, mode: number) => {
-      await callOp({ type: 'sftp_chmod', path, mode }, 20_000)
-    },
-    upload: async (dirPath: string, file: File, onProgress?: (loaded: number, total: number) => void) => {
-      const rt = getRuntime(tab.id)
-      if (!rt?.ws || rt.ws.readyState !== WebSocket.OPEN || tab.state !== 'connected') {
-        throw new Error('SSH 会话未连接')
-      }
-      const trimmed = dirPath.replace(/\/+$/, '')
-      const remotePath = `${trimmed || ''}/${file.name}`
-      const reqId = makeReqId()
-
-      const sendStep = (payload: Record<string, unknown>, timeoutMs = 45_000) =>
-        new Promise<any>((resolve, reject) => {
-          const timer = window.setTimeout(() => {
-            rt.sftpPending.delete(reqId)
-            reject(new Error('SFTP 上传超时'))
-          }, timeoutMs)
-          rt.sftpPending.set(reqId, { resolve, reject, timer })
-          sendTabWs(tab.id, { ...payload, req_id: reqId })
-        })
-
-      await sendStep({
-        type: 'sftp_upload_start',
-        path: remotePath,
-        total_size: file.size,
-      })
-
-      if (file.size === 0) {
-        await sendStep({ type: 'sftp_upload_chunk', offset: 0, data_b64: '', done: true })
-        onProgress?.(0, 0)
-        return
-      }
-
-      const buffer = new Uint8Array(await file.arrayBuffer())
-      let offset = 0
-      while (offset < buffer.length) {
-        const end = Math.min(buffer.length, offset + UPLOAD_CHUNK_BYTES)
-        const slice = buffer.subarray(offset, end)
-        const done = end >= buffer.length
-        await sendStep({
-          type: 'sftp_upload_chunk',
-          offset,
-          data_b64: uint8ToBase64(slice),
-          done,
-        })
-        offset = end
-        onProgress?.(offset, buffer.length)
-      }
-    },
-  }
-}
-
-function cleanupTabSocket(tab: ShellTab): void {
-  const rt = getRuntime(tab.id)
-  if (!rt) return
-  rt.attempt++
-  if (pasteSocket && pasteSocket === rt.ws) finishPaste()
-  window.clearTimeout(rt.connectTimer)
-  window.clearTimeout(rt.colorTimer)
-  window.clearTimeout(rt.reconnectTimer)
-  window.clearInterval(rt.sessionTimer)
-  window.clearInterval(rt.pingTimer)
-  rt.connectTimer = undefined
-  rt.colorTimer = undefined
-  rt.reconnectTimer = undefined
-  rt.sessionTimer = undefined
-  rt.pingTimer = undefined
-  tab.elapsed = 0
-  tab.rttMs = null
-  rt.colorInjected = false
-  rejectAllSftp(rt, '连接已断开')
-  tab.sftpApi = null
-  if (rt.ws) {
-    const socket = rt.ws
-    rt.ws = null
-    socket.onopen = null
-    socket.onmessage = null
-    socket.onerror = null
-    socket.onclose = null
-    if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-      socket.close(1000)
-    }
-  }
-}
-
-function disposeTab(tab: ShellTab): void {
-  const rt = getRuntime(tab.id)
-  if (!rt) return
-  rt.userDisconnected = true
-  cleanupTabSocket(tab)
-  if (rt.resizeRaf !== null) {
-    window.cancelAnimationFrame(rt.resizeRaf)
-    rt.resizeRaf = null
-  }
-  rt.resizeObserver?.disconnect()
-  rt.resizeObserver = null
-  unloadWebgl(tab.id)
-  try {
-    rt.term?.dispose()
-  } catch {
-    // 忽略重复释放
-  }
-  rt.term = null
-  rt.fitAddon = null
-  rt.searchAddon = null
-  tabRuntimes.delete(tab.id)
-}
-
-function disconnectTab(tab: ShellTab, notice = '已主动断开连接'): void {
-  const rt = getRuntime(tab.id)
-  if (rt) rt.userDisconnected = true
-  cleanupTabSocket(tab)
-  if (tab.state !== 'idle') {
-    recordEvent(tab, '本地断开连接')
-    tab.state = 'idle'
-    tab.target = ''
-    tab.fingerprint = ''
-    rt?.term?.writeln(`\r\n\x1b[33m[${notice}]\x1b[0m`)
-  }
-}
-
-function selectTab(id: number): void {
-  activeTabId.value = id
-  void nextTick(() => {
-    const tab = tabs.find((t) => t.id === id)
-    const rt = getRuntime(id)
-    if (tab) {
-      syncTabSize(tab)
-      rt?.term?.focus()
-    }
-  })
-}
-
-function addNewTab(): void {
-  if (tabs.length >= MAX_TABS) {
-    toast.error(`最多同时打开 ${MAX_TABS} 个终端标签`)
-    return
-  }
-  const tab = createTab(`终端 ${tabs.length + 1}`)
-  void nextTick(() => {
-    const rt = getRuntime(tab.id)
-    if (rt?.mountEl && !rt.term) initTabTerminal(tab)
-    syncTabSize(tab)
-    configOpen.value = true
-  })
-}
-
-async function closeTab(id: number): Promise<void> {
-  const idx = tabs.findIndex((t) => t.id === id)
-  if (idx === -1) return
-  const tab = tabs[idx]!
-  if (tab.state !== 'idle') {
-    const ok = await dialog.confirm({
-      title: `关闭终端「${tab.label}」？`,
-      message: '当前 SSH 会话仍在运行，关闭将断开连接。',
-      tone: 'danger',
-      confirmText: '断开并关闭',
-    })
-    if (!ok) return
-  }
-  recordEvent(tab, '关闭终端标签')
-  disposeTab(tab)
-  tabs.splice(idx, 1)
-  if (tabs.length === 0) {
-    const fresh = createTab('终端 1')
-    void nextTick(() => {
-      const rt = getRuntime(fresh.id)
-      if (rt?.mountEl && !rt.term) initTabTerminal(fresh)
-      configOpen.value = false
-    })
-  } else if (activeTabId.value === id) {
-    const fallback = tabs[Math.max(0, idx - 1)]!
-    selectTab(fallback.id)
-  }
-}
-
-async function connectTab(tab: ShellTab, snap: ConnectSnapshot, isAutoRetry = false): Promise<void> {
-  const rt = getRuntime(tab.id)
-  if (!rt || tab.state === 'connecting') return
-  if (!isAutoRetry) {
-    tab.reconnectCount = 0
-  }
-  rt.userDisconnected = false
-  recordEvent(tab, isAutoRetry ? '自动重连 · 第 ' + tab.reconnectCount + ' 次' : '开始连接')
-  tab.lastConnect = snap
-  tab.label = snap.label || `${snap.username}@${snap.host}`
-  tab.error = null
-  cleanupTabSocket(tab)
-
-  await nextTick()
-  if (rt.mountEl && !rt.term) initTabTerminal(tab)
-  syncTabSize(tab)
-
-  const currentAttempt = rt.attempt
-  tab.state = 'connecting'
-  tab.target = `${snap.username}@${snap.host}:${snap.port}`
-  tab.fingerprint = ''
-  rt.connectTimer = window.setTimeout(() => {
-    if (rt.attempt !== currentAttempt || tab.state !== 'connecting') return
-    recordEvent(tab, '等待连接超时', 'error')
-    tab.error = '连接超时，请检查网络和主机状态后重试'
-    disconnectTab(tab, '连接超时')
-  }, 30_000)
-
-  if (!isAutoRetry) rt.term?.reset()
-  rt.term?.writeln(
-    `\x1b[90m正在${isAutoRetry ? '尝试自动重连' : '向网关申请一次性加密票据并连接'} ${tab.target} …\x1b[0m`,
-  )
-
-  let socket: WebSocket
-  let ticket: string
-  try {
-    const ticketRes = await issueSshTicket({
-      host_id: snap.host_id,
-      host: snap.host,
-      port: snap.port,
-      username: snap.username,
-      auth_type: snap.auth_type,
-      password: snap.auth_type === 'password' && snap.password ? snap.password : undefined,
-      private_key: snap.auth_type === 'key' && snap.private_key ? snap.private_key : undefined,
-      passphrase: snap.auth_type === 'key' && snap.passphrase ? snap.passphrase : undefined,
-      cols: rt.term?.cols ?? 100,
-      rows: rt.term?.rows ?? 30,
-    })
-    if (rt.attempt !== currentAttempt) return
-    ticket = ticketRes.ticket
-    socket = new WebSocket(shellWsUrl(ticketRes.ws_path))
-  } catch (err) {
-    if (rt.attempt !== currentAttempt) return
-    cleanupTabSocket(tab)
-    tab.state = 'idle'
-    tab.target = ''
-    const msg = err instanceof Error ? err.message : '申请连接票据失败'
-    recordEvent(tab, '申请连接票据失败', 'error')
-    tab.error = msg
-    rt.term?.writeln(`\r\n\x1b[31m[错误] ${msg}\x1b[0m`)
-    return
-  }
-
-  socket.binaryType = 'arraybuffer'
-  rt.ws = socket
-
-  socket.onopen = () => {
-    socket.send(JSON.stringify({ type: 'auth', ticket }))
-    sendTabWs(tab.id, { type: 'ping', ts: Date.now() })
-    rt.pingTimer = window.setInterval(() => {
-      sendTabWs(tab.id, { type: 'ping', ts: Date.now() })
-    }, 15_000)
-  }
-
-  socket.onmessage = (event) => {
-    if (event.data instanceof ArrayBuffer) {
-      rt.term?.write(new Uint8Array(event.data))
-      if (autoColorShell.value && !rt.colorInjected && tab.state === 'connected') {
-        rt.colorInjected = true
-        rt.colorTimer = window.setTimeout(() => {
-          if (rt.ws === socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(utf8Encoder.encode(SHELL_COLOR_INIT_CMD))
-          }
-        }, 350)
-      }
-      return
-    }
-    let msg: Record<string, any>
-    try {
-      msg = JSON.parse(String(event.data)) as Record<string, any>
-    } catch {
-      return
-    }
-    const type = msg.type
-    if (type === 'pong' && typeof msg.ts === 'number') {
-      const rtt = Date.now() - msg.ts
-      if (rtt >= 0 && rtt < 60_000) tab.rttMs = rtt
-      return
-    }
-    if (type === 'ready' && tab.state === 'connecting') {
-      window.clearTimeout(rt.connectTimer)
-      tab.reconnectCount = 0
-      const started = Date.now()
-      rt.sessionTimer = window.setInterval(() => {
-        tab.elapsed = Math.floor((Date.now() - started) / 1000)
-      }, 1000)
-      recordEvent(tab, 'SSH 连接已建立')
-      tab.state = 'connected'
-      if (typeof msg.target === 'string') tab.target = msg.target
-      if (typeof msg.fingerprint === 'string') tab.fingerprint = msg.fingerprint
-      tab.sftpApi = buildSftpApi(tab)
-      if (activeTabId.value === tab.id && !isAutoRetry) configOpen.value = false
-      rt.term?.clear()
-      void nextTick(() => {
-        syncTabSize(tab)
-        if (activeTabId.value === tab.id) rt.term?.focus()
-      })
-      if (
-        msg.is_new_fingerprint === true &&
-        typeof msg.host_id === 'number' &&
-        typeof msg.fingerprint === 'string' &&
-        msg.fingerprint
-      ) {
-        void pinSshFingerprint(msg.host_id, msg.fingerprint)
-          .then(() => loadHosts(true))
-          .catch(() => {})
-      }
-      return
-    }
-    if (type === 'sftp_list_result') {
-      const pending = rt.sftpPending.get(String(msg.req_id))
-      if (pending) {
-        window.clearTimeout(pending.timer)
-        rt.sftpPending.delete(String(msg.req_id))
-        pending.resolve({ path: msg.path, entries: msg.entries })
-      }
-      return
-    }
-    if (type === 'sftp_op_result') {
-      const pending = rt.sftpPending.get(String(msg.req_id))
-      if (pending) {
-        window.clearTimeout(pending.timer)
-        rt.sftpPending.delete(String(msg.req_id))
-        pending.resolve(msg)
-      }
-      return
-    }
-    if (type === 'sftp_download_chunk') {
-      const pending = rt.sftpPending.get(String(msg.req_id))
-      if (pending && pending.chunks) {
-        if (msg.data_b64) {
-          pending.chunks.push(base64ToUint8(String(msg.data_b64)))
-        }
-        pending.name = String(msg.name || pending.name || 'download')
-        pending.totalSize = Number(msg.total_size || 0)
-        pending.onProgress?.(Number(msg.offset || 0), pending.totalSize)
-        if (msg.done) {
-          window.clearTimeout(pending.timer)
-          rt.sftpPending.delete(String(msg.req_id))
-          const blob = new Blob(pending.chunks as BlobPart[], { type: 'application/octet-stream' })
-          pending.resolve({ name: pending.name, blob })
-        }
-      }
-      return
-    }
-    if (type === 'sftp_file_content') {
-      const pending = rt.sftpPending.get(String(msg.req_id))
-      if (pending) {
-        window.clearTimeout(pending.timer)
-        rt.sftpPending.delete(String(msg.req_id))
-        pending.resolve({
-          path: String(msg.path || ''),
-          content: String(msg.content || ''),
-          size: Number(msg.size || 0),
-          mode_octal: Number(msg.mode_octal ?? 0o644),
-        })
-      }
-      return
-    }
-    if (type === 'sftp_error') {
-      recordEvent(tab, 'SFTP 请求失败', 'warning')
-      const pending = rt.sftpPending.get(String(msg.req_id))
-      if (pending) {
-        window.clearTimeout(pending.timer)
-        rt.sftpPending.delete(String(msg.req_id))
-        pending.reject(new Error(String(msg.message || 'SFTP 操作失败')))
-      }
-      return
-    }
-    if (type === 'error' && typeof msg.message === 'string') {
-      recordEvent(tab, '网关报告 SSH 错误', 'error')
-      tab.error = msg.message
-      rt.term?.writeln(`\r\n\x1b[31m[错误] ${msg.message}\x1b[0m`)
-      return
-    }
-    if (type === 'closed') {
-      recordEvent(tab, '远端已关闭会话')
-      cleanupTabSocket(tab)
-      const reason = typeof msg.reason === 'string' ? msg.reason : '连接已关闭'
-      rt.term?.writeln(`\r\n\x1b[33m[${reason}]\x1b[0m`)
-      tab.state = 'idle'
-      tab.target = ''
-      tab.fingerprint = ''
-    }
-  }
-
-  socket.onerror = () => {
-    recordEvent(tab, '网关连接失败', 'error')
-    tab.error = 'WebSocket 网关连接失败，请确认 Rust 网关 (:8001) 已启动'
-  }
-
-  socket.onclose = (event) => {
-    if (rt.ws !== socket) return
-    recordEvent(tab, '连接关闭 · ' + event.code, event.code === 1000 ? 'info' : 'warning')
-    const wasConnected = tab.state === 'connected'
-    cleanupTabSocket(tab)
-    if (tab.state !== 'idle') {
-      tab.state = 'idle'
-      tab.target = ''
-      tab.fingerprint = ''
-      if (event.code === 4429) {
-        tab.error = '并发 SSH 会话已达上限，请先关闭其他终端标签页'
-      } else if (event.code !== 1000 && !rt.userDisconnected) {
-        rt.term?.writeln(`\r\n\x1b[33m[连接异常断开 (code ${event.code})]\x1b[0m`)
-        if (wasConnected && autoReconnect.value && tab.lastConnect && tab.reconnectCount < MAX_RECONNECT) {
-          tab.reconnectCount++
-          const delay = 2 ** tab.reconnectCount * 1000
-          rt.term?.writeln(`\x1b[90m将在 ${delay / 1000}s 后自动重连（${tab.reconnectCount}/${MAX_RECONNECT}）…\x1b[0m`)
-          recordEvent(tab, delay / 1000 + ' 秒后重连', 'warning')
-          const targetSnap = tab.lastConnect
-          rt.reconnectTimer = window.setTimeout(() => {
-            void connectTab(tab, targetSnap, true)
-          }, delay)
-        } else if (!tab.error) {
-          tab.error = `连接异常断开（${event.code}），可点击「重连」恢复`
-        }
-      }
-    }
-  }
-}
-
-async function connectFromForm(): Promise<void> {
-  const host = form.host.trim()
-  const username = form.username.trim()
-  const port = form.port
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    toast.error('端口应为 1 至 65535 的整数')
-    return
-  }
-  if (!host || !username) {
-    toast.error('请填写主机地址和用户名')
-    return
-  }
-  let tab = activeTab.value
-  if (!tab) {
-    tab = createTab(form.name.trim() || `${username}@${host}`)
-  } else if (tab.state === 'connected') {
+    const socket = getRuntime(tab.id)?.ws
     const confirmed = await dialog.confirm({
       title: '断开当前标签并重新连接？',
       message: `当前标签正在连接 ${tab.target}，如需并发连接请先点击「＋」新建标签。`,
       confirmText: '重新连接',
       cancelText: '取消',
     })
-    if (!confirmed) return
+    if (!confirmed || activeTab.value !== tab || getRuntime(tab.id)?.ws !== socket) return
   }
-  await connectTab(tab, {
-    host_id: selectedHostId.value,
-    host,
-    port,
-    username,
-    auth_type: form.auth_type,
-    password: form.auth_type === 'password' && form.secret ? form.secret : undefined,
-    private_key: form.auth_type === 'key' && form.secret ? form.secret : undefined,
-    passphrase: form.auth_type === 'key' && form.passphrase ? form.passphrase : undefined,
-    label: form.name.trim() || `${username}@${host}`,
-  })
+  await getRuntime(tab.id)?.connection.connect(target)
 }
 
-async function quickConnectHost(item: SshHost): Promise<void> {
+async function quickConnectHost(item: SshHost) {
   if (!item.has_secret) {
-    await selectHost(item)
-    configOpen.value = true
-    toast.error('该书签未保存凭据，请填写密码或私钥后连接')
+    if (await chooseHost(item)) toast.error('该书签未保存凭据，请填写密码或私钥后连接')
     return
   }
-  let targetTab = activeTab.value
-  if (!targetTab || targetTab.state !== 'idle') {
+  if (!await chooseHost(item, false)) return
+  let tab = activeTab.value
+  if (!tab || tab.state !== 'idle') {
     if (tabs.length >= MAX_TABS) {
       toast.error(`最多同时打开 ${MAX_TABS} 个终端标签`)
       return
     }
-    targetTab = createTab(item.name)
+    tab = createTab(item.name)
   }
-  applyHostToForm(item)
-  await connectTab(targetTab, {
-    host_id: item.id,
-    host: item.host,
-    port: item.port,
-    username: item.username,
-    auth_type: item.auth_type,
-    label: item.name,
+  await getRuntime(tab.id)?.connection.connect({
+    host_id: item.id, host: item.host, port: item.port, username: item.username,
+    auth_type: item.auth_type, label: item.name,
   })
 }
 
-function reconnectActive(): void {
-  const tab = activeTab.value
-  if (!tab) return
-  if (tab.lastConnect) {
-    void connectTab(tab, tab.lastConnect)
-  } else {
-    void connectFromForm()
-  }
+function reconnectActive() {
+  if (activeTab.value) void getRuntime(activeTab.value.id)?.connection.reconnect()
 }
 
 // ---------------- 工具栏动作 ----------------
@@ -1042,25 +166,27 @@ function adjustFontSize(delta: number): void {
   }
 }
 
-function toggleSidebar(): void {
-  toggleSidebarPreference()
-  window.setTimeout(() => {
+let resizeTimer: number | undefined
+function scheduleResize() {
+  window.clearTimeout(resizeTimer)
+  resizeTimer = window.setTimeout(() => {
     if (activeTab.value) syncTabSize(activeTab.value)
   }, 60)
+}
+
+function toggleSidebar(): void {
+  toggleSidebarPreference()
+  scheduleResize()
 }
 
 function toggleConfig(): void {
   configOpen.value = !configOpen.value
-  window.setTimeout(() => {
-    if (activeTab.value) syncTabSize(activeTab.value)
-  }, 60)
+  scheduleResize()
 }
 
 function toggleSidePanel(panel: 'sftp' | 'snippets' | 'events'): void {
   sidePanel.value = sidePanel.value === panel ? 'none' : panel
-  window.setTimeout(() => {
-    if (activeTab.value) syncTabSize(activeTab.value)
-  }, 60)
+  scheduleResize()
 }
 
 function toggleAutoColorShell(): void {
@@ -1071,8 +197,7 @@ function toggleAutoColorShell(): void {
 function toggleWebgl(): void {
   webglEnabled.value = !webglEnabled.value
   for (const tab of tabs) {
-    if (webglEnabled.value) loadWebgl(tab.id)
-    else unloadWebgl(tab.id)
+    getRuntime(tab.id)?.setWebgl(webglEnabled.value)
   }
   toast.success(webglEnabled.value ? '已启用 WebGL 渲染加速' : '已切换为标准渲染')
 }
@@ -1115,26 +240,6 @@ async function confirmIfDangerous(text: string, label: string): Promise<boolean>
   })
 }
 
-function sendTextToTargetTabs(text: string, activeOnly = false): void {
-  const encoded = utf8Encoder.encode(text)
-  if (!activeOnly && broadcastMode.value && connectedTabCount.value >= 2) {
-    for (const t of tabs) {
-      const r = getRuntime(t.id)
-      if (t.state === 'connected' && r?.ws && r.ws.readyState === WebSocket.OPEN) {
-        r.ws.send(encoded)
-      }
-    }
-    if (activeTab.value) getRuntime(activeTab.value.id)?.term?.focus()
-    return
-  }
-  const tab = activeTab.value
-  const rt = tab ? getRuntime(tab.id) : undefined
-  if (tab && rt && tab.state === 'connected' && rt.ws && rt.ws.readyState === WebSocket.OPEN) {
-    rt.ws.send(encoded)
-    rt.term?.focus()
-  }
-}
-
 function applyShellColors(): void {
   const tab = activeTab.value
   const rt = tab ? getRuntime(tab.id) : undefined
@@ -1154,9 +259,12 @@ async function runSnippetInTerminal(command: string, autoEnter: boolean): Promis
     toast.error('请先连接终端')
     return
   }
+  const socket = rt.ws
   if (!(await confirmIfDangerous(command, '快捷命令'))) return
   const text = autoEnter ? `${command}\n` : command
+  if (activeTab.value !== tab || rt.ws !== socket) return
   sendTextToTargetTabs(text)
+  rt.term?.focus()
 }
 
 function insertPathIntoTerminal(quotedPath: string): void {
@@ -1272,7 +380,9 @@ async function requestPaste(text: string, tab: ShellTab | null): Promise<void> {
   if (!text || !tab || pasteSocket || tab.state !== 'connected') return
   const rt = getRuntime(tab.id)
   if (!rt?.ws || rt.ws.readyState !== WebSocket.OPEN) return
+  const socket = rt.ws
   if (!(await confirmIfDangerous(text, '粘贴内容'))) return
+  if (pasteSocket || activeTab.value !== tab || rt.ws !== socket) return
   if (!/[\r\n]/.test(text) && !text.includes('\x1b') && text.length <= 500) {
     rt.term?.paste(text)
     rt.term?.focus()
@@ -1293,7 +403,10 @@ function onPaste(event: ClipboardEvent): void {
 async function pasteToActiveTerminal(): Promise<void> {
   const tab = activeTab.value
   try {
-    requestPaste(await navigator.clipboard.readText(), tab)
+    if (!tab) return
+    const socket = getRuntime(tab.id)?.ws
+    const text = await navigator.clipboard.readText()
+    if (activeTab.value === tab && socket && getRuntime(tab.id)?.ws === socket) await requestPaste(text, tab)
   } catch {
     toast.error('无法读取剪贴板，请使用 Ctrl+Shift+V 或检查浏览器权限')
   }
@@ -1313,179 +426,6 @@ function onTerminalContextMenu(): void {
   }
   void pasteToActiveTerminal()
 }
-
-// ---------------- 书签 CRUD ----------------
-async function loadHosts(silent = false): Promise<void> {
-  if (!silent && hosts.value.length === 0) loadingHosts.value = true
-  try {
-    hosts.value = await fetchSshHosts()
-    hostError.value = ''
-  } catch (err) {
-    hostError.value = err instanceof Error ? err.message : '加载主机列表失败'
-  } finally {
-    loadingHosts.value = false
-  }
-}
-
-async function confirmDiscardFormIfNeeded(): Promise<boolean> {
-  if (!formDirty.value) return true
-  return dialog.confirm({
-    title: '放弃未保存的主机配置？',
-    message: '当前表单有未保存的修改，切换后将丢失。',
-    confirmText: '继续切换',
-    cancelText: '留在此处',
-  })
-}
-
-function applyHostToForm(item: SshHost): void {
-  hydratingForm = true
-  try {
-    selectedHostId.value = item.id
-    form.name = item.name
-    form.group_name = item.group_name || '默认'
-    form.host = item.host
-    form.port = item.port
-    form.username = item.username
-    form.auth_type = item.auth_type
-    form.secret = ''
-    form.passphrase = ''
-    formDirty.value = false
-  } finally {
-    hydratingForm = false
-  }
-}
-
-async function selectHost(item: SshHost): Promise<void> {
-  if (selectedHostId.value === item.id && !formDirty.value) {
-    configOpen.value = true
-    return
-  }
-  if (!(await confirmDiscardFormIfNeeded())) return
-  applyHostToForm(item)
-  configOpen.value = true
-}
-
-function clearFormFields(): void {
-  hydratingForm = true
-  try {
-    selectedHostId.value = null
-    form.name = ''
-    form.group_name = '默认'
-    form.host = ''
-    form.port = 22
-    form.username = 'root'
-    form.auth_type = 'password'
-    form.secret = ''
-    form.passphrase = ''
-    formDirty.value = false
-  } finally {
-    hydratingForm = false
-  }
-}
-
-async function resetForm(): Promise<void> {
-  if (!(await confirmDiscardFormIfNeeded())) return
-  clearFormFields()
-  configOpen.value = true
-}
-
-async function saveBookmark(): Promise<void> {
-  if (savingHost.value) return
-  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) {
-    toast.error('端口应为 1 至 65535 的整数')
-    return
-  }
-  const host = form.host.trim()
-  const username = form.username.trim()
-  const name = form.name.trim() || `${username || 'root'}@${host}`
-  if (!host || !username) {
-    toast.error('请先填写主机地址和用户名')
-    return
-  }
-
-  savingHost.value = true
-  try {
-    if (selectedHostId.value !== null) {
-      const updated = await updateSshHost(selectedHostId.value, {
-        name,
-        group_name: form.group_name.trim() || '默认',
-        host,
-        port: Number(form.port) || 22,
-        username,
-        auth_type: form.auth_type,
-        secret: form.secret ? form.secret : undefined,
-        passphrase: form.auth_type === 'key' && form.passphrase ? form.passphrase : undefined,
-      })
-      await loadHosts(true)
-      applyHostToForm(updated)
-      toast.success('已更新主机书签')
-    } else {
-      const created = await createSshHost({
-        name,
-        group_name: form.group_name.trim() || '默认',
-        host,
-        port: Number(form.port) || 22,
-        username,
-        auth_type: form.auth_type,
-        secret: form.secret || null,
-        passphrase: form.auth_type === 'key' ? form.passphrase || null : null,
-      })
-      await loadHosts(true)
-      applyHostToForm(created)
-      toast.success('已保存为常用主机')
-    }
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '保存失败')
-  } finally {
-    savingHost.value = false
-  }
-}
-
-async function removeBookmark(item: SshHost): Promise<void> {
-  if (deletingHostId.value !== null) return
-  const confirmed = await dialog.confirm({
-    title: `删除主机「${item.name}」？`,
-    message: '仅删除后台保存的连接配置，不影响远程服务器。',
-    tone: 'danger',
-    confirmText: '删除',
-  })
-  if (!confirmed) return
-  deletingHostId.value = item.id
-  try {
-    await deleteSshHost(item.id)
-    if (selectedHostId.value === item.id) clearFormFields()
-    await loadHosts(true)
-    toast.success('已删除主机')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败')
-  } finally {
-    deletingHostId.value = null
-  }
-}
-
-async function resetFingerprint(): Promise<void> {
-  const target = selectedHost.value
-  if (!target?.host_key_fingerprint || resettingFingerprint.value) return
-  const confirmed = await dialog.confirm({
-    title: `重置「${target.name}」的主机指纹？`,
-    message: '仅在目标服务器重装系统或更换 SSH 主机密钥后操作，下次连接将重新记录指纹。',
-    tone: 'danger',
-    confirmText: '重置指纹',
-  })
-  if (!confirmed) return
-  resettingFingerprint.value = true
-  try {
-    const updated = await clearSshFingerprint(target.id)
-    await loadHosts(true)
-    applyHostToForm(updated)
-    toast.success('已清除主机指纹')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '重置失败')
-  } finally {
-    resettingFingerprint.value = false
-  }
-}
-
 // ---------------- 全屏与全局监听 ----------------
 async function toggleFullscreen(): Promise<void> {
   const el = termStageRef.value
@@ -1502,9 +442,7 @@ async function toggleFullscreen(): Promise<void> {
 
 function onFullscreenChange(): void {
   isFullscreen.value = document.fullscreenElement === termStageRef.value
-  window.setTimeout(() => {
-    if (activeTab.value) syncTabSize(activeTab.value)
-  }, 60)
+  scheduleResize()
 }
 
 function onDocClick(event: MouseEvent): void {
@@ -1533,14 +471,6 @@ function beforeUnload(event: BeforeUnloadEvent): void {
   event.returnValue = ''
 }
 
-watch(
-  form,
-  () => {
-    if (!hydratingForm) formDirty.value = true
-  },
-  { flush: 'sync' },
-)
-
 onMounted(async () => {
   setPageMeta({ title: '远程终端' })
   createTab('终端 1')
@@ -1553,11 +483,11 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.clearTimeout(resizeTimer)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   document.removeEventListener('click', onDocClick)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', beforeUnload)
-  for (const tab of tabs) disposeTab(tab)
 })
 
 onBeforeRouteLeave(async () => {
@@ -1600,91 +530,7 @@ onBeforeRouteLeave(async () => {
     </div>
 
     <div class="workspace" :class="{ 'is-collapsed': !sidebarOpen }">
-      <!-- 左侧：常用主机书签 -->
-      <aside v-show="sidebarOpen" :inert="savingHost" class="hosts" aria-label="常用主机">
-        <div class="hosts__head">
-          <h2 class="hosts__title"><Server :size="15" /> 常用主机</h2>
-          <button class="link" type="button" @click="resetForm">＋ 新建</button>
-        </div>
-
-        <input
-          v-if="hosts.length"
-          v-model="hostSearch"
-          class="field__input host-filter"
-          type="search"
-          aria-label="搜索主机"
-          placeholder="备注、分组、地址或用户名"
-        />
-        <div v-if="hostGroups.length > 2" class="host-groups" role="group" aria-label="主机分组筛选">
-          <button
-            v-for="grp in hostGroups"
-            :key="grp"
-            type="button"
-            class="host-group-chip"
-            :class="{ 'is-active': activeHostGroup === grp }"
-            @click="activeHostGroup = grp"
-          >
-            {{ grp }}
-          </button>
-        </div>
-        <p v-if="hostError" class="hosts__empty" role="alert">
-          {{ hostError }} <button type="button" class="link" @click="loadHosts()">重试</button>
-        </p>
-        <p v-if="loadingHosts" class="hosts__empty">加载中…</p>
-        <p v-else-if="!hosts.length && !hostError" class="hosts__empty">
-          填写连接信息后，可将主机保存到这里。
-        </p>
-        <p v-else-if="hostSearch && !visibleHosts.length" class="hosts__empty">
-          没有匹配的主机 <button class="link" type="button" @click="hostSearch = ''">清除搜索</button>
-        </p>
-        <ul v-else class="hosts__list">
-          <li
-            v-for="item in visibleHosts"
-            :key="item.id"
-            class="host-card"
-            :class="{ 'is-active': selectedHostId === item.id }"
-          >
-            <button
-              class="host-card__select"
-              type="button"
-              title="单击编辑配置，双击一键直连"
-              @click="selectHost(item)"
-              @dblclick="quickConnectHost(item)"
-            >
-              <span class="host-card__name">{{ item.name }}</span>
-              <span class="host-card__addr mono">
-                {{ item.username }}@{{ item.host }}:{{ item.port }}
-              </span>
-              <span class="host-card__tag">
-                <template v-if="item.group_name && item.group_name !== '默认'">[{{ item.group_name }}] · </template>
-                {{ item.auth_type === 'key' ? '私钥' : '密码' }}
-                {{ item.has_secret ? '· 已存' : '· 手填' }}
-                {{ item.host_key_fingerprint ? '· 指纹' : '' }}
-              </span>
-            </button>
-            <div class="host-card__ops">
-              <button
-                class="link host-card__go"
-                type="button"
-                :aria-label="'直连 ' + item.name"
-                title="在新标签或当前空闲标签连接"
-                @click="quickConnectHost(item)"
-              >
-                直连
-              </button>
-              <button
-                class="host-card__del link link--danger"
-                type="button"
-                :aria-label="'删除书签 ' + item.name"
-                :disabled="deletingHostId === item.id"
-                @click="removeBookmark(item)"
-              >
-                {{ deletingHostId === item.id ? '…' : '删除' }}
-              </button>
-            </div>
-          </li>
-        </ul>
-      </aside>
+      <ShellHostsPanel v-show="sidebarOpen" :sidebar="sidebar" @connect="quickConnectHost" />
 
       <!-- 右侧：连接配置 + 多标签沉浸式终端舞台 -->
       <div class="main">
@@ -1855,7 +701,7 @@ onBeforeRouteLeave(async () => {
               <button title="SFTP 文件" aria-label="SFTP 文件" :aria-pressed="sidePanel === 'sftp'" @click="toggleSidePanel('sftp')"><FolderOpen :size="16"/><span>文件</span></button>
               <button title="快捷命令" aria-label="快捷命令" :aria-pressed="sidePanel === 'snippets'" @click="toggleSidePanel('snippets')"><Braces :size="16"/><span>命令</span></button>
               <button title="会话日志" aria-label="会话日志" :aria-pressed="sidePanel === 'events'" @click="toggleSidePanel('events')"><ScrollText :size="16"/><span>会话日志</span></button>
-              <button v-if="activeTab?.lastConnect" title="搜索终端输出" aria-label="搜索终端输出" @click="openSearch"><Search :size="16"/></button>
+              <button v-if="activeTab?.hasTarget" title="搜索终端输出" aria-label="搜索终端输出" @click="openSearch"><Search :size="16"/></button>
               <button title="偏好设置" aria-label="偏好设置" :aria-expanded="preferencesOpen" @click="preferencesOpen = !preferencesOpen"><Settings2 :size="16"/></button>
               <button :title="isFullscreen ? '退出全屏':'全屏'" :aria-label="isFullscreen ? '退出全屏':'全屏'" @click="toggleFullscreen"><Minimize v-if="isFullscreen" :size="16"/><Maximize v-else :size="16"/></button>
             </div>
@@ -1926,7 +772,7 @@ onBeforeRouteLeave(async () => {
           <!-- 终端主体 + 可选右侧 SFTP / 快捷命令抽屉 -->
           <div class="terminal-body">
             <div class="terminal-pane" @paste.capture="onPaste" @contextmenu.prevent="onTerminalContextMenu">
-              <div v-if="activeTab && !activeTab.lastConnect" class="welcome">
+              <div v-if="activeTab && !activeTab.hasTarget" class="welcome">
                 <div class="welcome-icon"><SquareTerminal :size="34" :stroke-width="1.6" /></div>
                 <h2>连接远程主机</h2>
                 <p>通过 SSH 建立会话，使用 SFTP 管理文件</p>
@@ -1962,13 +808,14 @@ onBeforeRouteLeave(async () => {
                 :key="tab.id"
                 v-show="tab.id === activeTabId"
                 :ref="(el) => setTabMountRef(tab, el)"
-                class="terminal-mount" :inert="!tab.lastConnect"
+                class="terminal-mount" :inert="!tab.hasTarget"
               />
             </div>
 
             <ShellSftpPanel
               v-if="sidePanel === 'sftp'"
               :connected="activeTab?.state === 'connected'"
+              :key="`${activeTab?.id}:${activeTab?.state}`"
               :api="activeTab?.sftpApi ?? null"
               @insert-path="insertPathIntoTerminal"
               @close="sidePanel = 'none'"
@@ -1998,7 +845,7 @@ onBeforeRouteLeave(async () => {
               </ol>
               <div class="event-actions">
                 <button :disabled="!visibleEvents.length" @click="exportEvents">导出事件</button>
-                <button v-if="activeTab?.lastConnect" @click="exportSessionLog">导出终端输出</button>
+                <button v-if="activeTab?.hasTarget" @click="exportSessionLog">导出终端输出</button>
                 <button @click="events = []">清空</button>
               </div>
             </aside>
@@ -2016,9 +863,9 @@ onBeforeRouteLeave(async () => {
             <div class="tools">
               <button v-if="isFullscreen" @click="toggleConfig">连接配置</button>
               <button v-if="activeTab?.state === 'connected'" @click="pasteToActiveTerminal">粘贴</button>
-              <button v-if="activeTab?.lastConnect" @click="clearScreen">清屏</button>
+              <button v-if="activeTab?.hasTarget" @click="clearScreen">清屏</button>
               <button v-if="activeTab && activeTab.state !== 'idle'" @click="disconnectTab(activeTab)">{{ activeTab.state === 'connecting' ? '取消连接' : '断开' }}</button>
-              <button v-else-if="activeTab?.lastConnect" @click="reconnectActive">重连</button>
+              <button v-else-if="activeTab?.hasTarget" @click="reconnectActive">重连</button>
               <span v-else class="caption">{{ activePreset.label }} · {{ fontSize }} px</span>
             </div>
           </footer>
@@ -2037,7 +884,6 @@ onBeforeRouteLeave(async () => {
 </template>
 
 <style scoped>
-.host-filter { margin-block: 0.5rem; width: 100%; }
 .paste-confirm {
   margin: auto; width: min(32rem, 92vw); padding: 1.2rem; overflow-wrap: anywhere;
   border: 1px solid var(--color-border); border-radius: var(--radius-lg);
@@ -2097,78 +943,6 @@ onBeforeRouteLeave(async () => {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.hosts {
-  padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
-}
-.hosts__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.6rem;
-}
-.hosts__title { margin: 0; font-size: var(--text-sm); font-weight: 600; }
-.hosts__empty { margin: 0; font-size: var(--text-xs); line-height: 1.6; color: var(--color-text-dim); }
-.hosts__list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.host-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.35rem;
-  padding: 0.55rem 0.65rem;
-  border: 1px solid var(--color-border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--color-input);
-}
-.host-card:hover { border-color: var(--color-border-strong); }
-.host-card.is-active { border-color: var(--color-accent-border); background: var(--color-accent-soft); }
-.host-card__select {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.host-card__name {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.host-card__addr {
-  font-size: 0.72rem;
-  color: var(--color-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.host-card__tag { font-size: 0.68rem; color: var(--color-text-dim); }
-.host-card__ops {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.25rem;
-  flex-shrink: 0;
-}
-.host-card__go { font-size: 0.72rem; font-weight: 600; color: var(--color-accent); }
-.host-card__del { font-size: 0.72rem; }
-
 .main {
   display: flex;
   flex-direction: column;
@@ -2186,26 +960,6 @@ onBeforeRouteLeave(async () => {
   display: grid;
   grid-template-columns:minmax(0,1fr) 6rem;
   gap: 1rem;
-}
-.host-groups {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  margin-bottom: 0.5rem;
-}
-.host-group-chip {
-  padding: 0.15rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid var(--color-border-soft);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 0.7rem;
-  cursor: pointer;
-}
-.host-group-chip.is-active {
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
 }
 .theme-chip.is-broadcast {
   border-color: rgba(245, 158, 11, 0.7);
@@ -2463,8 +1217,6 @@ onBeforeRouteLeave(async () => {
 .title{margin:0}
 .head__left .button {display:flex;gap:.45rem}
 .workspace {align-items:stretch;gap:.75rem;position:relative}
-.hosts {overflow:auto;min-width:0;max-height:max(32rem,calc(100dvh - 11rem))}
-.hosts__title {display:flex;gap:.45rem;align-items:center}
 .field {min-width:0}
 .terminal-stage {position:relative;height:max(32rem,calc(100dvh - 11rem))}
 .terminal-stage.is-fullscreen {height:100dvh;position:fixed}
@@ -2534,12 +1286,10 @@ onBeforeRouteLeave(async () => {
 }
 @media (max-width: 64rem) {
   .workspace {grid-template-columns:minmax(0,1fr)}
-  .hosts {max-height:min(38dvh,22rem)}
   .terminal-stage {height:max(28rem,calc(100dvh - 12rem))}
   .terminal-body {flex-direction:column}
   .terminal-pane,.terminal-mount {min-height:0}
   .head {gap:.6rem}
   .head__left {gap:.4rem}
-  .host-card__ops button {min-height:2.5rem}
 }
 </style>

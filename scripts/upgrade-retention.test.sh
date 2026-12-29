@@ -46,19 +46,32 @@ case "$1 $2" in
     esac ;;
   'exec '*)
     case "$*" in
-      *subjectAltName*) if [[ -f redirect ]]; then echo 'DNS:example.test, DNS:www.example.test'; fi ;;
+      *subjectAltName*) if [[ -f redirect ]]; then echo 'DNS:example.test, DNS:www.example.test, DNS:admin.example.test'; fi ;;
       *'du -sm'*) echo 1 ;;
       *'/api/v1/blog/posts'*) echo '{"code":0,"data":{"items":[]}}' ;;
       *'/api/v1/auth/setup/status'*) echo '{"code":0,"data":{"initialized":true}}' ;;
-      *'/api/v1/search'*) [[ ! -f fail-search ]] && echo '{"code":0,"data":{"total":0}}' ;;
+      *'/api/v1/search'*)
+        if [[ -f fail-search ]]; then exit 22
+        elif [[ -f bad-count ]]; then echo '{"code":0,"data":{"total":"unknown"}}'
+        else echo '{"code":0,"data":{"total":0}}'; fi ;;
       *'/healthz'*) echo ok ;;
+      *'/assets/'*)
+        case "${!#}" in
+          */assets/index-abc.css) echo '200 1024 text/css; charset=utf-8' ;;
+          */assets/index-abc.js) echo '200 4096 application/javascript' ;;
+          */assets/vendor-X_y.js)
+            if [[ -f bad-asset && "${!#}" == *://admin.* ]]; then cat bad-asset
+            else echo '200 4096 text/javascript'; fi ;;
+          *) exit 22 ;;
+        esac ;;
       *--connect-to*)
         if [[ ${!#} == https://example.test/ && -f redirect ]]; then
           printf '\n301 %s' "$(cat redirect)"
         elif [[ ${!#} == https://www.example.test/ && -f loop ]]; then
           printf '\n302 https://example.test/'
         else
-          printf '<div id="app"></div>\n200 '
+          if [[ ! -f missing-entry ]]; then printf '<script type="module" src="/assets/index-abc.js"></script>'; fi
+          printf '<link rel="modulepreload" href="/assets/vendor-X_y.js"><link rel="stylesheet" href="/assets/index-abc.css"><div id="app"></div>\n200 '
         fi ;;
       *mysqldump*)
         [[ ! -f fail-after || $active != v1.3.22 ]] || exit 1
@@ -214,6 +227,18 @@ upgrade qingci.sh check
 grep -Fq 'www.example.test:443:127.0.0.1:443' docker.log
 grep -Fq 'https://www.example.test/api/v1/blog/posts?' docker.log
 grep -Fq 'https://www.example.test/api/v1/search?' docker.log
+grep -Fq 'https://www.example.test/assets/index-abc.js' docker.log
+grep -Fq 'https://admin.example.test/assets/index-abc.css' docker.log
+for result in '200 100 text/html' '200 0 text/javascript' '302 123 text/javascript'; do
+  echo "$result" >bad-asset
+  if upgrade qingci.sh check; then echo '未拦截异常静态资源' >&2; exit 1; fi
+done
+rm bad-asset
+for fault in missing-entry bad-count; do
+  touch "$fault"
+  if upgrade qingci.sh check; then echo "未拦截 $fault" >&2; exit 1; fi
+  rm "$fault"
+done
 touch loop
 if upgrade qingci.sh check; then echo '未拦截循环跳转' >&2; exit 1; fi
 rm loop

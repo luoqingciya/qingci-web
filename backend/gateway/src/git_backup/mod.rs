@@ -74,7 +74,13 @@ fn save(path: &FsPath, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 // 锁文件与元数据分离，原子替换元数据后仍保持跨进程互斥。
+fn busy() -> ApiError {
+    ApiError::conflict("仓库正在处理其他操作，请稍后重试")
+}
 fn lock(path: &FsPath) -> Result<File> {
+    try_lock(path)?.ok_or_else(busy)
+}
+fn try_lock(path: &FsPath) -> Result<Option<File>> {
     let handle = File::options()
         .read(true)
         .write(true)
@@ -82,10 +88,11 @@ fn lock(path: &FsPath) -> Result<File> {
         .truncate(false)
         .open(path)
         .map_err(io)?;
-    handle
-        .try_lock()
-        .map_err(|_| ApiError::conflict("仓库正在处理其他操作，请稍后重试"))?;
-    Ok(handle)
+    match handle.try_lock() {
+        Ok(()) => Ok(Some(handle)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(io(error)),
+    }
 }
 fn host(s: &AppState) -> String {
     let site = s
@@ -434,13 +441,18 @@ async fn create(_: AuthUser, State(s): State<Shared>, Json(input): Json<Create>)
     .issue(&p, &dir, &host(&s), &input.slug)
 }
 fn edit(slug: &str) -> Result<(File, PathBuf, Repo)> {
+    try_edit(slug)?.ok_or_else(busy)
+}
+fn try_edit(slug: &str) -> Result<Option<(File, PathBuf, Repo)>> {
     let dir = repo_dir(slug)?;
     if !dir.is_dir() {
         return Err(ApiError::not_found("仓库不存在"));
     }
-    let guard = lock(&dir.join("write.lock"))?;
+    let Some(guard) = try_lock(&dir.join("write.lock"))? else {
+        return Ok(None);
+    };
     let repo = Repo::load(&dir)?;
-    Ok((guard, dir, repo))
+    Ok(Some((guard, dir, repo)))
 }
 async fn change(
     _: AuthUser,
@@ -473,42 +485,4 @@ async fn revoke(_: AuthUser, State(s): State<Shared>, Path(slug): Path<String>) 
     )))
 }
 
-pub(crate) use archive::{run_pending, schedule_summary};
-pub fn start(s: Shared) {
-    tokio::spawn(async move {
-        loop {
-            match archive::tick().await {
-                Ok(0) => (),
-                Ok(count) => {
-                    crate::operations::record_job(
-                        &s,
-                        "git",
-                        "auto",
-                        true,
-                        &format!("已归档 {count} 个变更仓库"),
-                    )
-                    .await
-                }
-                Err(error) => {
-                    tracing::warn!(?error, "检查 Git 备份计划失败");
-                    crate::operations::record_job(
-                        &s,
-                        "git",
-                        "auto",
-                        false,
-                        "请检查 Git 仓库与对象存储配置",
-                    )
-                    .await;
-                    crate::operations::alert(
-                        &s,
-                        "backup_git_failed",
-                        "Git 自动归档失败",
-                        "请检查 Git 仓库与对象存储配置",
-                    )
-                    .await;
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
-    });
-}
+pub(crate) use archive::{run_pending, schedule_summary, tick};

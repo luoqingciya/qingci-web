@@ -1,6 +1,8 @@
 mod archive;
 mod dav;
 mod history;
+mod plan;
+pub(crate) use plan::run_configured;
 mod uploads;
 use crate::{
     auth::AuthUser,
@@ -49,7 +51,7 @@ fn keys(v: &Value) -> BTreeSet<String> {
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default()
 }
-fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>> {
+pub(crate) fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>> {
     LOCK.try_lock()
         .map_err(|_| ApiError::conflict("已有备份或恢复任务在执行"))
 }
@@ -58,7 +60,7 @@ pub fn router() -> Router<S> {
         .route("/backup/status", get(status))
         .route("/backup/config", put(configure))
         .route("/backup/test", post(test))
-        .route("/backup/run", post(run))
+        .route("/backup/run", post(plan::run))
         .route("/backup/sync", post(sync))
         .route("/backup/local-export", post(export))
         .route("/backup/recovery-bundle", post(bundle))
@@ -378,172 +380,6 @@ async fn sync(_: AuthUser, State(s): State<S>) -> Result {
         json!({"remote_total":list.len(),"imported":imported,"errors":errors,"skipped":skipped}),
     ))
 }
-async fn run(_: AuthUser, State(s): State<S>, Json(v): Json<Value>) -> Result {
-    let c = config(&s).await?;
-    execute(
-        &s,
-        &c,
-        v["mode"] != "full",
-        v["include_uploads"].as_bool().unwrap_or(c.include_uploads),
-        "manual",
-    )
-    .await
-}
-pub async fn run_configured(s: &AppState) -> Result {
-    let c = config(s).await?;
-    if c.url.is_empty() {
-        return Err(bad("请先配置 WebDAV 地址"));
-    }
-    execute(s, &c, c.auto_mode != "full", c.include_uploads, "manual").await
-}
-
-fn remote_matches(record: &Record, remote: &HashMap<String, u64>) -> bool {
-    record.size_bytes > 0 && remote.get(&record.filename) == Some(&(record.size_bytes as u64))
-}
-
-async fn baseline(
-    s: &AppState,
-    c: &Config,
-    dav: &Dav,
-    existing: &[Record],
-    history: &History,
-    uploads: bool,
-) -> Result<Value> {
-    let Some(rec) = existing.iter().find(|r| r.status == "success") else {
-        return Ok(Value::Null);
-    };
-    if rec.chain_depth >= i64::from(c.full_every_n) {
-        return Ok(Value::Null);
-    }
-    let Ok(nodes) = chain(existing, &rec.backup_id) else {
-        return Ok(Value::Null);
-    };
-    let prev = manifest(s, &rec.backup_id).await?;
-    if prev["include_uploads"] != uploads || prev["alembic_revision"] != crate::schema::VERSION {
-        return Ok(Value::Null);
-    }
-    // A server change or an out-of-band deletion cannot produce a new
-    // incremental that depends on a missing remote ancestor.
-    let remote = dav.list().await?.into_iter().collect::<HashMap<_, _>>();
-    if nodes
-        .iter()
-        .any(|r| history.failed(&r.backup_id) || !remote_matches(r, &remote))
-    {
-        return Ok(Value::Null);
-    }
-    Ok(prev)
-}
-
-async fn prune(
-    s: &AppState,
-    dav: &Dav,
-    all: &[Record],
-    count: usize,
-    newest: &str,
-    history: &History,
-) -> Result<usize> {
-    let mut keep = BTreeSet::new();
-    for record in all.iter().filter(|r| r.status == "success").take(count) {
-        for node in chain(all, &record.backup_id)? {
-            keep.insert(node.backup_id.as_str());
-        }
-    }
-    let mut expired = all
-        .iter()
-        .filter(|r| !keep.contains(r.backup_id.as_str()) && r.status == "success")
-        .collect::<Vec<_>>();
-    if expired.is_empty() {
-        return Ok(0);
-    }
-    // Clock skew or missing remote files: never remove the new archive,
-    // or prune against a retention set that cannot be proven present.
-    let remote = dav.list().await?.into_iter().collect::<HashMap<_, _>>();
-    if !keep.contains(newest)
-        || all.iter().any(|r| {
-            keep.contains(r.backup_id.as_str())
-                && (history.failed(&r.backup_id) || !remote_matches(r, &remote))
-        })
-    {
-        return Err(bad("保留节点未在远端确认，已停止轮换"));
-    }
-    // Don't remove an ancestor if its dependent archive has been modified,
-    // moved to a different server, or is otherwise unsafe to retire.
-    for record in expired
-        .iter()
-        .filter(|r| history.failed(&r.backup_id) || !remote_matches(r, &remote))
-    {
-        for node in chain(all, &record.backup_id)? {
-            keep.insert(node.backup_id.as_str());
-        }
-    }
-    expired.sort_by_key(|r| std::cmp::Reverse(r.chain_depth));
-    let mut pruned = 0;
-    for r in expired {
-        if keep.contains(r.backup_id.as_str()) {
-            continue;
-        }
-        dav.delete(&r.filename).await?;
-        sqlx::query("DELETE FROM backup_records WHERE id=?")
-            .bind(r.id)
-            .execute(&s.db)
-            .await?;
-        pruned += 1;
-    }
-    Ok(pruned)
-}
-
-async fn execute(s: &AppState, c: &Config, inc: bool, uploads: bool, trigger: &str) -> Result {
-    let _guard = lock()?;
-    let mut dav = Dav::new(c)?;
-    dav.ensure().await?;
-    let existing = records(s).await?;
-    let history = History::get(s, c).await?;
-    let parent = if inc {
-        baseline(s, c, &dav, &existing, &history, uploads).await?
-    } else {
-        Value::Null
-    };
-    let tmp = tempfile::tempdir().map_err(io)?;
-    let snapshot = archive::snapshot(s, tmp.path(), &parent, uploads).await?;
-    let skipped = snapshot.is_none();
-    let id = if let Some((m, name)) = snapshot {
-        let path = tmp.path().join(&name);
-        dav.put(&name, &path).await?;
-        insert(s, &m, &name, path.metadata().map_err(io)?.len(), trigger).await?;
-        m["backup_id"].clone()
-    } else {
-        parent["backup_id"].clone()
-    };
-    // A no-op still completes this scheduling interval. The timestamp on
-    // the latest archive itself always remains the actual creation time.
-    sqlx::query(
-        "UPDATE webdav_configs SET last_backup_at=UTC_TIMESTAMP(),last_error=NULL WHERE id=1",
-    )
-    .execute(&s.db)
-    .await?;
-    let all = if skipped { existing } else { records(s).await? };
-    let record = all
-        .iter()
-        .find(|r| r.backup_id == id)
-        .ok_or_else(|| bad("未找到备份记录"))?;
-    let cleanup = prune(
-        s,
-        &dav,
-        &all,
-        c.retention_count as usize,
-        &record.backup_id,
-        &history,
-    )
-    .await;
-    let prune_warning = cleanup.is_err();
-    if let Err(error) = &cleanup {
-        tracing::warn!("WebDAV 备份已完成，旧包清理未完成 {error:?}");
-    }
-    Ok(ok(json!({
-        "record":record, "skipped":skipped, "fallback_to_full":inc&&parent.is_null(),
-        "pruned_count":cleanup.unwrap_or_default(), "prune_warning":prune_warning,
-    })))
-}
 async fn preview(_: AuthUser, State(s): State<S>, Path(id): Path<String>) -> Result {
     let all = records(&s).await?;
     let chain = chain(&all, &id)?;
@@ -665,7 +501,7 @@ async fn restore(
     };
     // An HTTP disconnect cannot safely cancel an in-flight COMMIT. Keep
     // ownership of the archive directory and lock through the entire switch.
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
         let (_guard, _tmp) = (guard, download.temp);
         let result = archive::restore(&s, download.paths, download.target, &v).await;
         history.restored(&id, &v, result.is_ok());
@@ -728,40 +564,4 @@ async fn remove(
             .await?;
     }
     Ok(ok(json!({"deleted_ids":ids,"deleted_count":ids.len()})))
-}
-pub fn start(s: S) {
-    tokio::spawn(async move {
-        loop {
-            sleep_before_poll().await;
-            let Ok(c) = config(&s).await else { continue };
-            if !c.enabled || c.auto_interval_hours == 0 {
-                continue;
-            }
-            let now = Utc::now();
-            if c.last_backup_at.is_some_and(|t| {
-                now.naive_utc() - t < chrono::Duration::hours(c.auto_interval_hours.into())
-            }) || c
-                .preferred_hour
-                .is_some_and(|h| (now.hour() + 8) % 24 != h as u32)
-            {
-                continue;
-            }
-            let result = execute(&s, &c, c.auto_mode != "full", c.include_uploads, "auto").await;
-            let detail = match &result {
-                Ok(r) if r.0["data"]["skipped"] == true => "无变更，复用原备份",
-                Ok(_) => "自动备份完成",
-                Err(_) => "自动备份失败，请检查 WebDAV 配置",
-            };
-            crate::operations::record_job(&s, "webdav", "auto", result.is_ok(), detail).await;
-            if result.is_err() {
-                let _=sqlx::query("UPDATE webdav_configs SET last_error='自动备份失败，请检查 WebDAV 配置和访问权限' WHERE id=1").execute(&s.db).await;
-                crate::operations::alert(&s, "backup_failed", "自动备份失败", "请检查 WebDAV 配置")
-                    .await;
-                tokio::time::sleep(Duration::from_secs(1800)).await;
-            }
-        }
-    });
-}
-async fn sleep_before_poll() {
-    tokio::time::sleep(Duration::from_secs(60)).await
 }

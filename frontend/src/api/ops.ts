@@ -258,8 +258,8 @@ export interface IpBan {
   until: string | null
   remaining: number | null
 }
-export function fetchProtection() {
-  return http.get<{rules: LoginPolicy; bans: IpBan[]; reload_enabled: boolean}>('/ops/login-protection')
+export function fetchProtection(signal?: AbortSignal) {
+  return http.get<{rules: LoginPolicy; bans: IpBan[]; reload_enabled: boolean}>('/ops/login-protection', { signal })
 }
 export function saveProtection(rules: LoginPolicy) {
   return http.put<LoginPolicy>('/ops/login-protection', rules)
@@ -289,8 +289,8 @@ export interface RequestProtection {
 }
 
 const protectionUrl = '/ops/request-protection'
-export function fetchRequestProtection(ip: string) {
-  return http.get<RequestProtection>(protectionUrl, { params: { ip } })
+export function fetchRequestProtection(ip: string, signal?: AbortSignal) {
+  return http.get<RequestProtection>(protectionUrl, { params: { ip }, signal })
 }
 export function saveRequestProtection(policy: RequestPolicy) {
   return http.put<RequestPolicy>(protectionUrl, policy)

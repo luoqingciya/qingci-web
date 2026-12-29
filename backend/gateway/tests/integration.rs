@@ -9,7 +9,6 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use qingci_gateway::config::GatewayConfig;
 use qingci_gateway::modules::traffic::TrafficTracker;
-use qingci_gateway::webssh::WebSshState;
 use qingci_gateway::{build_router, AppState};
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
@@ -114,19 +113,7 @@ async fn test_public_read_only_gateway_endpoints() {
     reset_tables(&pool).await;
 
     let cfg = test_config(db_url);
-    let webssh = Arc::new(WebSshState::new(
-        &cfg.secret_key,
-        cfg.cors_origins.clone(),
-        cfg.webssh_max_sessions,
-        cfg.webssh_idle_timeout_secs,
-    ));
-    let app = build_router(Arc::new(AppState {
-        config: cfg,
-        db: pool.clone(),
-        webssh,
-        http_client: reqwest::Client::new(),
-        traffic: Arc::new(TrafficTracker::new()),
-    }));
+    let app = build_router(Arc::new(AppState::new(cfg, pool.clone())));
 
     // 1. Health endpoints
     let (status, val) = get_json(&app, "/api/v1/gateway/health").await;
@@ -446,11 +433,8 @@ fn offline_router(traffic: Arc<TrafficTracker>) -> axum::Router {
     let mut config = test_config(db_url);
     config.cors_origins.clear();
     build_router(Arc::new(AppState {
-        db: pool,
-        webssh: Arc::new(WebSshState::new(&config.secret_key, vec![], 1, 60)),
-        config,
-        http_client: reqwest::Client::new(),
         traffic,
+        ..AppState::new(config, pool)
     }))
 }
 

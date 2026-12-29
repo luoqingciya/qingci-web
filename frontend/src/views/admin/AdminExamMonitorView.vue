@@ -12,7 +12,8 @@
  *   `/api/v1/exam/proctor/snapshots/{id}/file`，因此直接用 `<img src>`（同源自动带 Cookie）。
  * - **不做自动刷新动画**：每次轮询直接替换数据，避免行高跳动导致看错人。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { useVisiblePolling } from '../../composables/useVisiblePolling'
 import { useRoute } from 'vue-router'
 
 import {
@@ -41,8 +42,6 @@ const examId = computed(() => Number(route.params.id))
 
 const exam = ref<Exam | null>(null)
 const overview = ref<MonitorOverview | null>(null)
-const loading = ref(true)
-const refreshing = ref(false)
 const paused = ref(false)
 const error = ref<string | null>(null)
 const updatedAt = ref<string | null>(null)
@@ -50,9 +49,8 @@ const expanded = ref<number | null>(null)
 const snapshots = ref<SubmissionSnapshot[]>([])
 const snapshotLoading = ref(false)
 
-let pollTimer: number | undefined
-let inFlightLoad = false
-let snapshotReqId = 0
+let snapshotRequest: AbortController | undefined
+onScopeDispose(() => snapshotRequest?.abort())
 
 const summary = computed(() => overview.value?.summary ?? null)
 const rows = computed<MonitorRow[]>(() => overview.value?.rows ?? [])
@@ -89,99 +87,78 @@ const visibleRows = computed(() => rows.value.filter(row =>
 const failures = ref(0)
 let retryAt = 0
 
-async function load(showSpinner = false): Promise<void> {
-  if (inFlightLoad) return
-  inFlightLoad = true
-  if (showSpinner && !overview.value) loading.value = true
-  else refreshing.value = true
+async function read(signal: AbortSignal) {
   error.value = null
+  const expandedId = expanded.value
   const prevShotCount =
-    expanded.value !== null
-      ? rows.value.find((r) => r.submission_id === expanded.value)?.snapshot_count ?? 0
+    expandedId !== null
+      ? rows.value.find((r) => r.submission_id === expandedId)?.snapshot_count ?? 0
       : 0
 
   try {
-    overview.value = await fetchMonitorOverview(examId.value)
+    const data = await fetchMonitorOverview(examId.value, signal)
+    if (signal.aborted) return
+    overview.value = data
     updatedAt.value = new Date().toISOString()
-    if (!exam.value) exam.value = await fetchExam(examId.value)
+    if (!exam.value) {
+      const info = await fetchExam(examId.value, signal)
+      if (signal.aborted) return
+      exam.value = info
+    }
     failures.value = 0
     retryAt = 0
 
     // 轮询时若展开的考生抓拍数量增加，静默同步抓拍列表
-    if (expanded.value !== null) {
-      const currentRow = overview.value.rows.find((r) => r.submission_id === expanded.value)
+    if (expandedId !== null && expanded.value === expandedId) {
+      const currentRow = overview.value.rows.find((r) => r.submission_id === expandedId)
       if (currentRow && currentRow.snapshot_count > prevShotCount) {
-        const activeId = expanded.value
-        const reqId = ++snapshotReqId
-        void fetchSubmissionSnapshots(activeId)
-          .then((data) => {
-            if (reqId === snapshotReqId && expanded.value === activeId) {
-              snapshots.value = data.items
-            }
-          })
-          .catch(() => {})
+        void loadSnapshots(expandedId, true)
       }
     }
   } catch (err) {
+    if (signal.aborted) return
     const msg = err instanceof Error ? err.message : '加载失败'
     failures.value++
     retryAt = Date.now() + Math.min(60000, POLL_INTERVAL_MS * 2 ** failures.value)
     if (!overview.value) error.value = msg
     else if (failures.value === 1) toast.error(msg)
-  } finally {
-    loading.value = false
-    refreshing.value = false
-    inFlightLoad = false
   }
 }
 
-function startPolling(): void {
-  stopPolling()
-  pollTimer = window.setInterval(() => {
-    // 标签页不可见或已暂停时跳过
-    if (Date.now() >= retryAt && !paused.value && document.visibilityState === 'visible') void load()
-  }, POLL_INTERVAL_MS)
-}
+const { pending, refresh: load, restart, lifetime } = useVisiblePolling(
+  computed(() => !paused.value), POLL_INTERVAL_MS,
+  (signal, trigger) => {
+    if (trigger === 'tick' && Date.now() < retryAt) return
+    return read(signal)
+  },
+)
+const loading = computed(() => !overview.value && pending.value)
+const refreshing = computed(() => !!overview.value && pending.value)
 
-function stopPolling(): void {
-  if (pollTimer !== undefined) {
-    window.clearInterval(pollTimer)
-    pollTimer = undefined
-  }
-}
-
-function togglePause(): void {
-  paused.value = !paused.value
-  if (!paused.value) void load()
-}
-
-function onVisibilityChange(): void {
-  // 回到页面立刻补拉一次，不让老师盯着 10 秒前的旧数据
-  if (!paused.value && document.visibilityState === 'visible') void load()
-}
-
-async function toggleRow(row: MonitorRow): Promise<void> {
+function toggleRow(row: MonitorRow) {
+  snapshotRequest?.abort()
+  snapshots.value = []
   if (expanded.value === row.submission_id) {
-    snapshotReqId += 1
     expanded.value = null
-    snapshots.value = []
     snapshotLoading.value = false
     return
   }
-  const targetId = row.submission_id
-  const reqId = ++snapshotReqId
-  expanded.value = targetId
-  snapshots.value = []
-  snapshotLoading.value = true
+  expanded.value = row.submission_id
+  void loadSnapshots(row.submission_id, false)
+}
+
+async function loadSnapshots(id: number, silent: boolean) {
+  snapshotRequest?.abort()
+  snapshotRequest = new AbortController()
+  const { signal } = snapshotRequest
+  if (!silent) snapshotLoading.value = true
   try {
-    const data = await fetchSubmissionSnapshots(targetId)
-    if (reqId !== snapshotReqId || expanded.value !== targetId) return
-    snapshots.value = data.items
+    const data = await fetchSubmissionSnapshots(id, signal)
+    if (!signal.aborted) snapshots.value = data.items
   } catch (err) {
-    if (reqId !== snapshotReqId || expanded.value !== targetId) return
-    toast.error(err instanceof Error ? err.message : '抓拍加载失败')
+    if (!signal.aborted && !silent) toast.error(err instanceof Error ? err.message : '抓拍加载失败')
   } finally {
-    if (reqId === snapshotReqId) snapshotLoading.value = false
+    if (!signal.aborted) snapshotLoading.value = false
   }
 }
 
@@ -199,29 +176,22 @@ async function onResetSession(row: MonitorRow): Promise<void> {
     confirmText: '确认重置',
     tone: 'warn',
   })
-  if (!confirmed) return
+  if (!confirmed || lifetime.aborted) return
   resettingId.value = row.submission_id
   try {
     await resetSubmissionSession(row.submission_id)
+    if (lifetime.aborted) return
     toast.success(`已重置 ${row.name} 的设备会话，可换机续答`)
-    await load()
+    restart()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '重置失败')
+    if (!lifetime.aborted) toast.error(err instanceof Error ? err.message : '重置失败')
   } finally {
-    resettingId.value = null
+    if (!lifetime.aborted) resettingId.value = null
   }
 }
 
 onMounted(() => {
   setPageMeta({ title: '实时监控' })
-  void load(true)
-  startPolling()
-  document.addEventListener('visibilitychange', onVisibilityChange)
-})
-
-onUnmounted(() => {
-  stopPolling()
-  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
@@ -237,7 +207,7 @@ onUnmounted(() => {
         </p>
       </div>
       <div class="head__actions">
-        <button class="button button--sm" type="button" @click="togglePause">
+        <button class="button button--sm" type="button" @click="paused = !paused">
           {{ paused ? '恢复自动刷新' : '暂停自动刷新' }}
         </button>
         <button class="button button--sm" type="button" :disabled="refreshing" @click="load()">
@@ -256,7 +226,7 @@ onUnmounted(() => {
       title="监控数据加载失败"
       :description="error"
       action-label="重试"
-      @action="load(true)"
+      @action="load()"
     />
 
     <template v-else-if="overview">

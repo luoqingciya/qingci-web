@@ -7,6 +7,29 @@ use std::{
 };
 use tempfile::TempDir;
 
+const RESTORE_PREFIX: &str = ".qc-restore-";
+
+// A stopped restore can leave both the old files and the incoming snapshot
+// here. Do not archive that mixed tree or rotate away the last usable backup.
+pub(super) fn ensure_ready(root: &Path) -> Result<()> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(e)),
+    };
+    for entry in entries {
+        if entry
+            .map_err(io)?
+            .file_name()
+            .to_string_lossy()
+            .starts_with(RESTORE_PREFIX)
+        {
+            return Err(bad("发现上次未清理的恢复目录，请检查后重试"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct Replacement {
     root: PathBuf,
     scratch: Option<TempDir>,
@@ -46,23 +69,21 @@ impl Replacement {
         if root.parent().is_none() {
             return Err(bad("上传目录无效"));
         }
+        ensure_ready(&root)?;
         let scratch = tempfile::Builder::new()
-            .prefix(".qc-restore-")
+            .prefix(RESTORE_PREFIX)
             .tempdir_in(&root)
             .map_err(io)?;
         let incoming = scratch.path().join("incoming");
         let needed = qingci_accel::backup::stage_uploads_core(archives, manifest, &incoming, &root)
             .map_err(bad)?;
+        if needed.iter().any(|path| path.starts_with(RESTORE_PREFIX)) {
+            return Err(bad("上传文件清单包含恢复暂存目录，请检查备份"));
+        }
         let mut removed = 0;
         for child in entries(&root)? {
             if child == scratch.path() {
                 continue;
-            }
-            if child
-                .file_name()
-                .is_some_and(|p| p.to_string_lossy().starts_with(".qc-restore-"))
-            {
-                return Err(bad("发现上次未清理的恢复目录，请检查后重试"));
             }
             removed += count_extras(&child, &root, &needed)?;
         }
@@ -115,6 +136,23 @@ impl Drop for Replacement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_restore_preserves_rescue_tree_and_blocks_new_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        ensure_ready(root.path()).unwrap();
+        let rescue = root.path().join(".qc-restore-crash/old");
+        fs::create_dir_all(&rescue).unwrap();
+        fs::write(rescue.join("old.txt"), "saved").unwrap();
+        assert!(ensure_ready(root.path()).is_err());
+        assert!(Replacement::stage(
+            root.path().into(),
+            &[],
+            r#"{"include_uploads":true,"files":{}}"#,
+        )
+        .is_err());
+        assert_eq!(fs::read(rescue.join("old.txt")).unwrap(), b"saved");
+    }
+
     #[test]
     fn uncommitted_swap_restores_the_previous_tree() {
         let root = tempfile::tempdir().unwrap();

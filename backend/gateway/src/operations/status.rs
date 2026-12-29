@@ -71,63 +71,64 @@ async fn database_sample(
     })
 }
 
-pub(super) fn schedule(s: Shared) {
-    tokio::spawn(async move {
-        let mut previous = None;
-        let mut failures = 0u32;
-        let mut notified = false;
-        let mut poll = tokio::time::interval(Duration::from_secs(60));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            poll.tick().await;
-            let db =
-                tokio::time::timeout(Duration::from_secs(5), database_sample(&s, &mut previous))
-                    .await
-                    .ok()
-                    .and_then(Result::ok);
-            if db.is_none() {
-                previous = None;
-            }
-            if !matches!(
-                tokio::task::spawn_blocking(move || collect_history_sample(db)).await,
-                Ok(Ok(()))
-            ) {
-                tracing::warn!("采集服务器历史数据失败");
-            }
-            if db.is_none()
-                && !matches!(
-                    tokio::time::timeout(
-                        Duration::from_secs(5),
-                        sqlx::query("SELECT 1").execute(&s.db)
-                    )
-                    .await,
-                    Ok(Ok(_))
-                )
-            {
-                failures = failures.saturating_add(1);
-                if failures >= 2 && !notified {
-                    notified = alerts::notify_db_offline(&s).await;
-                }
-            } else if failures > 0 {
-                failures = 0;
-                if notified
-                    && alerts::load(&s).await.is_ok_and(|cfg| {
-                        boolean(&cfg["alert_recovery_enabled"])
-                            && boolean(&cfg["alert_resource_enabled"])
-                    })
-                {
-                    alert(
-                        &s,
-                        "service_db_recovery",
-                        "MySQL 已恢复",
-                        "数据库连接已通过健康检查。",
-                    )
-                    .await;
-                }
-                notified = false;
-            }
+#[derive(Default)]
+pub(crate) struct Sampler {
+    previous: Option<(i64, i64)>,
+    failures: u32,
+    notified: bool,
+}
+
+impl Sampler {
+    pub(crate) async fn sample(&mut self, s: &AppState) {
+        let db = tokio::time::timeout(
+            Duration::from_secs(5),
+            database_sample(s, &mut self.previous),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
+        if db.is_none() {
+            self.previous = None;
         }
-    });
+        if !matches!(
+            tokio::task::spawn_blocking(move || collect_history_sample(db)).await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("采集服务器历史数据失败");
+        }
+        if db.is_none()
+            && !matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    sqlx::query("SELECT 1").execute(&s.db)
+                )
+                .await,
+                Ok(Ok(_))
+            )
+        {
+            self.failures = self.failures.saturating_add(1);
+            if self.failures >= 2 && !self.notified {
+                self.notified = alerts::notify_db_offline(s).await;
+            }
+        } else if self.failures > 0 {
+            self.failures = 0;
+            if self.notified
+                && alerts::load(s).await.is_ok_and(|cfg| {
+                    boolean(&cfg["alert_recovery_enabled"])
+                        && boolean(&cfg["alert_resource_enabled"])
+                })
+            {
+                alert(
+                    s,
+                    "service_db_recovery",
+                    "MySQL 已恢复",
+                    "数据库连接已通过健康检查。",
+                )
+                .await;
+            }
+            self.notified = false;
+        }
+    }
 }
 
 async fn db_metrics(s: &AppState) -> ResultValue {
@@ -152,9 +153,13 @@ async fn db_metrics(s: &AppState) -> ResultValue {
     Ok(result)
 }
 async fn status(_: AuthUser, State(s): State<Shared>) -> ResultJson {
-    let (host, data, certs) = tokio::join!(telemetry(), db_metrics(&s), certificates::list(&s));
+    let (host, data, certs) = tokio::join!(
+        telemetry(),
+        db_metrics(&s),
+        certificates::status_summary(&s)
+    );
     let mut host = host?;
-    let mut summary = certificates::summary(&certs?);
+    let mut summary = certs?;
     summary["cert_dir"] = json!(s.config.cert_dir);
     summary["reload_hook_configured"] = json!(!s.config.cert_reload_cmd.is_empty());
     host["ssl"] = summary;

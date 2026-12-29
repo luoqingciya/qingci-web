@@ -394,7 +394,7 @@ async fn restore(path: &FsPath, previous: Option<&[u8]>) -> Result<(), ApiError>
 async fn apply(state: Arc<AppState>, change: Change) -> Result<Json<Value>, ApiError> {
     // 一次变更覆盖整份 TSV。序列化写操作，客户端断开也要完成提交或回退。
     static WRITES: Mutex<()> = Mutex::const_new(());
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
         let _guard = WRITES.lock().await;
         apply_locked(&state, change).await
     })

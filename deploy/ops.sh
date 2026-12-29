@@ -171,6 +171,28 @@ qc_detect_tls() {
     fi
   done
 }
+# Verify Vite's entry, styles and preloads through the same virtual host.
+# A missing asset may otherwise return the SPA fallback with status 200.
+qc_assets() {
+  local host=$1 html=$2 attr path response js=0 css=0
+  local pattern='(src|href)="(/assets/[a-zA-Z0-9_-]+\.(js|css))"'
+  while [[ "$html" =~ $pattern ]]; do
+    attr=${BASH_REMATCH[1]}
+    path=${BASH_REMATCH[2]}
+    html=${html#*"${BASH_REMATCH[0]}"}
+    response=$(qc_web_get "$host" "$path" --compressed -o /dev/null -w '%{http_code} %{size_download} %{content_type}') ||
+      { qc_warn "$host$path 加载失败"; return 1; }
+    if [[ ! $response =~ ^200[[:space:]][1-9][0-9]*[[:space:]] ]]; then
+      qc_warn "$host$path 响应异常"; return 1
+    fi
+    case "$path:${response%%;*}" in
+      *.js:*' application/javascript'|*.js:*' text/javascript') if [[ $attr == src ]]; then js=1; fi ;;
+      *.css:*' text/css') css=1 ;;
+      *) qc_warn "$host$path 资源类型不符"; return 1 ;;
+    esac
+  done
+  ((js && css)) || { qc_warn "$host 缺少入口脚本或样式"; return 1; }
+}
 qc_deep() {
   local body host result alternate
   qc_detect_tls "$new_cid" || return 1
@@ -187,22 +209,24 @@ qc_deep() {
         *) qc_warn '主站跳转目标不在根域与 www 之间'; return 1 ;;
       esac
       domain=$alternate
+      host=$alternate
       body=$(qc_web_get "$domain" / -w '\n%{http_code} %{redirect_url}') || return 1
       result=${body##*$'\n'}
     fi
     [[ "$result" == '200 '* && "$body" == *'<div id="app"'* ]] || { qc_warn "$host 未返回站点入口"; return 1; }
+    qc_assets "$host" "$body" || return 1
   done
   qc_web_get "$admin_host" /api/v1/auth/setup/status | jq -e '.code==0 and (.data.initialized|type=="boolean")' >/dev/null || return 1
   qc_web_get "$domain" '/api/v1/blog/posts?page_size=1' | jq -e '.code==0 and (.data.items|type=="array")' >/dev/null || return 1
   body=$(qc_web_get "$domain" '/api/v1/search?q=qingci&type=post&limit=1') || return 1
-  jq -e '.code==0 and .data.total>=0' <<<"$body" >/dev/null || return 1
+  jq -e '.code==0 and (.data.total|type=="number" and .>=0)' <<<"$body" >/dev/null || return 1
   if [[ " $tls_hosts " == *" $git_host "* ]]; then
     [[ $(qc_web_get "$git_host" /healthz) == ok ]] || return 1
   else
     docker exec "$new_cid" curl --noproxy '*' -fsS --max-time 10 -H "Host: $git_host" -H 'X-Forwarded-Proto: https' \
       http://127.0.0.1:8001/healthz | grep -Fx ok >/dev/null || return 1
   fi
-  qc_note "业务验证通过 首页、后台、文章、搜索、Git。HTTPS 域名 ${tls_hosts:-无}"
+  qc_note "业务验证通过 首页、后台、入口资源、文章、搜索、Git。HTTPS 域名 ${tls_hosts:-无}"
 }
 
 qc_bundle() {

@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.22。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.23。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.22-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.22-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.22-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.23-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.23-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.23-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.22
+version=v1.3.23
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -252,6 +252,8 @@ docker compose exec -T api qingci-gateway rebuild-search
 
 ## 五、升级和回退
 
+升级前在[运维中心](ops-center.md#定时任务)确认长任务已结束，保存终端中的工作。收到停止信号后，网关最多等待 10 秒让在途请求和后台写入完成。一体化编排给整个容器预留 30 秒，包含 Nginx、搜索服务和数据库的退出时间。分离部署给 API 容器预留 20 秒。更新已有部署时请使用配套编排文件，以应用这些等待时间。
+
 ### 统一运维命令
 
 在原部署目录执行 `./qingci.sh help`。脚本根据 `.env.allinone` 或 `.env` 选择实例。两个文件都存在时显式指定，例如 `./qingci.sh --mode compose status`。安装和运维请使用同一个有 Docker 权限的账号。命令共用目录锁，升级、清理、恢复和演练不能同时执行。
@@ -260,7 +262,7 @@ docker compose exec -T api qingci-gateway rebuild-search
 | --- | --- |
 | `./qingci.sh install` | 首次安装。默认一体化，可加 `--offline` |
 | `./qingci.sh status`、`./qingci.sh logs` | 查看容器及实时日志。用 `logs --upgrade` 查看最近 100 行运维记录 |
-| `./qingci.sh check` | 预检可用内存和部署盘空间，校验 Docker、运行版本、数据库、前后台、文章、搜索及 Git 服务 |
+| `./qingci.sh check` | 预检可用内存和部署盘空间，校验 Docker、运行版本、数据库、前后台页面及其脚本与样式、文章、搜索及 Git 服务 |
 | `./qingci.sh upgrade` | 按当前工具包版本在线升级，也可追加正式版标签指定镜像。编排变化时使用配套部署包 |
 | `./qingci.sh upgrade --bundle <部署包.tar.gz>` | 同目录准备新版工具包、镜像包及 `SHA256SUMS`，校验后先保存原配置和编排再解包升级 |
 | `./qingci.sh upgrade --offline` | 使用已解开的同版本工具包和镜像包。提前解包会覆盖原编排，先独立备份 |

@@ -73,7 +73,7 @@ async fn reload(s: &AppState, requested: bool) -> Result<String, ApiError> {
         Err(fail("Nginx 配置校验或重载失败，请检查服务日志"))
     }
 }
-type Files = Vec<(PathBuf, Vec<u8>, u32)>;
+pub(super) type Files = Vec<(PathBuf, Vec<u8>, u32)>;
 pub(super) async fn apply(
     s: &AppState,
     tx: sqlx::Transaction<'_, sqlx::MySql>,

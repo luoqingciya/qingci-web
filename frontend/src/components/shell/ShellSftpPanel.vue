@@ -2,34 +2,12 @@
 /**
  * 终端配套 SFTP 文件管理器（复用 Rust 网关同一 SSH 会话，支持浏览/上传/下载/拖拽上传/新建目录/重命名/删除）。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 
 import { useDialog } from '../../composables/useDialog'
 import { useToast } from '../../composables/useToast'
-
-export interface SftpEntry {
-  name: string
-  path: string
-  is_dir: boolean
-  is_symlink: boolean
-  size: number
-  permissions: string
-  mode_octal?: number
-  modified: number | null
-}
-
-export interface SftpClientApi {
-  list: (path: string) => Promise<{ path: string; entries: SftpEntry[] }>
-  mkdir: (path: string) => Promise<void>
-  rename: (oldPath: string, newPath: string) => Promise<void>
-  remove: (path: string, isDir: boolean) => Promise<void>
-  download: (path: string, onProgress?: (loaded: number, total: number) => void) => Promise<{ name: string; blob: Blob }>
-  downloadArchive: (path: string, onProgress?: (loaded: number, total: number) => void) => Promise<{ name: string; blob: Blob }>
-  upload: (dirPath: string, file: File, onProgress?: (loaded: number, total: number) => void) => Promise<void>
-  readText: (path: string) => Promise<{ path: string; content: string; size: number; mode_octal: number }>
-  writeText: (path: string, content: string) => Promise<void>
-  chmod: (path: string, mode: number) => Promise<void>
-}
+import { useSftpDirectory } from './useSftpDirectory'
+import type { SftpClientApi, SftpEntry } from './sftpClient'
 
 const props = defineProps<{
   connected: boolean
@@ -44,9 +22,8 @@ const emit = defineEmits<{
 const toast = useToast()
 const dialog = useDialog()
 
-const currentPath = ref('.')
-const pathInput = ref('.')
-const entries = ref<SftpEntry[]>([])
+const { currentPath, pathInput, entries, loading, error, navigate, isCurrent, refreshAfterChange } =
+  useSftpDirectory(() => props.connected ? props.api : null)
 const filterText = ref('')
 const showHidden = ref(
   (() => {
@@ -112,8 +89,6 @@ function toggleBookmarkCurrent(): void {
   }
 }
 
-const loading = ref(false)
-const error = ref('')
 const dragOver = ref(false)
 const transferText = ref('')
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -161,89 +136,77 @@ function shellQuote(p: string): string {
   return `'${p.replace(/'/g, "'\\''")}'`
 }
 
-async function navigate(target: string): Promise<void> {
-  if (!props.connected || !props.api) return
-  loading.value = true
-  error.value = ''
-  try {
-    const res = await props.api.list(target)
-    currentPath.value = res.path
-    pathInput.value = res.path
-    entries.value = res.entries
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '读取目录失败'
-  } finally {
-    loading.value = false
-  }
-}
-
 async function handleMkdir(): Promise<void> {
-  if (!props.api || !props.connected) return
+  const api = props.api
+  if (!api || !props.connected) return
+  const directory = currentPath.value
   const name = await dialog.promptOne({
     title: '新建远程目录',
-    label: `在 ${currentPath.value} 下创建`,
+    label: `在 ${directory} 下创建`,
     placeholder: '目录名称',
     confirmText: '创建',
   })
-  if (!name?.trim()) return
+  if (!name?.trim() || !isCurrent(api)) return
   try {
-    await props.api.mkdir(joinPath(currentPath.value, name.trim()))
+    await api.mkdir(joinPath(directory, name.trim()))
     toast.success('目录已创建')
-    await navigate(currentPath.value)
+    await refreshAfterChange(api, directory)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '创建目录失败')
   }
 }
 
 async function handleRename(entry: SftpEntry): Promise<void> {
-  if (!props.api || !props.connected) return
+  const api = props.api
+  if (!api || !props.connected) return
+  const directory = currentPath.value
   const nextName = await dialog.promptOne({
     title: '重命名',
     label: '新名称',
     value: entry.name,
     confirmText: '确定',
   })
-  if (!nextName?.trim() || nextName.trim() === entry.name) return
+  if (!nextName?.trim() || nextName.trim() === entry.name || !isCurrent(api)) return
   try {
-    await props.api.rename(entry.path, joinPath(currentPath.value, nextName.trim()))
+    await api.rename(entry.path, joinPath(directory, nextName.trim()))
     toast.success('已重命名')
-    await navigate(currentPath.value)
+    await refreshAfterChange(api, directory)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '重命名失败')
   }
 }
 
 async function handleDelete(entry: SftpEntry): Promise<void> {
-  if (!props.api || !props.connected) return
+  const api = props.api
+  if (!api || !props.connected) return
+  const directory = currentPath.value
   const ok = await dialog.confirm({
     title: `删除${entry.is_dir ? '目录' : '文件'}「${entry.name}」？`,
     message: entry.is_dir ? '仅支持删除空目录。' : `将永久删除远程文件 ${entry.path}`,
     tone: 'danger',
     confirmText: '删除',
   })
-  if (!ok) return
+  if (!ok || !isCurrent(api)) return
   try {
-    await props.api.remove(entry.path, entry.is_dir)
+    await api.remove(entry.path, entry.is_dir)
     toast.success('已删除')
-    await navigate(currentPath.value)
+    await refreshAfterChange(api, directory)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '删除失败')
   }
 }
 
 async function handleDownload(entry: SftpEntry): Promise<void> {
-  if (!props.api || !props.connected) return
+  const api = props.api
+  if (!api || !props.connected) return
   transferText.value = entry.is_dir ? `打包目录：${entry.name}.tar.gz` : `下载中：${entry.name}`
   try {
-    const res = entry.is_dir
-      ? await props.api.downloadArchive(entry.path, (loaded, total) => {
-          const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100
-          transferText.value = `下载归档 ${entry.name}.tar.gz (${pct}%)`
-        })
-      : await props.api.download(entry.path, (loaded, total) => {
-          const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100
-          transferText.value = `下载 ${entry.name} (${pct}%)`
-        })
+    const download = entry.is_dir ? api.downloadArchive : api.download
+    const label = entry.is_dir ? `下载归档 ${entry.name}.tar.gz` : `下载 ${entry.name}`
+    const res = await download(entry.path, (loaded, total) => {
+      const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100
+      transferText.value = `${label} (${pct}%)`
+    })
     const url = URL.createObjectURL(res.blob)
     const a = document.createElement('a')
     a.href = url
@@ -267,6 +230,7 @@ const editorContent = ref('')
 const editorOriginal = ref('')
 const editorLoading = ref(false)
 const editorSaving = ref(false)
+let editorRevision = 0
 const editorDirty = computed(() => editorContent.value !== editorOriginal.value)
 const editorLineCount = computed(() => (editorContent.value ? editorContent.value.split('\n').length : 0))
 
@@ -276,6 +240,7 @@ async function handleEditFile(entry: SftpEntry): Promise<void> {
     toast.error('文件大于 512 KB，请下载后本地编辑')
     return
   }
+  const revision = ++editorRevision
   editorPath.value = entry.path
   editorContent.value = ''
   editorOriginal.value = ''
@@ -283,24 +248,31 @@ async function handleEditFile(entry: SftpEntry): Promise<void> {
   editorDialogRef.value?.showModal()
   try {
     const res = await props.api.readText(entry.path)
+    if (revision !== editorRevision) return
     editorContent.value = res.content
     editorOriginal.value = res.content
   } catch (err) {
+    if (revision !== editorRevision) return
     toast.error(err instanceof Error ? err.message : '打开文件失败')
     editorDialogRef.value?.close()
   } finally {
-    editorLoading.value = false
+    if (revision === editorRevision) editorLoading.value = false
   }
 }
 
 async function saveEditorFile(): Promise<void> {
-  if (!props.api || !props.connected || editorSaving.value) return
+  const api = props.api
+  if (!api || !props.connected || editorLoading.value || editorSaving.value || !editorDirty.value) return
+  const directory = currentPath.value
+  const revision = editorRevision
+  const content = editorContent.value
   editorSaving.value = true
   try {
-    await props.api.writeText(editorPath.value, editorContent.value)
-    editorOriginal.value = editorContent.value
+    await api.writeText(editorPath.value, content)
+    if (revision !== editorRevision) return
+    editorOriginal.value = content
     toast.success(`已保存：${editorPath.value}`)
-    await navigate(currentPath.value)
+    await refreshAfterChange(api, directory)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '保存文件失败')
   } finally {
@@ -309,6 +281,7 @@ async function saveEditorFile(): Promise<void> {
 }
 
 function closeEditorDialog(): void {
+  editorRevision++
   editorDialogRef.value?.close()
 }
 
@@ -350,7 +323,10 @@ function openChmodDialog(entry: SftpEntry): void {
 }
 
 async function submitChmod(): Promise<void> {
-  if (!props.api || !props.connected || !chmodTarget.value) return
+  const api = props.api
+  const target = chmodTarget.value
+  if (!api || !props.connected || !target || chmodSaving.value) return
+  const directory = currentPath.value
   const parsed = parseOctalMode(chmodOctal.value)
   if (parsed === null) {
     toast.error('请输入有效的 3~4 位八进制权限（如 0644 或 0755）')
@@ -358,10 +334,10 @@ async function submitChmod(): Promise<void> {
   }
   chmodSaving.value = true
   try {
-    await props.api.chmod(chmodTarget.value.path, parsed)
-    toast.success(`权限已更新为 ${chmodOctal.value}`)
-    chmodDialogRef.value?.close()
-    await navigate(currentPath.value)
+    await api.chmod(target.path, parsed)
+    toast.success(`权限已更新为 ${parsed.toString(8).padStart(4, '0')}`)
+    if (target === chmodTarget.value) chmodDialogRef.value?.close()
+    await refreshAfterChange(api, directory)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '修改权限失败')
   } finally {
@@ -370,15 +346,18 @@ async function submitChmod(): Promise<void> {
 }
 
 async function uploadFiles(files: FileList | File[]): Promise<void> {
-  if (!props.api || !props.connected) return
+  const api = props.api
+  if (!api || !props.connected) return
+  const directory = currentPath.value
   for (const file of Array.from(files)) {
+    if (!isCurrent(api)) return
     if (file.size > 100 * 1024 * 1024) {
       toast.error(`${file.name} 超过 100 MB 上传上限`)
       continue
     }
     transferText.value = `上传中：${file.name}`
     try {
-      await props.api.upload(currentPath.value, file, (loaded, total) => {
+      await api.upload(directory, file, (loaded, total) => {
         const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100
         transferText.value = `上传 ${file.name} (${pct}%)`
       })
@@ -388,7 +367,7 @@ async function uploadFiles(files: FileList | File[]): Promise<void> {
     }
   }
   transferText.value = ''
-  await navigate(currentPath.value)
+  await refreshAfterChange(api, directory)
 }
 
 function onFileChange(event: Event): void {
@@ -406,19 +385,6 @@ function onDrop(event: DragEvent): void {
   }
 }
 
-watch(
-  () => [props.connected, props.api] as const,
-  ([isConn, api]) => {
-    if (isConn && api) {
-      void navigate('.')
-    } else {
-      entries.value = []
-      error.value = ''
-      transferText.value = ''
-    }
-  },
-  { immediate: true },
-)
 </script>
 
 <template>

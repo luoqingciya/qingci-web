@@ -226,8 +226,8 @@ export interface ProxyRulePayload {
   remark: string
 }
 
-export function fetchSslRuntimeConfig(): Promise<SslRuntimeConfig> {
-  return http.get<SslRuntimeConfig>('/ssl/runtime-config')
+export function fetchSslRuntimeConfig(signal?: AbortSignal): Promise<SslRuntimeConfig> {
+  return http.get<SslRuntimeConfig>('/ssl/runtime-config', { signal })
 }
 
 export function updateSslRuntimeConfig(payload: {
@@ -262,8 +262,8 @@ export function deleteProxyRule(
   return http.delete(`/ssl/proxy-rules/${id}`)
 }
 
-export function fetchSslOverview(): Promise<SslOverview> {
-  return http.get<SslOverview>('/ssl/overview')
+export function fetchSslOverview(signal?: AbortSignal): Promise<SslOverview> {
+  return http.get<SslOverview>('/ssl/overview', { signal })
 }
 
 export function createDnsAccount(payload: Required<Pick<DnsAccountPayload, 'name' | 'provider' | 'credentials'>> & DnsAccountPayload): Promise<DnsAccount> {

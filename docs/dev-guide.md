@@ -41,7 +41,7 @@ cargo run --locked -- serve
 <a id="rust-routes"></a>
 ### 2. 请求如何分配
 
-网站对外只有一套后端服务。Nginx 或 Vite 将 API 和 WebSocket 统一代理至 8001。`src/main.rs` 创建连接池、HTTP 客户端和后台任务，`src/lib.rs` 的 `build_router` 合并各模块并安装中间件。新增请求应明确是否要求管理员会话，核对生产反代和本地代理均能到达同一处理函数。
+网站对外只有一套后端服务。Nginx 或 Vite 将 API 和 WebSocket 统一代理至 8001。`src/main.rs` 创建连接池，`src/lib.rs` 的 `AppState::new` 统一构造 HTTP 客户端、终端会话和流量跟踪器，集成测试也使用这个入口。`build_router` 合并各模块并安装中间件。新增请求应明确是否要求管理员会话，核对生产反代和本地代理均能到达同一处理函数。
 
 网站接口统一挂在 `/api/v1/`。Rust 模块注册相对路径，由 `build_router` 用 `API_V1` 挂载一次。新增接口时同步更新 `backend/gateway/tests/contracts.json`。前端通过 `src/api/client.ts` 发起相对请求，下载、预览和离开页面时的上报等直接访问使用 `API_BASE`。构建参数 `VITE_API_BASE` 可填写网关地址，已有的 `/api` 后缀会自动补齐版本。
 
@@ -54,12 +54,17 @@ cargo run --locked -- serve
 | 考试、阅卷、统计、抓拍与导出 | `exams/` |
 | 上传与只读文件浏览 | `files.rs` |
 | 工作台扩展、提醒与规整 | `workspace_extra.rs`、`workspace_extra/` |
-| 备份、恢复与 WebDAV | `backup/` |
+| 备份、恢复与 WebDAV | `backup/plan.rs` 负责计划与执行结果，`backup/archive.rs` 管理恢复和文件切换 |
 | Git 接收、暂存、定时归档与 S3 上传 | `git_backup/` |
-| 证书、运维和通知 | `operations.rs`、`operations/` |
+| 证书、运维和通知 | `operations/`，证书查询、签发、材料校验和初次导入位于 `operations/certificates/` |
+| 定时调度及运行记录 | `background.rs`、`operations/jobs.rs`、`operations/jobs/` |
 | SSH 和 SFTP | `shell.rs`、`webssh.rs`、`sftp.rs` |
 | 个人服务平台 | `modules/` |
 | 搜索重建与同步 | `indexer.rs` |
+
+网关监听成功后才启动 `background.rs` 中的定时任务。各任务独立计时，指标采样会跳过错过的时刻，其他任务从本次完成起计算下一次间隔。新增内置任务时在 `operations/jobs.rs` 注册 `Job`，让自动调度和手动入口共用任务标识与互斥逻辑。无到期工作时返回 `None`，避免用空记录覆盖上一次执行结果。
+
+需要在客户端断开后继续提交的写操作通过 `background::spawn_write` 启动，正常请求仍等待结果。收到 SIGTERM 或 SIGINT 后，网关停止接收新请求和新一轮调度，给在途请求、定时任务和独立写操作合计最多 10 秒收尾。长时间操作可能被中断，写入流程仍需设计回滚或重试路径。
 
 ### 3. 接口与数据边界
 
@@ -179,6 +184,9 @@ cargo test --workspace --locked -- --test-threads=1
 
 ### 1. 目录、客户端与路由
 
+- 接口类型按业务放在 `src/api/types/`，API 模块直接引用所属文件。已有页面可继续从 `src/api/types.ts` 导入公开类型。新增类型时同步维护具名导出，避免类型文件反向引用汇总入口。
+- 后台轮询使用 `src/composables/useVisiblePolling.ts`，把收到的 `AbortSignal` 传给请求。页面隐藏或组件停用时停止刷新，恢复后只补查一次。共享请求无法直接取消时，在写回组件前检查信号。
+- 终端页的连接、标签、常用主机和 SFTP 目录状态分别由 `src/components/shell/` 下的模块管理。证书表单、PEM 校验、账户和证书列表位于 `src/components/certs/`，页面只负责组合与切换。
 - **分层**：`src/api/` 封装请求（组件不直接调用 axios）；`api/client.ts` 统一解包 `{code, message, data}`、导出 `toParams()` 过滤空查询参数并将非 0 或网络错误转为 `ApiError`，开启 `withCredentials` 携带 HttpOnly Cookie；视图与 store 只处理 `ApiError`。
 - 公开页面在 `src/router/routes.ts` 注册。开发时按路径前缀分发，生产按子域名加载同一份定义。同域页面使用 `RouterLink`，跨板块地址使用 `utils/nav.ts` 的 `areaUrl()` 或 `homeUrl()`。
 - 在路由 `meta` 中声明页面策略。允许收录的页面设置 `indexable`，由模块开关控制的页面指定 `platformModule`。令牌链接、搜索结果和后台页面保持默认禁止收录。需要恢复滚动位置的列表设置 `restoreList`，并在 `ContentPage` 上绑定 `:data-list-ready`，等待列表渲染后再恢复位置。
@@ -246,11 +254,11 @@ bash scripts/check.sh
   - `src/auth.rs`：`AuthUser` / `OptionalAuthUser` 提取器直接校验 `qingci_session` Cookie 的 SHA-256 摘要（查询 `sessions` / `users` 表）；`GET /api/v1/gateway/auth/verify` 供 Nginx `auth_request` 子请求完成全站统一 SSO 鉴权并返回 `X-Qingci-User`。
   - `src/crypto.rs`：基于 `SECRET_KEY` 的用途隔离密钥派生（HMAC-SHA256）、AES-256-GCM 文本加解密（加密剪贴板）及加盐 SHA-256 提取码哈希。
 - **模块化子系统（`src/modules/`）**：
-  - `sites.rs`：静态网站 CRUD、`.zip` / `.tar.gz` 原子发布（严格校验 Zip-Slip / 符号链接、限 5000 文件与 200 MB 解压上限、支持 `strip_root` 与 `replace`/`merge`）、单文件管理及 `/s/{slug}/` 子路径直服；变更同步 `.static-sites.tsv` 并触发 `CERT_RELOAD_CMD`。
+  - `sites.rs` 注册静态站点路由，`sites/` 分别管理归档解压、路径、文件、发布、Nginx 映射及 `/s/{slug}/` 子路径访问。同一站点的写操作串行执行。`.zip` 和 `.tar.gz` 在临时目录校验并解压，拒绝路径穿越和符号链接，限 5000 文件与 200 MB 解压总量，支持 `strip_root` 与 `replace`/`merge`。发布及失败回退的集成用例见 `tests/cases/sites.rs`。
   - `gateway_rules.rs`：自定义 301/302 重定向规则（同步 `.redirects.tsv`）与服务健康探针（60s 巡检反代与门户卡片，状态跃迁写入 `ops_audit_logs`）。
   - `portal.rs`：个人服务导航门户（公开访客仅见 `public`，管理员登录态可见 `admin` 与实时状态）、一键同步静态站/反代，以及模块开关与首页模式（`ops_kv_state.platform_modules`）。
   - `shortlinks.rs`：短链 CRUD 与 `/go/{code}` 毫秒级 302 跳转（支持过期时间与原子最大点击计数）。
   - `pastes.rs`：AES-256-GCM 加密剪贴板（`GET /api/v1/platform/pastes/s/{slug}` 对密码/阅后即焚仅返回元数据防预抓取误销毁，`POST .../unlock` 校验并消费）。
   - `fileshare.rs`：文件中转站（流式下载、SHA-256、提取码、过期清理与原子最大下载次数）。
-  - `cron.rs`：HTTP 定时任务 / Webhook 自动化（15s 调度器，拦截 `169.254.169.254` 等云元数据地址，每任务保留最近 50 条日志）。
+  - `cron.rs` 管理 HTTP 任务，`cron/dispatch.rs` 在短事务中领取任务，释放数据库连接后发起请求，最后用同一个事务写入结果和日志。每轮最多同时发送 4 个不同任务。执行状态和恢复规则见[运维中心](ops-center.md#定时任务)。
   - `traffic.rs` 统计总请求、状态码分布、平均延迟和最近 24 个 UTC 小时的流量。热门路径按 Axum 路由模板聚合，未匹配的请求统一记为 `[unmatched]`。避免把实际请求路径、令牌或查询串作为统计键。

@@ -25,27 +25,22 @@ struct Policy {
     lifetime: Duration,
 }
 
-pub(in crate::operations) fn start_rotation() {
+pub(crate) async fn rotate_logs() {
     let policy = Policy {
         bytes: env_num("LOG_MAX_BYTES", 10 << 20).clamp(1 << 20, 256 << 20) as u64,
         copies: env_num("LOG_ARCHIVES", 3).clamp(1, MAX_ARCHIVES as i64) as usize,
         lifetime: DAY * env_num("LOG_RETAIN_DAYS", 7).clamp(1, 365) as u32,
     };
-    tokio::spawn(async move {
-        loop {
-            let task = tokio::task::spawn_blocking(move || {
-                for name in FILES {
-                    if let Err(err) = rotate(&path(name), policy) {
-                        tracing::warn!(name, %err, "log rotation failed");
-                    }
-                }
-            });
-            if let Err(err) = task.await {
-                tracing::warn!(%err, "log rotation worker failed");
+    let task = tokio::task::spawn_blocking(move || {
+        for name in FILES {
+            if let Err(err) = rotate(&path(name), policy) {
+                tracing::warn!(name, %err, "log rotation failed");
             }
-            tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
+    if let Err(err) = task.await {
+        tracing::warn!(%err, "log rotation worker failed");
+    }
 }
 
 // Never follow links, operate on a pipe, or truncate anything linked elsewhere.

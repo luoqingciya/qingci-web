@@ -1,6 +1,6 @@
 /** 聚合搜索 API（规划书第十二章）。 */
 import { http } from './client'
-import type { SearchKind, SearchResult } from './types'
+import type { SearchKind, SearchResult } from './types/search'
 
 export interface SearchQuery {
   q: string

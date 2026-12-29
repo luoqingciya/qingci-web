@@ -1,0 +1,268 @@
+/* 只作用于证书页的列表和原生弹窗。 */
+.cert-panel.panel-block {
+  padding: var(--space-5);
+}
+.cert-panel .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  font-size: var(--text-xs);
+}
+:is(.cert-panel, .cert-dialog) .input {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-input);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+.cert-dialog .textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+.cert-dialog .code-area {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+}
+:is(.cert-panel, .cert-dialog) .cert-domains li {
+  max-width: 100%;
+  font-family: ui-monospace, monospace;
+  color: var(--color-text-secondary);
+  font-size: .84rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  padding: .12rem .45rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
+}
+:is(.cert-panel, .cert-dialog) .cert-domains {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem .7rem;
+}
+
+.cert-panel .table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+.cert-panel .data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-sm);
+}
+.cert-panel .data-table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--color-surface);
+  text-align: left;
+  padding: 0.55rem 0.55rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-dim);
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+.cert-panel .data-table tbody th,
+.cert-panel .data-table tbody td {
+  padding: 0.6rem 0.55rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--color-border-soft);
+}
+.cert-panel .data-table tbody th {
+  min-width: 9rem;
+  white-space: normal;
+  word-break: keep-all;
+}
+.cert-panel .num-col {
+  text-align: center;
+  white-space: nowrap;
+}
+.cert-panel .actions-head {
+  text-align: right;
+}
+.cert-panel .cell-title {
+  font-weight: 500;
+}
+.cert-panel .cell-sub {
+  font-size: 0.75rem;
+  margin-top: 0.15rem;
+}
+.cert-panel .actions-cell {
+  white-space: nowrap;
+  text-align: right;
+}
+
+@container (width < 640px) {
+  .cert-panel .table-wrapper {
+    overflow-x: hidden;
+  }
+  .cert-panel .data-table,
+  .cert-panel .data-table tbody,
+  .cert-panel .data-table tr,
+  .cert-panel .data-table th,
+  .cert-panel .data-table td {
+    display: block;
+    width: 100%;
+  }
+  .cert-panel .data-table thead {
+    display: none;
+  }
+  .cert-panel .data-table tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.85rem;
+    margin-bottom: 0.75rem;
+    border: 1px solid var(--color-border-soft);
+    border-radius: var(--radius-sm);
+    background: var(--color-input);
+  }
+  .cert-panel .data-table tbody tr:last-child {
+    margin-bottom: 0;
+  }
+  .cert-panel .data-table tbody th {
+    min-width: 0;
+    padding: 0 0 0.45rem;
+    border-bottom: 1px solid var(--color-border-soft);
+    word-break: break-word;
+  }
+  .cert-panel .data-table tbody td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.15rem 0;
+    border-bottom: none;
+    text-align: right;
+  }
+  .cert-panel .data-table tbody td::before {
+    content: attr(data-label);
+    color: var(--color-text-dim);
+    font-size: var(--text-xs);
+    text-align: left;
+    flex-shrink: 0;
+  }
+  .cert-panel .data-table tbody td.actions-cell {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
+    margin-top: 0.15rem;
+    border-top: 1px solid var(--color-border-soft);
+  }
+  .cert-panel .data-table tbody td.actions-cell::before {
+    content: none;
+  }
+}
+:is(.cert-panel, .cert-dialog) .link-btn {
+  background: none;
+  border: none;
+  padding: 0 0.35rem;
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+:is(.cert-panel, .cert-dialog) .link-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+:is(.cert-panel, .cert-dialog) .link-btn--danger {
+  color: var(--color-danger);
+}
+
+.cert-panel .pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.52rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cert-panel .pill--ok { background: var(--color-ok-bg); color: var(--color-ok); border: 1px solid var(--color-ok-soft); }
+.cert-panel .pill--warn { background: var(--color-warn-bg); color: var(--color-warn); border: 1px solid var(--color-warn-soft); }
+.cert-panel .pill--danger { background: var(--color-danger-bg); color: var(--color-danger); border: 1px solid var(--color-danger-soft); }
+.cert-panel .pill--info { background: var(--color-accent-soft); color: var(--color-accent); border: 1px solid var(--color-accent-border); }
+.cert-panel .pill--muted { background: var(--color-surface-soft); color: var(--color-text-muted); border: 1px solid var(--color-border); }
+
+.cert-dialog.modal {
+  width: min(580px, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 14px);
+  background: var(--color-surface-modal);
+  color: var(--color-text);
+  box-shadow: var(--shadow-popover);
+}
+.cert-dialog.modal--wide {
+  width: min(720px, calc(100vw - 2rem));
+}
+.cert-dialog.modal[open] {
+  display: block;
+}
+.cert-dialog.modal:modal {
+  overscroll-behavior: contain;
+}
+.cert-dialog.modal::backdrop {
+  background: var(--color-overlay);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.cert-dialog .modal__form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1.35rem;
+}
+.cert-dialog .modal__title {
+  margin: 0 0 0.2rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.cert-dialog .form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+.cert-dialog .field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+.cert-dialog .checks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  font-size: var(--text-xs);
+}
+.cert-dialog .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+.cert-dialog .modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  margin-top: 0.35rem;
+}
+
+@media (max-width: 40rem) {
+  .cert-panel.panel-block { padding: 1rem; }
+  .cert-dialog .form-row { grid-template-columns: 1fr; }
+}

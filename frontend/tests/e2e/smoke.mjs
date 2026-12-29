@@ -81,8 +81,14 @@ const ADMIN_SHOTS = [
   { name: 'admin-maintenance', path: '/admin/maintenance', width: 1440 },
   { name: 'admin-ops-jobs', path: '/admin/ops?tab=jobs', width: 1440 },
   { name: 'admin-ops-mobile', path: '/admin/ops?tab=jobs', width: 375 },
+  { name: 'admin-tools-cron', path: '/admin/tools?tab=cron', width: 1440 },
   { name: 'admin-server', path: '/admin/server', width: 1440 },
   { name: 'admin-backup', path: '/admin/backup', width: 1440 },
+  { name: 'admin-shell', path: '/admin/shell', width: 1440 },
+  { name: 'admin-shell-mobile', path: '/admin/shell', width: 375 },
+  { name: 'admin-certs', path: '/admin/certs', width: 1440 },
+  { name: 'admin-certs-mobile', path: '/admin/certs', width: 375 },
+  { name: 'admin-sites', path: '/admin/sites', width: 1440 },
   { name: 'admin-security', path: '/admin/security' },
 ]
 
@@ -245,6 +251,34 @@ async function evaluate(sessionId, expression) {
   return result.result?.value
 }
 
+/** 用暂停的本机任务核对两个入口读取的是同一次手动运行。 */
+async function checkHttpJob(sessionId) {
+  const api = '/api/v1/platform/cron'
+  const id = await evaluate(sessionId, `fetch('${api}', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({name: '端到端健康检查', enabled: false, notify_on_failure: false,
+      url: 'http://127.0.0.1:8001/api/v1/health/db'})
+  }).then(r => r.json()).then(v => v.data?.id)`)
+  if (!Number.isInteger(id)) throw new Error('未创建测试 HTTP 任务')
+  try {
+    await send('Page.navigate', { url: APP + '/admin/tools?tab=cron' }, sessionId)
+    const row = "[...document.querySelectorAll('tbody tr')].find(r => r.innerText.includes('端到端健康检查'))"
+    await waitFor(sessionId, `${row}?.innerText.includes('尚未执行') && ${row}.querySelector('button:enabled')`, '新建 HTTP 任务')
+    await evaluate(sessionId, `${row}.querySelector('button').click()`)
+    await waitFor(sessionId, `${row}?.innerText.includes('执行成功 (200)')`, '手动执行 HTTP 任务')
+    await evaluate(sessionId, `${row}.querySelectorAll('button')[1].click()`)
+    await waitFor(sessionId, "document.querySelector('dialog[open] .log-list')?.innerText.includes('手动 · HTTP 200')", '实用工具执行日志')
+    await send('Page.navigate', { url: APP + '/admin/ops?tab=jobs' }, sessionId)
+    const item = "[...document.querySelectorAll('.overview article')].find(a => a.innerText.includes('端到端健康检查'))"
+    await waitFor(sessionId, `${item}?.innerText.includes('执行成功')`, '运维中心同步执行结果')
+    await evaluate(sessionId, `${item}.querySelector('button[aria-expanded]').click()`)
+    await waitFor(sessionId, `${item}?.querySelector('.history-row')?.innerText.includes('HTTP 200')`, '运维中心执行日志')
+    console.log('HTTP 任务手动执行和两处记录核对通过')
+  } finally {
+    await evaluate(sessionId, `fetch('${api}/${id}', {method: 'DELETE'})`)
+  }
+}
+
 /** 轮询等待页面满足条件。 */
 async function waitFor(sessionId, expression, label, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs
@@ -328,6 +362,7 @@ async function checkAdminForms(sessionId) {
   await waitFor(sessionId, "document.querySelectorAll('.release-panel dd').length >= 3 && document.querySelectorAll('.overview article .row').length >= 5", '部署信息和运维任务')
   await evaluate(sessionId, clickSelector('.overview article button[aria-expanded]'))
   await waitFor(sessionId, "!!document.querySelector('.overview article .history')", '展开任务记录')
+  await checkHttpJob(sessionId)
   await send('Page.navigate', { url: APP + '/admin/backup' }, sessionId)
   await waitFor(sessionId, clickProbe('本机快照'), '备份记录切换')
   await evaluate(sessionId, clickByText('本机快照'))
@@ -342,6 +377,20 @@ async function checkAdminForms(sessionId) {
   }
   console.log('部署版本、任务记录、备份状态与演练结果通过')
   console.log('证书弹窗提示、站点表单校验与运维草稿：OK')
+
+  // Exercise the actual tab/mount lifecycle without entering credentials or connecting to SSH.
+  await send('Page.navigate', { url: APP + '/admin/shell' }, sessionId)
+  const active = '.tab-list [role=tab][aria-selected=true]'
+  await waitFor(sessionId, "document.querySelectorAll('.terminal-mount').length === 1 && !!document.querySelector('.tab-add')", '终端初始化')
+  await evaluate(sessionId, clickSelector('.tab-add'))
+  await waitFor(sessionId, `document.querySelectorAll('.terminal-mount').length === 2 &&
+    document.querySelector('${active}')?.textContent.includes('终端 2') &&
+    document.querySelector('.connect-card')?.offsetWidth > 0`, '新增标签并打开连接配置')
+  await evaluate(sessionId, clickSelector('[aria-label=关闭配置]'))
+  await evaluate(sessionId, clickSelector(active + ' .tab-item__close'))
+  await waitFor(sessionId, `document.querySelectorAll('.terminal-mount').length === 1 &&
+    document.querySelector('${active}')?.textContent.includes('终端 1')`, '关闭标签并恢复前一个终端')
+  console.log('终端标签、连接配置与关闭通过')
 }
 
 async function checkRequestProtection(sessionId) {

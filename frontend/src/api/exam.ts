@@ -1,32 +1,34 @@
 /** 考试 API（规划书第十一章）。 */
 import { API_BASE, http, LONG_TIMEOUT_MS, toParams } from './client'
+import type { ListQuery, Paged } from './types/common'
 import type {
-  ClientInfoPayload,
   Exam,
   ExamListQuery,
   ExamQuestion,
-  ExamResult,
-  ExamStatistics,
   ExamWritePayload,
   JudgeResult,
-  ListQuery,
-  MonitorOverview,
-  Paged,
-  Participant,
-  ProctorEventPayload,
   PurgePreview,
   QuestionWritePayload,
-  StartExamResult,
-  StudentReport,
-  SubmissionDetail,
-  SubmissionRow,
-  SubmissionSnapshot,
-  SubmissionSummary,
   TakeInfo,
   WrongBookData,
   WrongReviewResult,
   WrongSolution,
-} from './types'
+} from './types/exam'
+import type {
+  ExamResult,
+  Participant,
+  StartExamResult,
+  SubmissionDetail,
+  SubmissionRow,
+  SubmissionSummary,
+} from './types/submissions'
+import type {
+  ClientInfoPayload,
+  MonitorOverview,
+  ProctorEventPayload,
+  SubmissionSnapshot,
+} from './types/proctor'
+import type { ExamStatistics, StudentReport } from './types/reports'
 
 // ---------------- 后台 ----------------
 
@@ -34,8 +36,8 @@ export function fetchExams(query: ExamListQuery = {}): Promise<Paged<Exam>> {
   return http.get<Paged<Exam>>('/exam/exams', { params: toParams(query) })
 }
 
-export function fetchExam(id: number): Promise<Exam> {
-  return http.get<Exam>(`/exam/exams/${id}`)
+export function fetchExam(id: number, signal?: AbortSignal): Promise<Exam> {
+  return http.get<Exam>(`/exam/exams/${id}`, { signal })
 }
 
 export function createExam(payload: ExamWritePayload): Promise<Exam> {
@@ -372,15 +374,15 @@ export function uploadProctorSnapshot(
 }
 
 /** 监控面板聚合数据（后台，10 秒轮询）。 */
-export function fetchMonitorOverview(examId: number): Promise<MonitorOverview> {
-  return http.get<MonitorOverview>(`/exam/exams/${examId}/monitor`)
+export function fetchMonitorOverview(examId: number, signal?: AbortSignal): Promise<MonitorOverview> {
+  return http.get<MonitorOverview>(`/exam/exams/${examId}/monitor`, { signal })
 }
 
 /** 某份答卷的抓拍列表（后台）。 */
 export function fetchSubmissionSnapshots(
-  submissionId: number,
+  submissionId: number, signal?: AbortSignal,
 ): Promise<{ submission_id: number; items: SubmissionSnapshot[] }> {
-  return http.get(`/exam/submissions/${submissionId}/snapshots`)
+  return http.get(`/exam/submissions/${submissionId}/snapshots`, { signal })
 }
 
 /** 抓拍图片的鉴权访问地址（`<img src>` 直接用，Cookie 由浏览器自动带上）。 */

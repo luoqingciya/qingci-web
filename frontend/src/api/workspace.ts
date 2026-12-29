@@ -1,17 +1,16 @@
 /** 工作台 API（规划书第十章）：待办、笔记、仪表盘、AI。 */
 import { http, LONG_TIMEOUT_MS, toParams } from './client'
+import type { ListQuery, Paged } from './types/common'
 import type {
   AIParsedTodo,
   AIStatus,
   Dashboard,
-  ListQuery,
   Note,
   NoteWritePayload,
-  Paged,
   Todo,
   TodoListQuery,
   TodoWritePayload,
-} from './types'
+} from './types/workspace'
 
 /** 客户端时区偏移（分钟，JS getTimezoneOffset 语义），用于服务端计算「今日」。 */
 export function clientTzOffsetMinutes(): number {

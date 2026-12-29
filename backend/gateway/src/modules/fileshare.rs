@@ -202,7 +202,7 @@ async fn upload_drop(
     };
 
     // 发布文件后即便客户端断开也要完成入库或清理，不覆盖同名的旧文件。
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
         let full_path = state.config.drops_dir.join(&stored_name);
         let dest = full_path.clone();
         tokio::task::spawn_blocking(move || file.persist_noclobber(dest))

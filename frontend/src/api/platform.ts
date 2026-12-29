@@ -406,8 +406,9 @@ export interface CronJob {
   timeout_secs: number
   expected_status: number
   notify_on_failure: boolean
+  running: boolean
   last_run_at: string | null
-  last_status: string
+  last_status: 'pending' | 'ok' | 'failed'
   last_http_code: number | null
   last_duration_ms: number | null
   last_error: string
@@ -427,8 +428,8 @@ export interface CronLog {
   created_at: string
 }
 
-export function fetchCronJobs(): Promise<CronJob[]> {
-  return http.get<CronJob[]>('/platform/cron')
+export function fetchCronJobs(signal?: AbortSignal): Promise<CronJob[]> {
+  return http.get<CronJob[]>('/platform/cron', { signal })
 }
 
 export function createCronJob(payload: Partial<CronJob> & { name: string; url: string }): Promise<CronJob> {
@@ -453,8 +454,8 @@ export function runCronJobNow(id: number): Promise<{
   return http.post(`/platform/cron/${id}/run`, {}, { timeout: 90_000 })
 }
 
-export function fetchCronLogs(id: number): Promise<CronLog[]> {
-  return http.get<CronLog[]>(`/platform/cron/${id}/logs`)
+export function fetchCronLogs(id: number, signal?: AbortSignal): Promise<CronLog[]> {
+  return http.get<CronLog[]>(`/platform/cron/${id}/logs`, { signal })
 }
 
 // ---------------- Rust 网关流量可观测性 ----------------

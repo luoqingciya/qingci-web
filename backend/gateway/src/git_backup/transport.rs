@@ -182,7 +182,7 @@ pub(super) async fn upload(
         .await
         .map_err(|_| bad("推送超时"))??;
     let slug = slug.to_owned();
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
         let _permit = permit;
         let (_guard, dir, mut repo) = edit(&slug)?;
         let (_shared, p) = read_policy()?;

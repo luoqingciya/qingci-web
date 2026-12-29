@@ -445,16 +445,6 @@ pub(super) async fn notify_db_offline(s: &AppState) -> bool {
     tracing::warn!(smtp, webhook, "MySQL 连接异常，使用最近一次告警配置直发");
     smtp || webhook
 }
-pub(super) fn schedule(s: Shared) {
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        loop {
-            jobs::scheduled(&s, "checks").await;
-            tokio::time::sleep(Duration::from_secs(300)).await;
-        }
-    });
-}
-
 // Reuse the gateway's minute probes. Include no endpoint URLs or credentials in notifications.
 async fn check_services(s: &AppState, cfg: &Value) -> Result<bool, ApiError> {
     let mut unavailable = Vec::new();

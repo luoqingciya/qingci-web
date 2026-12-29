@@ -4,7 +4,7 @@ import { lowDisk } from '../../utils/serverAlerts'
  * 后台服务器状态监控页（底层系统指标由 Rust `qingci_accel` / `sysinfo` 实时采集）。
  */
 import { useChart, readChartTheme, type ChartOption } from '../../composables/useEcharts'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 
 import {
   fetchServerHistory,
@@ -23,14 +23,10 @@ import { areaPath } from '../../utils/nav'
 const MAX_SAMPLES = 30
 const POLL_INTERVAL_MS = 5000
 
-const loading = ref(true)
-const refreshing = ref(false)
 const error = ref<string | null>(null)
 const status = shallowRef<ServerStatus | null>(null)
 const autoRefresh = ref(true)
 const health = useAdminHealth()
-let disposed = false
-let pending = false
 
 const chartEl = ref<HTMLElement | null>(null)
 
@@ -183,18 +179,12 @@ const chartOption = computed<ChartOption>(() => {
 })
 useChart(chartEl, chartOption)
 
-async function load(silent = false): Promise<void> {
-  if (pending || disposed) return
-  pending = true
-  if (silent && status.value) {
-    refreshing.value = true
-  } else {
-    loading.value = true
-  }
+const { refresh: load, pending } = useVisiblePolling(autoRefresh, POLL_INTERVAL_MS, async (signal, trigger) => {
+  const silent = trigger !== 'manual'
   if (!silent) error.value = null
   try {
     const result = await health.readServer()
-    if (disposed) return
+    if (signal.aborted) return
     status.value = result
     error.value = null
     pushSample(result)
@@ -203,22 +193,14 @@ async function load(silent = false): Promise<void> {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : '加载服务器状态失败'
-    if (!status.value) error.value = msg
-  } finally {
-    pending = false
-    loading.value = false
-    refreshing.value = false
+    if (!signal.aborted && !status.value) error.value = msg
   }
-}
-
-useVisiblePolling(autoRefresh, POLL_INTERVAL_MS, () => void load(true))
+})
+const loading = computed(() => !status.value && pending.value)
+const refreshing = computed(() => !!status.value && pending.value)
 
 onMounted(() => {
   setPageMeta({ title: '服务器状态' })
-})
-
-onUnmounted(() => {
-  disposed = true
 })
 </script>
 
@@ -231,7 +213,7 @@ onUnmounted(() => {
           <input v-model="autoRefresh" type="checkbox" />
           <span>每 5 秒自动刷新</span>
         </label>
-        <button class="button button--sm" type="button" :disabled="loading || refreshing" @click="load(true)">
+        <button class="button button--sm" type="button" :disabled="loading || refreshing" @click="load()">
           {{ refreshing ? '刷新中…' : '立即刷新' }}
         </button>
       </div>
@@ -244,7 +226,7 @@ onUnmounted(() => {
       title="获取服务器状态失败"
       :description="error"
       action-label="重试"
-      @action="load(false)"
+      @action="load()"
     />
 
     <template v-else-if="status">

@@ -3,12 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qingci_gateway::config::GatewayConfig;
-use qingci_gateway::modules::spawn_background_tasks;
-use qingci_gateway::modules::traffic::TrafficTracker;
-use qingci_gateway::webssh::WebSshState;
 use qingci_gateway::{build_router, AppState};
 use sqlx::mysql::MySqlPoolOptions;
-use tracing::info;
+use tokio::sync::watch;
+use tracing::{info, warn};
 
 #[tokio::main]
 async fn main() {
@@ -36,26 +34,7 @@ async fn main() {
         .connect_lazy(&cfg.database_url)
         .expect("Invalid DATABASE_URL for SQLx MySQL pool");
 
-    let webssh = Arc::new(WebSshState::new(
-        &cfg.secret_key,
-        cfg.cors_origins.clone(),
-        cfg.webssh_max_sessions,
-        cfg.webssh_idle_timeout_secs,
-    ));
-
-    let http_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-        .expect("Failed to initialize reqwest client");
-
-    let state = Arc::new(AppState {
-        config: cfg,
-        db,
-        webssh,
-        http_client,
-        traffic: Arc::new(TrafficTracker::new()),
-    });
+    let state = Arc::new(AppState::new(cfg, db));
 
     if args.first().is_some_and(|c| c != "serve") {
         if let Err(e) = cli::run(&state, &args).await {
@@ -73,12 +52,6 @@ async fn main() {
         std::fs::create_dir_all(path).expect("无法创建数据目录");
     }
     qingci_gateway::operations::load_protection(&state).await;
-    qingci_gateway::operations::start(state.clone());
-    qingci_gateway::workspace_extra::start(state.clone());
-    qingci_gateway::backup::start(state.clone());
-    qingci_gateway::git_backup::start(state.clone());
-    spawn_background_tasks(state.clone());
-
     let app = build_router(state.clone());
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -92,10 +65,41 @@ async fn main() {
         state.config.sites_dir.display(),
         state.config.drops_dir.display(),
     );
-    axum::serve(
+    let (shutdown, mut stop) = watch::channel(());
+    let workers = qingci_gateway::background::run(state, stop.clone());
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await
-    .expect("Server error");
+    .with_graceful_shutdown(async move {
+        let _ = stop.changed().await;
+    });
+    let service = async { server.await.expect("Server error") };
+    tokio::pin!(service, workers);
+    tokio::select! {
+        () = &mut service => return,
+        () = &mut workers => panic!("后台调度器意外停止"),
+        () = shutdown_signal() => { shutdown.send_replace(()); }
+    }
+    let drain = async {
+        tokio::join!(service, workers);
+        qingci_gateway::background::drain_writes().await;
+    };
+    // Leave time for the container entrypoint to stop MySQL and Meilisearch.
+    if tokio::time::timeout(Duration::from_secs(10), drain)
+        .await
+        .is_err()
+    {
+        warn!("等待在途请求和后台任务结束超时");
+    }
+}
+
+async fn shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM");
+    tokio::select! {
+        _ = terminate.recv() => {},
+        _ = tokio::signal::ctrl_c() => {},
+    }
+    info!("网关停止接收新请求和定时任务");
 }

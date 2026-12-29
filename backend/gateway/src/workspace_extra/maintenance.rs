@@ -1,6 +1,5 @@
 use super::*;
 use sqlx::{Connection, MySqlConnection};
-use tokio::time::{sleep, Duration as Delay};
 
 async fn settings(state: &AppState) -> Result<(i64, u32)> {
     let cfg = operations::runtime(state).await?;
@@ -45,24 +44,26 @@ pub(super) async fn status(_: AuthUser, State(state): App) -> Result {
 }
 
 pub(super) async fn run(_: AuthUser, State(state): App) -> Result {
-    let report = run_maintenance(&state).await;
-    record(&state, "manual", &report).await;
-    Ok(private_response(report?))
+    let job = operations::Job::Maintenance;
+    let slot = job.reserve()?;
+    crate::background::spawn_write(async move {
+        let _slot = slot;
+        let report = run_maintenance(&state, false).await;
+        if !report.as_ref().is_ok_and(|v| v["skipped"] == true) {
+            let detail = report
+                .as_ref()
+                .ok()
+                .map(|v| format!("已分析 {} 张表", v["analyzed_tables"]));
+            job.record(&state, false, detail.as_deref()).await;
+        }
+        Ok(private_response(report?))
+    })
+    .await
+    .map_err(|_| ApiError::internal("维护任务中断"))?
 }
 
-pub(crate) async fn run_maintenance(state: &AppState) -> Result<Value> {
-    run_once(state, "manual", false).await
-}
-
-async fn record(state: &AppState, trigger: &str, result: &Result<Value>) {
-    if result.as_ref().is_ok_and(|v| v["skipped"] == true) {
-        return;
-    }
-    let detail = match result {
-        Ok(report) => format!("已分析 {} 张表", report["analyzed_tables"]),
-        Err(_) => "数据库维护失败，请检查运行日志".into(),
-    };
-    operations::record_job(state, "maintenance", trigger, result.is_ok(), &detail).await;
+pub(crate) async fn run_maintenance(state: &AppState, automatic: bool) -> Result<Value> {
+    run_once(state, if automatic { "auto" } else { "manual" }, false).await
 }
 
 pub async fn maintain(state: &AppState, dry_run: bool) -> Result<Value> {
@@ -71,6 +72,10 @@ pub async fn maintain(state: &AppState, dry_run: bool) -> Result<Value> {
 
 async fn run_once(state: &AppState, trigger: &str, dry_run: bool) -> Result<Value> {
     let (hours, retention) = settings(state).await?;
+    // Disabled maintenance must not open a dedicated MySQL connection on every poll.
+    if trigger == "auto" && hours == 0 {
+        return Ok(json!({"skipped":true,"reason":"未到巡检时间"}));
+    }
     // 专用连接持有 MySQL 命名锁。任务被中止时连接直接关闭，锁不会随池连接泄漏。
     let mut conn = MySqlConnection::connect(&state.config.database_url).await?;
     let lock: Option<i64> = sqlx::query_scalar("SELECT GET_LOCK('qingci_db_maintenance',0)")
@@ -85,10 +90,18 @@ async fn run_once(state: &AppState, trigger: &str, dry_run: bool) -> Result<Valu
         let last = prev["ran_at"]
             .as_str()
             .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok());
-        if hours == 0 || last.is_some_and(|ts| ts + Duration::hours(hours) > now) {
+        if last.is_some_and(|ts| ts + Duration::hours(hours) > now) {
             return Ok(json!({"skipped":true,"reason":"未到巡检时间"}));
         }
     }
+    // Purging orphan files must not race a backup or restore of the uploads tree.
+    let _guard = match crate::backup::lock() {
+        Ok(guard) => guard,
+        Err(_) if trigger == "auto" => {
+            return Ok(json!({"skipped":true,"reason":"备份或恢复任务正在执行"}))
+        }
+        Err(err) => return Err(err),
+    };
     let audit_days: Option<i32> =
         sqlx::query_scalar("SELECT audit_retain_days FROM ops_alert_configs ORDER BY id LIMIT 1")
             .fetch_optional(&mut conn)
@@ -181,19 +194,4 @@ async fn run_once(state: &AppState, trigger: &str, dry_run: bool) -> Result<Valu
         ON DUPLICATE KEY UPDATE value_json=?,updated_at=UTC_TIMESTAMP()").bind(&text).bind(&text).execute(&mut conn).await?;
     conn.close().await?;
     Ok(result)
-}
-
-// 动态开关与间隔在下次检查生效，不依赖外部 cron 或进程重启。
-pub fn start(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        sleep(Delay::from_secs(60)).await;
-        loop {
-            let result = run_once(&state, "auto", false).await;
-            record(&state, "auto", &result).await;
-            if let Err(e) = result {
-                tracing::warn!("database maintenance failed: {e:?}");
-            }
-            sleep(Delay::from_secs(300)).await;
-        }
-    });
 }

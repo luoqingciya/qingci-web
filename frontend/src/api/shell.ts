@@ -76,8 +76,8 @@ export function clearSshFingerprint(id: number): Promise<SshHost> {
   return http.delete<SshHost>(`/shell/hosts/${id}/fingerprint`)
 }
 
-export function issueSshTicket(payload: SshTicketPayload): Promise<SshTicketResult> {
-  return http.post<SshTicketResult>('/shell/ticket', payload)
+export function issueSshTicket(payload: SshTicketPayload, signal?: AbortSignal): Promise<SshTicketResult> {
+  return http.post<SshTicketResult>('/shell/ticket', payload, { signal })
 }
 
 /** WebSSH 使用与票据请求相同的网关，按页面或网关协议选择 ws / wss。 */

@@ -2,7 +2,6 @@ use super::storage::Storage;
 use super::*;
 use crate::secrets::{decrypt, encrypt};
 use chrono::TimeDelta;
-use tokio::sync::Semaphore;
 
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Target {
@@ -161,7 +160,8 @@ pub(super) async fn manual(
     Path(slug): Path<String>,
 ) -> Result {
     // A browser timeout must not interrupt an upload or lose its receipt.
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
+        let _slot = crate::operations::Job::Git.reserve()?;
         let repo = run(&slug, Trigger::Single)
             .await?
             .ok_or_else(|| bad("此仓库暂无推送"))?;
@@ -182,12 +182,39 @@ enum Trigger {
     Pending,
 }
 impl Trigger {
+    fn on_busy(self) -> Result<Option<Repo>> {
+        if matches!(self, Self::Scheduled) {
+            Ok(None)
+        } else {
+            Err(busy())
+        }
+    }
+
     fn eligible(self, cfg: &Settings, repo: &Repo) -> bool {
         match self {
             Self::Single => true,
             Self::Scheduled => cfg.due(repo, Utc::now()),
             Self::Pending => cfg.plan.enabled && cfg.pending_since(repo).is_some(),
         }
+    }
+
+    // A push may have reverted every change while the object store was
+    // processing this PUT. A cancelled automatic backup needs no retry or
+    // alarm. A manual caller still needs the actual result of its request.
+    fn put_failed(
+        self,
+        dir: &FsPath,
+        cfg: &Settings,
+        snapshot: &Repo,
+        latest: &mut Repo,
+        message: String,
+    ) -> Result<Option<Repo>> {
+        if latest.refs_hash == snapshot.refs_hash || cfg.pending_since(latest).is_some() {
+            failure(dir, latest, &message)?;
+        } else if matches!(self, Self::Scheduled) {
+            return Ok(None);
+        }
+        Err(bad(message))
     }
 }
 pub(crate) fn schedule_summary() -> Result<(bool, i64)> {
@@ -197,7 +224,7 @@ pub(crate) fn schedule_summary() -> Result<(bool, i64)> {
         cfg.plan.interval_hours,
     ))
 }
-pub(super) async fn tick() -> Result<usize> {
+pub(crate) async fn tick() -> Result<usize> {
     scan(Trigger::Scheduled).await
 }
 pub(crate) async fn run_pending() -> Result<usize> {
@@ -236,15 +263,15 @@ async fn scan(trigger: Trigger) -> Result<usize> {
     }
 }
 
-// Only one pack job per server. New pushes can proceed during S3 transfer.
+// Job::Git serializes packing. New pushes can proceed during S3 transfer.
 // A receipt may clear the dirty flag only for the snapshot it actually covered.
-static PACK: Semaphore = Semaphore::const_new(1);
 async fn run(slug: &str, trigger: Trigger) -> Result<Option<Repo>> {
-    let _slot = PACK
-        .try_acquire()
-        .map_err(|_| ApiError::conflict("已有 Git 备份正在执行"))?;
-    let (guard, dir, mut repo) = edit(slug)?;
-    let _job = lock(&dir.join("backup.lock"))?;
+    let Some((guard, dir, mut repo)) = try_edit(slug)? else {
+        return trigger.on_busy();
+    };
+    let Some(_job) = try_lock(&dir.join("backup.lock"))? else {
+        return trigger.on_busy();
+    };
     let config = settings()?;
     if repo.receiving {
         transport::reconcile(&dir, &mut repo).await?;
@@ -287,24 +314,18 @@ async fn run(slug: &str, trigger: Trigger) -> Result<Option<Repo>> {
     drop(guard);
     let bytes = bundle.bytes;
     let outcome = storage.put(&key, bundle).await;
-    // A push or token change may have happened during the transfer. Wait for
-    // its write lock outside the async runtime and merge into current state.
+    // Merge into the latest state after any concurrent push or token change.
+    // An unbounded blocking flock would also prevent Tokio from shutting down.
     let lock_path = dir.join("write.lock");
-    let _guard = tokio::task::spawn_blocking(move || {
-        let file = File::options().read(true).write(true).open(lock_path)?;
-        file.lock()?;
-        std::io::Result::Ok(file)
-    })
-    .await
-    .map_err(io)?
-    .map_err(io)?;
+    let _guard = loop {
+        if let Some(file) = try_lock(&lock_path)? {
+            break file;
+        }
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    };
     let mut latest = Repo::load(&dir)?;
     if let Err(message) = outcome {
-        // A concurrent push may already have restored the previous snapshot.
-        if latest.refs_hash == repo.refs_hash || config.pending_since(&latest).is_some() {
-            failure(&dir, &mut latest, &message)?;
-        }
-        return Err(bad(message));
+        return trigger.put_failed(&dir, &config, &repo, &mut latest, message);
     }
     record_success(&mut latest, &repo, &config, key, bytes);
     latest.save(&dir)?;
@@ -342,6 +363,16 @@ fn failure(dir: &FsPath, repo: &mut Repo, message: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn scheduled_scan_defers_busy_repos_but_manual_requests_report_conflict() {
+        let dir = repo_dir("busy").unwrap();
+        directory(&dir).unwrap();
+        let _guard = lock(&dir.join("write.lock")).unwrap();
+        assert!(run("busy", Trigger::Scheduled).await.unwrap().is_none());
+        assert!(run("busy", Trigger::Single).await.is_err());
+        assert!(run("busy", Trigger::Pending).await.is_err());
+    }
 
     fn hourly() -> Settings {
         let mut cfg = settings().unwrap();
@@ -388,6 +419,29 @@ mod tests {
         repo.record_refs(Some("a".into()), at(260));
         assert!(!cfg.due(&repo, at(340)));
         assert_eq!(repo.status.last_key.as_deref(), Some("a.bundle"));
+    }
+
+    #[test]
+    fn reverted_push_during_failed_upload_does_not_raise_a_scheduled_alarm() {
+        let cfg = hourly();
+        let mut snapshot = delivered(&cfg);
+        snapshot.record_refs(Some("b".into()), at(90));
+        begin_upload(&root(), &mut snapshot).unwrap();
+        let mut latest = Repo::load(&root()).unwrap();
+        latest.record_refs(Some("a".into()), at(151));
+        assert!(Trigger::Scheduled
+            .put_failed(&root(), &cfg, &snapshot, &mut latest, "503".into())
+            .unwrap()
+            .is_none());
+        assert!(Trigger::Single
+            .put_failed(&root(), &cfg, &snapshot, &mut latest, "503".into())
+            .is_err());
+        assert!(latest.status.last_error.is_none() && latest.retry_after.is_none());
+        latest.record_refs(Some("c".into()), at(152));
+        assert!(Trigger::Scheduled
+            .put_failed(&root(), &cfg, &snapshot, &mut latest, "503".into())
+            .is_err());
+        assert!(latest.status.last_error.is_some() && latest.retry_after.is_some());
     }
 
     #[test]

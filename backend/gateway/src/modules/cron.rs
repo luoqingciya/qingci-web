@@ -1,18 +1,21 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration as StdDuration, Instant};
 
 use axum::extract::{Path, State};
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use chrono::{NaiveDateTime, Timelike, Utc};
+use chrono::{NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::AuthUser;
 use crate::response::{ok, to_iso8601, to_iso8601_opt, ApiError};
 use crate::AppState;
+
+mod dispatch;
+pub use dispatch::run_due_jobs;
+pub(crate) use dispatch::{active_claim, run_due_jobs_until};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct CronJobRow {
@@ -83,6 +86,7 @@ fn job_to_json(r: CronJobRow) -> Value {
         "notify_on_failure": r.notify_on_failure,
         "last_run_at": to_iso8601_opt(r.last_run_at),
         "last_status": r.last_status,
+        "running": active_claim(&r.last_status, r.last_run_at, Utc::now().naive_utc()),
         "last_http_code": r.last_http_code,
         "last_duration_ms": r.last_duration_ms,
         "last_error": r.last_error,
@@ -186,6 +190,30 @@ const JOB_SELECT: &str =
      last_run_at, last_status, last_http_code, last_duration_ms, last_error, created_at, updated_at \
      FROM platform_cron_jobs";
 
+// Edits, deletions and dispatch all inspect the same locked row. This keeps a
+// concurrent edit from overwriting a newer configuration or losing a receipt.
+async fn lock_job(
+    conn: &mut sqlx::MySqlConnection,
+    id: i64,
+) -> Result<Option<CronJobRow>, ApiError> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{JOB_SELECT} WHERE id=? FOR UPDATE"
+    )))
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+async fn editable_job(conn: &mut sqlx::MySqlConnection, id: i64) -> Result<CronJobRow, ApiError> {
+    let job = lock_job(conn, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("定时任务不存在"))?;
+    if active_claim(&job.last_status, job.last_run_at, Utc::now().naive_utc()) {
+        return Err(ApiError::conflict("该任务正在执行，请稍后再修改或删除"));
+    }
+    Ok(job)
+}
+
 async fn list_jobs(
     _user: AuthUser,
     State(state): State<Arc<AppState>>,
@@ -282,16 +310,8 @@ async fn update_job(
     Path(id): Path<i64>,
     Json(body): Json<CronUpdate>,
 ) -> Result<Json<Value>, ApiError> {
-    let existing: Option<CronJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{JOB_SELECT} WHERE id = ? LIMIT 1"
-    )))
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ApiError::internal(e.to_string()))?;
-    let Some(mut r) = existing else {
-        return Err(ApiError::not_found("定时任务不存在"));
-    };
+    let mut tx = state.db.begin().await?;
+    let mut r = editable_job(&mut tx, id).await?;
 
     if let Some(v) = body.name {
         let trimmed: String = v.trim().chars().take(80).collect();
@@ -362,9 +382,9 @@ async fn update_job(
     .bind(r.notify_on_failure)
     .bind(r.updated_at)
     .bind(id)
-    .execute(&state.db)
-    .await
-    .map_err(|e| ApiError::internal(e.to_string()))?;
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     Ok(ok(job_to_json(r)))
 }
@@ -374,14 +394,13 @@ async fn delete_job(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
-    let res = sqlx::query("DELETE FROM platform_cron_jobs WHERE id = ?")
+    let mut tx = state.db.begin().await?;
+    editable_job(&mut tx, id).await?;
+    sqlx::query("DELETE FROM platform_cron_jobs WHERE id = ?")
         .bind(id)
-        .execute(&state.db)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    if res.rows_affected() == 0 {
-        return Err(ApiError::not_found("定时任务不存在"));
-    }
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(ok(json!({ "deleted_id": id })))
 }
 
@@ -407,17 +426,10 @@ async fn run_job_now(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
-    let existing: Option<CronJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{JOB_SELECT} WHERE id = ? LIMIT 1"
-    )))
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ApiError::internal(e.to_string()))?;
-    let Some(job) = existing else {
-        return Err(ApiError::not_found("定时任务不存在"));
-    };
-    let result = execute_job(&state, &job, "manual").await?;
+    // Keep the attempt and result together when a client disconnects.
+    let result = crate::background::spawn_write(async move { dispatch::manual(&state, id).await })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
     Ok(ok(result))
 }
 
@@ -439,206 +451,4 @@ fn validate_headers_json(raw: &str) -> Result<String, ApiError> {
     let parsed: HashMap<String, String> = serde_json::from_str(trimmed)
         .map_err(|_| ApiError::param_invalid("headers_json 必须是键值均为字符串的 JSON 对象"))?;
     serde_json::to_string(&parsed).map_err(|e| ApiError::internal(e.to_string()))
-}
-
-// UTF-8 的一个字符最多占 4 字节。先拼接有限的字节，再解码跨分块的字符。
-async fn response_snippet(mut response: reqwest::Response) -> Result<String, reqwest::Error> {
-    const CHARS: usize = 480;
-    const LIMIT: usize = CHARS * 4;
-    let mut bytes = Vec::with_capacity(LIMIT);
-    while let Some(chunk) = response.chunk().await? {
-        bytes.extend_from_slice(&chunk[..chunk.len().min(LIMIT - bytes.len())]);
-        if bytes.len() == LIMIT {
-            break;
-        }
-    }
-    Ok(String::from_utf8_lossy(&bytes)
-        .chars()
-        .take(CHARS)
-        .collect())
-}
-
-async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> Result<Value, ApiError> {
-    let method = match job.method.as_str() {
-        "POST" => Method::POST,
-        "PUT" => Method::PUT,
-        "HEAD" => Method::HEAD,
-        "DELETE" => Method::DELETE,
-        _ => Method::GET,
-    };
-    let mut req = state
-        .http_client
-        .request(method, &job.url)
-        .timeout(StdDuration::from_secs(job.timeout_secs.clamp(3, 60) as u64));
-
-    if let Ok(hdrs) = serde_json::from_str::<HashMap<String, String>>(&job.headers_json) {
-        for (k, v) in hdrs {
-            req = req.header(k, v);
-        }
-    }
-    if !job.body.is_empty() && matches!(job.method.as_str(), "POST" | "PUT") {
-        req = req.body(job.body.clone());
-    }
-
-    let start = Instant::now();
-    let (success, http_code, snippet, err_msg) = match req.send().await {
-        Ok(resp) => {
-            let code = resp.status().as_u16() as i32;
-            let snip = response_snippet(resp).await.unwrap_or_default();
-            let ok_code = code == job.expected_status
-                || (job.expected_status == 200 && (200..300).contains(&code));
-            let err = if ok_code {
-                String::new()
-            } else {
-                format!("HTTP 状态码 {code}，期望 {}", job.expected_status)
-            };
-            (ok_code, Some(code), snip, err)
-        }
-        Err(e) => (
-            false,
-            None,
-            String::new(),
-            e.to_string().chars().take(480).collect(),
-        ),
-    };
-    let duration_ms = start.elapsed().as_millis() as i32;
-    let now = Utc::now().naive_utc();
-    let status = if success { "ok" } else { "failed" };
-
-    // Record the run before logging so a log failure cannot cause an automatic
-    // replay of a request that already reached its destination.
-    sqlx::query(
-        "UPDATE platform_cron_jobs \
-         SET last_run_at=?, last_status=?, last_http_code=?, last_duration_ms=?, last_error=?, updated_at=? \
-         WHERE id=?",
-    )
-    .bind(now)
-    .bind(status)
-    .bind(http_code)
-    .bind(duration_ms)
-    .bind(&err_msg)
-    .bind(now)
-    .bind(job.id)
-    .execute(&state.db)
-    .await?;
-
-    sqlx::query(
-        "INSERT INTO platform_cron_logs \
-         (job_id, `trigger`, success, http_code, duration_ms, response_snippet, error_message, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(job.id)
-    .bind(trigger)
-    .bind(success)
-    .bind(http_code)
-    .bind(duration_ms)
-    .bind(&snippet)
-    .bind(&err_msg)
-    .bind(now)
-    .execute(&state.db)
-    .await?;
-
-    // 保留最近 50 条日志
-    if let Err(error) = sqlx::query(
-        "DELETE FROM platform_cron_logs WHERE job_id = ? AND id NOT IN \
-         (SELECT id FROM (SELECT id FROM platform_cron_logs WHERE job_id = ? ORDER BY id DESC LIMIT 50) t)",
-    )
-    .bind(job.id)
-    .bind(job.id)
-    .execute(&state.db)
-    .await
-    {
-        tracing::warn!(job_id = job.id, %error, "清理旧任务日志失败");
-    }
-
-    if !success && job.notify_on_failure {
-        crate::operations::alert(
-            state,
-            &format!("http_job_{}", job.id),
-            "HTTP 定时任务未通过检查",
-            &format!(
-                "任务 #{}（{}）执行失败，请在运维中心检查运行记录。",
-                job.id, job.name
-            ),
-        )
-        .await;
-        let _ = sqlx::query(
-            "INSERT INTO ops_audit_logs (module, action, level, actor, ip_address, target, detail, created_at) \
-             VALUES ('cron', 'job_failed', 'warning', 'rust-gateway', '', ?, ?, ?)",
-        )
-        .bind(&job.name)
-        .bind(&err_msg)
-        .bind(now)
-        .execute(&state.db)
-        .await;
-    }
-
-    Ok(json!({
-        "job_id": job.id,
-        "success": success,
-        "status": status,
-        "http_code": http_code,
-        "duration_ms": duration_ms,
-        "response_snippet": snippet,
-        "error_message": err_msg,
-        "run_at": to_iso8601(now),
-    }))
-}
-
-pub async fn run_due_jobs(state: &AppState) {
-    let rows: Vec<CronJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{JOB_SELECT} WHERE enabled = 1"
-    )))
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    let now = Utc::now().naive_utc();
-    for job in rows {
-        let due = match job.schedule_type.as_str() {
-            "daily" => {
-                let target_reached = now.hour() as i32 > job.daily_hour
-                    || (now.hour() as i32 == job.daily_hour
-                        && now.minute() as i32 >= job.daily_minute);
-                let ran_today = job
-                    .last_run_at
-                    .map(|last| last.date() == now.date())
-                    .unwrap_or(false);
-                target_reached && !ran_today
-            }
-            _ => match job.last_run_at {
-                None => true,
-                Some(last) => {
-                    (now - last).num_seconds() >= (job.interval_minutes.max(1) as i64) * 60
-                }
-            },
-        };
-        if due {
-            if let Err(error) = execute_job(state, &job, "schedule").await {
-                tracing::error!(job_id = job.id, ?error, "记录定时任务执行结果失败");
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::response_snippet;
-    use futures_util::stream;
-
-    #[tokio::test]
-    async fn snippet_handles_split_utf8_and_stops_before_the_next_chunk() {
-        let text = "🟢".repeat(480);
-        let bytes = text.as_bytes().to_vec();
-        let chunks = stream::iter([
-            Ok(bytes[..3].to_vec()),
-            Ok(bytes[3..].to_vec()),
-            Err(std::io::Error::other(
-                "should not read the rest of the body",
-            )),
-        ]);
-        let body = reqwest::Body::wrap_stream(chunks);
-        let response = axum::http::Response::new(body).into();
-        assert_eq!(response_snippet(response).await.unwrap(), text);
-    }
 }

@@ -1,6 +1,6 @@
 /** 统一上传（规划书 3.4）。 */
 import { http, LONG_TIMEOUT_MS } from './client'
-import type { UploadResult } from './types'
+import type { UploadResult } from './types/common'
 
 export type UploadScene =
   | 'blog_cover'

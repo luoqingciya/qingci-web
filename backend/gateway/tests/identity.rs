@@ -10,10 +10,7 @@ use axum::{
 use chrono::Utc;
 use data_encoding::BASE32_NOPAD;
 use http_body_util::BodyExt;
-use qingci_gateway::{
-    build_router, config::GatewayConfig, identity::verify_password,
-    modules::traffic::TrafficTracker, webssh::WebSshState, AppState,
-};
+use qingci_gateway::{build_router, config::GatewayConfig, identity::verify_password, AppState};
 use serde_json::{json, Value};
 use sqlx::mysql::MySqlPoolOptions;
 use std::sync::Arc;
@@ -108,13 +105,7 @@ async fn identity_flow() {
         .await
         .unwrap();
     }
-    let app = build_router(Arc::new(AppState {
-        webssh: Arc::new(WebSshState::new(&cfg.secret_key, vec![], 1, 600)),
-        config: cfg,
-        db: db.clone(),
-        http_client: reqwest::Client::new(),
-        traffic: Arc::new(TrafficTracker::new()),
-    }));
+    let app = build_router(Arc::new(AppState::new(cfg, db.clone())));
     let pw = "initial test passphrase";
     let mut setup = json!({"username":"local-test","display_name":"测试管理员","password":pw});
     call(&app, "setup", "", setup.clone(), 403, 20005).await;

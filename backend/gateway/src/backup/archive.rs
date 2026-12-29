@@ -174,6 +174,7 @@ pub async fn snapshot(
     let tables_same = keys(&meta) == keys(&prev["db_tables"]) && changed.is_empty();
     tokio::task::spawn_blocking(move || -> Result<_> {
         let files = if uploads {
+            uploads::ensure_ready(&root)?;
             parse(&scan_uploads_dir_core(&root, &old.to_string()).map_err(io)?)?
         } else {
             json!({})
@@ -428,20 +429,23 @@ pub async fn restore(
     .map_err(io)??;
     let certs = rows.contains_key("ssl_certificates") && !preserve;
     let (tables, n) = if db {
-        let result = restore_db(s, rows, schema, preserve, &mut replacement).await?;
-        crate::operations::load_protection(s).await;
-        result
+        restore_db(s, rows, schema, preserve, &mut replacement).await?
     } else {
         if let Some(files) = &mut replacement {
             files.apply()?;
         }
         (0, 0)
     };
+    // No await between the database commit and accepting the corresponding
+    // files. Dropping an unaccepted replacement rolls the files back.
     let (added, removed) = if let Some(files) = replacement {
         files.accept()
     } else {
         (0, 0)
     };
+    if db {
+        crate::operations::load_protection(s).await;
+    }
     let restored_certs = if certs {
         crate::operations::refresh_certs(s).await.map_err(|e| {
             tracing::error!("备份恢复后证书部署失败 {e:?}");
