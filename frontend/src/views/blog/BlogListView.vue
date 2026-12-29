@@ -11,7 +11,7 @@ import CoverImage from '../../components/CoverImage.vue'
 import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDate } from '../../utils/format'
-import { areaPath } from '../../utils/nav'
+import { postPath } from '../../utils/nav'
 
 const PAGE_SIZE = 10
 const VIEW_KEY = 'qingci:blog-layout'
@@ -98,10 +98,6 @@ const error = ref<string | null>(null)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 let currentRequest: AbortController | undefined
 
-function postPath(slug: string): string {
-  return areaPath('blog', `/${slug}`)
-}
-
 async function load(): Promise<void> {
   currentRequest?.abort()
   currentRequest = new AbortController()
@@ -139,7 +135,7 @@ function goToPage(next: number): void {
 }
 
 onMounted(() => {
-  setPageMeta({ title: '博客', description: '长文、笔记与沉淀。' })
+  setPageMeta({ list: 'blog', title: '博客', description: '长文、笔记与沉淀。' })
   void loadFilters()
   void load()
 })

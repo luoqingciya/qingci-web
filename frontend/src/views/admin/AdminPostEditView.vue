@@ -36,13 +36,14 @@ import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import PageState from '../../components/PageState.vue'
 import SelectField from '../../components/SelectField.vue'
+import ShareLink from '../../components/ShareLink.vue'
 import { useDialog } from '../../composables/useDialog'
 import { useLocalDraft } from '../../composables/useLocalDraft'
 import { renderMarkdown } from '../../composables/useMarkdown'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { pickImageFiles } from '../../utils/clipboard'
-import { areaPath } from '../../utils/nav'
+import { areaPath, postUrl } from '../../utils/nav'
 import { useToast } from '../../composables/useToast'
 
 const AUTOSAVE_INTERVAL_MS = 30_000
@@ -132,7 +133,7 @@ function restoreVersion(post: PostDetail) {
   if (sheet.value || focused.value) properties.value?.close()
   restored.value = true
   Object.assign(form, {
-    title: post.title, content: post.content, slug: post.slug, summary: post.summary ?? '',
+    title: post.title, content: post.content, summary: post.summary ?? '',
     cover: post.cover ?? '',
     categoryId: categories.value.find(c => c.id === post.category?.id)?.id ?? null,
     tagIds: post.tags.filter(t => tags.value.some(item => item.id === t.id)).map(t => t.id),
@@ -203,6 +204,23 @@ let autosaveTimer: number | undefined
 
 const heading = computed(() => (isNew.value ? '写文章' : '编辑文章'))
 const isPublished = computed(() => status.value === POST_STATUS.PUBLISHED)
+const savedSlug = ref('')
+const publishedAt = ref<string | null>(null)
+const typedSlug = computed(() => form.slug.trim())
+const slugChanged = computed(() => Boolean(savedSlug.value && typedSlug.value && typedSlug.value !== savedSlug.value))
+const previewUrl = computed(() => postUrl(typedSlug.value || savedSlug.value))
+const slugConflict = ref('')
+const slugError = computed(() => {
+  const slug = typedSlug.value
+  if (!slug || slug === savedSlug.value) return ''
+  if (/^(search|archive)$/i.test(slug)) return '这是博客的保留路径，请换一个网址。'
+  if (!/^[a-zA-Z0-9_-]+$/.test(slug)) return '只填写网址末段，可用英文字母、数字、短横线和下划线。'
+  return slugConflict.value
+})
+watch(typedSlug, () => {
+  if (error.value === slugConflict.value) error.value = null
+  slugConflict.value = ''
+})
 
 function buildPayload(): PostWritePayload {
   const payload: PostWritePayload = {
@@ -213,8 +231,8 @@ function buildPayload(): PostWritePayload {
     category_id: form.categoryId,
     tag_ids: [...form.tagIds],
   }
-  // 空 slug 交给后端按标题生成
-  if (form.slug.trim() || !isNew.value) payload.slug = form.slug.trim()
+  // 新建留空时自动生成，编辑时省略未修改的地址，避免覆盖其他窗口的更新。
+  if (typedSlug.value && typedSlug.value !== savedSlug.value) payload.slug = typedSlug.value
   return payload
 }
 
@@ -246,6 +264,8 @@ async function load(): Promise<void> {
       const post = await fetchAdminPost(Number(postId.value))
       form.title = post.title
       form.slug = post.slug
+      savedSlug.value = post.slug
+      publishedAt.value = post.published_at
       form.summary = post.summary ?? ''
       form.content = post.content
       form.cover = post.cover ?? ''
@@ -298,6 +318,7 @@ async function performSave(silent: boolean): Promise<boolean> {
   if (!silent) error.value = null
   const saveRev = editRevision
   const wasNew = isNew.value
+  const submittedSlug = typedSlug.value
   try {
     const payload = buildPayload()
     const saved = wasNew
@@ -306,8 +327,11 @@ async function performSave(silent: boolean): Promise<boolean> {
 
     status.value = saved.status
     lastSavedAt.value = saved.updated_at
+    savedSlug.value = saved.slug
+    publishedAt.value = saved.published_at
+    slugConflict.value = ''
     // 回填后端生成的地址，避免之后仅改标题也改变链接。保存期间输入的新地址优先。
-    if (form.slug.trim() === (payload.slug ?? '')) {
+    if (typedSlug.value === submittedSlug) {
       hydrating = true
       form.slug = saved.slug
       hydrating = false
@@ -337,6 +361,9 @@ async function performSave(silent: boolean): Promise<boolean> {
     return true
   } catch (err) {
     saveFailed.value = true
+    if (err instanceof ApiError && err.code === 30002 && typedSlug.value === submittedSlug) {
+      slugConflict.value = err.message
+    }
     handleApiError(err, '保存失败')
     return false
   } finally {
@@ -379,7 +406,7 @@ async function togglePublish(): Promise<void> {
     const next = isPublished.value ? POST_STATUS.DRAFT : POST_STATUS.PUBLISHED
     // 只有「发布」时才谈预约；`new Date(...)` 按本地时区解析 DateTimeField 的值，
     // toISOString 再转成 UTC，与后端口径一致
-    const publishedAt =
+    const scheduledAt =
       next === POST_STATUS.PUBLISHED && scheduleAt.value
         ? new Date(scheduleAt.value).toISOString()
         : null
@@ -387,9 +414,10 @@ async function togglePublish(): Promise<void> {
       Number(postId.value),
       next,
       next === POST_STATUS.PUBLISHED && autoShare.value,
-      publishedAt,
+      scheduledAt,
     )
     status.value = updated.status
+    publishedAt.value = updated.published_at
     toast.success(
       next === POST_STATUS.PUBLISHED
         ? updated.published_at && new Date(updated.published_at).getTime() > Date.now()
@@ -564,6 +592,8 @@ onMounted(async () => {
   setPageMeta({ title: heading.value })
   await load()
   autosaveTimer = window.setInterval(() => {
+    // 改网址需要手动保存，防止输入途中意外让原链接失效。
+    if (slugChanged.value || slugError.value) return
     if (!restored.value && dirty.value && form.title.trim() && !saving.value && !activeSavePromise) {
       void save(true)
     }
@@ -728,10 +758,30 @@ function returnToList() {
           placeholder="立即发布"
         />
       <div class="row">
-        <label class="field">
-          <span class="field__label">slug（留空自动生成）</span>
-          <input v-model="form.slug" class="field__input" type="text" maxlength="255" />
-        </label>
+        <div class="field">
+          <div class="field__labelrow">
+            <label class="field__label" for="post-slug">文章网址</label>
+            <ShareLink
+              v-if="isPublished && publishedAt && Date.parse(publishedAt) <= Date.now() && !slugChanged"
+              :url="previewUrl" label="文章网址" variant="actions"
+            />
+          </div>
+          <input
+            id="post-slug" v-model="form.slug" class="field__input" type="text" maxlength="255"
+            :placeholder="savedSlug || '留空按标题生成'" autocapitalize="none" spellcheck="false"
+            aria-describedby="post-slug-hint" :aria-invalid="Boolean(slugError)"
+          />
+          <div id="post-slug-hint" class="slug-hint">
+            <span v-if="slugError" class="slug-error" role="alert">{{ slugError }}</span>
+            <template v-else>
+              <span class="slug-preview" dir="ltr">{{ previewUrl }}{{ typedSlug || savedSlug ? '' : '…' }}</span>
+              <span v-if="form.slug.length >= 230" class="slug-warning">已输入 {{ form.slug.length }} / 255 个字符。 </span>
+              <span v-if="slugChanged" class="slug-warning">手动保存后，原链接将失效。</span>
+              <span v-else-if="!typedSlug && savedSlug">留空保留原网址。</span>
+              <span v-else-if="!typedSlug">首次保存时自动生成，之后改标题不影响网址。</span>
+            </template>
+          </div>
+        </div>
         <!-- 不用 <label> 包住整块：里面同时有下拉与「新建」按钮，
              隐式关联会指向前者，屏幕阅读器读到的名字也不稳定。
              改成显式 for + id。 -->
@@ -871,6 +921,23 @@ function returnToList() {
 .field__label {
   font-size: 0.8125rem;
 }
+
+.slug-hint {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.slug-preview {
+  display: block;
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  user-select: all;
+}
+
+.slug-warning { color: var(--color-warn); }
+.slug-error { color: var(--color-danger); }
 
 .field__inline {
   display: flex;

@@ -463,8 +463,39 @@ async function checkEngagement(sessionId, post) {
       throw new Error('公开留言显示或隐私校验失败')
     }
   }
-  await go('/blog/' + encodeURIComponent(post.slug))
+  for (const path of ['/', '/about', '/portal', '/cube', '/blog/', '/blog/archive', '/blog/archive/2025', '/share/']) {
+    const response = await fetch(APP + path, { headers: { 'User-Agent': 'Discordbot' } })
+    const html = await response.text()
+    if (!response.ok || !html.includes('property="og:url" content="' + APP + path + '"') ||
+        !html.includes('property="og:image"')) throw new Error('公开页面预览异常 ' + path)
+  }
+  const article = '/blog/' + encodeURIComponent(post.slug)
+  const preview = await fetch(APP + article + '?utm_source=test', { headers: { 'User-Agent': 'TelegramBot' } })
+  const card = await preview.text()
+  if (preview.status !== 200 || !card.includes('property="og:title" content="端到端搜索测试"') ||
+      !card.includes('name="twitter:image"') || !card.includes('content="' + APP + article + '"') ||
+      card.includes('utm_source') || card.includes('http-equiv="refresh"')) throw new Error('文章直接链接预览异常')
+  await go(article + '?utm_source=test#top')
   await wait("document.querySelector('.comments .empty')", '文章留言')
+  await wait("document.querySelector('.markdown a[data-external]') && document.querySelector('.markdown a:not([data-external])')", '文章内外链标记')
+  await run(clickSelector('.reader button[aria-haspopup=dialog]'))
+  const modal = 'dialog[open][aria-label=分享此页]'
+  await wait(`document.querySelector('${modal} img')?.naturalWidth > 0`, '预览图加载')
+  const clean = await run(`document.querySelector('${modal} textarea').value`)
+  if (clean !== APP + article || clean !== await run("document.querySelector('link[rel=canonical]').href")) {
+    throw new Error('分享地址与正式文章链接不一致')
+  }
+  await mobile('article-preview', modal)
+  await run(`Object.defineProperty(navigator, 'clipboard', { configurable:true, value:undefined })`)
+  await run(clickSelector(modal + ' .button--primary'))
+  await wait(`document.querySelector('${modal} [role=status]') && document.activeElement.selectionEnd === ${clean.length}`, '手动复制回退')
+  await run('delete navigator.clipboard')
+  await run(clickSelector(modal + ' [aria-label=关闭分享]'))
+  await wait(`!document.querySelector('${modal}')`, '关闭分享弹窗')
+  await run(clickSelector('.footer button[aria-haspopup=dialog]'))
+  await wait(`document.querySelector('${modal} textarea')?.value === ${JSON.stringify(clean)}`, '页脚与文章分享地址一致')
+  await run(clickSelector(modal + ' [aria-label=关闭分享]'))
+  console.log('分享预览、规范链接、手机布局与手动复制：OK')
   for (const path of ['blog/admin/comments?status=0', 'blog/admin/comment-filter', 'analytics/summary?days=7']) {
     const status = await run(`fetch('/api/v1/${path}', {credentials:'omit'}).then(r => r.status)`)
     if (status !== 401) throw new Error('匿名访问管理接口的状态异常 ' + path + ' ' + status)
@@ -1174,17 +1205,19 @@ async function main() {
 
     await evaluate(sessionId, clickByText('开放'))
     await waitFor(sessionId, `document.body.innerText.includes('已开放')`, '考试已开放')
-    const sharePath = await evaluate(
+    const shareUrl = await evaluate(
       sessionId,
       `document.querySelector('.share__url').textContent.trim()`,
     )
-    // 本地环境下分享链接是相对路径（/exam/xxx），CDP 导航需要绝对地址
-    const shareUrl = sharePath.startsWith('http') ? sharePath : `${APP}${sharePath}`
+    if (!shareUrl.startsWith(APP + '/exam/')) throw new Error('刷题分享链接缺少完整站点地址')
 
     // 13) 刷题页：作答并即时判定
     await send('Page.navigate', { url: shareUrl }, sessionId)
     await waitFor(sessionId, `!!document.querySelector('.card__stem')`, '刷题页')
-    console.log('步骤 16 进入刷题页：OK（', shareUrl, '）')
+    console.log('步骤 16 进入刷题页：OK')
+    if (await evaluate(sessionId, "!!document.querySelector('link[rel=canonical],meta[property^=\"og:\"],.footer button[aria-haspopup=dialog]')")) {
+      throw new Error('刷题令牌页不应生成公开分享预览')
+    }
 
     // 17) 题内搜索（规划书第十二章：type=question + exam_token）
     //
@@ -1283,11 +1316,11 @@ async function main() {
     )
     await evaluate(sessionId, clickByText('开放'))
     await waitFor(sessionId, `document.body.innerText.includes('已开放')`, '考试已开放')
-    const examPath = await evaluate(
+    const examUrl = await evaluate(
       sessionId,
       `document.querySelector('.share__url').textContent.trim()`,
     )
-    const examUrl = examPath.startsWith('http') ? examPath : `${APP}${examPath}`
+    if (!examUrl.startsWith(APP + '/exam/')) throw new Error('考试分享链接缺少完整站点地址')
     console.log('步骤 19 创建考试模式并导入名单与题目：OK')
 
     // 15) 考生入口：名单校验 + 知情同意
@@ -1646,7 +1679,10 @@ async function main() {
       const post = async (url, body) => (await fetch(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       })).json()
-      const created = await post('/api/v1/blog/admin/posts', { title: '端到端搜索测试', content: '端到端正文' })
+      const created = await post('/api/v1/blog/admin/posts', {
+        title: '端到端搜索测试', summary: '端到端正文',
+        content: '端到端正文 [站内导航](/portal) [外部参考](https://example.org/docs)'
+      })
       if (created.code !== 0) return false
       const result = await post('/api/v1/blog/admin/posts/' + created.data.id + '/publish', { status: 1 })
       return result.code === 0 && created.data

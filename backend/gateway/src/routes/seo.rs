@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, uri::Authority, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use chrono::{NaiveDateTime, Utc};
+use percent_encoding::percent_decode_str;
+use qingci_accel::text::derive_summary;
 use reqwest::Url;
+use serde_json::Value;
+use sqlx::types::Json;
 use sqlx::FromRow;
 
+use crate::config::GatewayConfig;
 use crate::modules::portal::try_read_modules;
 use crate::response::{to_iso8601, to_rfc822, ApiError};
 use crate::AppState;
@@ -31,13 +36,20 @@ struct FeedRow {
 }
 
 #[derive(Debug, FromRow)]
-struct SocialCardRow {
+struct ArticleRow {
     slug: String,
     title: String,
     summary: Option<String>,
     cover: Option<String>,
+    #[sqlx(flatten)]
+    site: SiteCard,
+}
+
+#[derive(Debug, Default, FromRow)]
+struct SiteCard {
     site_name: Option<String>,
     tagline: Option<String>,
+    hero_images: Option<Json<Value>>,
 }
 
 fn escape_markup(input: &str, quote: bool) -> String {
@@ -214,62 +226,112 @@ pub async fn feed(State(state): State<Arc<AppState>>) -> Result<Response, ApiErr
         .into_response())
 }
 
-fn card_image(site_url: &str, cover: Option<&str>) -> String {
+const CARD_HEADERS: [(header::HeaderName, &str); 2] = [
+    (header::CACHE_CONTROL, "no-store"),
+    (header::VARY, "User-Agent"),
+];
+
+fn no_card() -> Response {
+    (StatusCode::NOT_FOUND, CARD_HEADERS).into_response()
+}
+
+fn card_image(site_url: &str, cover: Option<&str>, site: &SiteCard) -> String {
+    let heroes = site
+        .hero_images
+        .as_ref()
+        .and_then(|images| images.as_array());
+    let base = Url::parse(site_url).ok();
     cover
+        .into_iter()
+        .chain(heroes.into_iter().flatten().filter_map(Value::as_str))
+        .filter(|s| !s.contains(['\\', '#']) && !s.chars().any(char::is_control))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .and_then(|s| Url::parse(&format!("{site_url}/")).ok()?.join(s).ok())
-        .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+        .filter_map(|s| base.as_ref()?.join(s).ok())
+        .find(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
         .map(String::from)
         .unwrap_or_else(|| format!("{site_url}/lake-card.jpg"))
 }
 
-fn render_card(post: &SocialCardRow, canonical: &str, site_url: &str) -> String {
+enum CardKind {
+    Website,
+    Article,
+    LegacyArticle,
+}
+
+struct Card<'a> {
+    kind: CardKind,
+    title: Option<&'a str>,
+    description: Option<&'a str>,
+    cover: Option<&'a str>,
+    canonical: String,
+}
+
+fn card_response(site: &SiteCard, site_url: &str, card: Card<'_>) -> Response {
+    (CARD_HEADERS, Html(render_card(site, site_url, card))).into_response()
+}
+
+fn render_card(site: &SiteCard, site_url: &str, card: Card<'_>) -> String {
     // 与首页一致，只有尚未创建配置行时才使用默认签名。
-    let (name, tagline) = match post.site_name.as_deref() {
-        Some(name) => (name, post.tagline.as_deref()),
+    let (name, tagline) = match site.site_name.as_deref() {
+        Some(name) => (name, site.tagline.as_deref()),
         None => ("清辞", Some("记录与输出")),
     };
-    let description: String = post
-        .summary
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| tagline.filter(|s| !s.is_empty()))
-        .unwrap_or(&post.title)
-        .chars()
-        .take(200)
-        .collect();
+    let title = card.title.unwrap_or(name);
+    let description = [card.description, tagline, Some(title)]
+        .into_iter()
+        .flatten()
+        .map(|text| derive_summary(text, 200))
+        .find(|text| !text.is_empty())
+        .unwrap_or_default();
     let description = html_escape(&description);
     let name = html_escape(name);
-    let title = html_escape(&post.title);
-    let url = html_escape(canonical);
-    let image = html_escape(&card_image(site_url, post.cover.as_deref()));
+    let title = html_escape(title);
+    let page_title = if title == name {
+        title.clone()
+    } else {
+        format!("{title} · {name}")
+    };
+    let url = html_escape(&card.canonical);
+    let image = html_escape(&card_image(site_url, card.cover, site));
+    let kind = if matches!(card.kind, CardKind::Website) {
+        "website"
+    } else {
+        "article"
+    };
+    // 仅旧版分享地址需要跳转。原始页面的预览跳回自身会引发循环。
+    let redirect = if matches!(card.kind, CardKind::LegacyArticle) {
+        format!(
+            r#"<meta name="robots" content="noindex,follow"><meta http-equiv="refresh" content="0;url={url}">"#
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>{title} · {name}</title>
-<link rel="canonical" href="{url}"><meta name="robots" content="noindex,follow">
-<meta property="og:type" content="article"><meta property="og:site_name" content="{name}">
+<html lang="zh-CN"><head><meta charset="utf-8"><title>{page_title}</title>
+<link rel="canonical" href="{url}"><meta name="description" content="{description}">
+<meta property="og:type" content="{kind}"><meta property="og:site_name" content="{name}">
+<meta property="og:locale" content="zh_CN">
 <meta property="og:url" content="{url}"><meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}"><meta property="og:image" content="{image}">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{title}">
 <meta name="twitter:description" content="{description}"><meta name="twitter:image" content="{image}">
-<meta http-equiv="refresh" content="0;url={url}"></head>
+{redirect}</head>
 <body><a href="{url}">{title}</a></body></html>"#
     )
 }
 
-pub async fn social_card(
-    State(state): State<Arc<AppState>>,
-    Path(slug): Path<String>,
-) -> Result<Response, ApiError> {
-    let headers = [(header::CACHE_CONTROL, "no-store")];
-    if !try_read_modules(&state).await?.enable_blog {
-        return Ok((StatusCode::NOT_FOUND, headers).into_response());
-    }
+async fn article_card(state: &AppState, slug: &str, kind: CardKind) -> Result<Response, ApiError> {
     // 分享抓取不读取正文，也不走会递增阅读数的文章详情接口。
-    let post: Option<SocialCardRow> = sqlx::query_as(
-        "SELECT p.slug, p.title, p.summary, p.cover, s.site_name, s.tagline FROM posts p \
-         LEFT JOIN (SELECT site_name, tagline FROM site_config ORDER BY id LIMIT 1) s ON TRUE \
+    let post: Option<ArticleRow> = sqlx::query_as(
+        "SELECT p.slug, p.title, p.summary, p.cover, s.site_name, s.tagline, s.hero_images FROM posts p \
+         LEFT JOIN (SELECT site_name, tagline, hero_images FROM site_config ORDER BY id LIMIT 1) s ON TRUE \
          WHERE p.slug = ? AND p.status = ? AND p.published_at IS NOT NULL AND p.published_at <= ?",
     )
     .bind(slug)
@@ -279,11 +341,234 @@ pub async fn social_card(
     .await
     .map_err(|e| ApiError::internal(format!("load social card failed: {e}")))?;
     let Some(post) = post else {
-        return Ok((StatusCode::NOT_FOUND, headers).into_response());
+        return Ok(no_card());
     };
-    let canonical = state.config.post_url(&post.slug);
-    let html = render_card(&post, &canonical, &state.config.site_url);
-    Ok((headers, Html(html)).into_response())
+    Ok(card_response(
+        &post.site,
+        &state.config.site_url,
+        Card {
+            kind,
+            title: Some(&post.title),
+            description: post.summary.as_deref(),
+            cover: post.cover.as_deref(),
+            canonical: state.config.post_url(&post.slug),
+        },
+    ))
+}
+
+pub async fn social_card(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+) -> Result<Response, ApiError> {
+    if !try_read_modules(&state).await?.enable_blog {
+        return Ok(no_card());
+    }
+    article_card(&state, &slug, CardKind::LegacyArticle).await
+}
+
+// 代理传入原始请求 URI。先去掉查询，再按路径段解码一次，拒绝借编码改变路由层级。
+fn preview_path(uri: &str) -> Option<String> {
+    let path = uri.split('?').next()?.strip_prefix('/')?;
+    if path.starts_with('/') || path.contains("//") || path.contains('#') {
+        return None;
+    }
+    for part in path.split('%').skip(1) {
+        let digits = part.get(..2)?;
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) || digits.eq_ignore_ascii_case("2f") {
+            return None;
+        }
+    }
+    let path = percent_decode_str(path.trim_end_matches('/'))
+        .decode_utf8()
+        .ok()?;
+    if path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|segment| matches!(segment, "." | ".."))
+    {
+        return None;
+    }
+    Some(path.into_owned())
+}
+
+fn hostname(authority: &str) -> Option<String> {
+    if authority.contains('@') {
+        return None;
+    }
+    let parsed = authority.parse::<Authority>().ok()?;
+    Some(parsed.host().trim_end_matches('.').to_ascii_lowercase())
+}
+
+// Host 仅用于匹配已配置站点，绝不用于拼接 canonical 或图片地址。
+fn preview_route(
+    config: &GatewayConfig,
+    headers: &HeaderMap,
+    uri: &str,
+) -> Option<(&'static str, String)> {
+    let host = hostname(headers.get(header::HOST)?.to_str().ok()?)?;
+    let path = preview_path(uri)?;
+    let domain = hostname(&config.site_domain)?;
+    let origin = Url::parse(&config.site_url).ok()?;
+    let site = origin.host_str()?;
+    if !config.is_production() {
+        if host != domain
+            && host != site
+            && !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        {
+            return None;
+        }
+        let (prefix, rest) = path.split_once('/').unwrap_or((&path, ""));
+        return match prefix {
+            "blog" => Some(("blog", rest.into())),
+            "share" => Some(("share", rest.into())),
+            _ => Some(("home", path)),
+        };
+    }
+    for configured in [domain.as_str(), site] {
+        let root = configured.strip_prefix("www.").unwrap_or(configured);
+        if host == root || host.strip_prefix("www.") == Some(root) {
+            return Some(("home", path));
+        }
+        for area in ["blog", "share"] {
+            if host == format!("{area}.{root}") {
+                return Some((area, path));
+            }
+        }
+    }
+    None
+}
+
+// 与浏览器端一致，只有列表页保留有效筛选和分页，固定顺序并重新编码。
+fn list_url(area: &str, base: String, uri: &str) -> String {
+    let base = format!("{base}/");
+    let (Ok(mut url), Some((_, query))) = (Url::parse(&base), uri.split_once('?')) else {
+        return base;
+    };
+    let mut source = url.clone();
+    source.set_query(Some(query));
+    let first = |name: &str| {
+        source
+            .query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let fields: &[(&str, usize)] = match area {
+        "blog" => &[("category", 64), ("tag", 64)],
+        "share" => &[("mood", 32)],
+        _ => return base,
+    };
+    for &(name, max) in fields {
+        let Some(raw) = first(name) else {
+            continue;
+        };
+        let value = raw.trim();
+        if !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        {
+            url.query_pairs_mut().append_pair(name, value);
+        }
+    }
+    if let Some(page @ 2..) = first("page")
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        url.query_pairs_mut().append_pair("page", &page.to_string());
+    }
+    url.into()
+}
+
+pub async fn social_meta(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let config = &state.config;
+    let Some(uri) = headers
+        .get("x-qingci-page")
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+    else {
+        return Ok(no_card());
+    };
+    let Some((area, path)) = preview_route(config, &headers, uri) else {
+        return Ok(no_card());
+    };
+    let modules = try_read_modules(&state).await?;
+    let home = &config.site_url;
+    let year_title;
+    let (title, description, canonical) = match (area, path.as_str()) {
+        ("home", "") => (None, None, format!("{home}/")),
+        ("home", "about") => (
+            Some("关于"),
+            Some("站点与作者介绍。"),
+            format!("{home}/about"),
+        ),
+        ("home", "portal") if modules.enable_portal => (
+            Some("服务导航"),
+            Some("常用服务与实用工具，一站直达。"),
+            format!("{home}/portal"),
+        ),
+        ("home", "cube") if modules.enable_tools => (
+            Some("三阶魔方复原"),
+            Some("拍照识别或手动填入六面颜色，在浏览器内比较复原方案，跟随立体动画逐步还原。"),
+            format!("{home}/cube"),
+        ),
+        ("share", "") if modules.enable_share => (
+            Some("生活分享"),
+            Some("记录当下的状态。"),
+            list_url(area, config.area_url(area), uri),
+        ),
+        ("blog", _) if !modules.enable_blog => return Ok(no_card()),
+        ("blog", "") => (
+            Some("博客"),
+            Some("长文、笔记与沉淀。"),
+            list_url(area, config.area_url(area), uri),
+        ),
+        ("blog", "archive") => (
+            Some("归档"),
+            Some("按年份浏览全部文章。"),
+            format!("{}/archive", config.blog_base_url()),
+        ),
+        ("blog", path) if path.starts_with("archive/") => {
+            let year = &path["archive/".len()..];
+            if year.len() != 4
+                || !year
+                    .parse::<u16>()
+                    .is_ok_and(|n| (1900..=9999).contains(&n))
+            {
+                return Ok(no_card());
+            }
+            year_title = format!("{year} 年归档");
+            (
+                Some(year_title.as_str()),
+                Some("按年份浏览全部文章。"),
+                format!("{}/archive/{year}", config.blog_base_url()),
+            )
+        }
+        ("blog", slug)
+            if !slug.contains('/')
+                && !slug.eq_ignore_ascii_case("search")
+                && !slug.eq_ignore_ascii_case("archive")
+                && slug.chars().count() <= 255 =>
+        {
+            return article_card(&state, slug, CardKind::Article).await;
+        }
+        _ => return Ok(no_card()),
+    };
+    let site: SiteCard = sqlx::query_as(
+        "SELECT site_name, tagline, hero_images FROM site_config ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::internal(format!("load preview settings failed: {e}")))?
+    .unwrap_or_default();
+    Ok(card_response(
+        &site,
+        home,
+        Card {
+            kind: CardKind::Website,
+            title,
+            description,
+            cover: None,
+            canonical,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -293,12 +578,21 @@ mod tests {
     #[test]
     fn card_resolves_covers_and_rejects_unsafe_schemes() {
         let site = "https://example.org";
+        let settings = SiteCard {
+            hero_images: Some(Json(serde_json::json!([
+                null,
+                "data:text/plain,x",
+                "/first.webp",
+                "/other.webp"
+            ]))),
+            ..SiteCard::default()
+        };
         assert_eq!(
-            card_image(site, Some("/uploads/pic.jpg")),
+            card_image(site, Some("/uploads/pic.jpg"), &settings),
             "https://example.org/uploads/pic.jpg"
         );
         assert_eq!(
-            card_image(site, Some("//cdn.example.org/image")),
+            card_image(site, Some("//cdn.example.org/image"), &SiteCard::default()),
             "https://cdn.example.org/image"
         );
         for invalid in [
@@ -307,36 +601,95 @@ mod tests {
             Some("javascript:alert(1)"),
             Some("data:text/html,unsafe"),
             Some("https://["),
+            Some("https://u:secret@example.org/image"),
         ] {
             assert_eq!(
-                card_image(site, invalid),
+                card_image(site, invalid, &settings),
+                "https://example.org/first.webp"
+            );
+            assert_eq!(
+                card_image(site, invalid, &SiteCard::default()),
                 "https://example.org/lake-card.jpg"
             );
         }
     }
 
     #[test]
+    fn canonical_lists_only_retain_the_first_valid_filter_and_page() {
+        let base = "https://blog.example.org";
+        let list = |uri: &str| list_url("blog", base.into(), uri);
+        assert_eq!(
+            list("/?tag=a%26b&tag=other&category=+web+&mood=test&page=003&token=secret"),
+            "https://blog.example.org/?category=web&tag=a%26b&page=3"
+        );
+        for page in ["1", "0", "3.5", "%2B5", "4294967296"] {
+            assert_eq!(
+                list(&format!(
+                    "/?tag=a%0Db&category={}&page={page}",
+                    "x".repeat(65)
+                )),
+                "https://blog.example.org/"
+            );
+        }
+    }
+
+    #[test]
     fn card_escapes_fields_after_truncating_description_by_character() {
-        let mut post = SocialCardRow {
-            slug: "test".into(),
-            title: "\"'标题\" & <script>".into(),
-            summary: Some(format!("{}&截断", "诗".repeat(199))),
-            cover: Some("/uploads/pic?a=1&b=2".into()),
+        let mut site = SiteCard {
             site_name: Some("<站名>".into()),
             tagline: Some("站点签名".into()),
+            hero_images: None,
         };
-        let render = |p: &SocialCardRow| {
-            render_card(p, "https://blog.example.org/test", "https://example.org")
+        let render = |site: &SiteCard, description: &str| {
+            render_card(
+                site,
+                "https://example.org",
+                Card {
+                    kind: CardKind::Article,
+                    title: Some("\"'标题\" & <script>"),
+                    description: Some(description),
+                    cover: Some("/uploads/pic?a=1&b=2"),
+                    canonical: "https://blog.example.org/test".into(),
+                },
+            )
         };
-        let html = render(&post);
+        let html = render(&site, &format!("{}&截断", "诗".repeat(199)));
         assert!(html.contains("&quot;&#x27;标题&quot; &amp; &lt;script&gt; · &lt;站名&gt;"));
         assert!(!html.contains("<script>"));
         assert!(html.contains(&format!("{}&amp;\"", "诗".repeat(199))));
         assert!(!html.contains("截断"));
         assert!(html.contains("https://example.org/uploads/pic?a=1&amp;b=2"));
-        post.summary = Some(String::new());
-        assert!(render(&post).contains("站点签名"));
-        post.site_name = None;
-        assert!(render(&post).contains("记录与输出"));
+        assert!(
+            render(&site, " **重点** \n[示例](https://example.org) <b>文字</b>")
+                .contains(r#"content="重点 示例 文字""#)
+        );
+        assert!(render(&site, "").contains("站点签名"));
+        site.site_name = None;
+        assert!(render(&site, "").contains("记录与输出"));
+    }
+
+    #[test]
+    fn preview_path_decodes_each_segment_once_and_discards_query() {
+        assert_eq!(
+            preview_path("/blog/l%C3%BC%25/?token=a+%2Fb").as_deref(),
+            Some("blog/lü%")
+        );
+        assert_eq!(preview_path("/%252F").as_deref(), Some("%2F"));
+        for invalid in [
+            "",
+            "https://x",
+            "//x",
+            "/blog//a",
+            "/blog/a%2Fb",
+            "/%5C",
+            "/a/%2e.",
+            "/./",
+            "/%0d",
+            "/%ff",
+            "/%2",
+            "/%zz",
+        ] {
+            assert!(preview_path(invalid).is_none(), "{invalid}");
+        }
     }
 }

@@ -15,11 +15,15 @@ import PageState from '../../components/PageState.vue'
 import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { renderMarkdown } from '../../composables/useMarkdown'
+import { contactHref } from '../../utils/nav'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
 
 const site = useSiteStore()
-const links = computed(() => (site.config?.social_links ?? []).filter(link => /^(https?:\/\/|mailto:)/i.test(link.url)))
+const links = computed(() => (site.config?.social_links ?? []).flatMap(link => {
+  const url = contactHref(link.url)
+  return url ? [{ ...link, url }] : []
+}))
 const content = ref('')
 const loading = ref(true)
 const error = ref<string | null>(null)

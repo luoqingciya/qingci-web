@@ -83,12 +83,29 @@ struct SiteRow {
     updated_at: NaiveDateTime,
 }
 
+fn subpath_url(slug: &str) -> String {
+    format!("/s/{slug}/")
+}
+
+// 导航只导入实际开放的入口。旧站点切换为仅子路径时，可能仍保留域名。
+pub(super) fn portal_url(slug: &str, mode: &str, domain: Option<&str>) -> Option<String> {
+    if !paths::is_valid_slug(slug) {
+        return None;
+    }
+    let domain = domain.map(str::trim).filter(|d| paths::is_valid_domain(d));
+    match (mode, domain) {
+        ("domain" | "both", Some(host)) => Some(format!("https://{}", host.to_ascii_lowercase())),
+        ("subpath" | "both", _) => Some(subpath_url(slug)),
+        _ => None,
+    }
+}
+
 fn site_to_json(r: SiteRow) -> Value {
     json!({
         "id": r.id,
         "name": r.name,
         "slug": r.slug,
-        "subpath_url": format!("/s/{}/", r.slug),
+        "subpath_url": subpath_url(&r.slug),
         "domain": r.domain,
         "mount_mode": r.mount_mode,
         "enabled": r.enabled,
@@ -187,4 +204,37 @@ async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(f).await.map_err(internal)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::portal_url;
+
+    #[test]
+    fn portal_respects_enabled_mounts_even_when_a_domain_is_still_saved() {
+        let domain = Some(" Docs.Example.Org ");
+        assert_eq!(
+            portal_url("docs", "subpath", domain).as_deref(),
+            Some("/s/docs/")
+        );
+        for mode in ["both", "domain"] {
+            assert_eq!(
+                portal_url("docs", mode, domain).as_deref(),
+                Some("https://docs.example.org")
+            );
+        }
+    }
+
+    #[test]
+    fn portal_skips_broken_domain_only_sites_and_uses_available_subpaths() {
+        for domain in [None, Some(" "), Some("invalid"), Some("example.org/path")] {
+            assert!(portal_url("docs", "domain", domain).is_none());
+            assert_eq!(
+                portal_url("docs", "both", domain).as_deref(),
+                Some("/s/docs/")
+            );
+        }
+        assert!(portal_url("../", "subpath", None).is_none());
+        assert!(portal_url("docs", "unknown", None).is_none());
+    }
 }

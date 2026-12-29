@@ -8,7 +8,7 @@ import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
 import { readChartTheme, useChart, type ChartOption } from '../../composables/useEcharts'
 import { setPageMeta } from '../../composables/usePageMeta'
-import { areaUrl } from '../../utils/nav'
+import { postUrl } from '../../utils/nav'
 
 const labels: Record<string,string> = {
   home:'首页', about:'关于', portal:'服务导航', cube:'魔方复原', blog:'文章列表',
@@ -97,7 +97,7 @@ useChart(chart, option)
           <p v-if="!data.posts.length">暂无已发布文章的阅读记录</p>
           <ol>
             <li v-for="post in data.posts" :key="post.id">
-              <a :href="areaUrl('blog', '/' + encodeURIComponent(post.slug))" target="_blank" rel="noopener">{{ post.title }}</a>
+              <a :href="postUrl(post.slug)" target="_blank" rel="noopener">{{ post.title }}</a>
               <b>{{ format(post.views) }}</b>
             </li>
           </ol>

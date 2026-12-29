@@ -6,7 +6,8 @@ import AdminListTools from '../../components/AdminListTools.vue'
 import { useAdminPreference } from '../../composables/useAdminPreference'
 
 import { useRoute } from 'vue-router'
-import { homeUrl } from '../../utils/nav'
+import ShareLink from '../../components/ShareLink.vue'
+import { homeUrl, portalHref } from '../../utils/nav'
 import DomainLinks from '../../components/DomainLinks.vue'
 import { hostname, matchesDomain } from '../../utils/domains'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -164,9 +165,11 @@ const hidden = useAdminPreference<string[]>('portal-hidden', [])
 const sort = useAdminPreference('portal-sort', '默认排序')
 
 const route = useRoute()
+
 const domain = computed(() => String(route.query.domain ?? ''))
 const visible = computed(() => {
   const rows = items.value.filter(r => !domain.value || matchesDomain(domain.value, hostname(r.url)))
+    .map(item => ({ ...item, href: portalHref(item.url) }))
   if (sort.value === '名称升序') return rows.sort((a,b) => a.name.localeCompare(b.name,'zh'))
   if (sort.value === '异常优先') return rows.sort((a,b) => Number(b.health_status === 'down') - Number(a.health_status === 'down'))
   return rows
@@ -219,7 +222,10 @@ function batchAction(id: number, action: string) {
                 <th>
                 <input v-model="selected" class="row-check" type="checkbox" :value="item.id" :aria-label="'选择' + item.name" />
                   <div class="cell-title">{{ item.name }}</div>
-                  <div class="muted cell-sub">{{ item.url }}</div>
+                  <div class="muted cell-sub">
+                    <ShareLink v-if="item.href" :url="item.href" :display="item.url" :label="item.name + '的地址'" />
+                    <template v-else>{{ item.url }}</template>
+                  </div>
                   <DomainLinks :domain="hostname(item.url)" from="portal" />
                 </th>
                 <td v-if="!hidden.includes('分类')" data-label="分类">{{ item.category }}</td>
@@ -308,7 +314,7 @@ function batchAction(id: number, action: string) {
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
 .data-table th, .data-table td { padding: 0.7rem 0.6rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
 .cell-title { font-weight: 600; }
-.cell-sub { font-size: 0.72rem; margin: 0.15rem 0 0; }
+.cell-sub { overflow-wrap: anywhere; font-size: var(--text-xs); margin: 0.15rem 0 0; }
 .link-btn { background: none; border: none; padding: 0; color: var(--color-accent); font-size: var(--text-xs); cursor: pointer; }
 .link-btn--danger { color: var(--color-danger); }
 .pill { display: inline-flex; padding: 0.15rem 0.5rem; border-radius: var(--radius-pill); font-size: 0.72rem; }

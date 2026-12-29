@@ -21,7 +21,7 @@ import {
 import { beginPage, setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 import { formatDate } from '../../utils/format'
-import { areaPath } from '../../utils/nav'
+import { areaPath, postPath, postUrl } from '../../utils/nav'
 
 const route = useRoute()
 const router = useRouter()
@@ -51,7 +51,8 @@ const lightbox = ref<{ images: string[]; index: number } | null>(null)
  */
 const notFound = ref(false)
 
-const slug = computed(() => String(route.params.slug ?? ''))
+// App 按路径重新挂载，离场动画期间不能把下一个路由的参数用于本文。
+const slug = String(route.params.slug ?? '')
 // 渲染结果已通过 markdown-it(html:false) 与 DOMPurify 双层消毒，
 // 因此这里使用 v-html 是安全的（见 composables/useMarkdown.ts）。
 // 用 withHeadings 版本：目录与正文锚点在同一次解析里产生，id 不会对不上。
@@ -171,17 +172,18 @@ async function load(): Promise<void> {
   lightbox.value = null
   beginPage(true)
   try {
-    const data = await fetchPost(slug.value)
-    if (reqId !== loadRequestId) return
+    const data = await fetchPost(slug)
+    if (reqId !== loadRequestId || route.params.slug !== slug) return
     post.value = data
     setPageMeta({
       title: data.title,
-      description: data.summary ?? markdownToPlainText(data.content).slice(0, 150),
+      url: postUrl(data.slug),
+      description: data.summary?.trim() || markdownToPlainText(data.content).slice(0, 150),
       image: data.cover,
       type: 'article',
     })
   } catch (err) {
-    if (reqId !== loadRequestId) return
+    if (reqId !== loadRequestId || route.params.slug !== slug) return
     post.value = null
     error.value = err instanceof Error ? err.message : '文章加载失败'
     notFound.value = (err instanceof ApiError && err.status === 404) || /不存在/.test(error.value)
@@ -222,7 +224,6 @@ function onLightboxNavigate(index: number): void {
   if (lightbox.value) lightbox.value.index = index
 }
 
-watch(slug, load)
 </script>
 
 <template>
@@ -268,7 +269,7 @@ watch(slug, load)
             #{{ tag.name }}
           </RouterLink>
         </p>
-        <ReaderTools :slug="post.slug" @change="readerStyle = $event" />
+        <ReaderTools @change="readerStyle = $event" />
       </header>
 
       <CoverImage
@@ -290,7 +291,7 @@ watch(slug, load)
         <RouterLink
           v-if="post.prev"
           class="neighbor"
-          :to="areaPath('blog', `/${post.prev.slug}`)"
+          :to="postPath(post.prev.slug)"
         >
           <span class="neighbor__label">← 上一篇</span>
           <span class="neighbor__title">{{ post.prev.title }}</span>
@@ -301,7 +302,7 @@ watch(slug, load)
         <RouterLink
           v-if="post.next"
           class="neighbor neighbor--next"
-          :to="areaPath('blog', `/${post.next.slug}`)"
+          :to="postPath(post.next.slug)"
         >
           <span class="neighbor__label">下一篇 →</span>
           <span class="neighbor__title">{{ post.next.title }}</span>
@@ -313,7 +314,7 @@ watch(slug, load)
         <h2 class="related__title">相关文章</h2>
         <ul class="related__list">
           <li v-for="item in post.related" :key="item.slug">
-            <RouterLink class="related__link" :to="areaPath('blog', `/${item.slug}`)">
+            <RouterLink class="related__link" :to="postPath(item.slug)">
               {{ item.title }}
             </RouterLink>
           </li>

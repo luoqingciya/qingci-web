@@ -93,7 +93,9 @@ fn has_keyword(query: &str) -> bool {
 fn group(path: &str, query: Option<&str>) -> Option<Group> {
     let Some(route) = path.strip_prefix(crate::API_V1) else {
         return match path {
-            "/social-card/{slug}" | "/feed.xml" | "/sitemap.xml" => Some(Group::Content),
+            "/social-card/{slug}" | "/social-card/_/meta" | "/feed.xml" | "/sitemap.xml" => {
+                Some(Group::Content)
+            }
             "/go/{code}" | "/uploads/{*path}" | "/s/{slug}" | "/s/{slug}/"
             | "/s/{slug}/{*rest}" => Some(Group::Api),
             _ => None, // Git 独立协议、robots.txt
@@ -483,10 +485,10 @@ mod tests {
             header::USER_AGENT,
             "Mozilla/5.0 (compatible; gptBOT/1.2)".parse().unwrap(),
         );
-        assert_eq!(
-            guard.check("/feed.xml", None, &h, ip).unwrap().status(),
-            403
-        );
+        for path in ["/social-card/_/meta", "/social-card/{slug}", "/feed.xml"] {
+            assert_eq!(group(path, None), Some(Group::Content));
+            assert_eq!(guard.check(path, None, &h, ip).unwrap().status(), 403);
+        }
         for route in [
             "/robots.txt",
             "/healthz",

@@ -25,11 +25,12 @@ import { EXAM_MODE, EXAM_STATUS, type Exam, type PurgePreview } from '../../api/
 import Pagination from '../../components/Pagination.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageState from '../../components/PageState.vue'
+import ShareLink from '../../components/ShareLink.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
-import { areaPath, areaUrl } from '../../utils/nav'
+import { areaPath, examUrl } from '../../utils/nav'
 import { useToast } from '../../composables/useToast'
 
 const PAGE_SIZE = 20
@@ -76,7 +77,6 @@ const loading = ref(true)
 const busy = ref(false)
 const busyIds = ref<Set<number>>(new Set())
 const error = ref<string | null>(null)
-const copiedToken = ref<string | null>(null)
 
 function withRowLock(id: number, fn: () => Promise<void>): Promise<void> {
   if (busyIds.value.has(id)) return Promise.resolve()
@@ -104,10 +104,6 @@ const group = computed<GroupKey>(() => {
 })
 const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
-
-function shareLink(exam: Exam): string {
-  return areaUrl('exam', `/${exam.token}`)
-}
 
 function statusLabel(exam: Exam): string {
   if (exam.status === EXAM_STATUS.RUNNING) return '进行中'
@@ -359,16 +355,6 @@ async function restore(exam: Exam): Promise<void> {
   })
 }
 
-async function copyShare(exam: Exam): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(shareLink(exam))
-    copiedToken.value = exam.token
-    window.setTimeout(() => (copiedToken.value = null), 1500)
-  } catch {
-    toast.error('复制失败，请手动复制')
-  }
-}
-
 onMounted(() => {
   setPageMeta({ title: '考试' })
   void load()
@@ -398,10 +384,10 @@ watch(() => route.query, load)
         <SelectField v-model.number="form.mode" class="composer__mode" :options="MODE_OPTIONS" />
         <input
           v-model="form.token"
-          class="input composer__token" aria-label="考试标识（留空随机）"
+          class="input composer__token" aria-label="链接标识（留空随机）"
           type="text"
           maxlength="32"
-          placeholder="自定义 token（留空随机）"
+          placeholder="链接标识（可选）"
         />
         <button class="button button--primary" type="submit" :disabled="busy || !form.title.trim()">
           {{ busy ? '创建中…' : '创建' }}
@@ -455,27 +441,18 @@ watch(() => route.query, load)
           <p class="item__meta">
             <span>{{ exam.question_count ?? 0 }} 题</span>
             <span class="item__sep" aria-hidden="true">·</span>
-            <code class="item__token">{{ exam.token }}</code>
-            <span class="item__sep" aria-hidden="true">·</span>
             <span>{{ formatDateTime(exam.created_at) }}</span>
           </p>
+          <ShareLink
+            class="item__url"
+            :url="examUrl(exam.token)"
+            :label="`考试链接 · ${exam.title}`"
+            :inactive="exam.status !== EXAM_STATUS.RUNNING"
+            :disabled="busy || busyIds.has(exam.id)"
+          />
         </div>
 
-        <!-- 操作分三档：主操作（打开）、日常操作、危险操作。
-             改版前五个链接等距排成一串，删除与「复制链接」看起来同等重要。 -->
         <div class="item__actions">
-          <a
-            v-if="exam.status === EXAM_STATUS.RUNNING"
-            class="link link--strong"
-            :href="shareLink(exam)"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            打开
-          </a>
-          <button class="link" type="button" :disabled="busy || busyIds.has(exam.id)" @click="copyShare(exam)">
-            {{ copiedToken === exam.token ? '已复制' : '复制链接' }}
-          </button>
           <button class="link" type="button" :disabled="busy || busyIds.has(exam.id)" @click="toggleStatus(exam)">
             {{ exam.status === EXAM_STATUS.RUNNING ? '结束' : '开放' }}
           </button>
@@ -622,9 +599,7 @@ watch(() => route.query, load)
   flex: 0 0 9.5rem;
 }
 
-/* 用 `0 0`（不放大也不收缩）而不是 `0 1`：允许收缩时，名称框会把
-   token 框压到 9rem 以下，placeholder「自定义 token（留空随机）」被截成
-   「自定义 token（留空随…」。放不下就让整行换行。 */
+/* 保留标识输入框宽度，空间不足时换行。 */
 .composer__token {
   flex: 0 0 12rem;
 }
@@ -685,6 +660,7 @@ watch(() => route.query, load)
 }
 
 .item__title {
+  overflow-wrap: anywhere;
   font-size: var(--text-base);
   font-weight: 600;
   color: var(--color-text);
@@ -706,15 +682,8 @@ watch(() => route.query, load)
   font-variant-numeric: tabular-nums;
 }
 
-/* token 是会被复制、会出现在链接里的「机器值」，用等宽字 + 凹槽底
-   与周围的中文说明区分开；混在普通文字里时很容易看错字符。 */
-.item__token {
-  padding: 0.05rem 0.35rem;
-  border-radius: 4px;
-  background: var(--color-input);
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  color: var(--color-text-muted);
+.item__main .item__url {
+  font-size: var(--text-xs);
 }
 
 .item__sep {
@@ -722,6 +691,7 @@ watch(() => route.query, load)
 }
 
 .item__actions {
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

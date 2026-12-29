@@ -22,7 +22,7 @@ import PageState from '../../components/PageState.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatMonthDay } from '../../utils/format'
 import { scrollToElement } from '../../utils/scroll'
-import { areaPath } from '../../utils/nav'
+import { areaUrl, postPath } from '../../utils/nav'
 
 const route = useRoute()
 
@@ -38,10 +38,6 @@ const requestedYear = computed(() => {
   const raw = route.params.year
   return raw ? Number(raw) : null
 })
-
-function postPath(slug: string): string {
-  return areaPath('blog', `/${slug}`)
-}
 
 function yearAnchor(year: number): string {
   return `year-${year}`
@@ -141,7 +137,14 @@ async function load(): Promise<void> {
 }
 
 onMounted(() => {
-  setPageMeta({ title: '归档', description: '按年份浏览全部文章。' })
+  const year = requestedYear.value
+  const byYear = year && Number.isInteger(year) && year >= 1900 && year <= 9999
+  const path = byYear ? '/archive/' + year : '/archive'
+  setPageMeta({
+    title: byYear ? year + ' 年归档' : '归档',
+    description: '按年份浏览全部文章。',
+    url: new URL(areaUrl('blog', path), location.origin).href,
+  })
   window.addEventListener('scroll', onScroll, { passive: true })
   void load()
 })

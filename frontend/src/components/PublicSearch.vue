@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowUpRight, BookOpen, Compass, Search, X } from '@lucide/vue'
 import { search } from '../api/search'
 import { fetchPublicPortal, type PortalItem } from '../api/platform'
-import { areaUrl, homeUrl } from '../utils/nav'
+import { areaUrl, homeUrl, portalHref, postUrl } from '../utils/nav'
 import { isCubeLink } from '../utils/portal'
 import { useSiteStore } from '../stores/site'
 
@@ -16,14 +16,14 @@ const query = ref('')
 const busy = ref(false)
 const serviceError = ref(false)
 const postError = ref(false)
-const entries = ref<PortalItem[]>([])
+const entries = ref<(PortalItem & { href: string })[]>([])
 const posts = ref<{ label:string; href:string }[]>([])
 const term = computed(() => query.value.trim().toLowerCase())
 const results = computed(() => {
   const pages = props.pages.filter(p => p.label.toLowerCase().includes(term.value)).map(p => ({ ...p, kind:'页面' }))
   const services = entries.value.filter(item => [item.name,item.category,item.description,item.url]
     .some(s => s?.toLowerCase().includes(term.value))).slice(0, 5)
-    .map(item => ({ label:item.name, href:item.url, kind:'服务' }))
+    .map(item => ({ label:item.name, href:item.href, kind:'服务' }))
   return [...posts.value.map(p => ({ ...p, kind:'文章' })), ...pages, ...services]
 })
 const allPosts = computed(() => areaUrl('blog','/search') + (term.value ? '?q=' + encodeURIComponent(query.value.trim()) : ''))
@@ -34,7 +34,10 @@ onMounted(async () => {
   if (site.modules.enable_portal) {
     try {
       const homeOrigin = new URL(homeUrl('/'), window.location.origin).origin
-      entries.value = (await fetchPublicPortal()).items.filter(item => !isCubeLink(item.url, homeOrigin))
+      entries.value = (await fetchPublicPortal()).items.flatMap(item => {
+        const href = portalHref(item.url)
+        return href && !isCubeLink(item.url, homeOrigin) ? [{ ...item, href }] : []
+      })
     } catch { serviceError.value = true }
   }
 })
@@ -49,7 +52,7 @@ watch(term, (text, _, cleanup) => {
     try {
       const data = await search({ q:text, type:'post', limit:5 })
       if (current) posts.value = (data.groups.find(g => g.type === 'post')?.items ?? []).map(item => ({
-        label:item.title.replace(/<\/?em>/gi, ''), href:areaUrl('blog','/' + encodeURIComponent(item.slug ?? item.id)),
+        label:item.title.replace(/<\/?em>/gi, ''), href:postUrl(item.slug ?? item.id),
       }))
     } catch { if (current) postError.value = true }
     finally { if (current) busy.value = false }

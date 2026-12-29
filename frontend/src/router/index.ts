@@ -1,3 +1,4 @@
+import { legacyToolUrl } from '../utils/nav'
 import { createRouter, createWebHistory, type Router } from 'vue-router'
 import { checkAccess } from './access'
 import { devRoutes, productionRoutes } from './routes'
@@ -9,4 +10,9 @@ export const router: Router = createRouter({
   scrollBehavior: pageScroll(to => router.currentRoute.value === to),
 })
 
-router.beforeEach(checkAccess)
+router.beforeEach(to => {
+  const legacy = legacyToolUrl(to.fullPath)
+  if (!legacy) return checkAccess(to)
+  window.location.replace(legacy)
+  return false
+})

@@ -21,7 +21,7 @@ import PageState from '../../components/PageState.vue'
 import Pagination from '../../components/Pagination.vue'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { formatDate } from '../../utils/format'
-import { areaPath } from '../../utils/nav'
+import { areaPath, postPath } from '../../utils/nav'
 
 const route = useRoute()
 const router = useRouter()
@@ -59,7 +59,7 @@ function highlight(value: string): string {
 }
 
 function hitPath(hit: SearchHit): string {
-  return areaPath('blog', `/${hit.slug ?? hit.id}`)
+  return postPath(hit.slug ?? hit.id)
 }
 
 async function run(): Promise<void> {

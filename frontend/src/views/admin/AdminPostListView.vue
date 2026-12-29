@@ -19,7 +19,8 @@ import { useDelayedDelete } from '../../composables/useDelayedDelete'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
-import { areaPath, areaUrl } from '../../utils/nav'
+import ShareLink from '../../components/ShareLink.vue'
+import { areaPath, postUrl } from '../../utils/nav'
 
 const route = useRoute()
 const router = useRouter()
@@ -54,16 +55,6 @@ const keyword = ref(keywordQuery.value)
 
 function editPath(id: number): string {
   return areaPath('admin', `/posts/${id}`)
-}
-
-/**
- * 前台文章地址。
- *
- * 必须是**跨子域绝对地址**：admin. 与 blog. 是两个子域，用相对路径
- * `/slug` 会在 admin. 上打开 `https://admin.域名/<slug>`，命中 404 白屏。
- */
-function publicPath(slug: string): string {
-  return areaUrl('blog', `/${slug}`)
 }
 
 /** 已发布但发布时间还没到：由定时任务在到点后切成真正可见。 */
@@ -337,7 +328,11 @@ function batchAction(id: number, action: string) {
               <RouterLink class="table__title" :to="editPath(post.id)">
                 {{ post.title }}
               </RouterLink>
-              <span class="table__slug">{{ post.slug }}</span>
+              <div class="table__slug">
+                <ShareLink v-if="post.status === POST_STATUS.PUBLISHED && !isScheduled(post)"
+                  :url="postUrl(post.slug)" :display="'/' + post.slug" label="文章链接" />
+                <template v-else>{{ post.slug }}</template>
+              </div>
             </td>
             <td v-if="!hidden.includes('状态')" class="col-status">
               <span class="badge" :class="post.status === POST_STATUS.PUBLISHED ? 'badge--on' : ''">
@@ -357,15 +352,6 @@ function batchAction(id: number, action: string) {
               >
                 {{ post.status === POST_STATUS.PUBLISHED ? '转草稿' : '发布' }}
               </button>
-              <a
-                v-if="post.status === POST_STATUS.PUBLISHED && !isScheduled(post)"
-                class="link"
-                :href="publicPath(post.slug)"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                查看
-              </a>
               <button
                 class="link link--danger"
                 type="button"
@@ -412,6 +398,7 @@ function batchAction(id: number, action: string) {
 /* 表格的卡片容器与内边距由全局基础组件层的 `.table-wrap` 提供（多个后台页共用）；
    这里只保留本页特有的列宽与单元格排布。 */
 .table {
+  table-layout: fixed;
   width: 100%;
   border-collapse: collapse;
   font-size: var(--text-base);
@@ -450,7 +437,7 @@ function batchAction(id: number, action: string) {
 }
 
 .col-actions {
-  width: 12rem;
+  width: 9rem;
   text-align: right;
 }
 
@@ -464,10 +451,11 @@ function batchAction(id: number, action: string) {
 }
 
 .table__slug {
+  overflow-wrap: anywhere;
   display: block;
   margin-top: 0.15rem;
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: var(--text-xs);
   color: var(--color-text-dim);
 }
 

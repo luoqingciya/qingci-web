@@ -111,11 +111,15 @@ fn validate_url(url: &str) -> Result<String, ApiError> {
     if trimmed.is_empty() || trimmed.len() > 1000 {
         return Err(ApiError::param_invalid("URL 不能为空"));
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if !(trimmed.starts_with('/') || lower.starts_with("http://") || lower.starts_with("https://"))
-    {
+    let local = trimmed.starts_with('/') && !trimmed.starts_with("//");
+    let external = trimmed.split_once("://").is_some_and(|(scheme, rest)| {
+        matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+            && !rest.starts_with('/')
+            && reqwest::Url::parse(trimmed).is_ok_and(|url| url.has_host())
+    });
+    if trimmed.contains('\\') || trimmed.chars().any(char::is_control) || !(local || external) {
         return Err(ApiError::param_invalid(
-            "URL 必须以 http://、https:// 或 / 开头",
+            "请填写完整的 http(s) 网址，或以单个 / 开头的站内路径",
         ));
     }
     Ok(trimmed.to_string())
@@ -407,29 +411,37 @@ async fn sync_services(
     let now = Utc::now().naive_utc();
     let mut added = 0i64;
 
-    let sites: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT name, slug, domain, require_auth FROM platform_static_sites WHERE enabled = 1",
+    #[derive(sqlx::FromRow)]
+    struct PortalSite {
+        name: String,
+        slug: String,
+        domain: Option<String>,
+        mount_mode: String,
+        require_auth: bool,
+    }
+    let sites = sqlx::query_as::<_, PortalSite>(
+        "SELECT name, slug, domain, mount_mode, require_auth FROM platform_static_sites WHERE enabled = 1",
     )
     .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    .await?;
 
-    for (name, slug, domain, req_auth) in sites {
-        let url = match domain.filter(|d| !d.trim().is_empty()) {
-            Some(d) => format!("https://{d}"),
-            None => format!("/s/{slug}/"),
+    for site in sites {
+        let Some(url) =
+            super::sites::portal_url(&site.slug, &site.mount_mode, site.domain.as_deref())
+        else {
+            continue;
         };
         if known.contains(&url) {
             continue;
         }
-        let vis = if req_auth { "admin" } else { "public" };
+        let vis = if site.require_auth { "admin" } else { "public" };
         let res = sqlx::query(
             "INSERT INTO platform_portal_items \
              (name, description, url, icon, category, visibility, open_in_new_tab, health_check_url, \
               health_status, sort_order, enabled, created_at, updated_at) \
              VALUES (?, '托管静态网站', ?, 'layout', '静态站点', ?, 1, '', 'unknown', 50, 1, ?, ?)",
         )
-        .bind(&name)
+        .bind(&site.name)
         .bind(&url)
         .bind(vis)
         .bind(now)
@@ -521,4 +533,30 @@ async fn update_modules(
     .map_err(|e| ApiError::internal(e.to_string()))?;
 
     Ok(ok(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_url;
+
+    #[test]
+    fn portal_links_use_absolute_web_urls_or_single_root_paths() {
+        for link in [
+            "/s/docs/?lang=zh#intro",
+            "https://example.org/帮助",
+            "HTTP://localhost:8080/",
+        ] {
+            assert_eq!(validate_url(link).unwrap(), link);
+        }
+        for link in [
+            "//other.test",
+            "/\\other.test",
+            "/\n/other.test",
+            "javascript:alert(1)",
+            "https://",
+            "https:///example.org",
+        ] {
+            assert!(validate_url(link).is_err());
+        }
+    }
 }

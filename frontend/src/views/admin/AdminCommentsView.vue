@@ -12,7 +12,7 @@ import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
-import { areaUrl } from '../../utils/nav'
+import { postUrl } from '../../utils/nav'
 
 const states = [{ key:0, label:'待审核' }, { key:1, label:'已通过' }, { key:2, label:'已拒绝' }] as const
 const status = ref<CommentStatus>(0)
@@ -96,7 +96,7 @@ async function act(id:number, decision:1 | 2 | 'delete') {
         </header>
         <p>{{ item.body }}</p>
         <footer>
-          <a v-if="item.visible" :href="areaUrl('blog', '/' + encodeURIComponent(item.slug))" target="_blank" rel="noopener">{{ item.title }} ↗</a>
+          <a v-if="item.visible" :href="postUrl(item.slug)" target="_blank" rel="noopener">{{ item.title }} ↗</a>
           <span v-else>{{ item.title }} · 文章未公开</span>
           <div class="buttons">
             <button class="button button--sm danger" aria-label="删除留言" :disabled="busy" @click="act(item.id, 'delete')"><Trash2 :size="16" /></button>

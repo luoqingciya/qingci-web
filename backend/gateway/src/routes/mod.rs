@@ -73,5 +73,6 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
         .route("/sitemap.xml", get(seo::sitemap))
         .route("/robots.txt", get(seo::robots))
         .route("/feed.xml", get(seo::feed))
+        .route("/social-card/_/meta", get(seo::social_meta))
         .route("/social-card/{slug}", get(seo::social_card))
 }

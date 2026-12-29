@@ -6,7 +6,7 @@ import { fetchPosts } from '../api/blog'
 import type { HomeWidget, PostBrief } from '../api/types'
 import { useToast } from '../composables/useToast'
 import { calendarDay } from '../utils/homeWidgets'
-import { areaUrl } from '../utils/nav'
+import { postUrl } from '../utils/nav'
 
 const props = defineProps<{
   widgets: HomeWidget[]
@@ -82,7 +82,7 @@ async function randomArticle() {
       toast.error('文章列表已更新，请刷新后再试')
       return
     }
-    window.location.assign(areaUrl('blog', '/' + encodeURIComponent(post.slug)))
+    window.location.assign(postUrl(post.slug))
   } catch {
     if (!controller.signal.aborted) toast.error('暂时无法打开文章，请稍后重试')
   } finally {

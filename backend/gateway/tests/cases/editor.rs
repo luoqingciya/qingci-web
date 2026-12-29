@@ -36,6 +36,38 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, state: &Arc<AppStat
         assert_ne!(auto["slug"], reserved.to_lowercase());
         delete(&format!("{POSTS}/{}", auto["id"])).await;
     }
+    let title = format!("ID{suffix:010} {}", "Go! ".repeat(15));
+    let auto = post(POSTS, json!({"title": title})).await;
+    let duplicate = post(POSTS, json!({"title": title})).await;
+    assert_eq!(auto["slug"], format!("id{suffix:010}{}", "-go".repeat(12)));
+    assert_eq!(
+        duplicate["slug"],
+        format!("id{suffix:010}{}-2", "-go".repeat(11))
+    );
+    let (code, body) = req_json(
+        app,
+        Method::POST,
+        POSTS,
+        auth,
+        Some(json!({"title": "自定义网址冲突", "slug": auto["slug"]})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(body["code"], 30002);
+    let path = format!("{POSTS}/{}", auto["id"]);
+    let custom = format!("Keep_{suffix}-{}", "manual".repeat(12));
+    let edited = call(Method::PATCH, &path, Some(json!({"slug": custom}))).await;
+    assert_eq!(edited["slug"], custom);
+    for patch in [
+        json!({"title": "新标题"}),
+        json!({"title": "再修改", "slug": " "}),
+    ] {
+        let saved = call(Method::PATCH, &path, Some(patch)).await;
+        assert_eq!(saved["slug"], custom);
+    }
+    delete(&path).await;
+    delete(&format!("{POSTS}/{}", duplicate["id"])).await;
+
     let term = post(TERMS, json!({"name":format!("旅行手记{suffix}")})).await;
     let term_id = term["id"].as_i64().unwrap();
     assert!(term["slug"].as_str().unwrap().starts_with("lv-"));

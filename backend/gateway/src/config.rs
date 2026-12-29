@@ -2,8 +2,15 @@ use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+
 const DEFAULT_CORS_ORIGINS: &str = "http://localhost:5173,http://127.0.0.1:5173";
 const AREA_PREFIXES: &[&str] = &["www.", "blog.", "share.", "admin.", "exam."];
+const SLUG_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
 
 #[derive(Debug, Clone)]
 pub struct GatewayConfig {
@@ -231,14 +238,17 @@ impl GatewayConfig {
             Some((s, h)) => (s, h),
             None => ("https", self.site_url.as_str()),
         };
+        let host = host.to_ascii_lowercase();
         let stripped = AREA_PREFIXES
             .iter()
             .find_map(|p| host.strip_prefix(p))
-            .unwrap_or(host);
+            .unwrap_or(&host);
         format!("{scheme}://{area}.{stripped}")
     }
 
     pub fn post_url(&self, slug: &str) -> String {
+        // 旧版本允许含 ü 等字符的 slug。数据库保存原文，在拼接路径段时统一编码一次。
+        let slug = utf8_percent_encode(slug, SLUG_ENCODE);
         format!("{}/{slug}", self.blog_base_url())
     }
 }

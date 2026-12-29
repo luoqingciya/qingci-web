@@ -15,7 +15,7 @@ import SiteFooter from '../../components/SiteFooter.vue'
 import SiteHeader from '../../components/SiteHeader.vue'
 import { useSiteStore } from '../../stores/site'
 import { formatDate } from '../../utils/format'
-import { areaUrl } from '../../utils/nav'
+import { areaUrl, postUrl } from '../../utils/nav'
 
 const PortalDirectory = defineAsyncComponent(() => import('../../components/PortalDirectory.vue'))
 
@@ -102,10 +102,6 @@ function selectImage(index: number): void {
 
 function onMotionChange(event: MediaQueryListEvent): void {
   reducedMotion.value = event.matches
-}
-
-function postUrl(slug: string): string {
-  return areaUrl('blog', `/${slug}`)
 }
 
 onMounted(() => {

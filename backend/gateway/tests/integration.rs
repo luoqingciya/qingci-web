@@ -73,6 +73,13 @@ async fn send(
     if let Some(h) = host {
         builder = builder.header(header::HOST, h);
     }
+    send_request(app, builder).await
+}
+
+async fn send_request(
+    app: &axum::Router,
+    builder: axum::http::request::Builder,
+) -> (StatusCode, axum::http::HeaderMap, String) {
     let resp = app
         .clone()
         .oneshot(builder.body(Body::empty()).expect("body"))
@@ -91,6 +98,118 @@ async fn send(
         headers,
         String::from_utf8(bytes.to_vec()).expect("utf8"),
     )
+}
+
+async fn preview(app: &axum::Router, host: &str, path: &str, expected: StatusCode) -> String {
+    let builder = Request::get("/social-card/_/meta")
+        .header(header::HOST, host)
+        .header("X-Qingci-Page", path);
+    let (status, headers, html) = send_request(app, builder).await;
+    assert_eq!(status, expected, "{host}{path}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(headers
+        .get_all(header::VARY)
+        .iter()
+        .any(|v| v == "User-Agent"));
+    assert!(!headers.contains_key(header::LOCATION));
+    assert!(!html.contains("refresh") && !html.contains("secret"));
+    if expected == StatusCode::NOT_FOUND {
+        assert!(html.is_empty());
+    } else {
+        assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert!(html.contains(r#"name="twitter:card" content="summary_large_image""#));
+    }
+    html
+}
+
+async fn verify_previews(config: &GatewayConfig, pool: &MySqlPool) -> axum::Router {
+    let app = build_router(Arc::new(AppState::new(config.clone(), pool.clone())));
+    for (path, title) in [
+        ("/", "测试站点"),
+        ("/about", "关于"),
+        ("/portal", "服务导航"),
+        ("/cube", "三阶魔方复原"),
+        ("/blog/", "博客"),
+        ("/blog/archive", "归档"),
+        ("/blog/archive/2025", "2025 年归档"),
+        ("/share/", "生活分享"),
+    ] {
+        let html = preview(&app, "127.0.0.1:8090", path, StatusCode::OK).await;
+        assert!(html.contains(&format!(
+            r#"rel="canonical" href="http://localhost:5173{path}""#
+        )));
+        assert!(html.contains(&format!(r#"property="og:title" content="{title}""#)));
+        assert!(html.contains(r#"property="og:type" content="website""#));
+        assert!(html.contains("http://localhost:5173/uploads/a.webp"));
+    }
+    for path in [
+        "/d/secret",
+        "/p/secret",
+        "/admin",
+        "/exam/secret",
+        "/blog/search",
+        "/blog/post-draft",
+        "/blog/post-future",
+        "/blog/archive/1899",
+        "/blog/archive/2025/1",
+        "/share/secret",
+    ] {
+        preview(&app, "localhost", path, StatusCode::NOT_FOUND).await;
+    }
+
+    let mut prod = config.clone();
+    prod.app_env = "production".into();
+    prod.site_domain = "example.org".into();
+    prod.site_url = "https://www.example.org".into();
+    let production = build_router(Arc::new(AppState::new(prod, pool.clone())));
+    let html = preview(&production, "example.org", "/?token=secret", StatusCode::OK).await;
+    assert!(html.contains(r#"property="og:url" content="https://www.example.org/""#));
+    let html = preview(
+        &production,
+        "BLOG.EXAMPLE.ORG:443",
+        "/post-old?tag=secret",
+        StatusCode::OK,
+    )
+    .await;
+    assert!(html.contains(r#"property="og:url" content="https://blog.example.org/post-old""#));
+    assert!(html.contains(r#"property="og:type" content="article""#));
+    assert!(!html.contains("old body"));
+    let html = preview(
+        &production,
+        "blog.example.org",
+        "/?page=2&tag=rust&utm_source=secret&category=tech",
+        StatusCode::OK,
+    )
+    .await;
+    assert!(html.contains("https://blog.example.org/?category=tech&amp;tag=rust&amp;page=2"));
+    let html = preview(
+        &production,
+        "share.example.org",
+        "/?tag=secret&mood=%E5%BC%80%E5%BF%83&page=1",
+        StatusCode::OK,
+    )
+    .await;
+    assert!(html.contains(r#"https://share.example.org/?mood=%E5%BC%80%E5%BF%83""#));
+    for host in [
+        "admin.example.org",
+        "exam.example.org",
+        "blog.example.org.evil.test",
+        "evil.test",
+    ] {
+        preview(&production, host, "/", StatusCode::NOT_FOUND).await;
+    }
+
+    sqlx::query("UPDATE posts SET slug = 'lü-xing', cover = '/uploads/trip.webp' WHERE id = 3")
+        .execute(pool)
+        .await
+        .unwrap();
+    let html = preview(&app, "localhost", "/blog/l%C3%BC-xing", StatusCode::OK).await;
+    assert!(html.contains("http://localhost:5173/uploads/trip.webp"));
+    for path in ["/feed.xml", "/sitemap.xml", "/social-card/l%C3%BC-xing"] {
+        let (_, _, body) = send(&app, path, None).await;
+        assert!(body.contains("http://localhost:5173/blog/l%C3%BC-xing"));
+    }
+    app
 }
 
 async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
@@ -113,7 +232,7 @@ async fn test_public_read_only_gateway_endpoints() {
     reset_tables(&pool).await;
 
     let cfg = test_config(db_url);
-    let app = build_router(Arc::new(AppState::new(cfg, pool.clone())));
+    let app = build_router(Arc::new(AppState::new(cfg.clone(), pool.clone())));
 
     // 1. Health endpoints
     let (status, val) = get_json(&app, "/api/v1/gateway/health").await;
@@ -329,8 +448,11 @@ async fn test_public_read_only_gateway_endpoints() {
     assert!(card.contains(r#"property="og:site_name" content="测试站点""#));
     assert!(card.contains(r#"property="og:title" content="Rust &amp; &lt;Axum&gt; 入门""#));
     assert!(card.contains(r#"name="twitter:description" content="旧文摘要""#));
-    assert!(card.contains("http://localhost:5173/lake-card.jpg"));
+    assert!(card.contains("http://localhost:5173/uploads/a.webp"));
+    assert!(card
+        .contains(r#"http-equiv="refresh" content="0;url=http://localhost:5173/blog/post-old""#));
     assert!(!card.contains("old body"));
+    let preview_app = verify_previews(&cfg, &pool).await;
     let views: i64 = sqlx::query_scalar("SELECT views FROM posts WHERE slug = 'post-old'")
         .fetch_one(&pool)
         .await
@@ -367,6 +489,9 @@ async fn test_public_read_only_gateway_endpoints() {
     .unwrap();
     let (_, _, hidden) = send(&app, "/sitemap.xml", None).await;
     assert!(!hidden.contains("/cube</loc>"));
+    for path in ["/portal", "/cube", "/blog", "/blog/post-old", "/share"] {
+        preview(&preview_app, "localhost", path, StatusCode::NOT_FOUND).await;
+    }
     sqlx::query("UPDATE ops_kv_state SET value_json = ? WHERE `key` = 'platform_modules'")
         .bind(r#"{"enable_blog":false,"enable_portal":false,"enable_share":false,"enable_tools":true}"#)
         .execute(&pool)

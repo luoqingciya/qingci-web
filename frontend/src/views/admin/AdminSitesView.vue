@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import FileUploader from '../../components/FileUploader.vue'
 import PageState from '../../components/PageState.vue'
+import ShareLink from '../../components/ShareLink.vue'
 import {
   Folder, Globe2, PackageOpen, ChevronDown, Link2, Plus, Rows3,
-  LayoutGrid, CloudUpload, History, Settings2, Trash2, ArrowUpRight,
+  LayoutGrid, CloudUpload, History, Settings2, Trash2,
 } from '@lucide/vue'
 import SelectField from '../../components/SelectField.vue'
 import ConfigReview from '../../components/ConfigReview.vue'
@@ -15,6 +16,7 @@ import { useRoute } from 'vue-router'
 import DomainLinks from '../../components/DomainLinks.vue'
 import SiteHistory from '../../components/SiteHistory.vue'
 import { matchesDomain } from '../../utils/domains'
+import { publicUrl } from '../../utils/nav'
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
@@ -65,10 +67,11 @@ const form = reactive<StaticSitePayload>({
 
 const advanced = ref<HTMLDetailsElement>()
 const missingDomain = computed(() => form.mount_mode === 'domain' && !form.domain?.trim())
+const siteDomainUrl = (domain: string) => `https://${domain.trim()}/`
 const siteEntries = computed(() => {
   const entries: string[] = []
-  if (form.mount_mode !== 'domain') entries.push('/s/' + (form.slug.trim() || 'slug') + '/')
-  if (form.mount_mode !== 'subpath' && form.domain?.trim()) entries.push(form.domain.trim())
+  if (form.mount_mode !== 'domain') entries.push(publicUrl('/s/') + (form.slug.trim() || 'slug') + '/')
+  if (form.mount_mode !== 'subpath' && form.domain?.trim()) entries.push(siteDomainUrl(form.domain))
   return entries
 })
 
@@ -344,8 +347,10 @@ function batchAction(id: number, action: string) {
                     <div>
                       <div class="cell-title">{{ s.name }} <span class="muted">{{ s.slug }}</span></div>
                       <div class="cell-links">
-                        <a v-if="s.domain && s.mount_mode !== 'subpath'" :href="`https://${s.domain}`" target="_blank" rel="noopener">{{ s.domain }}<ArrowUpRight :size="13" aria-hidden="true" /></a>
-                        <a v-if="s.mount_mode !== 'domain'" :href="s.subpath_url" target="_blank" rel="noopener">{{ s.subpath_url }}</a>
+                        <ShareLink v-if="s.domain && s.mount_mode !== 'subpath'"
+                          :url="siteDomainUrl(s.domain)" :display="s.domain" :label="`独立域名 · ${s.name}`" />
+                        <ShareLink v-if="s.mount_mode !== 'domain'"
+                          :url="publicUrl(s.subpath_url)" :display="s.subpath_url" :label="`站点子路径 · ${s.name}`" />
                       </div>
                     </div>
                   </div>
@@ -523,6 +528,7 @@ function batchAction(id: number, action: string) {
 .empty-tip { text-align: center; padding: 2rem; color: var(--color-text-muted); }
 .table-wrapper { overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.data-table thead th { white-space:nowrap; }
 .data-table th, .data-table td { padding: 0.7rem 0.6rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
 .cell-title { font-weight: 600; }
 .site-controls,.view-choice,.view-choice button,.site-icon,.site-actions .link-btn { display:flex; align-items:center; justify-content:center; }
@@ -536,14 +542,12 @@ function batchAction(id: number, action: string) {
 .view-choice button[aria-pressed=true] { color:var(--color-accent); background:var(--color-accent-soft); }
 .sites-page :deep(.tools) { margin:.25rem 0 0; }
 .site-name { display:grid; grid-template-columns:auto auto minmax(0,1fr); align-items:center; gap:.8rem; }
+.site-name > div { max-width:22rem; }
 .site-icon { position:relative; border-radius:.68rem; background:var(--color-surface-strong); width:2.35rem; height:2.35rem; color:var(--color-text-muted); }
 .site-icon::after { content:''; position:absolute; bottom:-2px; right:-2px; border:2px solid var(--color-surface); background:currentColor; width:.7rem; height:.7rem; border-radius:50%; }
 .site-icon.enabled::after { background:var(--color-ok); }
 .cell-title .muted { margin-inline-start:.25rem; font-weight:400; font-size:.75rem; }
 .cell-links { display:flex; flex-wrap:wrap; gap:.1rem .65rem; font-size:var(--text-xs); color:var(--color-text-muted); font-weight:400; }
-.cell-links a { min-width:0; }
-.cell-links svg { vertical-align:middle; margin-left:.2rem; }
-.cell-links a:hover { color:var(--color-accent); }
 .site-actions .link-btn { gap:.35rem; color:var(--color-text-secondary); }
 .site-actions .link-btn:hover { color:var(--color-accent); }
 @media(max-width:75rem) {
@@ -609,7 +613,7 @@ function batchAction(id: number, action: string) {
 .file-meta > * { white-space: nowrap; }
 #site-domain-hint { color: var(--color-danger); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
-.cell-title,.cell-links a {overflow-wrap:anywhere}
+.cell-title {overflow-wrap:anywhere}
 .site-entries { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem .65rem; color:var(--color-text-muted); font-size:var(--text-xs); }
 .site-entries svg { color:var(--color-accent); }
 .site-entries code { color:var(--color-accent-2); overflow-wrap:anywhere; }

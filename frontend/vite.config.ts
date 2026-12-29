@@ -9,6 +9,34 @@ import { API_PREFIX } from './src/api/base.ts'
 const gateway = { target: 'http://127.0.0.1:8001', changeOrigin: false }
 const compress = promisify(gzip)
 
+// 对应三个部署模板的分享预览分流，本地用 /blog 和 /share 代替子域。
+function socialPreview(): Plugin {
+  const previewAgent = /facebookexternalhit|Facebot|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|WhatsApp|SkypeUriPreview|Pinterestbot|Embedly|redditbot|vkShare|LinePagePoker|Quora Link Preview|Iframely|Mastodon\/|Bluesky Cardyb/i
+  const publicPath = /^\/(?:about|portal|cube|share|blog(?:\/(?:[^./]+|archive\/\d+))?)?\/?$/
+  return {
+    name: 'qingci-social-preview',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const page = req.url || '/'
+        const path = page.split('?')[0]!
+        delete req.headers['x-qingci-page']
+        if (path === '/social-card/_/meta') {
+          res.statusCode = 404
+          res.end()
+          return
+        }
+        if (publicPath.test(path) && previewAgent.test(req.headers['user-agent'] || '')) {
+          delete req.headers.cookie
+          delete req.headers.authorization
+          req.headers['x-qingci-page'] = page
+          req.url = '/social-card/_/meta'
+        }
+        next()
+      })
+    },
+  }
+}
+
 // 只压缩最终落盘的静态产物。保留原件供不接受 gzip 的客户端使用。
 function precompressAssets(): Plugin {
   return {
@@ -31,7 +59,7 @@ function precompressAssets(): Plugin {
 // 开发环境与线上保持同一分流规则，保留原始 Host 供 Rust 同源校验。
 // /uploads 一并代理，便于本地直接预览封面图与抓拍图。
 export default defineConfig({
-  plugins: [vue(), precompressAssets()],
+  plugins: [vue(), socialPreview(), precompressAssets()],
   server: {
     // 显式绑定 IPv4 回环：Vite 默认只监听 [::1]，会导致 127.0.0.1:5173 不可达，
     // 而 WebAuthn 的 RP_ORIGIN 固定为 http://localhost:5173，两种写法都必须能通。

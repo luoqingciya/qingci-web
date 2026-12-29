@@ -221,13 +221,20 @@ cargo test --workspace --locked -- --test-threads=1
 
 直接运行 `npm run test:e2e` 会连接已经启动的服务并写入数据，仅限手工准备的一次性空库环境。
 
+### 6. 公开地址与分享预览
+
+前台通过快捷键 Ctrl/⌘ + K 或 / 打开搜索。页脚链接指向当前版本的源代码，发布修改版时应让链接指向实际运行版本。
+
+- 地址生成集中在 `frontend/src/utils/nav.ts`。同板块路由用 `areaPath` 或 `postPath`，跨板块跳转用 `areaUrl` 或 `homeUrl`。复制时用 `publicUrl`、`postUrl`、`examUrl` 生成包含协议和端口的完整地址。文章标识和令牌传原值，路径段只编码一次。后台复用 `ShareLink.vue` 与 `useCopyLink`。
+- 公开页用 `setPageMeta` 设置标题、摘要和封面，分享弹窗与页面元数据共用同一份内容。文章分享地址使用数据库返回的标识。列表只保留有效筛选和非首页页码。令牌页、搜索页和管理页不生成公开预览。
+- 新增可分享页面时，一起更新 `routes/seo.rs` 的公开路由、Vite 中间件及三套 Nginx 模板，保持浏览器和抓取服务看到的规范地址一致。内部分流会覆盖 `X-Qingci-Page`，由 Rust 按已配置主机和模块开关读取公开元数据。文章预览不增加阅读数。旧版 `/social-card/{slug}` 保留跳转，普通文章地址的预览不跳转。
+- 使用 `bash scripts/check.sh e2e` 验证抓取响应、分享弹窗和复制失败回退。构建一体化镜像后，`bash deploy/allinone/test-rust-routes.sh <镜像名>` 验证 Nginx 和网关之间的实际分流。
+
 ---
 
 ## 六、构建、CI/CD 与运维脚本分工
 
 一体化镜像入口为 `deploy/allinone/entrypoint.sh`。控制脚本是 `allinone-manage.sh`，分容器向导是 `docker-setup.sh`。维护者通过 `deploy/package-offline.sh` 生成部署包、两种镜像包和校验清单，用户通过 `install-offline.sh` 在本地加载。构建和部署详见[部署指南](deploy-guide.md)。
-
-前台通过快捷键 Ctrl/⌘ + K 或 / 打开搜索。文章分享链接走 `/social-card/{slug}`，由 Rust 网关输出公开文章元数据。关停博客会同步关闭 RSS 和分享预览。页脚链接指向当前版本的源代码，发布修改版时应让链接指向实际运行版本。
 
 正式发布前将下列命令中的 `vX.Y.Z` 换成目标版本。同步脚本更新工作区版本、前端版本、锁文件、安装脚本及部署示例。手动编写 `docs/release-notes.md`，首行以 `## vX.Y.Z` 开头。检查通过后再提交并打标签。
 

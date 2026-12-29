@@ -1,15 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { Minus, Plus, RotateCcw, Share2, Type } from '@lucide/vue'
-import { useToast } from '../composables/useToast'
+import { preview, sharing } from '../composables/usePageMeta'
 
-const props = defineProps<{ slug:string }>()
 const emit = defineEmits<{ change: [style: Record<string,string>] }>()
-const toast = useToast()
 const open = ref(false)
 const trigger = ref<HTMLButtonElement>()
-const manual = ref(false)
-const shareUrl = computed(() => new URL('/social-card/' + encodeURIComponent(props.slug), location.origin).href)
 const key = 'qingci:reading:v1'
 const defaults = { size:100, airy:false, serif:false }
 function read() {
@@ -37,12 +33,6 @@ function close() {
   open.value = false
   trigger.value?.focus()
 }
-async function share() {
-  try {
-    await navigator.clipboard.writeText(shareUrl.value)
-    toast.success('文章分享链接已复制')
-  } catch { manual.value = true }
-}
 </script>
 <template>
   <div class="reader" @keydown.esc="close">
@@ -50,7 +40,7 @@ async function share() {
       <button type="button" ref="trigger" :aria-expanded="open" aria-controls="reading-tools" @click="open = !open">
         <Type :size="16" /> 阅读设置
       </button>
-      <button type="button" @click="share"><Share2 :size="15" /> 分享文章</button>
+      <button v-if="preview" type="button" aria-haspopup="dialog" @click="sharing = true"><Share2 :size="15" /> 分享文章</button>
     </div>
     <div v-show="open" id="reading-tools" class="tools options">
       <div class="step">
@@ -62,19 +52,14 @@ async function share() {
       <button :aria-pressed="prefs.airy" @click="prefs.airy = !prefs.airy">宽松行距</button>
       <button @click="prefs = { ...defaults }"><RotateCcw :size="14" /> 重置</button>
     </div>
-    <div v-if="manual" class="tools">
-      <input readonly :value="shareUrl" aria-label="可手动复制分享链接" @focus="($event.target as HTMLInputElement).select()" />
-      <button @click="manual = false">关闭</button>
-    </div>
   </div>
 </template>
 <style scoped>
 .reader { margin-top:.8rem; font-size:var(--text-sm); }
 .tools,.step,button { display:flex; align-items:center; gap:.45rem; }
 .tools { flex-wrap:wrap; }
-button,input { font:inherit; padding:.5rem .8rem; border:1px solid var(--color-border-soft); color:var(--color-text-secondary);
+button { font:inherit; padding:.5rem .8rem; border:1px solid var(--color-border-soft); color:var(--color-text-secondary);
   border-radius:var(--radius-sm); background:var(--color-input); cursor:pointer; min-height:2.55rem; }
-input { flex:1; min-width:0; cursor:text; }
 button:is([aria-pressed=true],[aria-expanded=true],:enabled:hover) { background:var(--color-accent-soft); color:var(--color-accent); }
 button:disabled { opacity:.45; cursor:default; }
 .options { padding-top:.7rem; }

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import ToolScene from '../../components/ToolScene.vue'
 import PageState from '../../components/PageState.vue'
+import ShareLink from '../../components/ShareLink.vue'
 import AdminTabBar from '../../components/AdminTabBar.vue'
 import SelectField from '../../components/SelectField.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import { Box, Link2, ClipboardList, PackageOpen, Timer } from '@lucide/vue'
-import { homeUrl } from '../../utils/nav'
+import { publicUrl } from '../../utils/nav'
 import { useSiteStore } from '../../stores/site'
 import { computed, onMounted, reactive, ref } from 'vue'
 
@@ -96,16 +97,6 @@ function fmtBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
-async function copyUrl(path: string): Promise<void> {
-  const full = `${window.location.origin}${path}`
-  try {
-    await navigator.clipboard.writeText(full)
-    toast.success('链接已复制')
-  } catch {
-    toast.error(full)
-  }
-}
-
 async function loadAll(): Promise<void> {
   loading.value = true
   const result = await Promise.allSettled([fetchShortLinks(), fetchPastes(), fetchFileDrops()])
@@ -146,7 +137,7 @@ async function removeLink(id: number): Promise<void> {
 
 async function addPaste(): Promise<void> {
   try {
-    const res = await createPaste({
+    await createPaste({
       title: pasteForm.title,
       language: pasteForm.language,
       content: pasteForm.content,
@@ -155,7 +146,7 @@ async function addPaste(): Promise<void> {
       expire_hours: pasteForm.expire_hours || null,
     })
     Object.assign(pasteForm, { title: '', content: '', password: '', burn_after_read: false })
-    toast.success(`已加密保存：${res.share_path}`)
+    toast.success('已加密保存，可在列表中复制分享链接')
     pastes.value = await fetchPastes()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '保存失败')
@@ -179,7 +170,7 @@ async function addDrop(): Promise<void> {
     return
   }
   try {
-    const res = await uploadFileDrop({
+    await uploadFileDrop({
       file: dropForm.file,
       password: dropForm.password || undefined,
       expire_hours: dropForm.expire_hours,
@@ -188,7 +179,7 @@ async function addDrop(): Promise<void> {
     })
     uploadKey.value++
     Object.assign(dropForm, { file: null, password: '', remark: '', max_downloads: null })
-    toast.success(`上传成功：${res.share_path}`)
+    toast.success('上传成功，可在列表中复制提取链接')
     drops.value = await fetchFileDrops()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '上传失败')
@@ -279,7 +270,7 @@ onMounted(() => {
           <h1 class="page-title">个人工具箱</h1>
           <p class="muted">创建短链接、分享临时内容或管理定时任务。</p>
         </div>
-        <a v-if="site.modulesReady && site.modules.enable_tools" class="button button--sm" :href="homeUrl('/cube')" target="_blank" rel="noopener">
+        <a v-if="site.modulesReady && site.modules.enable_tools" class="button button--sm" :href="publicUrl('/cube')" target="_blank" rel="noopener noreferrer">
           <Box :size="16" aria-hidden="true" />魔方复原
         </a>
       </header>
@@ -299,7 +290,7 @@ onMounted(() => {
           <header class="tool-intro">
             <ToolScene scene="links" />
             <h2>新建短链接</h2>
-            <p>{{ linkForm.code.trim() ? '/go/' + linkForm.code.trim() : '/go/…' }}</p>
+            <p dir="ltr">{{ publicUrl('/go/') }}{{ linkForm.code.trim() || '…' }}</p>
           </header>
           <div class="tool-fields">
             <label class="wide">目标地址（必填）<input v-model="linkForm.target_url" class="input" type="url" required placeholder="https://example.com" /></label>
@@ -312,11 +303,12 @@ onMounted(() => {
           <thead><tr><th>短链</th><th>目标地址</th><th>点击</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="l in links" :key="l.id">
-              <td data-label="短链"><a :href="l.short_path" target="_blank">{{ l.short_path }}</a></td>
+              <td data-label="短链" class="tool-link">
+                <ShareLink :url="publicUrl(l.short_path)" :display="l.short_path" :label="`短链 · ${l.title || l.code}`" />
+              </td>
               <td data-label="目标地址" class="break-all muted">{{ l.target_url }}</td>
               <td data-label="点击">{{ l.clicks }}{{ l.max_clicks ? ` / ${l.max_clicks}` : '' }}</td>
               <td data-label="操作" class="actions-cell">
-                <button class="link-btn" type="button" @click="copyUrl(l.short_path)">复制</button>
                 <button class="link-btn link-btn--danger" type="button" @click="removeLink(l.id)">删除</button>
               </td>
             </tr>
@@ -350,12 +342,13 @@ onMounted(() => {
           <thead><tr><th>分享链接</th><th>标题</th><th>保护</th><th>查看</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="p in pastes" :key="p.id">
-              <td data-label="分享链接"><a :href="p.share_path" target="_blank">{{ p.share_path }}</a></td>
+              <td data-label="分享链接" class="tool-link">
+                <ShareLink :url="publicUrl(p.share_path)" :display="p.share_path" :label="`分享链接 · ${p.title || '未命名'}`" />
+              </td>
               <td data-label="标题">{{ p.title || '未命名' }}</td>
               <td data-label="保护">{{ p.has_password ? '密码' : '无' }}{{ p.burn_after_read ? ' · 阅后即焚' : '' }}</td>
               <td data-label="查看">{{ p.views }}</td>
               <td data-label="操作" class="actions-cell">
-                <button class="link-btn" type="button" @click="copyUrl(p.share_path)">复制</button>
                 <button class="link-btn link-btn--danger" type="button" @click="removePaste(p.id)">销毁</button>
               </td>
             </tr>
@@ -386,12 +379,13 @@ onMounted(() => {
           <thead><tr><th>提取页</th><th>文件名</th><th>大小</th><th>下载</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="d in drops" :key="d.id">
-              <td data-label="提取页"><a :href="d.share_path" target="_blank">{{ d.share_path }}</a></td>
+              <td data-label="提取页" class="tool-link">
+                <ShareLink :url="publicUrl(d.share_path)" :display="d.share_path" :label="`提取链接 · ${d.filename}`" />
+              </td>
               <td data-label="文件名">{{ d.filename }}</td>
               <td data-label="大小">{{ fmtBytes(d.size_bytes) }}</td>
               <td data-label="下载">{{ d.downloads }}{{ d.max_downloads ? ` / ${d.max_downloads}` : '' }}</td>
               <td data-label="操作" class="actions-cell">
-                <button class="link-btn" type="button" @click="copyUrl(d.share_path)">复制</button>
                 <button class="link-btn link-btn--danger" type="button" @click="removeDrop(d.id)">删除</button>
               </td>
             </tr>
@@ -533,8 +527,14 @@ onMounted(() => {
 }
 @media(max-width:23rem) { .form-tab span { display:none; } }
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.data-table thead th { white-space:nowrap; }
 .data-table th, .data-table td { padding: 0.65rem 0.5rem; border-bottom: 1px solid var(--color-border-soft); text-align: left; }
 .break-all { overflow-wrap:anywhere; }
+@media(min-width:75.01rem) { .tool-link { min-width:12rem; } }
+@media(max-width:75rem) {
+  .shell--admin .manage-list td.tool-link { display:flex; align-items:center; }
+  .tool-link::before { flex:none; }
+}
 .link-btn { background: none; border: none; padding: 0; color: var(--color-accent); font-size: var(--text-xs); cursor: pointer; }
 .link-btn:disabled { opacity:.5; cursor:not-allowed; }
 .uncertain { color:var(--color-warn); }

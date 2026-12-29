@@ -7,7 +7,7 @@ import { setPageMeta } from '../../composables/usePageMeta'
 import { useSiteStore } from '../../stores/site'
 
 const site = useSiteStore()
-onMounted(() => setPageMeta({ title: '服务导航' }))
+onMounted(() => setPageMeta({ title: '服务导航', description: '常用服务与实用工具，一站直达。' }))
 </script>
 
 <template>

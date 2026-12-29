@@ -196,6 +196,20 @@ request GET "/social-card/$slug"
 rust_header
 [[ $status == 200 ]]
 grep -Fq 'Rust migration v2' "$work/body"
+grep -Fq 'http-equiv="refresh"' "$work/body"
+request GET /social-card/_/meta
+[[ $status == 404 ]]
+curl -fsS --noproxy '*' --max-time 6 "http://$address/$slug?utm_source=test" \
+  -H 'Host: blog.localhost' -A TelegramBot -H 'X-Qingci-Page: /wrong' -D "$work/headers" -o "$work/body"
+rust_header
+grep -Eiq '^vary: .*user-agent' "$work/headers"
+grep -Fq 'property="og:title" content="Rust migration v2"' "$work/body"
+grep -Fq 'name="twitter:image"' "$work/body"
+if grep -Eq 'http-equiv="refresh"|utm_source|/wrong' "$work/body"; then exit 1; fi
+curl -fsS --noproxy '*' --max-time 6 "http://$address/$slug" -H 'Host: blog.localhost' \
+  -A 'Mozilla/5.0 MicroMessenger' -D "$work/headers" -o "$work/body"
+grep -Eiq '^vary: .*user-agent' "$work/headers"
+grep -Fq 'id="app"' "$work/body"
 rust_api GET /api/v1/search/status
 jq -e '.data.available' "$work/body" >/dev/null
 rust_api POST /api/v1/share/admin/shares -d '{"content":"rustmigrationtest"}'

@@ -2,50 +2,39 @@
 import { DEFAULT_ICP_LINK } from '../utils/registration'
 import { version } from '../../package.json'
 import LakeNight from './LakeNight.vue'
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
+import { Share2 } from '@lucide/vue'
+import { preview, sharing } from '../composables/usePageMeta'
+import { contactHref, portalHref } from '../utils/nav'
 
 import type { SiteConfig } from '../api/types'
 import { useSiteStore } from '../stores/site'
 
 const site = useSiteStore()
+const PageShareDialog = defineAsyncComponent(() => import('./PageShareDialog.vue'))
 
 const props = defineProps<{ config: SiteConfig | null; landscape?: boolean }>()
-
-/**
- * 链接协议白名单。
- *
- * 后端已在校验层拦掉 ``javascript:``，这里再兜一层：历史数据（校验上线前
- * 存进库里的值）仍可能带危险协议，而页脚是**公开渲染**的，一条就够用。
- */
-const SAFE_SCHEMES = ['http:', 'https:', 'mailto:']
-
-function safeLink(value: string | null | undefined): string | null {
-  const candidate = (value ?? '').trim()
-  if (!candidate) return null
-  try {
-    const url = new URL(candidate, window.location.origin)
-    return SAFE_SCHEMES.includes(url.protocol) ? candidate : null
-  } catch {
-    return null
-  }
-}
 
 const showIcp = computed(() => Boolean(props.config?.icp_enabled && props.config?.icp_number))
 const showPolice = computed(() =>
   Boolean(props.config?.police_enabled && props.config?.police_number),
 )
-const socialLinks = computed(() => props.config?.social_links ?? [])
+const socialLinks = computed(() => (props.config?.social_links ?? []).map(link => ({ ...link, href: contactHref(link.url) })))
 const footerText = computed(() => props.config?.footer_text ?? '')
 
-const icpHref = computed(() => safeLink(props.config?.icp_link) ?? DEFAULT_ICP_LINK)
+const icpHref = computed(() => portalHref(props.config?.icp_link ?? '') ?? DEFAULT_ICP_LINK)
 /** 公安备案链接允许留空：留空时渲染成纯文本，不要给一个点了没反应的 `#`。 */
-const policeHref = computed(() => safeLink(props.config?.police_link))
+const policeHref = computed(() => portalHref(props.config?.police_link ?? ''))
 </script>
 
 <template>
   <LakeNight v-if="landscape && !site.backgroundReady" distant />
+  <PageShareDialog v-if="preview && sharing" :page="preview" @close="sharing = false" />
   <footer class="footer">
     <div class="footer__row">
+      <button v-if="preview" class="footer__link" type="button" aria-haspopup="dialog" @click="sharing = true">
+        <Share2 :size="15" aria-hidden="true" /> 分享此页
+      </button>
       <a class="footer__link" :href="'https://github.com/luoqingciya/qingci-web/tree/v' + version"
         target="_blank" rel="noopener noreferrer" title="AGPLv3 · 查看此版本源代码">源代码</a>
       <span v-if="footerText" class="footer__text">{{ footerText }}</span>
@@ -89,9 +78,9 @@ const policeHref = computed(() => safeLink(props.config?.police_link))
     <div v-if="socialLinks.length" class="footer__row">
       <template v-for="link in socialLinks" :key="link.url">
         <a
-          v-if="safeLink(link.url)"
+          v-if="link.href"
           class="footer__link"
-          :href="safeLink(link.url) ?? undefined"
+          :href="link.href"
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -138,6 +127,16 @@ const policeHref = computed(() => safeLink(props.config?.police_link))
   gap: 0.375rem;
   opacity: 0.85;
   transition: opacity 0.2s ease;
+}
+
+button.footer__link {
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  color: var(--color-accent);
+  background: none;
+  cursor: pointer;
+  font: inherit;
 }
 
 .footer__link:hover {

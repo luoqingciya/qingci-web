@@ -94,7 +94,7 @@ function goToPage(next: number): void {
 }
 
 onMounted(() => {
-  setPageMeta({ title: '生活分享', description: '记录当下的状态。' })
+  setPageMeta({ list: 'share', title: '生活分享', description: '记录当下的状态。' })
   void load()
 })
 

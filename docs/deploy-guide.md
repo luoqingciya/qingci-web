@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.23。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.24。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.23-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.23-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.23-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.24-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.24-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.24-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.23
+version=v1.3.24
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -108,6 +108,18 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 ```
 
 外部 Nginx 应保留 `Host` 和 WebSocket 升级头，按连接实际协议重写 `X-Forwarded-Proto`，请求体限制与内部配置协调。仅对可信反向代理开放内部监听端口。
+
+### 分享卡片
+
+一体化和分容器镜像已包含分享预览规则。使用自管 OpenResty 直服前端时，升级时请同步合并 `deploy/openresty/qingci-locations.conf` 的预览规则并保留本机域名和证书配置。外层代理要保留原始 `Host` 和 `User-Agent`，缓存需遵守 `Vary: User-Agent` 和 `Cache-Control: no-store`，防止普通访问收到预览专用 HTML。
+
+用公开文章的真实地址替换下方示例。第一条应能看到标题、封面和规范地址，第二条应返回前端应用入口。若网址的协议、主域或端口有误，检查网关的 `SITE_DOMAIN` 和 `SITE_URL`。预览封面需要允许访客直接读取。
+
+```bash
+url='https://blog.example.com/my-post'
+curl -fsSL -A TelegramBot "$url" | grep -E 'og:(title|image|url)'
+curl -fsSL -A 'Mozilla/5.0' "$url" | grep 'id="app"'
+```
 
 <a id="git-host"></a>
 

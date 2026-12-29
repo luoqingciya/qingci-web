@@ -54,3 +54,54 @@ export function homeUrl(path = '/'): string {
   const root = host.replace(AREA_HOST_PATTERN, '')
   return `${protocol}//${HOME_HOST}.${root}${path}`
 }
+
+function isSitePath(value: string) {
+  return value.startsWith('/') && !value.startsWith('//') && !value.includes('\\') && !/\p{Cc}/u.test(value)
+}
+
+/** 复制、分享时始终生成绝对网址，保留开发环境和自定义部署的端口。 */
+export function publicUrl(path = '/'): string {
+  if (!isSitePath(path)) throw new TypeError('需要主站路径')
+  return new URL(homeUrl(path), window.location.origin).href
+}
+
+function postSuffix(slug: string | number) {
+  return '/' + encodeURIComponent(String(slug))
+}
+
+export function postPath(slug: string | number): string {
+  return areaPath('blog', postSuffix(slug))
+}
+
+export function postUrl(slug: string | number): string {
+  return new URL(areaUrl('blog', postSuffix(slug)), window.location.origin).href
+}
+
+export function examUrl(token: string): string {
+  return new URL(areaUrl('exam', '/' + encodeURIComponent(token)), window.location.origin).href
+}
+
+/** 查询面板也会在博客、动态子域打开。站内服务路径统一以主站为基准。 */
+export function portalHref(value: string): string | undefined {
+  const url = value.trim()
+  if (isSitePath(url)) return publicUrl(url)
+  if (!/^https?:\/\/[^/]/i.test(url) || url.includes('\\') || /\p{Cc}/u.test(url)) return
+  try {
+    return new URL(url).href
+  } catch {
+    return
+  }
+}
+
+/** 页脚与「关于」共用社交链接规则，另支持邮件地址。 */
+export function contactHref(value: string | null | undefined): string | undefined {
+  const url = value?.trim()
+  if (!url) return
+  return /^mailto:[^?\s]/i.test(url) && !/\p{Cc}/u.test(url) ? url : portalHref(url)
+}
+
+/** 历史版本把粘贴和投递地址复制到了管理子域。仅兼容这两种单段链接。 */
+export function legacyToolUrl(path: string): string | undefined {
+  if (import.meta.env.DEV || resolveArea(window.location.hostname) !== 'admin') return
+  if (/^\/(?:p|d)\/[\w-]+\/?(?:[?#].*)?$/.test(path) && isSitePath(path)) return publicUrl(path)
+}

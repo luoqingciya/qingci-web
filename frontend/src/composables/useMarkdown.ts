@@ -73,6 +73,14 @@ function decorateImage(node: Element): void {
 if (typeof DOMPurify.addHook === 'function') {
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName === 'IMG') decorateImage(node)
+    if (node.tagName === 'A' && node.hasAttribute('href')) {
+      try {
+        const url = new URL(node.getAttribute('href')!, window.location.href)
+        if (['http:', 'https:'].includes(url.protocol) && url.origin !== window.location.origin) {
+          node.setAttribute('data-external', '')
+        }
+      } catch { /* 地址无法解析时保留原排版 */ }
+    }
   })
 }
 

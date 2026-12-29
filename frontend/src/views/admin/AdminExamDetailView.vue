@@ -30,11 +30,12 @@ import ContentPage from '../../components/ContentPage.vue'
 import DateTimeField from '../../components/DateTimeField.vue'
 import FileUploader from '../../components/FileUploader.vue'
 import PageState from '../../components/PageState.vue'
+import ShareLink from '../../components/ShareLink.vue'
 import SelectField from '../../components/SelectField.vue'
 import { useDialog } from '../../composables/useDialog'
 import { setPageMeta } from '../../composables/usePageMeta'
 import { toLocalInput } from '../../utils/format'
-import { areaPath, areaUrl } from '../../utils/nav'
+import { areaPath, examUrl } from '../../utils/nav'
 import { useToast } from '../../composables/useToast'
 
 const route = useRoute()
@@ -51,12 +52,11 @@ const busy = ref(false)
 const error = ref<string | null>(null)
 const jsonText = ref('')
 const replaceOnImport = ref(false)
-const copied = ref(false)
 const regenerating = ref(false)
 const expanded = ref<number | null>(null)
 
 const shareLink = computed(() =>
-  exam.value ? areaUrl('exam', `/${exam.value.token}`) : '',
+  exam.value ? examUrl(exam.value.token) : '',
 )
 const isPractice = computed(() => exam.value?.mode === EXAM_MODE.PRACTICE)
 
@@ -403,7 +403,6 @@ async function regenerate(): Promise<void> {
   try {
     const { token } = await regenerateExamToken(examId.value)
     if (exam.value) exam.value = { ...exam.value, token }
-    copied.value = false
     toast.success('已生成新链接，旧链接已失效')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '生成失败'
@@ -567,16 +566,6 @@ async function removeQuestion(question: ExamQuestion): Promise<void> {
   }
 }
 
-async function copyShare(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(shareLink.value)
-    copied.value = true
-    window.setTimeout(() => (copied.value = false), 1500)
-  } catch {
-    toast.error('复制失败，请手动复制')
-  }
-}
-
 const hasAnyUnsaved = computed(
   () => settingsDirty.value || (editorOpen.value && editorDirty.value) || Boolean(jsonText.value.trim()),
 )
@@ -696,19 +685,13 @@ onBeforeRouteLeave(async () => {
       <section class="block">
         <h2 class="block__title">分享链接</h2>
         <div class="share">
-          <code class="share__url">{{ shareLink }}</code>
-          <button class="link" type="button" @click="copyShare">
-            {{ copied ? '已复制' : '复制' }}
-          </button>
-          <a
-            v-if="exam.status === EXAM_STATUS.RUNNING"
-            class="link"
-            :href="shareLink"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            打开
-          </a>
+          <ShareLink
+            :url="shareLink"
+            label="考试链接"
+            variant="full"
+            :inactive="exam.status !== EXAM_STATUS.RUNNING || regenerating"
+            :disabled="regenerating"
+          />
           <button
             class="link link--danger"
             type="button"
@@ -1147,17 +1130,8 @@ onBeforeRouteLeave(async () => {
   margin: 0 0 0.5rem;
 }
 
-/* 链接是会被复制、会贴进聊天窗口的「机器值」，用等宽字 + 凹槽底，
-   与周围中文说明区分开。 */
-.share__url {
-  padding: 0.4rem 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-input);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  color: var(--color-text-muted);
-  word-break: break-all;
+.share > .share-link {
+  flex: 1 1 27rem;
 }
 
 .import__input {

@@ -74,6 +74,22 @@ fn reserved_post_slug(slug: &str) -> bool {
     slug.eq_ignore_ascii_case("search") || slug.eq_ignore_ascii_case("archive")
 }
 
+const AUTO_POST_SLUG_LIMIT: usize = 48;
+
+// slugify only emits ASCII. Keep whole syllables/words, including a word that
+// ends exactly at the limit. Only a single oversized first word needs cutting.
+fn truncate_slug(base: &mut String, table: &str, limit: usize) {
+    if base.len() <= limit {
+        return;
+    }
+    let end = if table == "posts" {
+        base[..=limit].rfind('-').unwrap_or(limit)
+    } else {
+        limit
+    };
+    base.truncate(end);
+}
+
 async fn slug(
     db: &mut Db,
     table: &'static str,
@@ -81,17 +97,31 @@ async fn slug(
     v: &Value,
     id: Option<i64>,
 ) -> Result<String> {
-    let limit = if table == "posts" { 255 } else { 64 };
     let explicit = v["slug"].as_str().map(str::trim).filter(|s| !s.is_empty());
-    let mut base = explicit.map(str::to_owned).unwrap_or_else(|| slugify(name));
-    if table == "posts" && reserved_post_slug(&base) {
-        if explicit.is_some() {
+    let limit = match table {
+        "posts" if explicit.is_none() => AUTO_POST_SLUG_LIMIT,
+        "posts" => 255,
+        _ => 64,
+    };
+    let mut base = match explicit {
+        Some(value) if table == "posts" && reserved_post_slug(value) => {
             return Err(ApiError::param_invalid(
-                "文章地址不能使用保留名称 search 或 archive，请更换地址",
+                "文章网址不能使用保留名称 search 或 archive，请更换地址",
             ));
         }
-        base.push_str("-post");
-    }
+        Some(value) => value.to_owned(),
+        None => {
+            let mut generated = slugify(name);
+            if generated.is_empty() {
+                generated = crate::crypto::random_code(12);
+            }
+            truncate_slug(&mut generated, table, limit);
+            if table == "posts" && reserved_post_slug(&generated) {
+                generated.push_str("-post");
+            }
+            generated
+        }
+    };
     if explicit.is_some()
         && !base
             .bytes()
@@ -117,10 +147,6 @@ async fn slug(
     if explicit.is_some() && base.len() > limit {
         return Err(bad());
     }
-    if base.is_empty() {
-        base = crate::crypto::random_code(12)
-    }
-    base.truncate(limit);
     let mut candidate = base.clone();
     for i in 2..=1000 {
         if !sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -134,10 +160,15 @@ async fn slug(
             return Ok(candidate);
         }
         if explicit.is_some() {
-            return Err(ApiError::new(StatusCode::CONFLICT, 30002, "URL 标识已使用"));
+            let message = if table == "posts" {
+                "文章网址已被使用，请换一个地址"
+            } else {
+                "URL 标识已使用"
+            };
+            return Err(ApiError::new(StatusCode::CONFLICT, 30002, message));
         }
         let suffix = format!("-{i}");
-        base.truncate(limit - suffix.len());
+        truncate_slug(&mut base, table, limit - suffix.len());
         candidate = format!("{base}{suffix}");
     }
     Err(ApiError::conflict("请另选标识"))
@@ -238,6 +269,10 @@ async fn save(s: Shared, id: Option<i64>, patch: Value) -> Result {
     let mut v = old.clone();
     v["category_id"] = old["category"]["id"].clone();
     for (k, val) in patch.as_object().ok_or_else(bad)? {
+        // Blank editor fields must not regenerate an existing permalink.
+        if k == "slug" && id.is_some() && val.as_str().is_none_or(|s| s.trim().is_empty()) {
+            continue;
+        }
         if matches!(
             k.as_str(),
             "category_id" | "title" | "slug" | "summary" | "content" | "cover" | "tag_ids"
@@ -588,4 +623,24 @@ async fn merge(
     db.commit().await?;
     crate::indexer::schedule_posts(s);
     Ok(ok(tag))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_slug_shortens_at_a_word_or_pinyin_boundary() {
+        let mut value = slugify(" 旅行…  --  Rust & SQL   2026 ");
+        assert_eq!(value, "lv-xing-rust-sql-2026");
+        truncate_slug(&mut value, "posts", 16);
+        assert_eq!(value, "lv-xing-rust-sql");
+        truncate_slug(&mut value, "posts", 14);
+        assert_eq!(value, "lv-xing-rust");
+        truncate_slug(&mut value, "posts", 6);
+        assert_eq!(value, "lv");
+        let mut single = "a".repeat(120);
+        truncate_slug(&mut single, "posts", AUTO_POST_SLUG_LIMIT);
+        assert_eq!(single.len(), AUTO_POST_SLUG_LIMIT);
+    }
 }

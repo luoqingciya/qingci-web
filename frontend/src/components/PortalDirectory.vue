@@ -3,13 +3,18 @@ import { Compass, ArrowUpRight } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { fetchPublicPortal, type PortalItem } from '../api/platform'
 import { useSiteStore } from '../stores/site'
+import { portalHref } from '../utils/nav'
 import { directoryItems } from '../utils/portal'
 import PageState from './PageState.vue'
 
 const props = defineProps<{ compact?: boolean }>()
 const site = useSiteStore()
 const services = ref<PortalItem[]>([])
-const items = computed(() => directoryItems(services.value, site.modulesReady && site.modules.enable_tools, window.location.origin))
+const items = computed(() => directoryItems(services.value, site.modulesReady && site.modules.enable_tools, window.location.origin)
+  .flatMap(item => {
+    const href = portalHref(item.url)
+    return href ? [{ ...item, href }] : []
+  }))
 const authenticated = ref(false)
 const loading = ref(true)
 const failed = ref(false)
@@ -76,7 +81,7 @@ onMounted(load)
     <PageState v-else-if="!visible.length" kind="empty" :icon="Compass" title="没有匹配的服务"
       description="试试其他关键词，或清除筛选条件。" action-label="清除筛选" @action="reset" />
     <section v-if="!loading && visible.length" class="portal-grid" aria-label="服务列表">
-      <a v-for="(item,i) in visible" :key="item.id" class="portal-card" :style="{ '--row': i }" :href="item.url"
+      <a v-for="(item,i) in visible" :key="item.id" class="portal-card" :style="{ '--row': i }" :href="item.href"
         :target="item.open_in_new_tab ? '_blank' : undefined"
         :rel="item.open_in_new_tab ? 'noopener noreferrer' : undefined">
         <div class="card-meta">
