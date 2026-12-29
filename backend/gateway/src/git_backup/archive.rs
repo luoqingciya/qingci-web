@@ -162,7 +162,7 @@ pub(super) async fn manual(
 ) -> Result {
     // A browser timeout must not interrupt an upload or lose its receipt.
     tokio::spawn(async move {
-        let repo = run(&slug, false)
+        let repo = run(&slug, Trigger::Single)
             .await?
             .ok_or_else(|| bad("此仓库暂无推送"))?;
         Ok(private_response(repo.public(
@@ -175,26 +175,71 @@ pub(super) async fn manual(
     .await
     .map_err(io)?
 }
-pub(super) async fn tick() -> Result<()> {
+#[derive(Clone, Copy)]
+enum Trigger {
+    Single,
+    Scheduled,
+    Pending,
+}
+impl Trigger {
+    fn eligible(self, cfg: &Settings, repo: &Repo) -> bool {
+        match self {
+            Self::Single => true,
+            Self::Scheduled => cfg.due(repo, Utc::now()),
+            Self::Pending => cfg.plan.enabled && cfg.pending_since(repo).is_some(),
+        }
+    }
+}
+pub(crate) fn schedule_summary() -> Result<(bool, i64)> {
     let cfg = settings()?;
+    Ok((
+        cfg.plan.enabled && cfg.credentials_encrypted.is_some(),
+        cfg.plan.interval_hours,
+    ))
+}
+pub(super) async fn tick() -> Result<usize> {
+    scan(Trigger::Scheduled).await
+}
+pub(crate) async fn run_pending() -> Result<usize> {
+    if !schedule_summary()?.0 {
+        return Err(bad("请先启用 Git 对象存储备份"));
+    }
+    scan(Trigger::Pending).await
+}
+async fn scan(trigger: Trigger) -> Result<usize> {
+    let cfg = settings()?;
+    let mut count = 0;
+    let mut failed = false;
     for slug in slugs()? {
         match Repo::load(&repo_dir(&slug)?) {
-            Ok(repo) if repo.receiving || cfg.due(&repo, Utc::now()) => {
-                if let Err(error) = run(&slug, true).await {
-                    tracing::warn!(%slug,?error,"Git 定时备份未完成")
+            Ok(repo) if repo.receiving || trigger.eligible(&cfg, &repo) => {
+                match run(&slug, trigger).await {
+                    Ok(Some(_)) => count += 1,
+                    Ok(None) => (),
+                    Err(error) => {
+                        failed = true;
+                        tracing::warn!(%slug,?error,"Git 定时备份未完成");
+                    }
                 }
             }
-            Err(error) => tracing::warn!(%slug,?error,"读取 Git 仓库状态失败"),
+            Err(error) => {
+                failed = true;
+                tracing::warn!(%slug,?error,"读取 Git 仓库状态失败");
+            }
             _ => {}
         }
     }
-    Ok(())
+    if failed {
+        Err(bad("部分仓库未能归档，请检查 Git 备份记录"))
+    } else {
+        Ok(count)
+    }
 }
 
 // Only one pack job per server. New pushes can proceed during S3 transfer.
 // A receipt may clear the dirty flag only for the snapshot it actually covered.
 static PACK: Semaphore = Semaphore::const_new(1);
-async fn run(slug: &str, scheduled: bool) -> Result<Option<Repo>> {
+async fn run(slug: &str, trigger: Trigger) -> Result<Option<Repo>> {
     let _slot = PACK
         .try_acquire()
         .map_err(|_| ApiError::conflict("已有 Git 备份正在执行"))?;
@@ -204,7 +249,7 @@ async fn run(slug: &str, scheduled: bool) -> Result<Option<Repo>> {
     if repo.receiving {
         transport::reconcile(&dir, &mut repo).await?;
     }
-    if repo.refs_hash.is_none() || (scheduled && !config.due(&repo, Utc::now())) {
+    if repo.refs_hash.is_none() || !trigger.eligible(&config, &repo) {
         return Ok(None);
     }
     let prefix = &config.plan.prefix;

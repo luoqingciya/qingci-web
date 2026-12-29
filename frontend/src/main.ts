@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 
 import App from './App.vue'
 import { onSessionInvalid } from './api/client'
+import { notifyAssetFailure } from './composables/useToast'
 import { router } from './router'
 import { loginRedirect } from './router/access'
 import { useAuthStore } from './stores/auth'
@@ -10,6 +11,9 @@ import './styles/global.css'
 import './styles/public.css'
 
 const pinia = createPinia()
+
+// 切换版本后已打开的页面可能仍引用旧资源。保留编辑与答题现场，由用户主动刷新。
+window.addEventListener('vite:preloadError', notifyAssetFailure)
 
 createApp(App).use(pinia).use(router).mount('#app')
 

@@ -57,6 +57,24 @@ api() {
 rust_header() { grep -Eiq '^x-qingci-runtime: rust[[:space:]]*$' "$work/headers"; }
 rust_api() { api "$@"; rust_header; }
 touch "$work/session"
+request GET /index.html
+[[ $status == 200 ]]
+grep -Eiq '^cache-control: no-cache, must-revalidate' "$work/headers"
+entry=$(grep -Eo '/assets/index-[a-zA-Z0-9_-]+\.js' "$work/body" | head -1)
+request GET "$entry"
+[[ $status == 200 ]]
+grep -Eiq '^cache-control: public, max-age=31536000, immutable' "$work/headers"
+mv "$work/body" "$work/entry"
+request GET "$entry" -H 'Accept-Encoding: gzip'
+[[ $status == 200 ]]
+grep -Eiq '^content-encoding: gzip' "$work/headers"
+grep -Eiq '^vary: .*accept-encoding' "$work/headers"
+gzip -dc "$work/body" | cmp - "$work/entry"
+docker exec "$cid" cat "/usr/share/nginx/html$entry.gz" | cmp - "$work/body"
+request GET "$entry.gz"
+[[ $status == 404 ]]
+request GET /assets/missing.js
+[[ $status == 404 ]]
 rust_api GET /api/v1/health
 jq -e '.data.status == "ok"' "$work/body" >/dev/null
 rust_api GET /api/v1/health/db

@@ -6,7 +6,7 @@
 
 - [ ] GitHub Actions `CI` 工作流全部通过，包含前端检查、Rust 格式与静态检查、单元测试及隔离 MySQL 8.4 的集成测试。
 - [ ] GitHub Actions `Docker Publish` 工作流已成功推送目标版本（`latest` / `v*` / `sha-<commit>`）至 `ghcr.io/luoqingciya/qingci-web-api` 、`ghcr.io/luoqingciya/qingci-web-web` 与 `ghcr.io/luoqingciya/qingci-web-allinone`。
-- [ ] 如需锁定回滚基线，已记录当前线上正在运行的 `IMAGE_TAG`（`sha-<commit>`）并完成本次升级前数据库备份。
+- [ ] 如需锁定回滚基线，已记录当前线上正在运行的 `IMAGE_TAG`（正式版 `vX.Y.Z`）并完成本次升级前数据库备份。
 
 - [ ] 正式 GitHub Release 包含一体化与分容器两个镜像包、部署工具包和 `SHA256SUMS`。校验本次下载的文件，确认目标 Docker 守护进程为 Linux amd64。
 - [ ] 一体化使用 `.env.allinone`，已保存 `/data/secrets.env`，未覆盖已绑定 Passkey 的 RP ID。用 `bash allinone-manage.sh status` 验证健康并检查原数据卷。
@@ -68,4 +68,5 @@ docker compose exec -T api qingci-gateway status
 - [ ] **内容与上传**：发布一篇文章与一条动态，前台可见且封面图/正文图（静态 WebP 压缩与缩略图）正常加载（若含 SVG 则带 `sandbox` CSP）。
 - [ ] **考试闭环与隐私**：新建考试并导入题目与名单 → 手机浏览器端弹出知情同意（拒权可降级继续作答）→ 开考作答与交卷 → 后台可查看抓拍（经 `/api/v1/exam/proctor/snapshots/{id}/file`）与统计/四格式导出（Excel / CSV / JSON / PDF）。
 - [ ] **搜索（若启用）**：已跑 `docker compose exec api qingci-gateway rebuild-search`，可正常搜索文章并验证中文分词。
-- [ ] **回滚预案就绪**：已记录上一稳定 `sha-<commit>` 镜像标签及升级前 MySQL 备份文件，随时可执行回滚（步骤见 [`deploy-guide.md`](deploy-guide.md) 第五节）。
+- [ ] 在原目录执行 `./qingci.sh check` 和 `./qingci.sh verify`。定期执行 `./qingci.sh drill`，核对后台最近演练记录、服务告警和日志保留期限。
+- [ ] **回滚预案就绪**。记录升级前实际运行的镜像标签，核对上一版镜像及数据库备份可用。正式版一键升级后检查两版快照和清理日志，处理跳过或失败告警（步骤见 [`deploy-guide.md`](deploy-guide.md) 第五节）。

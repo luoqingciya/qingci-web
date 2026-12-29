@@ -35,6 +35,16 @@ request() {
       --header='X-GitHub-OIDC: test-oidc' "$@"
 }
 url=http://127.0.0.1
+cd /usr/share/nginx/html
+entry=$(grep -Eo '/assets/index-[a-zA-Z0-9_-]+\.js' index.html | head -1)
+test -n "$entry"
+gzip -dc ".$entry.gz" | cmp - ".$entry"
+wget -S -O /dev/null --header='Host: www.localhost' --header='Accept-Encoding: gzip' \
+    "$url$entry" 2>/tmp/entry-headers
+grep -iq 'Content-Encoding: gzip' /tmp/entry-headers
+grep -iq 'Cache-Control: public, max-age=31536000, immutable' /tmp/entry-headers
+grep -iq 'Vary: Accept-Encoding' /tmp/entry-headers
+if wget -q -O /dev/null --header='Host: www.localhost' "$url$entry.gz"; then exit 1; fi
 test "$(wget -q -O- --post-data=x --header='Host: admin.localhost' --header='Cookie: test-session=1' \
     "$url/api/v1/git-backup/repos/demo/run")" = archive
 for path in /api /api/health /api/v2/health; do

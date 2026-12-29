@@ -158,6 +158,15 @@ function push(
   return id
 }
 
+export function notifyAssetFailure(): void {
+  const message = '页面资源加载失败。请先保存未提交的内容，再刷新页面。'
+  if (items.value.some(item => item.message === message) || waiting.some(item => item.message === message)) return
+  push('error', message, {
+    duration: 12_000,
+    action: { label: '刷新', handler: () => window.location.reload() },
+  })
+}
+
 export function useToast() {
   return {
     /** 操作成功。携带 `action` 时用于「删除撤销」这类可反悔的操作。 */

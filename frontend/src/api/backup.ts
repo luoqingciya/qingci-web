@@ -80,12 +80,32 @@ export interface BackupStatusSummary {
   total_bytes: number
   latest_backup: BackupRecord | null
   records: BackupRecord[]
+  integrity_checks: BackupCheck[]
+  restore_history: RestoreEvent[]
+}
+
+export interface BackupCheck {
+  backup_id: string
+  at: string
+  passed: boolean
+  credentials_readable: boolean | null
+}
+
+export interface RestoreEvent {
+  backup_id: string
+  at: string
+  success: boolean
+  database: boolean
+  uploads: boolean
+  preserve_security: boolean
 }
 
 export interface BackupRunResult {
   record: BackupRecord
   pruned_count: number
   fallback_to_full: boolean
+  skipped: boolean
+  prune_warning: boolean
 }
 
 export interface BackupSyncResult {
@@ -157,6 +177,12 @@ export interface RestorePreview {
 
 export function previewRestore(id: string) {
   return http.get<RestorePreview>(`/backup/records/${encodeURIComponent(id)}/preview`)
+}
+
+export function verifyWebDavBackup(id: string) {
+  return http.post<{ chain_length: number; tables: number; files: number; credentials_readable: boolean }>(
+    `/backup/records/${encodeURIComponent(id)}/verify`, {}, { timeout: 600_000 },
+  )
 }
 
 export function restoreWebDavBackup(

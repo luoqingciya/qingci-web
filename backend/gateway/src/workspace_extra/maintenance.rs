@@ -45,7 +45,24 @@ pub(super) async fn status(_: AuthUser, State(state): App) -> Result {
 }
 
 pub(super) async fn run(_: AuthUser, State(state): App) -> Result {
-    Ok(private_response(run_once(&state, "manual", false).await?))
+    let report = run_maintenance(&state).await;
+    record(&state, "manual", &report).await;
+    Ok(private_response(report?))
+}
+
+pub(crate) async fn run_maintenance(state: &AppState) -> Result<Value> {
+    run_once(state, "manual", false).await
+}
+
+async fn record(state: &AppState, trigger: &str, result: &Result<Value>) {
+    if result.as_ref().is_ok_and(|v| v["skipped"] == true) {
+        return;
+    }
+    let detail = match result {
+        Ok(report) => format!("已分析 {} 张表", report["analyzed_tables"]),
+        Err(_) => "数据库维护失败，请检查运行日志".into(),
+    };
+    operations::record_job(state, "maintenance", trigger, result.is_ok(), &detail).await;
 }
 
 pub async fn maintain(state: &AppState, dry_run: bool) -> Result<Value> {
@@ -113,6 +130,11 @@ async fn run_once(state: &AppState, trigger: &str, dry_run: bool) -> Result<Valu
             "ops_audit_logs",
             format!("created_at<UTC_TIMESTAMP()-INTERVAL {days} DAY"),
         ),
+        (
+            "purged_alert_history",
+            "ops_alert_history",
+            format!("created_at<UTC_TIMESTAMP()-INTERVAL {days} DAY"),
+        ),
     ] {
         result[item] = if dry_run {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -166,7 +188,9 @@ pub fn start(state: Arc<AppState>) {
     tokio::spawn(async move {
         sleep(Delay::from_secs(60)).await;
         loop {
-            if let Err(e) = run_once(&state, "auto", false).await {
+            let result = run_once(&state, "auto", false).await;
+            record(&state, "auto", &result).await;
+            if let Err(e) = result {
                 tracing::warn!("database maintenance failed: {e:?}");
             }
             sleep(Delay::from_secs(300)).await;

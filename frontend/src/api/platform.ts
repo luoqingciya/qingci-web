@@ -450,7 +450,7 @@ export function runCronJobNow(id: number): Promise<{
   duration_ms: number
   error_message: string
 }> {
-  return http.post(`/platform/cron/${id}/run`, {})
+  return http.post(`/platform/cron/${id}/run`, {}, { timeout: 90_000 })
 }
 
 export function fetchCronLogs(id: number): Promise<CronLog[]> {

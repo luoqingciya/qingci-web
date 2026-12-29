@@ -473,11 +473,40 @@ async fn revoke(_: AuthUser, State(s): State<Shared>, Path(slug): Path<String>) 
     )))
 }
 
-pub fn start() {
-    tokio::spawn(async {
+pub(crate) use archive::{run_pending, schedule_summary};
+pub fn start(s: Shared) {
+    tokio::spawn(async move {
         loop {
-            if let Err(error) = archive::tick().await {
-                tracing::warn!(?error, "检查 Git 备份计划失败");
+            match archive::tick().await {
+                Ok(0) => (),
+                Ok(count) => {
+                    crate::operations::record_job(
+                        &s,
+                        "git",
+                        "auto",
+                        true,
+                        &format!("已归档 {count} 个变更仓库"),
+                    )
+                    .await
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "检查 Git 备份计划失败");
+                    crate::operations::record_job(
+                        &s,
+                        "git",
+                        "auto",
+                        false,
+                        "请检查 Git 仓库与对象存储配置",
+                    )
+                    .await;
+                    crate::operations::alert(
+                        &s,
+                        "backup_git_failed",
+                        "Git 自动归档失败",
+                        "请检查 Git 仓库与对象存储配置",
+                    )
+                    .await;
+                }
             }
             tokio::time::sleep(Duration::from_secs(60)).await;
         }

@@ -80,12 +80,12 @@ cargo run --locked -- serve
 
 ```bash
 bash scripts/check.sh           # 顺序执行下面三组检查
-bash scripts/check.sh repo      # 版本、脚本语法和四组 Compose 配置
+bash scripts/check.sh repo      # 版本、升级保留策略、脚本语法和四组 Compose 配置
 bash scripts/check.sh backend   # 格式、Clippy、Rust 测试和 Git 备份集成测试
 bash scripts/check.sh frontend  # Oxlint、vue-tsc、Vitest 和生产构建
 ```
 
-Compose 检查在临时目录读取配置模板。浏览器冒烟在常规检查之外单独运行，环境准备见[浏览器测试](#browser-tests)。网关和计算库共用 `backend/Cargo.toml` 和 `backend/Cargo.lock`，默认编译目录为 `backend/target`。指定其他目录时建议将 `CARGO_TARGET_DIR` 设为绝对路径。
+Compose 检查在临时目录读取配置模板。发布流水线在追加离线包之前，以前一正式版为基线对两种部署执行真实升级、隔离还原及回滚。本机已导入两版镜像后可运行 `bash scripts/test-upgrade.sh v1.3.20 v1.3.21 allinone`，分容器将末项换为 `compose` 并准备 `mysql:8.4`。脚本使用隔离项目、随机端口与一次性卷，实际镜像清理关闭。浏览器冒烟在常规检查之外单独运行，环境准备见[浏览器测试](#browser-tests)。网关和计算库共用 `backend/Cargo.toml` 和 `backend/Cargo.lock`，默认编译目录为 `backend/target`。指定其他目录时建议将 `CARGO_TARGET_DIR` 设为绝对路径。
 
 单独运行 Rust 测试可使用以下脚本。脚本创建仅监听本机随机端口的临时 MySQL 8.4.11 容器，使用临时密钥和独立数据目录。迁移后分别运行两个 Rust 项目的测试，退出时清理测试实例。首次使用请确保 Docker 能拉取 `mysql:8.4.11`，或预先导入镜像。
 

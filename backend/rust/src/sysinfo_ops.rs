@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::Utc;
 use serde::Serialize;
@@ -52,9 +51,13 @@ impl TelemetryCollector {
         }
     }
 
-    fn record_history(&mut self, point: HistoryPoint) {
+    fn record_history(&mut self, mut point: HistoryPoint) {
         if let Some(last) = self.history.back_mut() {
-            if point.epoch.saturating_sub(last.epoch) < HISTORY_BUCKET_SECS {
+            // Five-second dashboard polls must not continually postpone the next minute.
+            if point.epoch / HISTORY_BUCKET_SECS == last.epoch / HISTORY_BUCKET_SECS {
+                if point.database.is_none() {
+                    point.database = last.database;
+                }
                 *last = point;
                 return;
             }
@@ -67,7 +70,13 @@ impl TelemetryCollector {
 }
 
 static COLLECTOR: OnceLock<Mutex<TelemetryCollector>> = OnceLock::new();
-static SAMPLER_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct DatabaseSample {
+    pub connections: i64,
+    pub usage_percent: f64,
+    pub slow_queries_delta: Option<i64>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct HistoryPoint {
@@ -75,6 +84,8 @@ struct HistoryPoint {
     epoch: i64,
     cpu_percent: f64,
     memory_percent: f64,
+    disk_percent: Option<f64>,
+    database: Option<DatabaseSample>,
     load_one: f64,
     rx_bytes_per_sec: f64,
     tx_bytes_per_sec: f64,
@@ -374,7 +385,10 @@ fn top_processes(sys: &System) -> Vec<ProcessInfo> {
         .collect()
 }
 
-fn collect_sample(detailed: bool) -> Result<Option<ServerStatus>, String> {
+fn collect_sample(
+    detailed: bool,
+    database: Option<DatabaseSample>,
+) -> Result<Option<ServerStatus>, String> {
     let mutex = COLLECTOR.get_or_init(|| Mutex::new(TelemetryCollector::new()));
     let mut collector = mutex
         .lock()
@@ -401,7 +415,6 @@ fn collect_sample(detailed: bool) -> Result<Option<ServerStatus>, String> {
 
     if detailed {
         collector.sys.refresh_cpu_all();
-        collector.disks.refresh(true);
     } else {
         collector.sys.refresh_cpu_usage();
     }
@@ -490,11 +503,20 @@ fn collect_sample(detailed: bool) -> Result<Option<ServerStatus>, String> {
     let rx_rate_total = round2(total_rx_rate);
     let tx_rate_total = round2(total_tx_rate);
 
+    collector.disks.refresh(true);
+    let disks = build_disk_list(&collector.disks);
+    let disk_percent = disks
+        .iter()
+        .find(|disk| disk.mount_point == "/")
+        .or_else(|| disks.first())
+        .map(|disk| disk.usage_percent);
     collector.record_history(HistoryPoint {
         timestamp: collected_at.clone(),
         epoch: now_utc.timestamp(),
         cpu_percent: usage_percent,
         memory_percent: effective_mem_pct,
+        disk_percent,
+        database,
         load_one: round2(load.one),
         rx_bytes_per_sec: rx_rate_total,
         tx_bytes_per_sec: tx_rate_total,
@@ -555,7 +577,7 @@ fn collect_sample(detailed: bool) -> Result<Option<ServerStatus>, String> {
             swap_usage_percent: pct(used_swap, total_swap),
         },
         container_limits,
-        disks: build_disk_list(&collector.disks),
+        disks,
         networks,
         network_total: NetworkTotalInfo {
             received_bytes: total_rx,
@@ -568,7 +590,7 @@ fn collect_sample(detailed: bool) -> Result<Option<ServerStatus>, String> {
 }
 
 pub fn collect_server_status_json() -> Result<String, String> {
-    let status = collect_sample(true)?;
+    let status = collect_sample(true, None)?;
     serde_json::to_string(&status).map_err(|e| format!("failed to serialize server status: {e}"))
 }
 
@@ -580,7 +602,7 @@ pub fn collect_server_history_json(limit: usize) -> Result<String, String> {
         .history
         .is_empty();
     if is_empty {
-        collect_sample(false)?;
+        collect_sample(false, None)?;
     }
     let collector = mutex
         .lock()
@@ -592,34 +614,47 @@ pub fn collect_server_history_json(limit: usize) -> Result<String, String> {
     serde_json::to_string(&items).map_err(|e| format!("failed to serialize history: {e}"))
 }
 
-pub fn start_history_sampler() -> bool {
-    if SAMPLER_STARTED
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return false;
-    }
-    let _ = std::thread::Builder::new()
-        .name("qingci-telemetry".to_string())
-        .spawn(|| loop {
-            let _ = collect_sample(false);
-            std::thread::sleep(Duration::from_secs(HISTORY_BUCKET_SECS as u64));
-        });
-    true
+pub fn collect_history_sample(database: Option<DatabaseSample>) -> Result<(), String> {
+    collect_sample(false, database).map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn live_polling_preserves_minute_boundaries_and_database_sample() {
+        let mut collector = TelemetryCollector::new();
+        for epoch in [60, 65, 119, 120, 121] {
+            collector.record_history(HistoryPoint {
+                timestamp: String::new(),
+                epoch,
+                cpu_percent: 1.,
+                memory_percent: 3.,
+                disk_percent: Some(25.),
+                load_one: 0.,
+                rx_bytes_per_sec: 1.,
+                tx_bytes_per_sec: 1.,
+                database: (epoch == 60).then_some(DatabaseSample {
+                    connections: 3,
+                    usage_percent: 5.,
+                    slow_queries_delta: Some(1),
+                }),
+            });
+        }
+        assert_eq!(collector.history.len(), 2);
+        assert_eq!(collector.history[0].database.unwrap().connections, 3);
+        assert!(collector.history[1].database.is_none());
+    }
 
     #[test]
     fn collect_status_returns_valid_structure_and_handles_repeat_sampling() {
-        assert!(collect_sample(false).unwrap().is_none());
+        assert!(collect_sample(false, None).unwrap().is_none());
         {
             let collector = COLLECTOR.get().unwrap().lock().unwrap();
             assert!(!collector.history.is_empty());
             assert!(collector.sys.processes().is_empty());
-            assert!(collector.disks.list().is_empty());
         }
         let first_raw = collect_server_status_json().expect("first sample should succeed");
         let first: serde_json::Value =

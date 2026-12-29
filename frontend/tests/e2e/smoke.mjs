@@ -79,6 +79,10 @@ const ADMIN_SHOTS = [
   { name: 'admin-footer', path: '/admin/settings?tab=footer', width: 1440 },
   { name: 'admin-footer-mobile', path: '/admin/settings?tab=footer', width: 375 },
   { name: 'admin-maintenance', path: '/admin/maintenance', width: 1440 },
+  { name: 'admin-ops-jobs', path: '/admin/ops?tab=jobs', width: 1440 },
+  { name: 'admin-ops-mobile', path: '/admin/ops?tab=jobs', width: 375 },
+  { name: 'admin-server', path: '/admin/server', width: 1440 },
+  { name: 'admin-backup', path: '/admin/backup', width: 1440 },
   { name: 'admin-security', path: '/admin/security' },
 ]
 
@@ -320,6 +324,23 @@ async function checkAdminForms(sessionId) {
   await evaluate(sessionId, clickSelector('[role=tab][aria-label=登录保护]'))
   await waitFor(sessionId, `${field}?.value === '${draft}' && !!document.querySelector('.protection footer .button--primary:enabled')`, '登录防护保留未保存的草稿')
   await checkRequestProtection(sessionId)
+  await send('Page.navigate', { url: APP + '/admin/ops?tab=jobs' }, sessionId)
+  await waitFor(sessionId, "document.querySelectorAll('.release-panel dd').length >= 3 && document.querySelectorAll('.overview article .row').length >= 5", '部署信息和运维任务')
+  await evaluate(sessionId, clickSelector('.overview article button[aria-expanded]'))
+  await waitFor(sessionId, "!!document.querySelector('.overview article .history')", '展开任务记录')
+  await send('Page.navigate', { url: APP + '/admin/backup' }, sessionId)
+  await waitFor(sessionId, clickProbe('本机快照'), '备份记录切换')
+  await evaluate(sessionId, clickByText('本机快照'))
+  await waitFor(sessionId, "!!document.querySelector('.activity .summary')", '查看本机快照')
+  if (process.env.QINGCI_OPS_STATUS_FILE) {
+    await waitFor(sessionId, "document.querySelector('.activity')?.textContent.includes('test0001')", '读取宿主机快照清单')
+  }
+  await evaluate(sessionId, clickByText('恢复记录'))
+  await waitFor(sessionId, "document.querySelector('.activity')?.textContent.includes('WebDAV 恢复')", '查看恢复记录')
+  if (process.env.QINGCI_OPS_STATUS_FILE) {
+    await waitFor(sessionId, "document.querySelector('.activity')?.textContent.includes('恢复演练')", '显示隔离演练结果')
+  }
+  console.log('部署版本、任务记录、备份状态与演练结果通过')
   console.log('证书弹窗提示、站点表单校验与运维草稿：OK')
 }
 
@@ -774,6 +795,14 @@ async function main() {
     })
     ws.addEventListener('message', (event) => {
       const msg = JSON.parse(event.data)
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const details = msg.params.exceptionDetails
+        console.warn('浏览器异常', (details.exception?.description ?? details.text).split('\n')[0].slice(0, 180))
+      }
+      if (msg.method === 'Network.responseReceived' && msg.params.type === 'Script' && msg.params.response.status >= 400) {
+        const { status, url } = msg.params.response
+        console.warn('脚本加载失败', status, new URL(url).pathname)
+      }
       // 页面里的 window.confirm 会阻塞脚本，这里统一自动确认
       if (msg.method === 'Page.javascriptDialogOpening') {
         ws.send(
@@ -802,6 +831,7 @@ async function main() {
 
     await send('Page.enable', {}, sessionId)
     await send('Runtime.enable', {}, sessionId)
+    await send('Network.enable', {}, sessionId)
 
     // 装虚拟认证器
     await send('WebAuthn.enable', { enableUI: false }, sessionId)

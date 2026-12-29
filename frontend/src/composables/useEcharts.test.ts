@@ -1,17 +1,7 @@
 import { effectScope, nextTick, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('vue', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('vue')>()
-  return {
-    ...actual,
-    onMounted: (fn: () => void) => fn(),
-    onBeforeUnmount: () => {},
-  }
-})
-
-vi.mock('echarts/core', () => ({
-  use: vi.fn(),
+vi.mock('./chartRenderer', () => ({
   init: vi.fn(() => ({
     setOption: vi.fn(),
     resize: vi.fn(),
@@ -19,7 +9,7 @@ vi.mock('echarts/core', () => ({
   })),
 }))
 
-import { init } from 'echarts/core'
+import { init } from './chartRenderer'
 import { CHART_THEME, readChartTheme, useChart } from './useEcharts'
 
 afterEach(() => {
@@ -53,6 +43,7 @@ describe('useChart', () => {
     const fakeEl = {} as HTMLElement
     container.value = fakeEl
     await nextTick()
+    await vi.dynamicImportSettled()
 
     expect(observe).toHaveBeenCalledTimes(1)
     expect(observe).toHaveBeenCalledWith(fakeEl)
@@ -80,6 +71,7 @@ describe('useChart', () => {
       useChart(container, option)
     })
 
+    await vi.dynamicImportSettled()
     expect(init).toHaveBeenCalledTimes(1)
     expect(init).toHaveBeenLastCalledWith(el1, undefined, { renderer: 'canvas' })
     const firstInstance = vi.mocked(init).mock.results[0].value
@@ -91,10 +83,37 @@ describe('useChart', () => {
 
     container.value = el2
     await nextTick()
+    await vi.dynamicImportSettled()
     expect(init).toHaveBeenCalledTimes(2)
     expect(init).toHaveBeenLastCalledWith(el2, undefined, { renderer: 'canvas' })
     expect(observe).toHaveBeenLastCalledWith(el2)
     scope.stop()
+  })
+
+  it('接近视口才初始化，卸载后不再响应迟到的通知', async () => {
+    let notify!: (entries: Array<{ isIntersecting: boolean }>) => void
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: typeof notify) { notify = callback }
+      observe = vi.fn()
+      disconnect = vi.fn()
+    })
+    const option = ref({ series: [{ data: [1] }] })
+    const container = ref<HTMLElement | null>({} as HTMLElement)
+    const scope = effectScope()
+    scope.run(() => useChart(container, option))
+    notify([{ isIntersecting: false }])
+    option.value.series[0].data = [2]
+    await vi.dynamicImportSettled()
+    expect(init).not.toHaveBeenCalled()
+    notify([{ isIntersecting: true }])
+    await vi.dynamicImportSettled()
+    const instance = vi.mocked(init).mock.results[0].value
+    expect(instance.setOption).toHaveBeenCalledWith({ series: [{ data: [2] }] }, true)
+    scope.stop()
+    expect(instance.dispose).toHaveBeenCalledTimes(1)
+    notify([{ isIntersecting: true }])
+    await vi.dynamicImportSettled()
+    expect(init).toHaveBeenCalledTimes(1)
   })
 })
 

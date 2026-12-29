@@ -161,6 +161,16 @@ async fn backup_roundtrip_one_connection() {
     fs::write(&path, b"first").unwrap();
     let first = call(&app, "POST", "run", json!({"mode":"full"}), 200).await;
     let parent = format!("records/{}", first["record"]["backup_id"].as_str().unwrap());
+    // Verification and scheduled job records are local observations, not
+    // business changes that should cause another upload.
+    let check = call(&app, "POST", &format!("{parent}/verify"), json!({}), 200).await;
+    assert_eq!(check["files"], 1);
+    assert_eq!(check["credentials_readable"], true);
+    sqlx::query("INSERT INTO ops_kv_state(`key`, value_json, updated_at) VALUES ('job_history:webdav','{}',UTC_TIMESTAMP())").execute(&db).await.unwrap();
+    let idle = call(&app, "POST", "run", json!({"mode":"incremental"}), 200).await;
+    assert_eq!(idle["skipped"], true);
+    assert_eq!(idle["record"]["backup_id"], first["record"]["backup_id"]);
+    assert_eq!(store.lock().unwrap().len(), 1);
     fs::write(&path, b"second").unwrap();
     sqlx::query("INSERT INTO notes(content,tags,created_at,updated_at) VALUES('恢复',JSON_ARRAY('tag'),UTC_TIMESTAMP(),UTC_TIMESTAMP())").execute(&db).await.unwrap();
     sqlx::query(
@@ -185,11 +195,15 @@ async fn backup_roundtrip_one_connection() {
     .unwrap();
     let second = call(&app, "POST", "run", json!({"mode":"incremental"}), 200).await;
     assert_eq!(second["record"]["mode"], "incremental");
+    assert_eq!(second["skipped"], false);
     let node = format!(
         "records/{}",
         second["record"]["backup_id"].as_str().unwrap()
     );
     let restore = format!("{node}/restore");
+    let verify = format!("{node}/verify");
+    let checked = call(&app, "POST", &verify, json!({}), 200).await;
+    assert_eq!(checked["chain_length"], 2);
     let preview = call(&app, "GET", &format!("{node}/preview"), Value::Null, 200).await;
     assert_eq!(preview["chain"].as_array().unwrap().len(), 2);
     sqlx::query("DELETE FROM post_comments")
@@ -214,6 +228,19 @@ async fn backup_roundtrip_one_connection() {
 
     let filename = first["record"]["filename"].as_str().unwrap();
     let saved = store.lock().unwrap().remove(filename).unwrap();
+    // A valid manifest and matching archive size alone cannot detect a
+    // corrupt gzip trailer. Require the read-only check to catch it.
+    let mut damaged = saved.to_vec();
+    *damaged.last_mut().unwrap() ^= 1;
+    store
+        .lock()
+        .unwrap()
+        .insert(filename.to_owned(), damaged.into());
+    call(&app, "POST", &verify, json!({}), 400).await;
+    store.lock().unwrap().remove(filename);
+    call(&app, "POST", &verify, json!({}), 400).await;
+    let status = call(&app, "GET", "status", Value::Null, 200).await;
+    assert_eq!(status["integrity_checks"][0]["passed"], false);
     call(&app, "POST", &restore, json!({}), 400).await;
     let wrong_manifest = store.lock().unwrap().values().next().unwrap().clone();
     store
@@ -233,6 +260,8 @@ async fn backup_roundtrip_one_connection() {
     .await;
     let old_key = std::env::var("FERNET_KEY").unwrap();
     std::env::set_var("FERNET_KEY", fernet::Fernet::generate_key());
+    let check = call(&app, "POST", &verify, json!({}), 200).await;
+    assert_eq!(check["credentials_readable"], false);
     call(
         &app,
         "POST",
@@ -308,6 +337,20 @@ async fn backup_roundtrip_one_connection() {
         200,
     )
     .await;
+    let status = call(&app, "GET", "status", Value::Null, 200).await;
+    assert_eq!(status["restore_history"][0]["success"], true);
+    assert_eq!(status["restore_history"][1]["preserve_security"], true);
+    assert_eq!(status["restore_history"][2]["success"], false);
+    assert_eq!(status["integrity_checks"][0]["passed"], true);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT value_json FROM ops_kv_state WHERE `key`='job_history:webdav'"
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap(),
+        "{}"
+    );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT display_name FROM users")
             .fetch_one(&db)
@@ -351,5 +394,38 @@ async fn backup_roundtrip_one_connection() {
     )
     .await;
     assert!(store.lock().unwrap().is_empty());
+    // A vanished baseline cannot be reused, even when nothing changed.
+    let baseline = call(&app, "POST", "run", json!({"mode":"full"}), 200).await;
+    store.lock().unwrap().clear();
+    let fallback = call(&app, "POST", "run", json!({"mode":"incremental"}), 200).await;
+    assert_eq!(fallback["fallback_to_full"], true);
+    assert_ne!(
+        fallback["record"]["backup_id"],
+        baseline["record"]["backup_id"]
+    );
+    // A deletion-only backup is a real recovery point and has no dirty tables.
+    sqlx::query("UPDATE webdav_configs SET retention_count=1 WHERE id=1")
+        .execute(&db)
+        .await
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    let deleted = call(&app, "POST", "run", json!({"mode":"incremental"}), 200).await;
+    assert_eq!(deleted["record"]["mode"], "incremental");
+    assert_eq!(deleted["record"]["db_tables_changed"], 0);
+    assert_eq!(deleted["record"]["files_deleted"], 1);
+    assert_eq!(store.lock().unwrap().len(), 2, "keep the active baseline");
+    let leaf = deleted["record"]["backup_id"].as_str().unwrap();
+    let check = call(
+        &app,
+        "POST",
+        &format!("records/{leaf}/verify"),
+        json!({}),
+        200,
+    )
+    .await;
+    assert_eq!(check["files"], 0);
+    let next = call(&app, "POST", "run", json!({"mode":"full"}), 200).await;
+    assert_eq!(next["pruned_count"], 2);
+    assert_eq!(store.lock().unwrap().len(), 1);
     server.abort();
 }

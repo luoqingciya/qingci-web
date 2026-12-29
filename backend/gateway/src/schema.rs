@@ -1,6 +1,34 @@
 //! Baseline corresponds to the final legacy schema. Never recreate existing data.
 const LEGACY: &str = "b92688773307";
 pub const VERSION: &str = "qc_20261228_01";
+
+// Cover the daily reminder's bounded status/date range and both branches of
+// expired-session cleanup. These are backwards-compatible secondary indexes.
+async fn ensure_maintenance_indexes(
+    conn: &mut sqlx::MySqlConnection,
+) -> Result<(), crate::response::ApiError> {
+    let indexes: Vec<(String,String)> = sqlx::query_as(
+        "SELECT CAST(TABLE_NAME AS CHAR CHARACTER SET utf8mb4),CAST(INDEX_NAME AS CHAR CHARACTER SET utf8mb4)
+         FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE()
+         AND TABLE_NAME IN ('todos','sessions') AND SEQ_IN_INDEX=1"
+    ).fetch_all(&mut *conn).await?;
+    let has = |table: &str, name: &str| indexes.iter().any(|(t, i)| t == table && i == name);
+    if !has("todos", "ix_todos_status_due") {
+        let change = if has("todos", "ix_todos_status") {
+            "ALTER TABLE todos ADD INDEX ix_todos_status_due(status,due_at), DROP INDEX ix_todos_status"
+        } else {
+            "ALTER TABLE todos ADD INDEX ix_todos_status_due(status,due_at)"
+        };
+        sqlx::query(change).execute(&mut *conn).await?;
+    }
+    if !has("sessions", "ix_sessions_created_at") {
+        sqlx::query("ALTER TABLE sessions ADD INDEX ix_sessions_created_at(created_at)")
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 pub async fn migrate(pool: &sqlx::MySqlPool) -> Result<(), crate::response::ApiError> {
     let mut conn = pool.acquire().await?.detach();
     let locked: i64 =
@@ -43,6 +71,7 @@ pub async fn migrate(pool: &sqlx::MySqlPool) -> Result<(), crate::response::ApiE
                     .execute(&mut conn)
                     .await?;
             }
+            ensure_maintenance_indexes(&mut conn).await?;
             return Ok(());
         }
         if rev.is_some() {

@@ -45,6 +45,8 @@ async fn ops_roundtrip() {
     std::env::set_var("FERNET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
     std::env::set_var("SECRET_KEY", "integration-only-test-session-key");
     std::env::set_var("LOG_DIR", root.path());
+    let manifest = root.path().join("status.json");
+    std::env::set_var("QINGCI_OPS_STATUS_FILE", &manifest);
     let mut cfg = GatewayConfig::from_env();
     cfg.cert_dir = root.path().into();
     cfg.cert_reload_cmd.clear();
@@ -59,6 +61,9 @@ async fn ops_roundtrip() {
         "users",
         "sessions",
         "ops_proxy_rules",
+        "platform_portal_items",
+        "webdav_configs",
+        "platform_cron_jobs",
         "ops_alert_history",
         "ops_alert_configs",
         "ops_audit_logs",
@@ -99,9 +104,22 @@ async fn ops_roundtrip() {
         "ops/runtime-settings",
         "ops/login-protection",
         "ops/request-protection",
+        "ops/deployment",
+        "ops/jobs",
     ] {
         call(&app, "GET", route, Value::Null, 401).await;
     }
+    call(&app, "POST", "ops/deployment/check", Value::Null, 401).await;
+    call(&app, "POST", "ops/jobs/checks/run", Value::Null, 401).await;
+    let blank = call(&app, "GET", "ops/deployment", Value::Null, 200).await;
+    assert!(blank["previous"].is_null());
+    assert_eq!(blank["snapshots"], json!([]));
+    std::fs::write(&manifest,json!({"current":blank["current"],"previous":"v0.0.1","status":"success",
+        "snapshots":[{"id":"demo","version":"v0.0.1","kind":"upgrade","size_bytes":900,"created_at":"2026-01-01T00:00:00Z","integrity":"verified","key":"hidden"}]}).to_string()).unwrap();
+    let deployment = call(&app, "GET", "ops/deployment", Value::Null, 200).await;
+    assert_eq!(deployment["previous"], "v0.0.1");
+    assert!(!deployment.to_string().contains("hidden"));
+    call(&app, "POST", "ops/jobs/unknown/run", Value::Null, 404).await;
     let cfg = call(
         &app,
         "PUT",
@@ -125,6 +143,11 @@ async fn ops_roundtrip() {
     )
     .await;
     assert_eq!(a["enabled"], false);
+    call(&app, "POST", "ops/jobs/checks/run", Value::Null, 200).await;
+    let jobs = call(&app, "GET", "ops/jobs", Value::Null, 200).await;
+    assert_eq!(jobs["jobs"][0]["history"][0]["trigger"], "manual");
+    assert_eq!(jobs["jobs"][0]["history"][0]["success"], true);
+    assert!(!jobs.to_string().contains("secret"));
     assert_eq!(a["has_webhook_url"], true);
     assert!(!a.to_string().contains("example.test"));
     call(&app, "GET", "ops/alerts/history", Value::Null, 200).await;
@@ -277,6 +300,7 @@ async fn ops_roundtrip() {
     let db_status = &status["database"];
     assert!(db_status["threads_connected"].as_u64().unwrap() > 0);
     assert!(db_status["questions"].as_u64().unwrap() > 0);
+    assert!(db_status["slow_query_threshold_seconds"].is_number());
     call(&app, "GET", "system/history", Value::Null, 200).await;
     call(&app, "GET", "ops/audit?module=ssl", Value::Null, 200).await;
     let pem = std::process::Command::new("openssl")

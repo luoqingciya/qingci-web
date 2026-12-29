@@ -9,6 +9,9 @@
 | [`deploy-guide.md`](deploy-guide.md) | All-in-One 单镜像（Nginx + MySQL 8.4 + Meilisearch + Rust 后端）、Docker Compose、离线安装、只读挂载宿主机目录、发版回滚与排障 | 部署、升级或排障时 |
 | [`git-backup.md`](git-backup.md) | GitHub Actions 或本机推送、S3 上传计划、单仓库恢复 | 配置 Git 备份时 |
 | [`backup-restore.md`](backup-restore.md) | MySQL 与上传目录备份策略、恢复步骤、恢复验证口径 | 配备份或灾备恢复时 |
+| [运维中心](ops-center.md) | 版本、定时任务、告警和数据库趋势 | 日常巡检与排障 |
+| [增量备份](incremental-backup.md) | 归档依赖、无变更跳过、恢复检查 | 设置 WebDAV 时 |
+| [性能与日志](performance-logs.md) | 静态资源缓存、按需加载和日志轮转 | 调整代理、存储与保留期限时 |
 | [`launch-checklist.md`](launch-checklist.md) | 发布包、环境变量、迁移、OpenResty 与功能上线/升级核对清单 | 每次正式上线前 |
 
 - [发行说明](release-notes.md)列出随包资源与升级注意事项。

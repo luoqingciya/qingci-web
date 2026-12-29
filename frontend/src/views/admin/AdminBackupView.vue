@@ -24,10 +24,14 @@ import {
   syncRemoteBackups,
   testWebDavConnection,
   updateWebDavConfig,
+  verifyWebDavBackup,
   type BackupMode,
   type BackupRecord,
   type BackupStatusSummary,
 } from '../../api/backup'
+import { fetchDeployment, type DeploymentInfo } from '../../api/system'
+import BackupActivity from '../../components/backup/BackupActivity.vue'
+import { formatBytes, formatTime } from '../../components/backup/format'
 import ContentPage from '../../components/ContentPage.vue'
 import Pagination from '../../components/Pagination.vue'
 import PageState from '../../components/PageState.vue'
@@ -42,6 +46,14 @@ const dialog = useDialog()
 const loading = ref(true)
 const error = ref<string | null>(null)
 const summary = ref<BackupStatusSummary | null>(null)
+const deployment = ref<DeploymentInfo | null>(null)
+const activity = ref<'webdav' | 'deployment' | 'restores'>('webdav')
+const checks = computed(() => new Map((summary.value?.integrity_checks ?? []).map(check => [check.backup_id, check])))
+const views = [
+  { id: 'webdav', name: 'WebDAV 归档' },
+  { id: 'deployment', name: '本机快照' },
+  { id: 'restores', name: '恢复记录' },
+] as const
 
 const refreshing = ref(false)
 const saving = ref(false)
@@ -51,6 +63,7 @@ const saveFailed = ref(false)
 const testing = ref(false)
 const runningMode = ref<BackupMode | null>(null)
 const syncing = ref(false)
+const verifyingId = ref<string | null>(null)
 const deletingId = ref<string | null>(null)
 const configDirty = ref(false)
 let hydrating = false
@@ -162,7 +175,8 @@ const pageSize = 10
 const filtered = computed(() => {
   const term = keyword.value.trim().toLowerCase()
   return records.value.filter(rec =>
-    (historyFilter.value === 'all' || rec.mode === historyFilter.value || rec.status === historyFilter.value) &&
+    (historyFilter.value === 'all' || rec.mode === historyFilter.value || rec.status === historyFilter.value ||
+      (historyFilter.value === 'failed' && checks.value.get(rec.backup_id)?.passed === false)) &&
     [rec.backup_id, rec.filename, rec.error_message].some(value => value?.toLowerCase().includes(term)))
 })
 watch([keyword, historyFilter], () => { page.value = 1 })
@@ -191,32 +205,12 @@ const isBusy = computed(
     refreshing.value ||
     testing.value ||
     runningMode.value !== null ||
+    verifyingId.value !== null ||
+    exportingLocal.value ||
     syncing.value ||
     restoring.value ||
     deletingId.value !== null,
 )
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
-
-function formatTime(iso: string | null | undefined): string {
-  if (!iso) return '从未'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  })
-}
 
 function triggerLabel(trigger: string): string {
   if (trigger === 'auto') return '定时'
@@ -253,7 +247,8 @@ async function load(options: { silent?: boolean; keepForm?: boolean } = {}): Pro
   else refreshing.value = true
   error.value = null
   try {
-    const data = await fetchBackupStatus()
+    const [data, local] = await Promise.all([fetchBackupStatus(), fetchDeployment().catch(() => null)])
+    deployment.value = local
     summary.value = data
     if (!keepForm && (!configDirty.value || saving.value)) {
       applyConfigToForm(data)
@@ -340,11 +335,13 @@ async function handleRunBackup(mode: BackupMode): Promise<void> {
     const res = await runWebDavBackup(mode)
     const rec = res.record
     const modeText = rec.mode === 'full' ? '全量备份' : '增量备份'
-    const fallbackNote = res.fallback_to_full ? '（无基线已自动执行全量）' : ''
+    const fallbackNote = res.fallback_to_full ? '（已更新全量基线）' : ''
     const prunedNote = res.pruned_count > 0 ? `，清理 ${res.pruned_count} 个过期旧包` : ''
-    toast.success(
-      `${modeText}完成${fallbackNote}：${formatBytes(rec.size_bytes)}，变更表 ${rec.db_tables_changed}/${rec.db_tables_total}，变更文件 ${rec.files_changed}${prunedNote}`,
-    )
+    toast.success(res.skipped
+      ? `未发现变更，已沿用上次备份${prunedNote}`
+      : `${modeText}完成${fallbackNote}，${formatBytes(rec.size_bytes)}，变更表 ${rec.db_tables_changed}/${rec.db_tables_total}，变更文件 ${rec.files_changed}${prunedNote}`)
+    if (res.prune_warning) toast.error('旧备份清理未完成，请核对远端备份链或查看服务日志')
+    activity.value = 'webdav'
     await load({ silent: true, keepForm: configDirty.value })
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '执行备份失败')
@@ -354,12 +351,31 @@ async function handleRunBackup(mode: BackupMode): Promise<void> {
   }
 }
 
+async function handleVerify(rec: BackupRecord): Promise<void> {
+  if (isBusy.value || !(await confirmDirtyConfigIfNeeded('校验备份'))) return
+  verifyingId.value = rec.backup_id
+  try {
+    const result = await verifyWebDavBackup(rec.backup_id)
+    if (result.credentials_readable) {
+      toast.success(`已核对 ${result.chain_length} 个归档包，${result.tables} 张表、${result.files} 个文件校验通过`)
+    } else {
+      toast.error('归档完整，但本站无法读取部分凭据。恢复前请核对旧密钥。')
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '备份校验未完成')
+  } finally {
+    verifyingId.value = null
+    await load({ silent: true, keepForm: true })
+  }
+}
+
 async function handleSyncRemote(): Promise<void> {
   if (!(await confirmDirtyConfigIfNeeded('同步远端'))) return
   syncErrors.value = []
   syncing.value = true
   try {
     const res = await syncRemoteBackups()
+    activity.value = 'webdav'
     syncErrors.value = res.errors
     if (res.errors.length > 0) {
       toast.error(`同步完成（导入 ${res.imported} 条），但有 ${res.errors.length} 个文件解析失败`)
@@ -435,6 +451,7 @@ async function confirmRestore(): Promise<void> {
   } catch (err) {
     restoreError.value = err instanceof Error ? err.message : '恢复备份失败'
     acknowledged.value = false
+    await load({ silent: true, keepForm: true })
   } finally {
     restoring.value = false
   }
@@ -527,7 +544,7 @@ onBeforeRouteLeave(async () => {
         <button
           class="button button--sm"
           type="button"
-          :disabled="exportingLocal"
+          :disabled="isBusy"
           @click="handleLocalExport"
         >
           {{ exportingLocal ? '打包导出中…' : '本地导出快照' }}
@@ -565,17 +582,17 @@ onBeforeRouteLeave(async () => {
       <!-- 汇总指标 -->
       <section class="stats-grid" aria-label="备份概览">
         <div class="stat-card">
-          <span class="stat-card__label">有效备份数</span>
+          <span class="stat-card__label">WebDAV 归档记录</span>
           <strong class="stat-card__value">{{ summary.total_backups }}</strong>
         </div>
         <div class="stat-card">
-          <span class="stat-card__label">远端占用空间</span>
+          <span class="stat-card__label">归档记录总大小</span>
           <strong class="stat-card__value">{{ formatBytes(summary.total_bytes) }}</strong>
         </div>
         <div class="stat-card">
-          <span class="stat-card__label">最近成功备份</span>
+          <span class="stat-card__label">最近创建归档</span>
           <strong class="stat-card__value stat-card__value--sm">
-            {{ formatTime(summary.config.last_backup_at) }}
+            {{ formatTime(summary.latest_backup?.created_at) }}
           </strong>
         </div>
         <div class="stat-card">
@@ -778,14 +795,19 @@ onBeforeRouteLeave(async () => {
       <!-- 备份历史列表 -->
       <section class="panel">
         <div class="panel__head">
-          <div>
-            <h2 class="panel__title">备份历史</h2>
-            <p class="panel__desc">
-              增量备份仅打包发生变化的数据库表与新增/修改文件；恢复任意增量节点时会自动按链拉取并合并还原。
-            </p>
+          <div class="panel__actions" role="group" aria-label="备份历史">
+            <button v-for="view in views" :key="view.id" type="button" class="button button--sm"
+              :class="{ 'button--primary': activity === view.id }" :aria-pressed="activity === view.id"
+              @click="activity = view.id">{{ view.name }}</button>
           </div>
+          <button class="link" type="button" :disabled="isBusy" @click="load({ silent: true, keepForm: true })">{{ refreshing ? '刷新中…' : '刷新历史' }}</button>
         </div>
-
+        <BackupActivity v-if="activity !== 'webdav'" :view="activity" :deployment="deployment" :restores="summary.restore_history ?? []" />
+        <template v-else>
+        <p class="panel__desc">
+          增量备份只上传变更内容，无变化时沿用上次归档。校验将下载整条备份链，核对恢复内容，全程不会覆盖站点。
+          <template v-if="summary.config.last_backup_at">最近完成检查 {{ formatTime(summary.config.last_backup_at) }}</template>
+        </p>
         <details v-if="syncErrors.length" class="sync-errors">
           <summary>同步失败 {{ syncErrors.length }} 项</summary>
           <p v-for="(reason, i) in syncErrors" :key="i">{{ reason }}</p>
@@ -797,7 +819,6 @@ onBeforeRouteLeave(async () => {
             { label: '增量', value: 'incremental' }, { label: '失败', value: 'failed' }
           ]" />
           <span aria-live="polite">{{ filtered.length }} 条</span>
-          <button class="link" type="button" :disabled="isBusy" @click="load({ silent: true, keepForm: true })">{{ refreshing ? '刷新中…' : '刷新历史' }}</button>
         </div>
         <div v-if="!records.length" class="empty">
           暂无备份记录。配置好 WebDAV 后，点击右上角「全量备份」创建首个基线，或点「同步远端」拉取已有云端备份。
@@ -811,7 +832,7 @@ onBeforeRouteLeave(async () => {
             v-for="rec in visibleRecords"
             :key="rec.backup_id"
             class="record-item"
-            :class="{ 'is-failed': rec.status !== 'success' }"
+            :class="{ 'is-failed': rec.status !== 'success' || checks.get(rec.backup_id)?.passed === false }"
           >
             <div class="record-item__main">
               <div class="record-item__top">
@@ -823,12 +844,16 @@ onBeforeRouteLeave(async () => {
                 </span>
                 <span class="badge badge--muted">{{ triggerLabel(rec.trigger) }}</span>
                 <span v-if="rec.status !== 'success'" class="badge badge--danger">失败</span>
+                <span v-else-if="checks.get(rec.backup_id)?.passed" class="badge badge--full">已校验</span>
+                <span v-else-if="checks.has(rec.backup_id)" class="badge badge--danger">校验失败</span>
+                <span v-else class="badge badge--muted">待校验</span>
                 <code class="record-item__id">{{ rec.backup_id }}</code>
               </div>
 
               <div class="record-item__meta">
                 <span>{{ formatTime(rec.created_at) }}</span>
                 <span>大小 {{ formatBytes(rec.size_bytes) }}</span>
+                <span v-if="checks.has(rec.backup_id)">最近校验 {{ formatTime(checks.get(rec.backup_id)?.at) }}</span>
                 <span v-if="rec.status === 'success'">
                   表 {{ rec.db_tables_changed }}/{{ rec.db_tables_total }}
                 </span>
@@ -848,9 +873,16 @@ onBeforeRouteLeave(async () => {
               <p v-if="rec.error_message" class="record-item__err">
                 {{ rec.error_message }}
               </p>
+              <p v-if="checks.get(rec.backup_id)?.credentials_readable === false" class="record-item__err">
+                上次校验时部分凭据无法读取。请核对旧密钥，或在恢复时保留本站账号与凭据。
+              </p>
             </div>
 
             <div class="record-item__ops">
+              <button v-if="rec.status === 'success'" class="link" type="button"
+                :disabled="isBusy || !savedHasUrl" @click="handleVerify(rec)">
+                {{ verifyingId === rec.backup_id ? '校验中…' : '校验' }}
+              </button>
               <button
                 v-if="rec.status === 'success'"
                 class="button button--sm"
@@ -872,6 +904,7 @@ onBeforeRouteLeave(async () => {
           </article>
         </div>
         <Pagination :page="page" :total-pages="pageCount" @change="page = $event" />
+        </template>
       </section>
     </template>
 
@@ -1215,6 +1248,7 @@ summary { cursor: pointer; }
 .record-item__main {
   min-width: 0;
   flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .record-item__top {

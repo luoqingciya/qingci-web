@@ -69,3 +69,6 @@ desktop.ini
 backend/target/
 backend/rust/target/
 backend/gateway/target/
+
+.qingci-ops/
+docker-compose.qingci-restore-*.yml

@@ -3,11 +3,8 @@ import { lowDisk } from '../../utils/serverAlerts'
 /**
  * 后台服务器状态监控页（底层系统指标由 Rust `qingci_accel` / `sysinfo` 实时采集）。
  */
-import { LineChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
-import * as echarts from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { useChart, readChartTheme, type ChartOption } from '../../composables/useEcharts'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 import {
   fetchServerHistory,
@@ -23,8 +20,6 @@ import { useAdminHealth } from '../../stores/adminHealth'
 import { formatDateTime } from '../../utils/format'
 import { areaPath } from '../../utils/nav'
 
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
-
 const MAX_SAMPLES = 30
 const POLL_INTERVAL_MS = 5000
 
@@ -38,18 +33,17 @@ let disposed = false
 let pending = false
 
 const chartEl = ref<HTMLElement | null>(null)
-let chart: echarts.ECharts | null = null
 
-const historyLabels = ref<string[]>([])
-const historyLoad = ref<number[]>([])
-const historyCpu = ref<number[]>([])
-const historyMem = ref<number[]>([])
-const historyRxKb = ref<number[]>([])
-const historyTxKb = ref<number[]>([])
+const live = shallowRef<ServerHistoryPoint[]>([])
+const seriesGroups = ['资源', '数据库', '网络'] as const
+const group = ref<(typeof seriesGroups)[number]>('资源')
+let lastCounter: { uptime: number; slow: number } | undefined
 
 const trendMode = ref<'live' | '24h'>('live')
 const history24h = shallowRef<ServerHistoryPoint[]>([])
 const loading24h = ref(false)
+let historyRequest: AbortController | undefined
+let historyRefreshed = 0
 
 async function load24hHistory(signal: AbortSignal): Promise<void> {
   loading24h.value = true
@@ -57,8 +51,7 @@ async function load24hHistory(signal: AbortSignal): Promise<void> {
     const res = await fetchServerHistory(1440, signal)
     if (signal.aborted) return
     history24h.value = res.points
-    await nextTick()
-    if (!signal.aborted) renderChart()
+    historyRefreshed = Date.now()
   } catch {
     if (!signal.aborted) trendMode.value = 'live'
   } finally {
@@ -69,13 +62,13 @@ async function load24hHistory(signal: AbortSignal): Promise<void> {
 watch(trendMode, (mode, _, onCleanup) => {
   if (mode === '24h') {
     const controller = new AbortController()
+    historyRequest = controller
     onCleanup(() => {
       controller.abort()
+      historyRequest = undefined
       loading24h.value = false
     })
     void load24hHistory(controller.signal)
-  } else {
-    void nextTick().then(() => renderChart())
   }
 })
 
@@ -117,154 +110,78 @@ const rootDisk = computed(() => {
 })
 
 function pushSample(s: ServerStatus): void {
-  const dt = new Date(s.collected_at)
-  const label = Number.isNaN(dt.getTime())
-    ? '--:--:--'
-    : dt.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
-
-  historyLabels.value.push(label)
-  historyLoad.value.push(s.load_avg.one)
-  historyCpu.value.push(Number(s.cpu.usage_percent.toFixed(2)))
-  historyMem.value.push(Number(s.memory.usage_percent.toFixed(2)))
-  historyRxKb.value.push(Number((s.network_total.rx_bytes_per_sec / 1024).toFixed(2)))
-  historyTxKb.value.push(Number((s.network_total.tx_bytes_per_sec / 1024).toFixed(2)))
-
-  if (historyLabels.value.length > MAX_SAMPLES) {
-    historyLabels.value.shift()
-    historyLoad.value.shift()
-    historyCpu.value.shift()
-    historyMem.value.shift()
-    historyRxKb.value.shift()
-    historyTxKb.value.shift()
-  }
+  const db = s.database
+  const uptime = db.uptime_seconds
+  const slow = db.slow_queries
+  const delta = lastCounter && slow != null && uptime != null && uptime >= lastCounter.uptime
+    && slow >= lastCounter.slow && uptime - lastCounter.uptime <= 15 ? slow - lastCounter.slow : null
+  lastCounter = slow == null || uptime == null ? undefined : { uptime, slow }
+  live.value = [...live.value.slice(1 - MAX_SAMPLES), {
+    timestamp: s.collected_at,
+    epoch: Math.floor(Date.parse(s.collected_at) / 1000),
+    cpu_percent: s.cpu.usage_percent,
+    memory_percent: s.container_limits?.memory_usage_percent ?? s.memory.usage_percent,
+    disk_percent: rootDisk.value?.usage_percent ?? null,
+    load_one: s.load_avg.one,
+    rx_bytes_per_sec: s.network_total.rx_bytes_per_sec,
+    tx_bytes_per_sec: s.network_total.tx_bytes_per_sec,
+    database: db.threads_connected == null ? null : {
+      connections: db.threads_connected,
+      usage_percent: db.connection_usage_percent ?? 0,
+      slow_queries_delta: delta,
+    },
+  }]
 }
 
 const minute = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
-function renderChart(): void {
-  if (disposed || !chartEl.value) return
-  if (!chart) {
-    chart = echarts.init(chartEl.value)
-  }
-  const is24h = trendMode.value === '24h'
-  const labels = is24h
-    ? history24h.value.map((p) => {
-        const d = new Date(p.timestamp)
-        return Number.isNaN(d.getTime())
-          ? p.timestamp
-          : minute.format(d)
-      })
-    : historyLabels.value
-  const cpuSeries = is24h ? history24h.value.map((p) => p.cpu_percent) : historyCpu.value
-  const memSeries = is24h ? history24h.value.map((p) => p.memory_percent) : historyMem.value
-  const rxSeries = is24h
-    ? history24h.value.map((p) => Number((p.rx_bytes_per_sec / 1024).toFixed(2)))
-    : historyRxKb.value
-  const txSeries = is24h
-    ? history24h.value.map((p) => Number((p.tx_bytes_per_sec / 1024).toFixed(2)))
-    : historyTxKb.value
+const second = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const samples = computed(() => trendMode.value === '24h' ? history24h.value : live.value)
+const recentSlow = computed(() => {
+  const deltas = samples.value.flatMap(point => point.database?.slow_queries_delta == null ? [] : [point.database.slow_queries_delta])
+  return deltas.length ? deltas.reduce((n, next) => n + next, 0) : '—'
+})
 
-  chart.setOption({
-    backgroundColor: 'transparent',
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: '#1b1e26',
-      borderColor: 'rgba(215,218,230,0.2)',
-      textStyle: { color: '#f5f2eb', fontSize: 12 },
-    },
-    legend: {
-      top: 0,
-      left: 'center',
-      itemWidth: 14,
-      itemGap: 12,
-      textStyle: { color: '#b8b8c3', fontSize: 11 },
-    },
-    grid: { top: 58, left: 42, right: 48, bottom: 26 },
-    xAxis: {
-      type: 'category',
-      boundaryGap: labels.length <= 1,
-      data: labels,
-      axisLine: { lineStyle: { color: 'rgba(215,218,230,0.18)' } },
-      axisLabel: { color: '#a5a5b0', fontSize: 11 },
-    },
-    yAxis: [
-      {
-        type: 'value',
-        min: 0,
-        max: 100,
-        name: '%',
-        nameTextStyle: { color: '#a5a5b0', fontSize: 11 },
-        axisLabel: { color: '#a5a5b0', fontSize: 11 },
-        splitLine: { lineStyle: { color: 'rgba(215,218,230,0.08)' } },
-      },
-      {
-        type: 'value',
-        min: 0,
-        name: 'KB/s',
-        nameTextStyle: { color: '#a5a5b0', fontSize: 11 },
-        axisLabel: { color: '#a5a5b0', fontSize: 11 },
-        splitLine: { show: false },
-      },
-      { type:'value', min:0, show:false },
-    ],
-    series: [
-      { name:'1 分钟负载', type:'line', yAxisIndex:2, showSymbol:false,
-        lineStyle:{ width:1.6, type:'dashed' }, itemStyle:{ color:'#c89ff0' },
-        data:is24h ? history24h.value.map(p => p.load_one) : historyLoad.value },
-      {
-        name: 'CPU %',
-        type: 'line',
-        smooth: true,
-        symbol: 'circle',
-        symbolSize: 6,
-        showSymbol: labels.length <= 2,
-        showAllSymbol: true,
-        data: cpuSeries,
-        lineStyle: { width: 2, color: '#e8cd95' },
-        areaStyle: { color: 'rgba(232, 205, 149, 0.14)' },
-      },
-      {
-        name: '内存 %',
-        type: 'line',
-        smooth: true,
-        symbol: 'circle',
-        symbolSize: 6,
-        showSymbol: labels.length <= 2,
-        showAllSymbol: true,
-        data: memSeries,
-        lineStyle: { width: 2, color: '#9ed3a6' },
-        areaStyle: { color: 'rgba(158, 211, 166, 0.10)' },
-      },
-      {
-        name: '下行 KB/s',
-        type: 'line',
-        yAxisIndex: 1,
-        smooth: true,
-        symbol: 'circle',
-        symbolSize: 6,
-        showSymbol: labels.length <= 2,
-        showAllSymbol: true,
-        data: rxSeries,
-        lineStyle: { width: 1.5, type: 'dashed', color: '#7eb7e8' },
-      },
-      {
-        name: '上行 KB/s',
-        type: 'line',
-        yAxisIndex: 1,
-        smooth: true,
-        symbol: 'circle',
-        symbolSize: 6,
-        showSymbol: labels.length <= 2,
-        showAllSymbol: true,
-        data: txSeries,
-        lineStyle: { width: 1.5, type: 'dashed', color: '#dd7f86' },
-      },
-    ],
+const chartOption = computed<ChartOption>(() => {
+  const theme = readChartTheme()
+  const time = trendMode.value === '24h' ? minute : second
+  const labels = samples.value.map(point => Number.isFinite(point.epoch) ? time.format(point.epoch * 1000) : '—')
+  const resource = group.value === '资源'
+  const database = group.value === '数据库'
+  const line = (name: string, color: string, select: (point: ServerHistoryPoint) => number | null, yAxisIndex = 0) => ({
+    name, color, type: 'line' as const, yAxisIndex, showSymbol: labels.length <= 2,
+    lineStyle: { width: 1.8 }, data: samples.value.map(select),
   })
-}
-
-function handleResize(): void {
-  chart?.resize()
-}
+  const axis = { type: 'value' as const, min: 0, axisLabel: { color: theme.muted, fontSize: 11 },
+    nameTextStyle: { color: theme.muted, fontSize: 11 } }
+  return {
+    animation: false,
+    tooltip: { trigger: 'axis', confine: true, renderMode: 'richText', backgroundColor: theme.surface, borderColor: theme.border,
+      textStyle: { color: theme.text, fontSize: 12 } },
+    legend: { top: 0, itemWidth: 12, itemGap: 10, textStyle: { color: theme.muted, fontSize: 11 } },
+    grid: { top: 64, left: 42, right: resource || database ? 44 : 16, bottom: 26 },
+    xAxis: { type: 'category', boundaryGap: labels.length <= 1, data: labels,
+      axisLine: { lineStyle: { color: theme.border } }, axisLabel: { color: theme.muted, fontSize: 11 } },
+    yAxis: [
+      { ...axis, name: resource ? '%' : database ? '连接数' : 'KB/s', max: resource ? 100 : undefined,
+        minInterval: database ? 1 : undefined, splitLine: { lineStyle: { color: theme.border } } },
+      { ...axis, show: resource || database, name: resource ? '负载' : '慢查询', minInterval: database ? 1 : undefined,
+        splitLine: { show: false } },
+    ],
+    series: resource ? [
+      line('CPU %', theme.accent, p => p.cpu_percent),
+      line('内存 %', theme.ok, p => p.memory_percent),
+      line('磁盘 %', '#7eb7e8', p => p.disk_percent),
+      line('1 分钟负载', '#c89ff0', p => p.load_one, 1),
+    ] : database ? [
+      line('连接数', '#7eb7e8', p => p.database?.connections ?? null),
+      line('新增慢查询', theme.danger, p => p.database?.slow_queries_delta ?? null, 1),
+    ] : [
+      line('下行 KB/s', '#7eb7e8', p => Number((p.rx_bytes_per_sec / 1024).toFixed(2))),
+      line('上行 KB/s', theme.danger, p => Number((p.tx_bytes_per_sec / 1024).toFixed(2))),
+    ],
+  }
+})
+useChart(chartEl, chartOption)
 
 async function load(silent = false): Promise<void> {
   if (pending || disposed) return
@@ -281,9 +198,9 @@ async function load(silent = false): Promise<void> {
     status.value = result
     error.value = null
     pushSample(result)
-    await nextTick()
-    // 历史视图只在获取新历史样本时更新，实时轮询不重绘相同的 1440 个点。
-    if (trendMode.value === 'live') renderChart()
+    if (historyRequest && !loading24h.value && (!silent || Date.now() - historyRefreshed >= 60_000)) {
+      void load24hHistory(historyRequest.signal)
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : '加载服务器状态失败'
     if (!status.value) error.value = msg
@@ -298,14 +215,10 @@ useVisiblePolling(autoRefresh, POLL_INTERVAL_MS, () => void load(true))
 
 onMounted(() => {
   setPageMeta({ title: '服务器状态' })
-  window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {
   disposed = true
-  window.removeEventListener('resize', handleResize)
-  chart?.dispose()
-  chart = null
 })
 </script>
 
@@ -437,8 +350,8 @@ onUnmounted(() => {
             <h2 class="panel-block__title">
               {{
                 trendMode === '24h'
-                  ? `近 24 小时资源趋势（Rust 环形缓冲 · ${history24h.length} 个分钟点）`
-                  : `实时资源趋势（最近 ${historyLabels.length} 次采样）`
+                  ? `近 24 小时趋势（${history24h.length} 个分钟点）`
+                  : `实时趋势（最近 ${live.length} 次采样）`
               }}
             </h2>
             <div class="trend-tabs">
@@ -465,7 +378,16 @@ onUnmounted(() => {
             根分区 {{ rootDisk.mount_point }}：{{ rootDisk.usage_percent.toFixed(1) }}%（{{ formatBytes(rootDisk.available_bytes) }} 可用）
           </span>
         </div>
-        <div ref="chartEl" class="trend-chart" aria-label="CPU 内存、负载与网络趋势图" />
+        <div class="trend-settings">
+          <div class="trend-tabs" role="group" aria-label="趋势指标">
+            <button v-for="item in seriesGroups" :key="item" type="button" class="button button--sm"
+              :class="{ 'button--primary': group === item }" :aria-pressed="group === item" @click="group = item">{{ item }}</button>
+          </div>
+          <span v-if="group === '数据库'" class="muted">
+            选中时段新增 {{ recentSlow }} 次慢查询 · 全局阈值 {{ status.database.slow_query_threshold_seconds ?? '—' }} 秒
+          </span>
+        </div>
+        <div ref="chartEl" class="trend-chart" :aria-label="group + '趋势图'" />
       </section>
 
       <!-- 主机信息 + 服务状态 -->
@@ -510,11 +432,11 @@ onUnmounted(() => {
                 </p>
                 <p v-if="status.database.max_connections" class="muted">
                   连接 {{ status.database.threads_connected ?? 0 }}/{{ status.database.max_connections }}
-                  ({{ status.database.connection_usage_percent ?? 0 }}%)
+                  ({{ status.database.connection_usage_percent?.toFixed(1) ?? 0 }}%)
                   <template v-if="status.database.buffer_pool_hit_rate != null">
-                    · 缓冲池命中 {{ status.database.buffer_pool_hit_rate }}%
+                    · 缓冲池命中 {{ status.database.buffer_pool_hit_rate.toFixed(2) }}%
                   </template>
-                  · 慢查询 {{ status.database.slow_queries ?? 0 }}
+                  · 实例累计慢查询 {{ status.database.slow_queries ?? 0 }}
                   <template v-if="status.database.uptime_seconds">
                     · 运行 {{ formatUptime(status.database.uptime_seconds) }}
                   </template>
@@ -763,6 +685,7 @@ summary.panel-block__title:hover {color:var(--color-accent)}
   align-items: center;
   gap: 0.65rem;
 }
+.trend-settings { display:flex; align-items:center; flex-wrap:wrap; gap:.85rem; margin-bottom:1rem; font-size:var(--text-xs) }
 .trend-tabs {
   display: inline-flex;
   gap: 0.35rem;

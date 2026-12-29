@@ -56,6 +56,14 @@ impl Dav {
         }
     }
     pub async fn ensure(&mut self) -> Result<()> {
+        self.select_directory(true).await
+    }
+
+    pub async fn open_readonly(&mut self) -> Result<()> {
+        self.select_directory(false).await
+    }
+
+    async fn select_directory(&mut self, create: bool) -> Result<()> {
         let mut url = self.base.clone();
         for part in self.dir.split('/').filter(|p| !p.is_empty()) {
             if matches!(part, "." | "..") || part.contains('\\') {
@@ -66,6 +74,9 @@ impl Dav {
                 .pop_if_empty()
                 .push(part)
                 .push("");
+            if !create {
+                continue;
+            }
             let r = self
                 .req(Method::from_bytes(b"MKCOL").unwrap(), url.clone())
                 .send()
@@ -127,13 +138,21 @@ impl Dav {
         self.checked(req).await?;
         Ok(())
     }
-    pub async fn get(&self, name: &str, path: &Path) -> Result<()> {
+    pub async fn get(&self, name: &str, path: &Path, expected: i64) -> Result<()> {
         let mut res = self
             .checked(self.req(Method::GET, self.file(name)?))
             .await?;
         let mut f = tokio::fs::File::create(path).await.map_err(io)?;
+        let mut received = 0;
         while let Some(chunk) = res.chunk().await.map_err(net)? {
+            received += chunk.len() as i64;
+            if expected > 0 && received > expected {
+                return Err(bad("远端备份大小与本地记录不一致"));
+            }
             f.write_all(&chunk).await.map_err(io)?
+        }
+        if expected > 0 && received != expected {
+            return Err(bad("远端备份大小与本地记录不一致"));
         }
         f.flush().await.map_err(io)
     }

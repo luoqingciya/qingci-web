@@ -7,7 +7,7 @@
 | All-in-One | 单机，想用一条命令安装 | `.env.allinone`，一个持久卷 `qingci_data` 挂到 `/data`。内含 Nginx、MySQL 8.4、Meilisearch 1.12.8、Rust 网关 |
 | 分容器 Compose | 已有数据库、搜索服务、反向代理或外部 Docker 网络 | `.env`，`api` 与 `web`，可选 `db` 和 `search` 两个 profile。数据库服务名是 `mysql` |
 
-正式镜像和离线包面向 **Linux amd64**。宿主机需预装 Docker Engine、Docker Compose v2.20.2 或更高版本、Bash、tar、gzip、sha256sum。配置向导从系统随机源生成密钥，建议安装 OpenSSL。为镜像导入、MySQL、搜索索引及备份留出磁盘空间。两种方式择一，固定部署目录和 Compose 项目名，以免升级时挂到新的空卷。
+正式镜像和离线包面向 **Linux amd64**。宿主机需预装 Docker Engine、Docker Compose v2.20.2 或更高版本、Bash、tar、gzip、sha256sum、jq、flock（util-linux）及 GNU coreutils。配置向导从系统随机源生成密钥，建议安装 OpenSSL。为镜像导入、MySQL、搜索索引及备份留出磁盘空间。两种方式择一，固定部署目录和 Compose 项目名，以免升级时挂到新的空卷。
 
 ### 网关与后端健康检查
 
@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.21。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.22。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.21-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.21-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.21-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.22-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.22-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.22-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.21
+version=v1.3.22
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -252,26 +252,70 @@ docker compose exec -T api qingci-gateway rebuild-search
 
 ## 五、升级和回退
 
+### 统一运维命令
+
+在原部署目录执行 `./qingci.sh help`。脚本根据 `.env.allinone` 或 `.env` 选择实例。两个文件都存在时显式指定，例如 `./qingci.sh --mode compose status`。安装和运维请使用同一个有 Docker 权限的账号。命令共用目录锁，升级、清理、恢复和演练不能同时执行。
+
+| 命令 | 用途 |
+| --- | --- |
+| `./qingci.sh install` | 首次安装。默认一体化，可加 `--offline` |
+| `./qingci.sh status`、`./qingci.sh logs` | 查看容器及实时日志。用 `logs --upgrade` 查看最近 100 行运维记录 |
+| `./qingci.sh check` | 预检可用内存和部署盘空间，校验 Docker、运行版本、数据库、前后台、文章、搜索及 Git 服务 |
+| `./qingci.sh upgrade` | 按当前工具包版本在线升级，也可追加正式版标签指定镜像。编排变化时使用配套部署包 |
+| `./qingci.sh upgrade --bundle <部署包.tar.gz>` | 同目录准备新版工具包、镜像包及 `SHA256SUMS`，校验后先保存原配置和编排再解包升级 |
+| `./qingci.sh upgrade --offline` | 使用已解开的同版本工具包和镜像包。提前解包会覆盖原编排，先独立备份 |
+| `./qingci.sh backup`、`./qingci.sh list` | 创建手动快照、查看快照 ID 和校验状态。独立于卷内的手动数据库备份 |
+| `./qingci.sh verify [快照ID]` | 校验本机快照，省略 ID 时检查全部 |
+| `./qingci.sh cleanup --dry-run` | 查看候选文件、字节数及镜像逻辑大小，共享层可能使实际释放空间较少。确认后用 `./qingci.sh cleanup` |
+| `./qingci.sh drill [快照ID]` | 选定快照或最近快照进行隔离还原，核对表数和数据库版本，结束后释放临时资源 |
+| `./qingci.sh drill --schedule weekly` | 通过当前用户的 crontab 每周日 03:20 演练，使用宿主机时区。需要 cron 和能访问 Docker 的运行环境。改为 `off` 取消 |
+| `./qingci.sh rollback --yes` | 切换到升级前的镜像、环境、文件和数据库 |
+| `./qingci.sh restore <快照ID> --yes` | 切换到指定本机快照，恢复前检查本地镜像 ID |
+| `./qingci.sh reindex`、`./qingci.sh https <证书包>` | 一体化重建搜索索引、导入 HTTPS 证书 |
+
+部署账号需可写 `.backups/<模式>/` 和 `.qingci-ops/<模式>/`。后者仅通过只读挂载提供脱敏状态文件，详见[运维中心](ops-center.md)。脚本在每次执行前将运维日志裁至最近 500 行。业务日志轮转和浏览器缓存见[性能与日志](performance-logs.md)。
+
+默认预检为快照预留约两份业务文件和内置 MySQL 目录的大小，另计两倍离线镜像包和 512 MiB 余量，要求可用内存至少 128 MiB。可在命令前设置 `QINGCI_MIN_FREE_MB` 和 `QINGCI_MIN_MEMORY_MB` 调整余量。Docker 存储在其他分区时请另查对应空间。HTTPS 检查自动读取一体化证书覆盖的域名。首页可在根域和 www 之间跳转一次，文章和搜索会使用跳转后的主站域名。检查拒绝外部跳转和 HTTPS 降级。外部代理可在命令前设置 `QINGCI_HTTPS_HOSTS="example.com admin.example.com git.example.com"` 指定需通过 HTTPS 验证的已启用域名。未配置 Git 证书时只检查内部 Git 路由。公网 DNS、防火墙和证书链另从外网核验。
+
+### 升级准备
+
 升级前备份旧数据库。当前网关执行 `migrate` 时从 `b92688773307` 自动增量升级到 `qc_20261228_01`，创建留言和浏览统计表。更早的库需先用 v1.3.9 升级至 `b92688773307` 并核验。回退到只识别旧结构的版本需同步恢复升级前数据库快照。保留原 `SECRET_KEY`、`FERNET_KEY`、RP 配置和数据卷。详细步骤见[数据库说明](database.md)。
 
 1. 核对 [上线清单](launch-checklist.md)，保存当前镜像版本和完整数据备份。**沿用原部署目录、配置文件、项目名和卷**。先核对编排差异，保留自定义网络、端口和覆盖文件。勿执行 `down -v`。
-2. 离线升级按第三节校验并解开新版工具包，保留镜像包，执行 `bash install-offline.sh allinone upgrade` 或 `bash install-offline.sh compose upgrade`。一体化原容器须处于运行状态。分容器升级前请自行完成数据库快照。
-3. 在线升级先更新脚本与编排。以下两组命令按部署方式选一组。
+2. 确保原服务正在运行，预留新镜像和升级前后两份快照所需的空间。外部 MySQL 请自行备份。保留原配置的 `IMAGE_TAG`，脚本验证通过后会更新它。
+3. 离线升级推荐把完整附件放在原部署目录，直接运行上述 `upgrade --bundle`。首次从没有统一入口的旧版迁移时，先单独解包到临时目录，仅复制 `qingci.sh` 和 `deploy/{compose-files,ops,recovery,upgrade}.sh` 到原目录，再调用 `upgrade --bundle`，以保留旧编排。也可按第三节校验并解开新版工具包，保留镜像包，执行 `bash install-offline.sh allinone upgrade` 或 `bash install-offline.sh compose upgrade`。
+4. 在线升级先更新脚本与编排（含 `qingci.sh` 与 `deploy/` 下配套脚本）。以下两组命令按部署方式选一组。
 
 ```bash
 # 一体化。也可通过 QINGCI_RELEASE_TAG 指定目标版本
 bash allinone-manage.sh upgrade
 bash allinone-manage.sh status
 
-# 分容器。先在 .env 中将 IMAGE_TAG 设为目标版本
-docker compose pull
-docker compose up -d --no-build --wait --wait-timeout 240
+# 分容器。同样支持 QINGCI_RELEASE_TAG
+bash docker-setup.sh --upgrade
 docker compose ps
 ```
 
+### 自动保留两个版本
+
+在线和离线入口都以原容器实际使用的镜像为回滚基线。跨版本升级时，例如从 `v1.3.18` 直接升级到 `v1.3.21`，回滚版本是 `v1.3.18`。脚本先保存升级前快照，再更新容器。确认目标版本、镜像 ID、容器健康、原业务卷和数据库探活后写回配置。两份[升级快照](backup-restore.md#升级快照)校验通过、服务复检正常且上一版镜像仍可用，才会自动清理。
+
+- 清理本部署的旧升级快照、部署目录内过期的 `-deploy.tar.gz` 和本模式的 `-linux-amd64-*.tar.gz`，以及本模式未被容器使用的旧版官方应用镜像。只保留当前和上一版已有的安装包，在线升级不会额外下载离线包。
+- 保留手动备份、其他部署模式的镜像包、预下载的更新版本、数据库和搜索镜像、数据卷及无法确认归属的文件。其他容器共用同一应用镜像仓库时，跳过该仓库的清理。
+- 已运行相同健康正式版时不重复升级。降级、版本不明确、升级失败或快照复核失败时跳过清理。升级前备份失败会中止升级。升级后备份或清理失败会告警，保持已验证的新服务运行。
+- 临时跳过清理可在命令前加 `QINGCI_AUTO_CLEANUP=0`，例如 `QINGCI_AUTO_CLEANUP=0 bash install-offline.sh allinone upgrade`。直接执行 `docker compose up` 不会触发脚本的备份与清理。
+
+### 回退与手动更新
+
+**恢复会中断服务，并回到快照创建时的数据。** 暂停写入、导出新增数据、核对备份时间和镜像后再加 `--yes`。升级失败且旧容器仍可识别时，回滚命令优先使用本次升级前的快照。原服务可用时会额外保留一份安全快照。服务已停止时跳过这次额外备份，原卷依然保留。
+
+自动恢复面向官方稳定版、一体化或分容器内置 MySQL 和标准命名卷。需要使用新版脚本生成的完整快照。手动快照可能比保留的镜像更早，需先导入匹配镜像。外部数据库、非标准挂载和自定义编排路径请按原存储方案手动恢复。演练和恢复先在新的隔离卷解包业务文件，离线导入 SQL，核对表数和迁移版本。演练不切换容器。恢复会核对项目和实际卷映射后重建容器，验证失败尝试切回原配置和原卷。
+
+恢复后保留 `docker-compose.qingci-restore-<模式>.yml`，后续使用统一入口，它会自动加载这个卷映射。手动执行 Compose 时需同时用 `-f` 加载该文件，否则可能重新挂回原卷。确认数据、登录和搜索正常，必要时重建索引，再恢复流量。旧卷与手动快照均不参与自动清理，请按自己的灾备策略保管。
+
 手动更新使用[文件浏览挂载](#host-files)或自定义网络的站点时，还需带上原有的 `-f` 覆盖文件。默认编排下仅调整配置时，执行 `docker compose --env-file .env.allinone -f docker-compose.allinone.yml up -d --pull never --no-build` 或 `docker compose up -d --pull never --no-build`。单纯 restart 不会更新环境变量。确认服务健康，检查数据库、文章搜索、上传文件和登录。新装或升级时等待健康检查通过再切流量。
 
-一体化升级会在数据卷创建数据库快照并保留本地回退镜像。如果新容器启动或健康检查失败，脚本尝试回退应用镜像。自动回退不恢复数据或旧编排。分容器手动回退时恢复原配置和镜像标签，确认本地存在旧镜像后执行 `docker compose up -d --pull never --no-build --wait`。如涉及不兼容迁移，请先停止写入，按[备份与恢复](backup-restore.md)恢复匹配版本的数据。
+如果新容器启动或验证失败，一体化脚本尝试回退应用镜像。自动回退不恢复数据或旧编排。手动回退时从保留的上一版工具包取回原编排，核对并恢复原配置和镜像标签，确认本地存在对应镜像。分容器默认编排可执行 `docker compose up -d --pull never --no-build --wait`。如涉及不兼容迁移，请先停止写入，按[备份与恢复](backup-restore.md)恢复匹配版本的数据。
 
 ## 六、运维与排障
 

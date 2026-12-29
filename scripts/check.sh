@@ -6,6 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 check_repo() (
   node scripts/version.mjs --check "${1:-}"
   node --test scripts/version.test.mjs
+  bash scripts/upgrade-retention.test.sh
 
   local work file count=0
   work=$(mktemp -d)

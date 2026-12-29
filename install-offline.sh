@@ -25,25 +25,19 @@ case "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" in
   linux/amd64) ;;
   *) echo "此包仅适用于 linux/amd64 守护进程。" >&2; exit 1 ;;
 esac
+if [[ "$action" == upgrade ]]; then
+  source ./deploy/compose-files.sh
+  source ./deploy/upgrade.sh
+  env_file=.env
+  if [[ "$mode" == allinone ]]; then env_file=${ENV_FILE:-.env.allinone}; fi
+  qingci_upgrade "$mode" "$env_file" "$tag" "$archive"
+  exit 0
+fi
 docker load --input "$archive"
 [[ "$action" != load ]] || exit 0
 export QINGCI_OFFLINE=1 QINGCI_RELEASE_TAG="$tag"
 if [[ "$mode" = allinone ]]; then
-  exec bash ./allinone-manage.sh "$action"
+  exec bash ./allinone-manage.sh init
 fi
-if [[ "$action" = init ]]; then
-  [[ ! -e .env ]] || { echo '已存在 .env，请使用 upgrade。' >&2; exit 1; }
-  exec bash ./docker-setup.sh --up
-fi
-[[ -f .env ]] || { echo '请在原部署目录下升级，缺少 .env。' >&2; exit 1; }
-export IMAGE_TAG="$tag"
-source ./deploy/compose-files.sh
-qingci_compose_files compose .env
-docker compose "${QC_COMPOSE[@]}" config -q
-cp -p .env ".env.before-$tag-$(date +%s)"
-docker compose "${QC_COMPOSE[@]}" up -d --no-build --pull never --wait --wait-timeout 240
-if grep -q '^IMAGE_TAG=' .env; then
-  sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$tag/" .env
-else
-  printf '\nIMAGE_TAG=%s\n' "$tag" >> .env
-fi
+[[ ! -e .env ]] || { echo '已存在 .env，请使用 upgrade。' >&2; exit 1; }
+exec bash ./docker-setup.sh --up

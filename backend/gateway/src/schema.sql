@@ -554,6 +554,7 @@ CREATE TABLE `sessions` (
   UNIQUE KEY `uq_sessions_token_hash` (`token_hash`),
   KEY `ix_sessions_user_id` (`user_id`),
   KEY `ix_sessions_expires_at` (`expires_at`),
+  KEY `ix_sessions_created_at` (`created_at`),
   CONSTRAINT `fk_sessions_user_id_users` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `shares` (
@@ -698,7 +699,7 @@ CREATE TABLE `todos` (
   `updated_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
   KEY `ix_todos_due_at` (`due_at`),
-  KEY `ix_todos_status` (`status`)
+  KEY `ix_todos_status_due` (`status`,`due_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `totp_secrets` (
   `id` bigint NOT NULL AUTO_INCREMENT,

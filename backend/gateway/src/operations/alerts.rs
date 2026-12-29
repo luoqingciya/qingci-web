@@ -13,15 +13,24 @@ pub(super) fn router() -> Router<Shared> {
         )
         .route("/ops/alerts/test", post(test))
 }
+// Keep the last saved settings in process memory (secrets remain encrypted). A
+// database outage cannot use the ordinary DB-backed delivery/cooldown path.
+static LAST_CONFIG: Mutex<Option<Value>> = Mutex::const_new(None);
 pub(super) async fn load(s: &AppState) -> ResultValue {
-    sqlx::query("INSERT IGNORE INTO ops_alert_configs (id,updated_at) VALUES(1,UTC_TIMESTAMP())")
+    let query = || sqlx::query("SELECT * FROM ops_alert_configs WHERE id=1");
+    let row = if let Some(row) = query().fetch_optional(&s.db).await? {
+        row
+    } else {
+        sqlx::query(
+            "INSERT IGNORE INTO ops_alert_configs (id,updated_at) VALUES(1,UTC_TIMESTAMP())",
+        )
         .execute(&s.db)
         .await?;
-    row_json(
-        &sqlx::query("SELECT * FROM ops_alert_configs WHERE id=1")
-            .fetch_one(&s.db)
-            .await?,
-    )
+        query().fetch_one(&s.db).await?
+    };
+    let cfg = row_json(&row)?;
+    *LAST_CONFIG.lock().await = Some(cfg.clone());
+    Ok(cfg)
 }
 const SECRETS: [&str; 3] = ["smtp_password", "webhook_url", "webhook_secret"];
 fn public(mut cfg: Value) -> Value {
@@ -413,30 +422,111 @@ async fn test(
     .await;
     Ok(ok(result))
 }
+pub(super) async fn notify_db_offline(s: &AppState) -> bool {
+    let Some(cfg) = LAST_CONFIG.lock().await.clone() else {
+        return false;
+    };
+    if !boolean(&cfg["enabled"])
+        || !boolean(&cfg["alert_resource_enabled"])
+        || boolean(&cfg["quiet_hours_enabled"])
+            && quiet(
+                now().hour() as i64,
+                num(&cfg["quiet_start_hour"]),
+                num(&cfg["quiet_end_hour"]),
+            )
+    {
+        return false;
+    }
+    let title = format!("[{}] MySQL 连接异常", s.config.app_name);
+    let detail = "连续两次数据库巡检未通过，请检查数据库进程、连接及磁盘空间。";
+    let smtp = boolean(&cfg["smtp_enabled"]) && mail(&cfg, &title, detail).await.is_ok();
+    let webhook =
+        boolean(&cfg["webhook_enabled"]) && hook(s, &cfg, &title, detail, "warning").await.is_ok();
+    tracing::warn!(smtp, webhook, "MySQL 连接异常，使用最近一次告警配置直发");
+    smtp || webhook
+}
 pub(super) fn schedule(s: Shared) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
-            if let Err(e) = tick(&s).await {
-                tracing::warn!("ops checks failed: {e:?}")
-            }
+            jobs::scheduled(&s, "checks").await;
             tokio::time::sleep(Duration::from_secs(300)).await;
         }
     });
 }
-async fn tick(s: &AppState) -> Result<(), ApiError> {
+
+// Reuse the gateway's minute probes. Include no endpoint URLs or credentials in notifications.
+async fn check_services(s: &AppState, cfg: &Value) -> Result<bool, ApiError> {
+    let mut unavailable = Vec::new();
+    if let Some(meili) = crate::routes::search::Meili::configured() {
+        let ready = match meili
+            .request(reqwest::Method::GET, "/health")
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => response
+                .json::<Value>()
+                .await
+                .is_ok_and(|v| v["status"] == "available"),
+            _ => false,
+        };
+        if !ready {
+            unavailable.push("Meilisearch".to_owned());
+        }
+    }
+    let targets: Vec<(String,)> = sqlx::query_as(
+        "SELECT CONCAT('代理 · ',name) FROM ops_proxy_rules
+         WHERE enabled=1 AND health_status='down' AND last_checked_at>UTC_TIMESTAMP()-INTERVAL 10 MINUTE
+         UNION ALL SELECT CONCAT('导航 · ',name) FROM platform_portal_items
+         WHERE enabled=1 AND health_check_url<>'' AND health_status='down' AND last_checked_at>UTC_TIMESTAMP()-INTERVAL 10 MINUTE
+         LIMIT 20"
+    ).fetch_all(&s.db).await?;
+    unavailable.extend(targets.into_iter().map(|(s,)| s));
+    let failed = !unavailable.is_empty();
+    if boolean(&cfg["enabled"]) && boolean(&cfg["alert_resource_enabled"]) {
+        let key = "alert_active:services";
+        let active = boolean(&kv(s, key).await?["active"]);
+        if failed != active {
+            let update = if failed {
+                boolean(
+                    &deliver(
+                        s,
+                        "service_failed",
+                        "服务健康检查异常",
+                        &unavailable.join("、"),
+                        "all",
+                    )
+                    .await?["sent"],
+                )
+            } else if boolean(&cfg["alert_recovery_enabled"]) {
+                boolean(
+                    &deliver(
+                        s,
+                        "service_failed_recovery",
+                        "服务巡检已恢复",
+                        "当前未发现异常服务。",
+                        "all",
+                    )
+                    .await?["sent"],
+                )
+            } else {
+                true
+            };
+            if update {
+                set_kv(&mut *s.db.acquire().await?, key, &json!({"active":failed})).await?;
+            }
+        }
+    }
+    Ok(failed)
+}
+
+pub(super) async fn tick(s: &AppState) -> Result<(), ApiError> {
     let cfg = load(s).await?;
     let days = num(&cfg["audit_retain_days"]).clamp(7, 3650);
-    sqlx::query(
-        "DELETE FROM ops_audit_logs WHERE created_at < UTC_TIMESTAMP()-INTERVAL ? DAY LIMIT 2000",
-    )
-    .bind(days)
-    .execute(&s.db)
-    .await?;
-    if !boolean(&cfg["enabled"]) {
-        return Ok(());
-    }
-    if boolean(&cfg["alert_resource_enabled"]) {
+    logbook::purge_expired(s, days).await?;
+    let services_failed = check_services(s, &cfg).await?;
+    if boolean(&cfg["enabled"]) && boolean(&cfg["alert_resource_enabled"]) {
         let data = status::telemetry().await?;
         let mem = data["container_limits"]["memory_usage_percent"]
             .as_f64()
@@ -489,7 +579,8 @@ async fn tick(s: &AppState) -> Result<(), ApiError> {
     }
     let local = now();
     let date = local.date_naive();
-    if boolean(&cfg["todo_digest_enabled"])
+    if boolean(&cfg["enabled"])
+        && boolean(&cfg["todo_digest_enabled"])
         && local.hour() as i64 == num(&cfg["todo_digest_hour"])
         && kv(s, "todo_digest_last_date").await?["date"] != date.to_string()
     {
@@ -539,6 +630,11 @@ async fn tick(s: &AppState) -> Result<(), ApiError> {
                 .await?;
             }
         }
+    }
+    if services_failed {
+        return Err(bad(
+            "部分服务未通过健康检查，请查看搜索、反向代理和服务导航状态",
+        ));
     }
     Ok(())
 }

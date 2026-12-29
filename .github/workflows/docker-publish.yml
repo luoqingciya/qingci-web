@@ -130,6 +130,24 @@ jobs:
           docker pull --platform linux/amd64 mysql:8.4
           docker pull --platform linux/amd64 getmeili/meilisearch:v1.12.8
           bash deploy/package-offline.sh "$GITHUB_REF_NAME" release/offline
+      - name: Rehearse upgrade and rollback from previous stable release
+        if: github.repository_owner == 'luoqingciya'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' |
+            { cat; echo "$GITHUB_REF_NAME"; } | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -Vu |
+            awk -v current="$GITHUB_REF_NAME" '$0 == current {print last; found=1} {last=$0} END {exit !found}')
+          [[ -n "$previous" ]] || { echo "未找到回滚基线"; exit 1; }
+          for part in allinone api web; do
+            docker pull --platform linux/amd64 "ghcr.io/luoqingciya/qingci-web-$part:$previous"
+          done
+          for mode in allinone compose; do
+            QC_TEST_BUNDLE="$PWD/release/offline/qingci-web-$GITHUB_REF_NAME-deploy.tar.gz" \
+              bash scripts/test-upgrade.sh "$previous" "$GITHUB_REF_NAME" "$mode"
+          done
       - name: Attach archives to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

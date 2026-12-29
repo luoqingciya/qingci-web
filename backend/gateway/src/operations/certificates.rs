@@ -979,21 +979,22 @@ pub(super) fn schedule(s: Shared) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(90)).await;
         loop {
-            if let Err(e) = renew(&s).await {
-                tracing::error!("certificate renewal check: {e:?}")
-            }
+            jobs::scheduled(&s, "certificates").await;
             tokio::time::sleep(Duration::from_secs(21600)).await;
         }
     });
 }
-async fn renew(s: &Shared) -> Result<(), ApiError> {
+pub(super) async fn renew(s: &Shared) -> Result<(), ApiError> {
     let cfg = alerts::load(s).await?;
+    let mut failed = false;
     let warning = num(&cfg["alert_ssl_expiring_days"]);
     let due:Vec<i64>=sqlx::query_scalar("SELECT id FROM ssl_certificates WHERE source='acme' AND auto_renew=1 AND (not_after IS NULL OR not_after<=UTC_TIMESTAMP()+INTERVAL renew_before_days DAY) AND (status NOT IN ('failed','issuing') OR updated_at<UTC_TIMESTAMP()-INTERVAL 6 HOUR)").fetch_all(&s.db).await?;
     for id in due {
-        if start_issue(s.clone(), id, json!({})).await.is_err()
-            && boolean(&cfg["alert_ssl_failure"])
-        {
+        if start_issue(s.clone(), id, json!({})).await.is_err() {
+            failed = true;
+            if !boolean(&cfg["alert_ssl_failure"]) {
+                continue;
+            }
             alert(
                 s,
                 &format!("ssl_failure_{id}"),
@@ -1003,18 +1004,25 @@ async fn renew(s: &Shared) -> Result<(), ApiError> {
             .await
         }
     }
-    if boolean(&cfg["enabled"]) && warning > 0 {
+    if boolean(&cfg["enabled"]) && boolean(&cfg["alert_ssl_failure"]) && warning > 0 {
         for v in list(s).await? {
             if let Some(days) = v["days_remaining"].as_i64().filter(|n| *n <= warning) {
                 alert(
                     s,
                     &format!("ssl_expiring_{}", v["id"]),
                     "证书到期提醒",
-                    &format!("{} 距到期还有 {days} 天", val(&v["primary_domain"])),
+                    &if days < 0 {
+                        format!("{} 已过期 {} 天", val(&v["primary_domain"]), -days)
+                    } else {
+                        format!("{} 距到期还有 {days} 天", val(&v["primary_domain"]))
+                    },
                 )
                 .await
             }
         }
+    }
+    if failed {
+        return Err(bad("部分证书续签失败，请查看签发记录"));
     }
     Ok(())
 }

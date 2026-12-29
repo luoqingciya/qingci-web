@@ -7,6 +7,7 @@
 #   2. 可视化选择 Docker 独立网络或接入宿主机已有外部网络（自动生成 docker-compose.override.yml）
 #   3. 自动对 MySQL 密码做 URL 百分号转义、生成强随机 SECRET_KEY / FERNET_KEY / SETUP_TOKEN
 #   4. 按需自动配置 COMPOSE_PROFILES（内嵌 MySQL / Meilisearch）
+#   5. 已安装站点运行 ./docker-setup.sh --upgrade，复用原配置并在验证后清理旧版本
 # ==============================================================================
 set -euo pipefail
 
@@ -16,6 +17,13 @@ cd "$SCRIPT_DIR"
 ENV_FILE="$SCRIPT_DIR/.env"
 OVERRIDE_FILE="$SCRIPT_DIR/docker-compose.override.yml"
 source ./deploy/compose-files.sh
+release_tag=v1.3.22
+if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
+if [[ "${1:-}" == --upgrade ]]; then
+  source ./deploy/upgrade.sh
+  qingci_upgrade compose .env "${QINGCI_RELEASE_TAG:-$release_tag}"
+  exit 0
+fi
 # 不覆盖用户自建的网络或服务配置。
 if [[ -n "${COMPOSE_FILE:-$(qingci_env_value "$ENV_FILE" COMPOSE_FILE)}" || -f docker-compose.override.yaml ]] ||
     { [[ -f "$OVERRIDE_FILE" ]] && ! grep -q '^# 由 docker-setup.sh 自动生成' "$OVERRIDE_FILE"; }; then
@@ -242,8 +250,6 @@ if [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then
   info "检测到本机已导入的镜像标签：${LOCAL_TAGS[*]}"
 fi
 
-release_tag=v1.3.21
-if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
 DEFAULT_TAG="${QINGCI_RELEASE_TAG:-$(old_val IMAGE_TAG "$release_tag")}"
 if [[ "${QINGCI_OFFLINE:-0}" = 1 ]]; then
   IMAGE_TAG="$DEFAULT_TAG"
@@ -710,6 +716,8 @@ echo ""
 if [[ "${1:-}" == --up ]]; then
   docker compose "${QC_COMPOSE[@]}" config -q
   if [[ "${QINGCI_OFFLINE:-0}" != 1 ]]; then docker compose "${QC_COMPOSE[@]}" pull; fi
+  mkdir -p .qingci-ops/compose
+  chmod 755 .qingci-ops/compose
   docker compose "${QC_COMPOSE[@]}" up -d --no-build --pull never --wait --wait-timeout 240
   ok "服务已启动。请在外部反代配置并验证 HTTPS 后，访问后台域名的 /setup。"
 elif [[ "${#LOCAL_TAGS[@]}" -gt 0 ]]; then

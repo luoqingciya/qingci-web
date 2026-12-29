@@ -100,6 +100,7 @@ export interface DatabaseStatus {
   buffer_pool_size_bytes?: number | null
   buffer_pool_hit_rate?: number | null
   slow_queries?: number | null
+  slow_query_threshold_seconds?: number | null
   uptime_seconds?: number | null
   questions?: number | null
   detail?: string | null
@@ -156,6 +157,8 @@ export interface ServerHistoryPoint {
   epoch: number
   cpu_percent: number
   memory_percent: number
+  disk_percent: number | null
+  database: { connections: number; usage_percent: number; slow_queries_delta: number | null } | null
   load_one: number
   rx_bytes_per_sec: number
   tx_bytes_per_sec: number
@@ -173,4 +176,68 @@ export function fetchServerStatus(signal?: AbortSignal): Promise<ServerStatus> {
 
 export function fetchServerHistory(limit = 360, signal?: AbortSignal): Promise<ServerHistoryResult> {
   return http.get<ServerHistoryResult>(`/system/history?limit=${limit}`, { signal })
+}
+
+export interface DeploymentSnapshot {
+  id: string
+  version: string
+  kind: string
+  size_bytes: number
+  created_at: string
+  verified_at: string | null
+  integrity: string
+}
+export interface DeploymentInfo {
+  current: string
+  previous: string | null
+  updated_at: string | null
+  status: string | null
+  snapshots: DeploymentSnapshot[]
+  last_restore: { version: string; kind: string; at: string; status: string } | null
+  last_drill: { version: string; at: string; status: string } | null
+}
+
+export function fetchDeployment(signal?: AbortSignal) {
+  return http.get<DeploymentInfo>('/ops/deployment', { signal })
+}
+
+export interface ReleaseInfo {
+  version: string
+  name: string
+  notes: string
+  url: string
+  checked_at: string
+}
+
+export function checkRelease() {
+  return http.post<ReleaseInfo>('/ops/deployment/check')
+}
+
+export interface JobEntry {
+  at: string
+  trigger: string
+  success: boolean
+  detail: string
+}
+
+export type BuiltinName = 'checks' | 'certificates' | 'maintenance' | 'webdav' | 'git'
+export interface BuiltinJob {
+  name: BuiltinName
+  title: string
+  interval_minutes: number
+  preferred_hour: number | null
+  available: boolean
+  running: boolean
+  history: JobEntry[]
+}
+
+export type ScheduledHttpJob = Pick<import('./platform').CronJob,
+  'id' | 'name' | 'enabled' | 'schedule_type' | 'interval_minutes' | 'daily_hour' | 'daily_minute' | 'last_run_at' | 'last_status'>
+
+export function fetchJobs(signal?: AbortSignal) {
+  return http.get<{ jobs: BuiltinJob[]; custom: ScheduledHttpJob[] }>('/ops/jobs', { signal })
+}
+
+export function runBuiltin(name: BuiltinName) {
+  return http.post<{ detail: string }>(`/ops/jobs/${name}/run`, {}, { timeout: 300_000 })
 }

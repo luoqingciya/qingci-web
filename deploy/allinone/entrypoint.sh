@@ -21,7 +21,8 @@ chown -R appuser:appuser "$UPLOAD_DIR" "$CERT_DIR" "$SITES_DIR" "$DROPS_DIR" "$L
 install -d -o appuser -g appuser -m 700 "$GIT_BACKUP_DIR"
 touch "$LOG_DIR/nginx-error.log" "$LOG_DIR/nginx-access.log" "$LOG_DIR/app.log" "$LOG_DIR/gateway.log"
 chown www-data:appuser "$LOG_DIR/nginx-error.log" "$LOG_DIR/nginx-access.log"
-chmod 640 "$LOG_DIR/nginx-error.log" "$LOG_DIR/nginx-access.log"
+# 由 Rust 网关统一压缩和轮转。Nginx 和 appuser 共享日志，其他用户无权限。
+chmod 660 "$LOG_DIR/nginx-error.log" "$LOG_DIR/nginx-access.log"
 chown appuser:appuser "$LOG_DIR/app.log" "$LOG_DIR/gateway.log"
 chmod 640 "$LOG_DIR/app.log" "$LOG_DIR/gateway.log"
 
@@ -227,6 +228,7 @@ if [ "$MEILI_ENABLED" = true ] && [ "$MEILI_URL" = http://127.0.0.1:7700 ]; then
   SEARCH_DIR="$DATA_DIR/meili"
   install -d -o appuser -g appuser -m 700 "$SEARCH_DIR"
   touch "$LOG_DIR/meili.log"
+  chown appuser:appuser "$LOG_DIR/meili.log"
   chmod 600 "$LOG_DIR/meili.log"
   (
     cd "$SEARCH_DIR"
@@ -276,21 +278,7 @@ echo "[qingci-allinone] starting Nginx on :80 / :443..."
 nginx -g "daemon off;" &
 NGINX_PID=$!
 
-# Safe copytruncate log rotation (keeps open O_APPEND descriptors valid without multi-worker races)
-rotate_logs_if_needed() {
-  max_bytes="${LOG_MAX_BYTES:-10485760}"
-  for lf in "$LOG_DIR/meili.log" "$LOG_DIR/app.log" "$LOG_DIR/gateway.log" "$LOG_DIR/nginx-error.log" "$LOG_DIR/nginx-access.log"; do
-    [ -f "$lf" ] || continue
-    sz="$(wc -c < "$lf" 2>/dev/null || echo 0)"
-    if [ "$sz" -gt "$max_bytes" ]; then
-      cp -f "$lf" "${lf}.1" 2>/dev/null || true
-      : > "$lf" 2>/dev/null || true
-    fi
-  done
-}
-
 # ---------------- 5. Supervise All Processes ----------------
-LOOP_TICK=0
 while true; do
   if [ -n "$MYSQL_PID" ] && ! kill -0 "$MYSQL_PID" 2>/dev/null; then
     echo "[qingci-allinone] mysqld exited unexpectedly" >&2
@@ -310,10 +298,6 @@ while true; do
   if [ -n "$MEILI_PID" ] && ! kill -0 "$MEILI_PID" 2>/dev/null; then
     echo "[qingci-allinone] search exited; using SQL until restart" >&2
     MEILI_PID=""
-  fi
-  LOOP_TICK=$((LOOP_TICK + 1))
-  if [ $((LOOP_TICK % 150)) -eq 0 ]; then
-    rotate_logs_if_needed
   fi
   sleep 2
 done

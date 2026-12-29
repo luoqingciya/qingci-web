@@ -5,7 +5,7 @@
 # 用法：
 #   ./allinone-manage.sh init      # 交互式初始化配置并启动 All-in-One 容器
 #   ./allinone-manage.sh https /path/fullchain.pem /path/privkey.pem  # 首次导入后台证书
-#   ./allinone-manage.sh upgrade   # 升级前自动备份数据库 → 拉取镜像 → 探活（失败自动回滚）
+#   ./allinone-manage.sh upgrade   # 升级前备份 → 更新镜像 → 验证 → 保留当前与上一版本
 #   ./allinone-manage.sh backup    # 立即在容器数据卷内保存 MySQL 快照
 #   ./allinone-manage.sh status    # 查看容器健康状态与端口映射
 #   ./allinone-manage.sh logs      # 追踪容器日志
@@ -19,7 +19,7 @@ ENV_FILE="${ENV_FILE:-.env.allinone}"
 source ./deploy/compose-files.sh
 qingci_compose_files allinone "$ENV_FILE"
 SERVICE_NAME="qingci"
-if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.21; fi
+if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.22; fi
 release_tag="${QINGCI_RELEASE_TAG:-$release_tag}"
 [[ "$release_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "镜像标签格式不正确" >&2; exit 2; }
 umask 077
@@ -231,6 +231,8 @@ EOF
 }
 
 cmd_start() {
+  mkdir -p .qingci-ops/allinone
+  chmod 755 .qingci-ops/allinone
   require_docker
   [[ -s "$ENV_FILE" ]] || { err "请先运行 init"; exit 1; }
   prepare_image
@@ -240,32 +242,8 @@ cmd_start() {
 
 cmd_upgrade() {
   require_docker
-  [[ -s "$ENV_FILE" ]] || { err "请在原部署目录升级，缺少 $ENV_FILE"; exit 1; }
-  local cid previous backup_tag old_target
-  cid="$(compose ps -q "$SERVICE_NAME")"
-  [[ -n "$cid" ]] || { err "原容器未运行，无法备份和升级"; exit 1; }
-  previous="$(docker inspect --format='{{.Image}}' "$cid")"
-  old_target="$(compose config --images)"
-  backup_tag="qingci-web-allinone:rollback-$(date +%Y%m%d%H%M%S)"
-  docker tag "$previous" "$backup_tag"
-  snapshot_db
-  info "升级至 $release_tag，保留回退镜像 $backup_tag"
-  IMAGE_TAG="$release_tag" prepare_image
-  if IMAGE_TAG="$release_tag" compose up -d --no-build --pull never &&
-      wait_healthy "$(compose ps -q "$SERVICE_NAME")" 240; then
-    if grep -q '^IMAGE_TAG=' "$ENV_FILE"; then
-      sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$release_tag/" "$ENV_FILE"
-    else
-      printf '\nIMAGE_TAG=%s\n' "$release_tag" >> "$ENV_FILE"
-    fi
-    ok "升级成功，已记录镜像标签 $release_tag。"
-  else
-    err "启动失败，正在回退应用镜像。数据库如需恢复，请使用升级前快照。"
-    docker tag "$backup_tag" "$old_target"
-    compose up -d --no-build --pull never --force-recreate
-    wait_healthy "$(compose ps -q "$SERVICE_NAME")" 180
-    exit 1
-  fi
+  source ./deploy/upgrade.sh
+  qingci_upgrade allinone "$ENV_FILE" "$release_tag"
 }
 
 cmd_status() {

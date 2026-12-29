@@ -2,6 +2,8 @@
 use crate::identity::Client;
 mod alerts;
 mod certificates;
+mod deployment;
+mod jobs;
 mod logbook;
 mod nginx;
 mod protection;
@@ -31,6 +33,7 @@ use tokio::sync::Mutex;
 
 pub use alerts::{alert, send_email};
 pub use certificates::{bootstrap_tls, refresh_certs};
+pub use jobs::record_job;
 pub use logbook::audit;
 
 type Shared = Arc<AppState>;
@@ -41,6 +44,8 @@ pub fn router() -> Router<Shared> {
     Router::new()
         .merge(alerts::router())
         .merge(certificates::router())
+        .merge(deployment::router())
+        .merge(jobs::router())
         .merge(logbook::router())
         .merge(nginx::router())
         .merge(protection::router())
@@ -49,7 +54,8 @@ pub fn router() -> Router<Shared> {
 }
 
 pub fn start(state: Shared) {
-    qingci_accel::sysinfo_ops::start_history_sampler();
+    logbook::start_rotation();
+    status::schedule(state.clone());
     alerts::schedule(state.clone());
     certificates::schedule(state);
 }

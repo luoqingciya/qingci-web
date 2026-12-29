@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+pub(crate) use maintenance::run_maintenance;
 pub use maintenance::{maintain, start};
 pub use orphans::purge_orphans;
 

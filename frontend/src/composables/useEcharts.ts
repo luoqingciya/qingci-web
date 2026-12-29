@@ -6,17 +6,9 @@
  *
  * 主题色在 `CHART_THEME` 里集中定义，避免两个页面各写一套颜色导致风格漂移。
  */
-import { onBeforeUnmount, onMounted, watch, type Ref } from 'vue'
-
-import { BarChart, LineChart, RadarChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent } from 'echarts/components'
-import * as echarts from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import type { EChartsCoreOption } from 'echarts/core'
-
-// 只注册实际用到的图表与组件：多注册一个就是一个白付的体积。
-// 浏览趋势与考试报表复用同一份注册和主题。
-echarts.use([BarChart, LineChart, RadarChart, GridComponent, TooltipComponent, CanvasRenderer])
+import { watch, type Ref } from 'vue'
+import type { ECharts, EChartsCoreOption } from 'echarts/core'
+import { notifyAssetFailure } from './useToast'
 
 export type ChartOption = EChartsCoreOption
 
@@ -128,57 +120,54 @@ export function describeDiscrimination(value: number | null): {
   return { label: '偏低', tone: 'warn' }
 }
 
-/** 挂载一个 ECharts 实例，随 option 变化更新，并跟随容器尺寸变化。 */
+/** 容器接近视口才加载图表，避免空报表、加载失败和首屏外的图表阻塞正文。 */
 export function useChart(container: Ref<HTMLElement | null>, option: Ref<ChartOption>) {
-  let instance: echarts.ECharts | null = null
-  let observer: ResizeObserver | null = null
+  let instance: ECharts | null = null
+  const render = () => instance?.setOption(option.value, true)
+  watch(option, render, { deep: true, flush: 'post' })
 
-  function render(): void {
-    if (!container.value) return
-    if (instance && typeof instance.getDom === 'function' && instance.getDom() !== container.value) {
-      instance.dispose()
-      instance = null
-    }
-    if (!instance) {
-      instance = echarts.init(container.value, undefined, { renderer: 'canvas' })
-    }
-    instance.setOption(option.value, true)
-  }
-
-  function bindObserver(element: HTMLElement): void {
-    observer?.disconnect()
-    observer = null
-    if (typeof ResizeObserver === 'undefined') return
-    observer = new ResizeObserver(() => instance?.resize())
-    observer.observe(element)
-  }
-
-  onMounted(() => {
-    render()
-    if (container.value) bindObserver(container.value)
-  })
-
-  watch(option, render, { deep: true })
-  // 容器常位于 v-if 分支里：加载完成前是 null，挂载时初始化不了，
-  // 且重新加载时容器会被卸载再重建，需要在置空时释放旧实例。
-  watch(container, (element) => {
-    if (!element) {
-      observer?.disconnect()
-      observer = null
+  watch(container, (element, _, cleanup) => {
+    if (!element) return
+    let disposed = false
+    let requested = false
+    let visibility: IntersectionObserver | undefined
+    let resize: ResizeObserver | undefined
+    cleanup(() => {
+      disposed = true
+      visibility?.disconnect()
+      resize?.disconnect()
       instance?.dispose()
       instance = null
-      return
-    }
-    render()
-    bindObserver(element)
-  })
+    })
 
-  onBeforeUnmount(() => {
-    observer?.disconnect()
-    observer = null
-    instance?.dispose()
-    instance = null
-  })
+    async function mount() {
+      if (disposed || requested) return
+      requested = true
+      visibility?.disconnect()
+      let renderer: typeof import('./chartRenderer')
+      try {
+        renderer = await import('./chartRenderer')
+      } catch {
+        if (!disposed) notifyAssetFailure()
+        return
+      }
+      if (disposed || element !== container.value || !element) return
+      instance = renderer.init(element, undefined, { renderer: 'canvas' })
+      render()
+      if (typeof ResizeObserver !== 'undefined') {
+        resize = new ResizeObserver(() => instance?.resize())
+        resize.observe(element)
+      }
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      void mount()
+    } else {
+      visibility = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) void mount()
+      }, { rootMargin: '240px' })
+      visibility.observe(element)
+    }
+  }, { immediate: true, flush: 'post' })
 
   return {
     /** 供「重新加载」后强制重绘（例如容器刚从 v-if 分支渲染出来）。 */

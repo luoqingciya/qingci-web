@@ -18,6 +18,10 @@ bash allinone-manage.sh init
 
 **离线安装**需要同一版本的 `SHA256SUMS`、`-deploy.tar.gz` 工具包及 `-allinone.tar.gz` 或 `-compose.tar.gz` 镜像包。按[部署指南第三节](docs/deploy-guide.md)校验，解开工具包后运行 `bash install-offline.sh allinone init`，分容器将 `allinone` 换成 `compose`。安装脚本不联网拉取镜像。
 
+**统一运维**在原部署目录运行 `./qingci.sh help`。使用 `./qingci.sh check` 预检，`./qingci.sh upgrade --bundle <新版部署包>` 离线升级，`./qingci.sh cleanup --dry-run` 查看清理计划。升级验证通过后自动保留当前版和升级前实际运行版本。请先阅读[升级、演练和回滚](docs/deploy-guide.md#五升级和回退)，特别是跨数据库版本恢复的说明。
+
+[后台运维中心](docs/ops-center.md) · [WebDAV 增量备份](docs/incremental-backup.md) · [静态资源与日志管理](docs/performance-logs.md)
+
 **WebDAV 迁移**前请在后台导出密钥灾备包。缺少旧密钥时可选择[保留本站账号与凭据](docs/backup-restore.md#丢失旧密钥时恢复业务数据)，恢复文章等业务数据。
 
 **搜索**可在“系统管理 → 系统维护 → 全文搜索”查看引擎状态与重建索引。默认只索引公开文章和按考试隔离的题目。生活动态由 `SEARCH_INDEX_SHARES` 单独控制。关闭引擎后文章仍可用数据库检索。
@@ -109,6 +113,7 @@ qingci-web/
 ├── scripts/                             # 本地与 CI 共用的检查和版本同步脚本
 ├── .github/workflows/                   # GitHub Actions CI 门禁与 GHCR 镜像发布工作流
 ├── docker-compose.yml                   # 生产 Docker 编排（api + web，可选 db / search profile）
+├── qingci.sh                            # 统一部署、检查、回滚与恢复演练入口
 ├── allinone-manage.sh                   # 一体化安装、快照、升级与索引重建
 ├── install-offline.sh                   # 与 Release 部署包中的 VERSION 和 IMAGES.sha256 配合
 ├── docker-setup.sh                      # 交互式部署配置向导（生成 .env 与外部 Docker 网络配置）

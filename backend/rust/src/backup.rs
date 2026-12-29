@@ -16,11 +16,16 @@ use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, Header};
 
 const HASH_CHUNK_SIZE: usize = 256 * 1024;
+// Matches backup_records.manifest_json (MEDIUMTEXT). Reject oversized
+// manifests before allocating memory or uploading an unindexable archive.
+const MAX_MANIFEST_BYTES: u64 = 16_777_215;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct FileMeta {
     size: u64,
     mtime_ns: i128,
+    #[cfg(unix)]
+    ctime_ns: i128,
     sha256: String,
 }
 
@@ -213,17 +218,13 @@ fn walk_files_sorted(
     prev_files: &HashMap<String, Value>,
     out: &mut BTreeMap<String, FileMeta>,
 ) -> Result<(), String> {
-    let entries = match fs::read_dir(current) {
-        Ok(e) => e,
-        Err(_) => return Ok(()),
-    };
+    // An unreadable directory must never be mistaken for a mass deletion.
+    let entries = fs::read_dir(current).map_err(|e| format!("读取上传目录失败：{e}"))?;
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("读取上传文件信息失败：{e}"))?;
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -244,10 +245,16 @@ fn walk_files_sorted(
             .replace('\\', "/");
         let size = meta.len();
         let mtime_ns = file_mtime_ns(&meta);
+        #[cfg(unix)]
+        let ctime_ns = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
 
         let reused_hash = prev_files.get(&rel).and_then(|prev| {
             let p_size = prev.get("size")?.as_u64()?;
             let p_mtime = prev.get("mtime_ns")?.as_i64().map(i128::from)?;
+            #[cfg(unix)]
+            if prev.get("ctime_ns")?.as_i64().map(i128::from)? != ctime_ns {
+                return None;
+            }
             let p_sha = prev.get("sha256")?.as_str()?;
             if p_size == size && p_mtime == mtime_ns {
                 Some(p_sha.to_string())
@@ -265,6 +272,8 @@ fn walk_files_sorted(
             FileMeta {
                 size,
                 mtime_ns,
+                #[cfg(unix)]
+                ctime_ns,
                 sha256,
             },
         );
@@ -280,10 +289,31 @@ pub fn scan_uploads_dir_core(upload_root: &Path, prev_files_json: &str) -> Resul
     let prev_files: HashMap<String, Value> =
         serde_json::from_str(prev_files_json).unwrap_or_default();
     let mut snapshot = BTreeMap::new();
-    if upload_root.exists() {
+    if upload_root.try_exists().map_err(|e| e.to_string())? {
+        if !fs::symlink_metadata(upload_root)
+            .map_err(|e| e.to_string())?
+            .is_dir()
+        {
+            return Err("上传目录无效".into());
+        }
         walk_files_sorted(upload_root, upload_root, &prev_files, &mut snapshot)?;
+    } else if !prev_files.is_empty() {
+        return Err("上传目录缺失，已停止增量备份".into());
     }
     serde_json::to_string(&snapshot).map_err(|e| e.to_string())
+}
+
+struct CheckedReader {
+    file: File,
+    hash: Sha256,
+}
+
+impl Read for CheckedReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
 }
 
 fn append_bytes<W: Write>(
@@ -306,6 +336,20 @@ pub fn create_archive_core(
     upload_root: &Path,
     files_changed: &[String],
 ) -> Result<u64, String> {
+    if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("备份清单过大，请减少文件数或单独备份上传目录".into());
+    }
+    #[derive(Deserialize)]
+    struct FileHashes {
+        #[serde(default)]
+        files: HashMap<String, ArchivedFile>,
+    }
+    #[derive(Deserialize)]
+    struct ArchivedFile {
+        sha256: String,
+        size: u64,
+    }
+    let manifest: FileHashes = serde_json::from_slice(manifest_bytes).map_err(|e| e.to_string())?;
     let file = File::create(archive_path)
         .map_err(|e| format!("创建归档文件失败 {}: {e}", archive_path.display()))?;
     let gz = GzEncoder::new(file, Compression::new(6));
@@ -322,16 +366,24 @@ pub fn create_archive_core(
 
     for rel in files_changed {
         let safe_rel = safe_rel_path_core(rel)?;
+        let expected = manifest.files.get(rel).ok_or("上传文件未列入清单")?;
+        check_no_symlink_under(upload_root, &safe_rel)?;
         let src = upload_root.join(&safe_rel);
-        let Ok(meta) = fs::symlink_metadata(&src) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            continue;
+        let meta = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() != expected.size {
+            return Err("备份期间上传目录发生变化，请重试".into());
         }
-        let mut fh = File::open(&src).map_err(|e| format!("打开文件 {safe_rel} 失败：{e}"))?;
-        tar.append_file(format!("files/{safe_rel}"), &mut fh)
+        let mut reader = CheckedReader {
+            file: File::open(&src).map_err(|e| format!("打开文件 {safe_rel} 失败：{e}"))?,
+            hash: Sha256::new(),
+        };
+        let mut header = Header::new_gnu();
+        header.set_metadata(&meta);
+        tar.append_data(&mut header, format!("files/{safe_rel}"), &mut reader)
             .map_err(|e| format!("归档文件 {safe_rel} 失败：{e}"))?;
+        if hex_encode(&reader.hash.finalize()) != expected.sha256 {
+            return Err("备份期间上传文件发生变化，请重试".into());
+        }
     }
 
     let gz_encoder = tar
@@ -362,6 +414,9 @@ pub fn read_manifest_core(archive_path: &Path) -> Result<String, String> {
             .to_string_lossy()
             .into_owned();
         if path == "manifest.json" {
+            if !entry.header().entry_type().is_file() || entry.size() > MAX_MANIFEST_BYTES {
+                return Err("备份清单过大或格式无效".into());
+            }
             let mut raw = String::new();
             entry
                 .read_to_string(&mut raw)

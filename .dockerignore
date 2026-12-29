@@ -40,3 +40,6 @@ _smoke
 .deploy.lock
 
 **/git-backups
+
+.qingci-ops/
+docker-compose.qingci-restore-*.yml

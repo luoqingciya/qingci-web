@@ -19,6 +19,7 @@ binary="$CARGO_TARGET_DIR/debug/qingci-gateway"
 source scripts/test-mysql.sh
 gateway=
 vite=
+vite_cache=
 stop_browser_test() {
   for pid in "$vite" "$gateway"; do
     if [[ -n "$pid" ]]; then
@@ -26,16 +27,28 @@ stop_browser_test() {
       wait "$pid" 2>/dev/null || true
     fi
   done
+  if [[ -n "$vite_cache" ]]; then rm -r -- "$vite_cache"; fi
   cleanup
 }
 trap stop_browser_test EXIT
 export SITE_URL="$RP_ORIGIN" CORS_ORIGINS="$RP_ORIGIN" VITE_API_BASE=/api/v1
+export QINGCI_OPS_STATUS_FILE="$work/status.json"
+tag=$(node -p "'v' + require('./frontend/package.json').version")
+cat >"$QINGCI_OPS_STATUS_FILE" <<JSON
+{"current":"$tag","previous":"v1.3.20","status":"success","snapshots":[{"id":"manual-$tag-test0001","version":"$tag","kind":"manual","integrity":"verified","size_bytes":65536,"created_at":"2026-01-01T00:00:00Z"}],"last_drill":{"version":"$tag","at":"2026-01-01T00:10:00Z","status":"success"}}
+JSON
 cd "$work"
 "$binary" migrate
 "$binary" serve >"$work/gateway.log" 2>&1 &
 gateway=$!
 cd "$root/frontend"
-node node_modules/vite/bin/vite.js >"$work/vite.log" 2>&1 &
+# 与开发服务、Vitest 和构建任务隔离预打包缓存，避免复用其他进程写到一半的依赖。
+vite_cache=$(mktemp -d "$PWD/node_modules/.vite-e2e-XXXXXXXX")
+node --input-type=module -e '
+  import { createServer } from "vite"
+  const server = await createServer({cacheDir:process.argv[1]})
+  await server.listen()
+' "$vite_cache" >"$work/vite.log" 2>&1 &
 vite=$!
 for ((i=0; i<100; i++)); do
   if ! kill -0 "$gateway" "$vite" 2>/dev/null; then

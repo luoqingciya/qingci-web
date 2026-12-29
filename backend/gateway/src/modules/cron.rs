@@ -552,6 +552,16 @@ async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> Resul
     }
 
     if !success && job.notify_on_failure {
+        crate::operations::alert(
+            state,
+            &format!("http_job_{}", job.id),
+            "HTTP 定时任务未通过检查",
+            &format!(
+                "任务 #{}（{}）执行失败，请在运维中心检查运行记录。",
+                job.id, job.name
+            ),
+        )
+        .await;
         let _ = sqlx::query(
             "INSERT INTO ops_audit_logs (module, action, level, actor, ip_address, target, detail, created_at) \
              VALUES ('cron', 'job_failed', 'warning', 'rust-gateway', '', ?, ?, ?)",

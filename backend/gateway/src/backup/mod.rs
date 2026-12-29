@@ -1,5 +1,6 @@
 mod archive;
 mod dav;
+mod history;
 mod uploads;
 use crate::{
     auth::AuthUser,
@@ -16,9 +17,15 @@ use axum::{
 };
 use chrono::{NaiveDateTime, Timelike, Utc};
 use dav::Dav;
+use history::History;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::Mutex;
 type Result<T = Json<Value>> = std::result::Result<T, ApiError>;
 type S = Arc<AppState>;
@@ -56,6 +63,7 @@ pub fn router() -> Router<S> {
         .route("/backup/local-export", post(export))
         .route("/backup/recovery-bundle", post(bundle))
         .route("/backup/records/{id}/preview", get(preview))
+        .route("/backup/records/{id}/verify", post(verify))
         .route("/backup/records/{id}/restore", post(restore))
         .route("/backup/records/{id}", delete(remove))
 }
@@ -175,6 +183,11 @@ struct Record {
 }
 async fn records(s: &AppState) -> Result<Vec<Record>> {
     let mut items:Vec<Record>=sqlx::query_as("SELECT id,backup_id,mode,`trigger`,status,filename,base_backup_id,parent_backup_id,size_bytes,db_tables_total,db_tables_changed,files_total,files_changed,files_deleted,app_version,alembic_revision,error_message,created_at FROM backup_records ORDER BY created_at DESC,id DESC").fetch_all(&s.db).await?;
+    let indices = items
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.backup_id.clone(), i))
+        .collect::<HashMap<_, _>>();
     for i in 0..items.len() {
         let mut current = Some(i);
         let mut seen = BTreeSet::new();
@@ -188,7 +201,7 @@ async fn records(s: &AppState) -> Result<Vec<Record>> {
             current = items[index]
                 .parent_backup_id
                 .as_deref()
-                .and_then(|p| items.iter().position(|r| r.backup_id == p));
+                .and_then(|p| indices.get(p).copied());
         }
         items[i].chain_depth = seen.len() as i64;
     }
@@ -222,20 +235,34 @@ fn chain<'a>(items: &'a [Record], id: &str) -> Result<Vec<&'a Record>> {
     if nodes.first().is_none_or(|r| r.mode != "full") {
         return Err(bad("缺少全量备份"));
     }
+    if nodes.iter().skip(1).any(|r| {
+        r.mode != "incremental"
+            || r.base_backup_id
+                .as_ref()
+                .is_some_and(|base| base != &nodes[0].backup_id)
+    }) {
+        return Err(bad("增量节点与全量基线不匹配"));
+    }
     Ok(nodes)
 }
 async fn status(_: AuthUser, State(s): State<S>) -> Result {
     let rows = records(&s).await?;
+    let cfg = config(&s).await?;
+    let history = History::get(&s, &cfg).await?;
     let success: Vec<_> = rows.iter().filter(|r| r.status == "success").collect();
-    Ok(ok(
-        json!({"config":config(&s).await?.public(),"total_backups":success.len(),"total_bytes":success.iter().map(|r|r.size_bytes).sum::<i64>(),"latest_backup":success.first(),"records":rows}),
-    ))
+    Ok(ok(json!({
+        "config":cfg.public(), "total_backups":success.len(),
+        "total_bytes":success.iter().map(|r|r.size_bytes).sum::<i64>(),
+        "latest_backup":success.first(), "records":rows,
+        "integrity_checks":history.checks,"restore_history":history.restores
+    })))
 }
 async fn export(user: AuthUser, State(s): State<S>, Json(v): Json<Value>) -> Result<Response> {
     let _guard = lock()?;
     let tmp = tempfile::tempdir().map_err(io)?;
-    let (_, name) =
-        archive::snapshot(&s, tmp.path(), &Value::Null, v["include_uploads"] != false).await?;
+    let (_, name) = archive::snapshot(&s, tmp.path(), &Value::Null, v["include_uploads"] != false)
+        .await?
+        .ok_or_else(|| io("全量快照未生成"))?;
     let f = tokio::fs::File::open(tmp.path().join(&name))
         .await
         .map_err(io)?;
@@ -335,9 +362,10 @@ async fn sync(_: AuthUser, State(s): State<S>) -> Result {
             continue;
         }
         let result: Result<()> = async {
-            dav.get(name, &path).await?;
+            dav.get(name, &path, i64::try_from(*size).map_err(io)?)
+                .await?;
             let m = parse(&qingci_accel::backup::read_manifest_core(&path).map_err(io)?)?;
-            insert(&s, &m, name, *size, "synced").await
+            insert(&s, &m, name, path.metadata().map_err(io)?.len(), "synced").await
         }
         .await;
         if result.is_ok() {
@@ -361,64 +389,160 @@ async fn run(_: AuthUser, State(s): State<S>, Json(v): Json<Value>) -> Result {
     )
     .await
 }
-async fn execute(s: &AppState, c: &Config, inc: bool, uploads: bool, trigger: &str) -> Result {
-    let _guard = lock()?;
-    let mut dav = Dav::new(c)?;
-    dav.ensure().await?;
-    let existing = records(s).await?;
-    let mut parent = Value::Null;
-    if inc {
-        if let Some(rec) = existing.iter().find(|r| r.status == "success") {
-            if rec.chain_depth < i64::from(c.full_every_n)
-                && chain(&existing, &rec.backup_id).is_ok()
-            {
-                let prev = manifest(s, &rec.backup_id).await?;
-                if (prev["include_uploads"] == uploads)
-                    && prev["alembic_revision"] == crate::schema::VERSION
-                {
-                    parent = prev
-                }
-            }
-        }
+pub async fn run_configured(s: &AppState) -> Result {
+    let c = config(s).await?;
+    if c.url.is_empty() {
+        return Err(bad("请先配置 WebDAV 地址"));
     }
-    let tmp = tempfile::tempdir().map_err(io)?;
-    let (m, name) = archive::snapshot(s, tmp.path(), &parent, uploads).await?;
-    let path = tmp.path().join(&name);
-    dav.put(&name, &path).await?;
-    insert(s, &m, &name, path.metadata().map_err(io)?.len(), trigger).await?;
-    sqlx::query(
-        "UPDATE webdav_configs SET last_backup_at=UTC_TIMESTAMP(),last_error=NULL WHERE id=1",
-    )
-    .execute(&s.db)
-    .await?;
-    let all = records(s).await?;
+    execute(s, &c, c.auto_mode != "full", c.include_uploads, "manual").await
+}
+
+fn remote_matches(record: &Record, remote: &HashMap<String, u64>) -> bool {
+    record.size_bytes > 0 && remote.get(&record.filename) == Some(&(record.size_bytes as u64))
+}
+
+async fn baseline(
+    s: &AppState,
+    c: &Config,
+    dav: &Dav,
+    existing: &[Record],
+    history: &History,
+    uploads: bool,
+) -> Result<Value> {
+    let Some(rec) = existing.iter().find(|r| r.status == "success") else {
+        return Ok(Value::Null);
+    };
+    if rec.chain_depth >= i64::from(c.full_every_n) {
+        return Ok(Value::Null);
+    }
+    let Ok(nodes) = chain(existing, &rec.backup_id) else {
+        return Ok(Value::Null);
+    };
+    let prev = manifest(s, &rec.backup_id).await?;
+    if prev["include_uploads"] != uploads || prev["alembic_revision"] != crate::schema::VERSION {
+        return Ok(Value::Null);
+    }
+    // A server change or an out-of-band deletion cannot produce a new
+    // incremental that depends on a missing remote ancestor.
+    let remote = dav.list().await?.into_iter().collect::<HashMap<_, _>>();
+    if nodes
+        .iter()
+        .any(|r| history.failed(&r.backup_id) || !remote_matches(r, &remote))
+    {
+        return Ok(Value::Null);
+    }
+    Ok(prev)
+}
+
+async fn prune(
+    s: &AppState,
+    dav: &Dav,
+    all: &[Record],
+    count: usize,
+    newest: &str,
+    history: &History,
+) -> Result<usize> {
     let mut keep = BTreeSet::new();
-    for r in all
-        .iter()
-        .filter(|r| r.status == "success")
-        .take(c.retention_count as usize)
-    {
-        for node in chain(&all, &r.backup_id)? {
-            keep.insert(node.backup_id.clone());
+    for record in all.iter().filter(|r| r.status == "success").take(count) {
+        for node in chain(all, &record.backup_id)? {
+            keep.insert(node.backup_id.as_str());
         }
     }
-    let mut pruned = 0;
-    for r in all
+    let mut expired = all
         .iter()
-        .filter(|r| !keep.contains(&r.backup_id) && r.status == "success")
+        .filter(|r| !keep.contains(r.backup_id.as_str()) && r.status == "success")
+        .collect::<Vec<_>>();
+    if expired.is_empty() {
+        return Ok(0);
+    }
+    // Clock skew or missing remote files: never remove the new archive,
+    // or prune against a retention set that cannot be proven present.
+    let remote = dav.list().await?.into_iter().collect::<HashMap<_, _>>();
+    if !keep.contains(newest)
+        || all.iter().any(|r| {
+            keep.contains(r.backup_id.as_str())
+                && (history.failed(&r.backup_id) || !remote_matches(r, &remote))
+        })
     {
-        if dav.delete(&r.filename).await.is_err() {
-            break;
+        return Err(bad("保留节点未在远端确认，已停止轮换"));
+    }
+    // Don't remove an ancestor if its dependent archive has been modified,
+    // moved to a different server, or is otherwise unsafe to retire.
+    for record in expired
+        .iter()
+        .filter(|r| history.failed(&r.backup_id) || !remote_matches(r, &remote))
+    {
+        for node in chain(all, &record.backup_id)? {
+            keep.insert(node.backup_id.as_str());
         }
+    }
+    expired.sort_by_key(|r| std::cmp::Reverse(r.chain_depth));
+    let mut pruned = 0;
+    for r in expired {
+        if keep.contains(r.backup_id.as_str()) {
+            continue;
+        }
+        dav.delete(&r.filename).await?;
         sqlx::query("DELETE FROM backup_records WHERE id=?")
             .bind(r.id)
             .execute(&s.db)
             .await?;
         pruned += 1;
     }
-    Ok(ok(
-        json!({"record":all.iter().find(|r|r.backup_id==m["backup_id"]),"fallback_to_full":inc&&parent.is_null(),"pruned_count":pruned}),
-    ))
+    Ok(pruned)
+}
+
+async fn execute(s: &AppState, c: &Config, inc: bool, uploads: bool, trigger: &str) -> Result {
+    let _guard = lock()?;
+    let mut dav = Dav::new(c)?;
+    dav.ensure().await?;
+    let existing = records(s).await?;
+    let history = History::get(s, c).await?;
+    let parent = if inc {
+        baseline(s, c, &dav, &existing, &history, uploads).await?
+    } else {
+        Value::Null
+    };
+    let tmp = tempfile::tempdir().map_err(io)?;
+    let snapshot = archive::snapshot(s, tmp.path(), &parent, uploads).await?;
+    let skipped = snapshot.is_none();
+    let id = if let Some((m, name)) = snapshot {
+        let path = tmp.path().join(&name);
+        dav.put(&name, &path).await?;
+        insert(s, &m, &name, path.metadata().map_err(io)?.len(), trigger).await?;
+        m["backup_id"].clone()
+    } else {
+        parent["backup_id"].clone()
+    };
+    // A no-op still completes this scheduling interval. The timestamp on
+    // the latest archive itself always remains the actual creation time.
+    sqlx::query(
+        "UPDATE webdav_configs SET last_backup_at=UTC_TIMESTAMP(),last_error=NULL WHERE id=1",
+    )
+    .execute(&s.db)
+    .await?;
+    let all = if skipped { existing } else { records(s).await? };
+    let record = all
+        .iter()
+        .find(|r| r.backup_id == id)
+        .ok_or_else(|| bad("未找到备份记录"))?;
+    let cleanup = prune(
+        s,
+        &dav,
+        &all,
+        c.retention_count as usize,
+        &record.backup_id,
+        &history,
+    )
+    .await;
+    let prune_warning = cleanup.is_err();
+    if let Err(error) = &cleanup {
+        tracing::warn!("WebDAV 备份已完成，旧包清理未完成 {error:?}");
+    }
+    Ok(ok(json!({
+        "record":record, "skipped":skipped, "fallback_to_full":inc&&parent.is_null(),
+        "pruned_count":cleanup.unwrap_or_default(), "prune_warning":prune_warning,
+    })))
 }
 async fn preview(_: AuthUser, State(s): State<S>, Path(id): Path<String>) -> Result {
     let all = records(&s).await?;
@@ -449,6 +573,68 @@ async fn preview(_: AuthUser, State(s): State<S>, Path(id): Path<String>) -> Res
         json!({"chain":chain.iter().map(|r|&r.backup_id).collect::<Vec<_>>(),"tables":restore.len(),"security_tables":restore.into_iter().filter(|t|archive::SECURITY.contains(&t.as_str())).collect::<Vec<_>>(),"preserved_tables":existing.difference(&tbl).collect::<Vec<_>>(),"skipped_tables":tbl.difference(&existing).collect::<Vec<_>>(),"uploads":files}),
     ))
 }
+struct Download {
+    temp: tempfile::TempDir,
+    paths: Vec<PathBuf>,
+    target: Value,
+}
+async fn download(s: &AppState, c: &Config, id: &str) -> Result<Download> {
+    let all = records(s).await?;
+    let chain = chain(&all, id)?;
+    let mut dav = Dav::new(c)?;
+    dav.open_readonly().await?;
+    let temp = tempfile::tempdir().map_err(io)?;
+    let mut paths = vec![];
+    let mut target = Value::Null;
+    for r in chain {
+        let path = temp.path().join(format!("{}.tar.gz", paths.len()));
+        dav.get(&r.filename, &path, r.size_bytes).await?;
+        let copy = path.clone();
+        let remote = tokio::task::spawn_blocking(move || {
+            parse(&qingci_accel::backup::read_manifest_core(&copy).map_err(bad)?)
+        })
+        .await
+        .map_err(io)??;
+        if remote["backup_id"] != r.backup_id || remote != manifest(s, &r.backup_id).await? {
+            return Err(bad("远端备份清单与本地不一致"));
+        }
+        paths.push(path);
+        target = remote;
+    }
+    Ok(Download {
+        temp,
+        paths,
+        target,
+    })
+}
+
+async fn verify(_: AuthUser, State(s): State<S>, Path(id): Path<String>) -> Result {
+    let _guard = lock()?;
+    if !ident(&id) || id.len() > 64 {
+        return Err(bad("无效备份 ID"));
+    }
+    let cfg = config(&s).await?;
+    let mut history = History::get(&s, &cfg).await?;
+    let result: Result<Value> = async {
+        let download = download(&s, &cfg, &id).await?;
+        tokio::task::spawn_blocking(move || {
+            archive::verify(&download.paths, &download.target, download.temp.path())
+        })
+        .await
+        .map_err(io)?
+    }
+    .await;
+    history.check(
+        &id,
+        result
+            .as_ref()
+            .ok()
+            .and_then(|r| r["credentials_readable"].as_bool()),
+    );
+    history.save(&s).await;
+    result.map(ok)
+}
+
 async fn restore(
     user: AuthUser,
     State(s): State<S>,
@@ -456,6 +642,9 @@ async fn restore(
     Json(v): Json<Value>,
 ) -> Result {
     let guard = lock()?;
+    if !ident(&id) || id.len() > 64 {
+        return Err(bad("无效备份 ID"));
+    }
     if !v.is_object()
         || ["restore_db", "restore_uploads", "preserve_security"]
             .iter()
@@ -464,26 +653,24 @@ async fn restore(
     {
         return Err(bad("请选择恢复内容"));
     }
-    let mut dav = Dav::new(&config(&s).await?)?;
-    dav.ensure().await?;
-    let tmp = tempfile::tempdir().map_err(io)?;
-    let mut paths = vec![];
-    let all = records(&s).await?;
-    let m = manifest(&s, &id).await?;
-    for r in chain(&all, &id)? {
-        let path = tmp.path().join(format!("{}.tar.gz", paths.len()));
-        dav.get(&r.filename, &path).await?;
-        let remote = parse(&qingci_accel::backup::read_manifest_core(&path).map_err(bad)?)?;
-        if remote["backup_id"] != r.backup_id || remote != manifest(&s, &r.backup_id).await? {
-            return Err(bad("远端备份清单与本地不一致"));
+    let cfg = config(&s).await?;
+    let mut history = History::get(&s, &cfg).await?;
+    let download = match download(&s, &cfg, &id).await {
+        Ok(download) => download,
+        Err(err) => {
+            history.restored(&id, &v, false);
+            history.save(&s).await;
+            return Err(err);
         }
-        paths.push(path);
-    }
+    };
     // An HTTP disconnect cannot safely cancel an in-flight COMMIT. Keep
     // ownership of the archive directory and lock through the entire switch.
     tokio::spawn(async move {
-        let (_guard, _tmp) = (guard, tmp);
-        let mut result = archive::restore(&s, paths, m, &v).await?;
+        let (_guard, _tmp) = (guard, download.temp);
+        let result = archive::restore(&s, download.paths, download.target, &v).await;
+        history.restored(&id, &v, result.is_ok());
+        history.save(&s).await;
+        let mut result = result?;
         result["backup_id"] = json!(id);
         crate::operations::audit(&s, "backup", "backup_restore", &user.username, "", &id, "").await;
         crate::indexer::schedule(s);
@@ -559,10 +746,14 @@ pub fn start(s: S) {
             {
                 continue;
             }
-            if execute(&s, &c, c.auto_mode != "full", c.include_uploads, "auto")
-                .await
-                .is_err()
-            {
+            let result = execute(&s, &c, c.auto_mode != "full", c.include_uploads, "auto").await;
+            let detail = match &result {
+                Ok(r) if r.0["data"]["skipped"] == true => "无变更，复用原备份",
+                Ok(_) => "自动备份完成",
+                Err(_) => "自动备份失败，请检查 WebDAV 配置",
+            };
+            crate::operations::record_job(&s, "webdav", "auto", result.is_ok(), detail).await;
+            if result.is_err() {
                 let _=sqlx::query("UPDATE webdav_configs SET last_error='自动备份失败，请检查 WebDAV 配置和访问权限' WHERE id=1").execute(&s.db).await;
                 crate::operations::alert(&s, "backup_failed", "自动备份失败", "请检查 WebDAV 配置")
                     .await;

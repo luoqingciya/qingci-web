@@ -82,12 +82,47 @@ fn column(col: &str, kind: &str) -> String {
     };
     format!("'{col}',IF({ident} IS NULL,NULL,{val})")
 }
+
+// The scheduler updates its own history after a check. Keep this machine-local
+// state out of snapshots, and never replace it when restoring an older archive.
+const BUSINESS_KV: &str =
+    " WHERE LEFT(`key`,12) <> 'job_history:' AND `key` <> 'backup_history:v1'";
+
+async fn digest_table(
+    conn: &mut sqlx::MySqlConnection,
+    query: &str,
+    output: Option<&std::path::Path>,
+) -> Result<(u64, String)> {
+    let mut encoder = output
+        .map(File::create)
+        .transpose()
+        .map_err(io)?
+        .map(|file| flate2::write::GzEncoder::new(file, flate2::Compression::new(3)));
+    let mut rows =
+        sqlx::query_scalar::<_, sqlx::types::Json<Value>>(sqlx::AssertSqlSafe(query)).fetch(conn);
+    let mut count = 0;
+    let mut hasher = Sha256::new();
+    while let Some(row) = rows.try_next().await? {
+        let mut line = serde_json::to_vec(&row.0).map_err(io)?;
+        line.push(b'\n');
+        hasher.update(&line);
+        if let Some(out) = &mut encoder {
+            out.write_all(&line).map_err(io)?;
+        }
+        count += 1;
+    }
+    if let Some(out) = encoder {
+        out.finish().map_err(io)?;
+    }
+    Ok((count, hex::encode(hasher.finalize())))
+}
+
 pub async fn snapshot(
     s: &AppState,
     tmp: &std::path::Path,
     prev: &Value,
     uploads: bool,
-) -> Result<(Value, String)> {
+) -> Result<Option<(Value, String)>> {
     let id = format!(
         "{}_{}",
         Utc::now().format("%Y%m%d_%H%M%S"),
@@ -104,26 +139,23 @@ pub async fn snapshot(
             .map(|(key, t)| column(key, t))
             .collect::<Vec<_>>()
             .join(",");
-        let query = format!("SELECT JSON_OBJECT({expr}) FROM `{table}`");
-        let mut rows =
-            sqlx::query_scalar::<_, sqlx::types::Json<Value>>(sqlx::AssertSqlSafe(query))
-                .fetch(&mut *tx);
-        let mut count = 0;
-        let mut encoder = flate2::write::GzEncoder::new(
-            File::create(&path).map_err(io)?,
-            flate2::Compression::new(3),
-        );
-        let mut hasher = Sha256::new();
-        while let Some(row) = rows.try_next().await? {
-            let mut line = serde_json::to_vec(&row.0).map_err(io)?;
-            line.push(b'\n');
-            hasher.update(&line);
-            encoder.write_all(&line).map_err(io)?;
-            count += 1;
+        let suffix = match table.as_str() {
+            "ops_kv_state" => format!("{BUSINESS_KV} ORDER BY `key`"),
+            "post_tags" => " ORDER BY post_id,tag_id".into(),
+            _ if columns.contains_key("id") => " ORDER BY id".into(),
+            _ => String::new(),
+        };
+        let query = format!("SELECT JSON_OBJECT({expr}) FROM `{table}`{suffix}");
+        // Full exports need one scan. Incrementals only compress changed
+        // tables, using the same read transaction for both passes.
+        let baseline = prev["db_tables"][&table]["sha256"].as_str();
+        let (count, sha) =
+            digest_table(&mut tx, &query, baseline.is_none().then_some(&path)).await?;
+        let dirty = baseline != Some(sha.as_str());
+        if dirty && baseline.is_some() && digest_table(&mut tx, &query, Some(&path)).await?.1 != sha
+        {
+            return Err(bad("备份期间表内容发生变化，请稍后重试"));
         }
-        encoder.finish().map_err(io)?;
-        let sha = hex::encode(hasher.finalize());
-        let dirty = prev["db_tables"][&table]["sha256"] != sha;
         meta[&table] = json!({"rows":count,"sha256":sha,"changed":dirty});
         if dirty {
             changed.push((table, path))
@@ -139,15 +171,39 @@ pub async fn snapshot(
     } else {
         prev["base_backup_id"].clone()
     };
-    let manifest=tokio::task::spawn_blocking(move||->Result<Value>{
- let files=if uploads{parse(&scan_uploads_dir_core(&root,&old.to_string()).map_err(io)?)?}else{json!({})};
- let dirty:Vec<String>=keys(&files).into_iter().filter(|n|old[n]["sha256"]!=files[n]["sha256"]).collect();
- let deleted:Vec<String>=keys(&old).into_iter().filter(|n|uploads&&files.get(n).is_none()).collect();
- let m=json!({"format_version":1,"backup_id":id,"mode":if parent.is_null(){"full"}else{"incremental"},"base_backup_id":base,"parent_backup_id":parent,"created_at":Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),"app_version":env!("CARGO_PKG_VERSION"),"alembic_revision":crate::schema::VERSION,"include_uploads":uploads,"db_tables":meta,"files":files,"files_changed":dirty,"files_deleted":deleted});
- create_archive_core(&target,m.to_string().as_bytes(),&changed,&root,&dirty).map_err(io)?;
- Ok(m)
- }).await.map_err(io)??;
-    Ok((manifest, filename))
+    let tables_same = keys(&meta) == keys(&prev["db_tables"]) && changed.is_empty();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let files = if uploads {
+            parse(&scan_uploads_dir_core(&root, &old.to_string()).map_err(io)?)?
+        } else {
+            json!({})
+        };
+        let dirty: Vec<_> = keys(&files)
+            .into_iter()
+            .filter(|n| old[n]["sha256"] != files[n]["sha256"])
+            .collect();
+        let deleted: Vec<_> = keys(&old)
+            .into_iter()
+            .filter(|n| uploads && files.get(n).is_none())
+            .collect();
+        if !parent.is_null() && tables_same && dirty.is_empty() && deleted.is_empty() {
+            return Ok(None);
+        }
+        let m = json!({
+            "format_version":1, "backup_id":id,
+            "mode":if parent.is_null() {"full"} else {"incremental"},
+            "base_backup_id":base, "parent_backup_id":parent,
+            "created_at":Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "app_version":env!("CARGO_PKG_VERSION"), "alembic_revision":crate::schema::VERSION,
+            "include_uploads":uploads, "db_tables":meta, "files":files,
+            "files_changed":dirty, "files_deleted":deleted
+        });
+        create_archive_core(&target, m.to_string().as_bytes(), &changed, &root, &dirty)
+            .map_err(io)?;
+        Ok(Some((m, filename)))
+    })
+    .await
+    .map_err(io)?
 }
 fn binary(v: &Value) -> Result<Vec<u8>> {
     if v["__t__"] != "bytes" {
@@ -270,11 +326,19 @@ async fn restore_db(
         .await?;
     let mut total = 0;
     for (t, path) in &rows {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM `{t}`")))
+        let scope = if t == "ops_kv_state" { BUSINESS_KV } else { "" };
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM `{t}`{scope}")))
             .execute(&mut *db)
             .await?;
         for line in BufReader::new(File::open(path).map_err(io)?).lines() {
             let row = parse(&line.map_err(io)?)?;
+            if t == "ops_kv_state"
+                && row["key"]
+                    .as_str()
+                    .is_some_and(|k| k.starts_with("job_history:") || k == "backup_history:v1")
+            {
+                continue;
+            }
             let cols = schema[t]
                 .iter()
                 .filter(|(c, _)| row.get(*c).is_some())
@@ -388,5 +452,32 @@ pub async fn restore(
     };
     Ok(
         json!({"chain_length":count,"restored_db":db,"restored_uploads":files,"restored_tables":tables,"restored_rows":n,"restored_files":added,"removed_files":removed,"restored_certs":restored_certs}),
+    )
+}
+
+/// Check the exact recovery point in a private temporary directory. No
+/// database writes or staging inside the live uploads mount are needed.
+pub(super) fn verify(paths: &[PathBuf], target: &Value, root: &std::path::Path) -> Result<Value> {
+    let names = keys(&target["db_tables"]).into_iter().collect::<Vec<_>>();
+    if names.iter().any(|n| !ident(n) || n.len() > 64) {
+        return Err(bad("备份表名无效"));
+    }
+    for path in paths {
+        // tar can stop before EOF. Read the gzip trailer too, even in a base
+        // archive whose last entries have been superseded by a newer one.
+        let mut data = flate2::read::GzDecoder::new(File::open(path).map_err(io)?);
+        std::io::copy(&mut data, &mut std::io::sink()).map_err(|_| bad("备份压缩包损坏"))?;
+    }
+    let rows = stage_tables_core(paths, &target["db_tables"].to_string(), &names).map_err(bad)?;
+    let credentials_readable = preflight(&rows, false).is_ok();
+    let files = if target["include_uploads"] == true {
+        stage_uploads_core(paths, &target.to_string(), &root.join("staged"), root)
+            .map_err(bad)?
+            .len()
+    } else {
+        0
+    };
+    Ok(
+        json!({"chain_length":paths.len(),"tables":rows.len(),"files":files,"credentials_readable":credentials_readable}),
     )
 }

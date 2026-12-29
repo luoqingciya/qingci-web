@@ -55,4 +55,8 @@ qingci_compose_files() {
   if [[ -n "$QC_SOURCE" ]]; then
     QC_COMPOSE+=(-f "$overlay")
   fi
+  local recovery="docker-compose.qingci-restore-$mode.yml"
+  if [[ -f "$recovery" && ":$base:" != *":$recovery:"* ]]; then
+    QC_COMPOSE+=(-f "$recovery")
+  fi
 }

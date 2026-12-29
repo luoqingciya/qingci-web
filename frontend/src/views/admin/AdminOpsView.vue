@@ -2,7 +2,7 @@
 import AdminTabBar from '../../components/AdminTabBar.vue'
 import {
   Bell, TriangleAlert, Check, Save, ScrollText, Settings2, Activity, ShieldCheck, CloudUpload, Cpu, ListChecks, MonitorSmartphone,
-  ShieldBan, HeartPulse, SlidersHorizontal, Mail, Webhook, History, ChartNoAxesCombined,
+  ShieldBan, HeartPulse, SlidersHorizontal, Mail, Webhook, History, ChartNoAxesCombined, CalendarClock,
 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import LoginProtection from '../../components/ops/LoginProtection.vue'
@@ -18,7 +18,7 @@ import ConfigReview from '../../components/ConfigReview.vue'
  * 2. 运行日志查看器（Rust 网关 / Nginx 错误与访问日志，支持搜索与级别筛选）；
  * 3. 安全与运维操作审计日志（登录、证书、备份恢复、SSH 票据等关键记录）。
  */
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import {
   banIpAddress,
@@ -50,6 +50,7 @@ import { useToast } from '../../composables/useToast'
 import { formatDateTime } from '../../utils/format'
 
 const toast = useToast()
+const DeploymentJobs = defineAsyncComponent(() => import('../../components/ops/DeploymentJobs.vue'))
 const dialog = useDialog()
 const review = ref<InstanceType<typeof ConfigReview>>()
 
@@ -57,6 +58,7 @@ const route = useRoute()
 const router = useRouter()
 const tabs = [
   ['alerts', '告警设置', '告警', Bell],
+  ['jobs', '版本与任务', '任务', CalendarClock],
   ['protection', '登录保护', '防护', ShieldCheck],
   ['requests', '访问防护', '反爬', ShieldBan],
   ['logs', '运行日志', '日志', ScrollText],
@@ -476,6 +478,7 @@ onMounted(() => {
       <LoginProtection v-if="activeTab === 'protection'" />
       <RequestProtection v-else-if="activeTab === 'requests'" />
     </KeepAlive>
+    <DeploymentJobs v-if="activeTab === 'jobs'" />
 
     <!-- ============ Tab 1: 告警与定时任务 ============ -->
     <section v-show="activeTab === 'alerts'">
@@ -521,16 +524,16 @@ onMounted(() => {
               <CloudUpload :size="19" aria-hidden="true" />
               <input v-model="alertForm.alert_backup_failure" type="checkbox" class="admin-switch" role="switch" />
               <span>
-                <strong>WebDAV 备份失败告警</strong>
-                <small class="muted">自动或手动备份上传异常时推送</small>
+                <strong>备份失败告警</strong>
+                <small class="muted">WebDAV 或 Git 定时备份异常时推送</small>
               </span>
             </label>
             <label class="check-card">
               <Cpu :size="19" aria-hidden="true" />
               <input v-model="alertForm.alert_resource_enabled" type="checkbox" class="admin-switch" role="switch" />
               <span>
-                <strong>服务器资源阈值告警</strong>
-                <small class="muted">每 5 分钟检查磁盘和内存</small>
+                <strong>资源与服务异常</strong>
+                <small class="muted">巡检磁盘、内存、数据库和已启用的搜索服务</small>
               </span>
             </label>
             <label class="check-card">
@@ -598,7 +601,7 @@ onMounted(() => {
               <input v-model.number="alertForm.quiet_end_hour" type="number" min="0" max="23" />
             </label>
             <label class="field">
-              <span>审计日志保留（天）</span>
+              <span>审计与告警历史保留（天）</span>
               <input v-model.number="alertForm.audit_retain_days" type="number" min="7" max="3650" />
             </label>
           </div>

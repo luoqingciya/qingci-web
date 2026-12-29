@@ -395,6 +395,23 @@ mod tests {
         let read_m = read_manifest_core(&arc_path).expect("read manifest");
         assert!(read_m.contains("\"backup_id\":\"b1\""));
 
+        // A modified or missing file between the scan and tar pass must
+        // invalidate the snapshot before it is published as a baseline.
+        let changed = uploads.join("sub/a.txt");
+        std::fs::write(&changed, b"hello-RUST").unwrap();
+        let archive_again = || {
+            create_archive_core(
+                &tmp.join("changed.tar.gz"),
+                manifest.as_bytes(),
+                &[],
+                &uploads,
+                &["sub/a.txt".to_string()],
+            )
+        };
+        assert!(archive_again().is_err());
+        std::fs::remove_file(changed).unwrap();
+        assert!(archive_again().is_err());
+
         std::fs::write(uploads.join("sub/a.txt"), b"corrupt").expect("corrupt");
         std::fs::write(uploads.join("extra.txt"), b"dirty").expect("dirty");
         let staging = tmp.join("staging");

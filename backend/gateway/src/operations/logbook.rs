@@ -15,6 +15,23 @@ use std::{
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
+mod rotation;
+pub(super) use rotation::start_rotation;
+
+// 与后台配置的审计保留期一致。即使通知开关关闭也要轮转两类运维记录。
+pub(super) async fn purge_expired(s: &AppState, days: i64) -> Result<(), ApiError> {
+    for query in [
+        "DELETE FROM ops_audit_logs WHERE created_at < UTC_TIMESTAMP()-INTERVAL ? DAY ORDER BY created_at, id LIMIT 2000",
+        "DELETE FROM ops_alert_history WHERE created_at < UTC_TIMESTAMP()-INTERVAL ? DAY ORDER BY created_at, id LIMIT 2000",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(query))
+            .bind(days)
+            .execute(&s.db)
+            .await?;
+    }
+    Ok(())
+}
+
 pub(super) fn router() -> Router<Shared> {
     Router::new()
         .route("/ops/audit", get(audits))

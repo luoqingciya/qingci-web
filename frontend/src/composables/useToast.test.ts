@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { activeToasts, dismissToast, useToast } from './useToast'
+import { activeToasts, dismissToast, notifyAssetFailure, useToast } from './useToast'
 
 const toast = useToast()
 
@@ -9,6 +9,21 @@ beforeEach(() => {
 })
 
 describe('Toast 队列裁剪', () => {
+  it('多份资源失效只提示一次，不丢弃未提交的内容', () => {
+    const reload = vi.fn()
+    vi.stubGlobal('window', { location: { reload } })
+    try {
+      notifyAssetFailure()
+      notifyAssetFailure()
+      expect(activeToasts.value).toHaveLength(1)
+      expect(reload).not.toHaveBeenCalled()
+      activeToasts.value[0].action?.handler()
+      expect(reload).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('普通提示超过 3 条时挤掉最旧的', () => {
     for (const text of ['一', '二', '三', '四']) toast.success(text)
 
