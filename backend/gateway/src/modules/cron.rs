@@ -190,10 +190,12 @@ async fn list_jobs(
     _user: AuthUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, ApiError> {
-    let rows: Vec<CronJobRow> = sqlx::query_as(&format!("{JOB_SELECT} ORDER BY id DESC"))
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let rows: Vec<CronJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{JOB_SELECT} ORDER BY id DESC"
+    )))
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     let items: Vec<Value> = rows.into_iter().map(job_to_json).collect();
     Ok(ok(items))
 }
@@ -280,12 +282,13 @@ async fn update_job(
     Path(id): Path<i64>,
     Json(body): Json<CronUpdate>,
 ) -> Result<Json<Value>, ApiError> {
-    let existing: Option<CronJobRow> =
-        sqlx::query_as(&format!("{JOB_SELECT} WHERE id = ? LIMIT 1"))
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
+    let existing: Option<CronJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{JOB_SELECT} WHERE id = ? LIMIT 1"
+    )))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     let Some(mut r) = existing else {
         return Err(ApiError::not_found("定时任务不存在"));
     };
@@ -404,12 +407,13 @@ async fn run_job_now(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
-    let existing: Option<CronJobRow> =
-        sqlx::query_as(&format!("{JOB_SELECT} WHERE id = ? LIMIT 1"))
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
+    let existing: Option<CronJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{JOB_SELECT} WHERE id = ? LIMIT 1"
+    )))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     let Some(job) = existing else {
         return Err(ApiError::not_found("定时任务不存在"));
     };
@@ -572,10 +576,12 @@ async fn execute_job(state: &AppState, job: &CronJobRow, trigger: &str) -> Resul
 }
 
 pub async fn run_due_jobs(state: &AppState) {
-    let rows: Vec<CronJobRow> = sqlx::query_as(&format!("{JOB_SELECT} WHERE enabled = 1"))
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default();
+    let rows: Vec<CronJobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{JOB_SELECT} WHERE enabled = 1"
+    )))
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
 
     let now = Utc::now().naive_utc();
     for job in rows {

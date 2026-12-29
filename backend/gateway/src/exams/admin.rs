@@ -23,13 +23,15 @@ pub(super) async fn list(_: AuthUser, State(s): State<App>, Query(raw): Query<Li
     let dir = if p.order_desc { "DESC" } else { "ASC" };
     let filter = format!("WHERE {cond} AND title LIKE ?");
     let pattern = format!("%{}%", p.keyword.as_deref().unwrap_or_default());
-    let total = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM exams {filter}"))
-        .bind(&pattern)
-        .fetch_one(&s.db)
-        .await?;
-    let rows: Vec<Exam> = sqlx::query_as(&format!(
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM exams {filter}"
+    )))
+    .bind(&pattern)
+    .fetch_one(&s.db)
+    .await?;
+    let rows: Vec<Exam> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{EXAM_SQL} {filter} ORDER BY {sort} {dir},id {dir} LIMIT ? OFFSET ?"
-    ))
+    )))
     .bind(pattern)
     .bind(p.limit())
     .bind(p.offset())
@@ -278,11 +280,13 @@ fn files(root: PathBuf, eid: i64, delete: bool) -> Result<usize> {
     Ok(n)
 }
 async fn preview_data(s: &App, db: &mut Db, eid: i64) -> Result<Value> {
-    let e: Exam = sqlx::query_as(&format!("{EXAM_SQL} WHERE id=? FOR UPDATE"))
-        .bind(eid)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or_else(not_found)?;
+    let e: Exam = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{EXAM_SQL} WHERE id=? FOR UPDATE"
+    )))
+    .bind(eid)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or_else(not_found)?;
     if e.deleted_at.is_none() {
         return Err(conflict("请先移入回收站，再执行彻底删除"));
     }
@@ -307,10 +311,12 @@ async fn preview_data(s: &App, db: &mut Db, eid: i64) -> Result<Value> {
         ),
     ] {
         payload[key] = json!(
-            sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {from} WHERE exam_id=?"))
-                .bind(eid)
-                .fetch_one(&mut *db)
-                .await?
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {from} WHERE exam_id=?"
+            )))
+            .bind(eid)
+            .fetch_one(&mut *db)
+            .await?
         );
     }
     let root = s.config.upload_dir.clone();

@@ -123,10 +123,10 @@ pub async fn dashboard(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
-    let due = sqlx::query_as::<_, TodoRow>(&format!(
+    let due = sqlx::query_as::<_, TodoRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {TODO_FIELDS} FROM todos WHERE status = 0 AND due_at < ?
          ORDER BY due_at, priority DESC, id LIMIT ?"
-    ))
+    )))
     .bind(end)
     .bind(PREVIEW)
     .fetch_all(&mut *tx)

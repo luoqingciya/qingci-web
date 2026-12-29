@@ -1,23 +1,25 @@
 <script setup lang="ts">
-import FileUploader from '../FileUploader.vue'
+import { computed } from 'vue'
+import { DEFAULT_ICP_LINK } from '../../utils/registration'
+import SettingsIconField from './SettingsIconField.vue'
 
-defineProps<{
+const props = defineProps<{
   form: { footer_text: string }
   socialLinks: { name: string; url: string }[]
   icp: { enabled: boolean; number: string; link: string }
   police: { enabled: boolean; number: string; link: string; icon: string }
   iconUploading: boolean
-  iconError: boolean
 }>()
 
+const records = computed(() => [
+  { key: 'icp', title: 'ICP 备案', data: props.icp, example: '京ICP备00000000号', url: DEFAULT_ICP_LINK },
+  { key: 'police', title: '公安备案', data: props.police, example: '京公网安备00000000号', url: 'https://beian.mps.gov.cn/#/query/webSearch?code=…' },
+])
+
 const emit = defineEmits<{
-  mark: [field: string]
   uploadPoliceIcon: [files: File[]]
-  policeIconInput: []
-  policeIconError: []
   addSocial: []
   removeSocial: [index: number]
-  socialChange: []
 }>()
 </script>
 
@@ -39,7 +41,6 @@ const emit = defineEmits<{
           type="text"
           maxlength="255"
           placeholder="例如：© 2026 清辞 · 个人 Web 服务平台"
-          @input="emit('mark', 'footer_text')"
         />
       </label>
 
@@ -66,7 +67,6 @@ const emit = defineEmits<{
             type="text"
             maxlength="32"
             placeholder="名称，如 GitHub"
-            @input="emit('socialChange')"
           />
           <input
             v-model="link.url"
@@ -75,7 +75,6 @@ const emit = defineEmits<{
             type="text"
             maxlength="255"
             placeholder="https://… 或 mailto:…"
-            @input="emit('socialChange')"
           />
           <button
             class="button button--sm social-row__del"
@@ -91,127 +90,35 @@ const emit = defineEmits<{
     </section>
 
     <div class="st-grid-2">
-      <!-- ICP 备案 -->
-      <section class="st-card">
+      <section v-for="record in records" :key="record.key" class="st-card">
         <div class="st-card__head">
           <div class="st-card__head-info">
-            <h2 class="st-card__title">ICP 备案</h2>
-            <p class="st-card__desc">仅展示在全局页脚，关闭时保留已填写内容。</p>
+            <h2 class="st-card__title">{{ record.title }}</h2>
+            <p v-if="!record.data.enabled" class="st-card__desc">已隐藏，保留原有配置。</p>
           </div>
           <label class="st-switch">
-            <input
-              v-model="icp.enabled"
-              class="st-switch__input"
-              type="checkbox"
-              aria-label="显示 ICP 备案号"
-              @change="emit('mark', 'icp')"
-            />
+            <input v-model="record.data.enabled" class="st-switch__input" type="checkbox" :aria-label="'显示' + record.title" />
             <span class="st-switch__track"><span class="st-switch__thumb" /></span>
           </label>
         </div>
-
-        <div class="beian-body" :class="{ 'is-dimmed': !icp.enabled }">
+        <div v-if="record.data.enabled" class="beian-body">
           <label class="st-field">
             <span class="st-label">备案号</span>
-            <input
-              v-model="icp.number"
-              class="field__input"
-              type="text"
-              placeholder="京ICP备00000000号"
-              @input="emit('mark', 'icp')"
-            />
+            <input v-model="record.data.number" class="field__input" type="text" :placeholder="record.example" />
           </label>
-          <label class="st-field">
-            <span class="st-label">查询链接</span>
-            <input
-              v-model="icp.link"
-              class="field__input"
-              type="text"
-              placeholder="https://beian.miit.gov.cn/"
-              @input="emit('mark', 'icp')"
-            />
-            <span class="st-hint">留空则默认跳转工信部备案系统首页。</span>
-          </label>
-        </div>
-      </section>
-
-      <!-- 公安备案 -->
-      <section class="st-card">
-        <div class="st-card__head">
-          <div class="st-card__head-info">
-            <h2 class="st-card__title">公安备案</h2>
-            <p class="st-card__desc">与 ICP 备案独立开关，支持上传官方 PNG / SVG 图标。</p>
-          </div>
-          <label class="st-switch">
-            <input
-              v-model="police.enabled"
-              class="st-switch__input"
-              type="checkbox"
-              aria-label="显示公安备案"
-              @change="emit('mark', 'police')"
-            />
-            <span class="st-switch__track"><span class="st-switch__thumb" /></span>
-          </label>
-        </div>
-
-        <div class="beian-body" :class="{ 'is-dimmed': !police.enabled }">
-          <label class="st-field">
-            <span class="st-label">备案号</span>
-            <input
-              v-model="police.number"
-              class="field__input"
-              type="text"
-              placeholder="京公网安备00000000号"
-              @input="emit('mark', 'police')"
-            />
-          </label>
-          <label class="st-field">
-            <span class="st-label">查询链接</span>
-            <input
-              v-model="police.link"
-              class="field__input"
-              type="text"
-              placeholder="https://beian.mps.gov.cn/#/query/webSearch?code=…"
-              @input="emit('mark', 'police')"
-            />
-          </label>
-          <div class="st-field">
-            <span class="st-label">备案图标</span>
-            <div class="st-icon-row">
-              <span class="st-icon-preview">
-                <img
-                  v-if="police.icon"
-                  :src="police.icon"
-                  alt="备案图标预览"
-                  @error="emit('policeIconError')"
-                />
-                <span v-else>无</span>
-              </span>
-              <input
-                v-model="police.icon"
-                class="field__input st-icon-input"
-                type="text"
-                placeholder="留空则不显示图标"
-                @input="emit('policeIconInput')"
-              />
-              <FileUploader
-                accept="image/png,image/gif,image/webp,image/svg+xml"
-                :disabled="iconUploading"
-                :label="iconUploading ? '上传中…' : '上传图标'"
-                compact
-                @select="emit('uploadPoliceIcon', $event)"
-              />
-            </div>
-            <p v-if="iconError" class="st-hint st-hint--error">
-              图片加载失败，请检查地址是否可公开访问。
-            </p>
-            <details class="hint-details">
-              <summary>图标填写说明</summary>
-              <p class="st-hint">
-                支持以 <code>http</code> 开头的公开图片 URL 或上传后的 <code>/uploads/…</code> 路径。建议 32×32 或 64×64 透明底 PNG / SVG（原样保存不转 WebP）。
-              </p>
-            </details>
-          </div>
+          <details class="hint-details">
+            <summary>{{ record.key === 'icp' ? '查询链接' : '查询链接与图标' }}</summary>
+            <label class="st-field">
+              <span class="st-label">查询链接</span>
+              <input v-model="record.data.link" class="field__input" type="url" :placeholder="record.url" />
+              <span v-if="record.key === 'icp'" class="st-hint">留空使用工信部备案系统首页。</span>
+            </label>
+            <SettingsIconField v-if="record.key === 'police'" v-model="police.icon" label="备案图标"
+              accept="image/png,image/gif,image/webp,image/svg+xml" :uploading="iconUploading"
+              @upload="emit('uploadPoliceIcon', $event)">
+              支持公开图片地址或上传图标，建议使用 32 × 32 或 64 × 64 的透明 PNG 或 SVG。
+            </SettingsIconField>
+          </details>
         </div>
       </section>
     </div>
@@ -224,11 +131,10 @@ const emit = defineEmits<{
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
-  transition: opacity 0.2s ease;
 }
 
-.beian-body.is-dimmed {
-  opacity: 0.48;
+.hint-details > .st-field {
+  margin-top: 0.85rem;
 }
 
 .hint-details {

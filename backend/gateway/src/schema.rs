@@ -1,5 +1,6 @@
 //! Baseline corresponds to the final legacy schema. Never recreate existing data.
-pub const VERSION: &str = "b92688773307";
+const LEGACY: &str = "b92688773307";
+pub const VERSION: &str = "qc_20261228_01";
 pub async fn migrate(pool: &sqlx::MySqlPool) -> Result<(), crate::response::ApiError> {
     let mut conn = pool.acquire().await?.detach();
     let locked: i64 =
@@ -16,17 +17,31 @@ pub async fn migrate(pool: &sqlx::MySqlPool) -> Result<(), crate::response::ApiE
         let rev: Option<String> = sqlx::query_scalar("SELECT version_num FROM alembic_version")
             .fetch_optional(&mut conn)
             .await?;
-        if rev.as_deref() == Some(VERSION) {
-            for table in include_str!("schema.sql")
-                .lines()
-                .filter(|line| line.starts_with("CREATE TABLE "))
-                .filter_map(|line| line.split('`').nth(1))
+        if matches!(rev.as_deref(), Some(VERSION | LEGACY)) {
+            for statement in include_str!("schema.sql")
+                .split(";\n")
+                .map(str::trim)
+                .filter(|s| s.starts_with("CREATE TABLE "))
             {
+                let table = statement.split('`').nth(1).unwrap();
                 if !tables.iter().any(|t| t == table) {
+                    if rev.as_deref() == Some(LEGACY)
+                        && matches!(table, "post_comments" | "page_visits")
+                    {
+                        sqlx::query(statement).execute(&mut conn).await?;
+                        continue;
+                    }
                     return Err(crate::response::ApiError::conflict(format!(
                         "数据库缺少表 {table}，请检查备份后恢复"
                     )));
                 }
+            }
+            if rev.as_deref() == Some(LEGACY) {
+                sqlx::query("UPDATE alembic_version SET version_num=? WHERE version_num=?")
+                    .bind(VERSION)
+                    .bind(LEGACY)
+                    .execute(&mut conn)
+                    .await?;
             }
             return Ok(());
         }

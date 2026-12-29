@@ -74,7 +74,13 @@ fn reserved_post_slug(slug: &str) -> bool {
     slug.eq_ignore_ascii_case("search") || slug.eq_ignore_ascii_case("archive")
 }
 
-async fn slug(db: &mut Db, table: &str, name: &str, v: &Value, id: Option<i64>) -> Result<String> {
+async fn slug(
+    db: &mut Db,
+    table: &'static str,
+    name: &str,
+    v: &Value,
+    id: Option<i64>,
+) -> Result<String> {
     let limit = if table == "posts" { 255 } else { 64 };
     let explicit = v["slug"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let mut base = explicit.map(str::to_owned).unwrap_or_else(|| slugify(name));
@@ -94,11 +100,12 @@ async fn slug(db: &mut Db, table: &str, name: &str, v: &Value, id: Option<i64>) 
         // Previously generated pinyin can contain ü. Keep existing links intact, but
         // don't allow arbitrary non-ASCII identifiers on new posts or renames.
         if let Some(id) = id {
-            let stored: String =
-                sqlx::query_scalar(&format!("SELECT slug FROM {table} WHERE id=?"))
-                    .bind(id)
-                    .fetch_one(&mut *db)
-                    .await?;
+            let stored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT slug FROM {table} WHERE id=?"
+            )))
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
             if stored == base {
                 return Ok(stored);
             }
@@ -116,9 +123,9 @@ async fn slug(db: &mut Db, table: &str, name: &str, v: &Value, id: Option<i64>) 
     base.truncate(limit);
     let mut candidate = base.clone();
     for i in 2..=1000 {
-        if !sqlx::query_scalar::<_, bool>(&format!(
+        if !sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS(SELECT 1 FROM {table} WHERE slug=? AND id<>?)"
-        ))
+        )))
         .bind(&candidate)
         .bind(id.unwrap_or(0))
         .fetch_one(&mut *db)
@@ -146,7 +153,7 @@ async fn list(_: AuthUser, State(s): State<Shared>, Query(q): Query<Filter>) -> 
     let status = q.status;
     let pattern = format!("%{}%", p.keyword.as_deref().unwrap_or_default());
     let filter = "FROM posts p WHERE (? IS NULL OR status=?) AND (title LIKE ? OR summary LIKE ? OR content LIKE ?)";
-    let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {filter}"))
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) {filter}")))
         .bind(status)
         .bind(status)
         .bind(&pattern)
@@ -156,10 +163,10 @@ async fn list(_: AuthUser, State(s): State<Shared>, Query(q): Query<Filter>) -> 
         .await?;
     let sort = super::blog::resolve_post_sort_col(p.sort_by.as_deref().or(Some("updated_at")));
     let order = if p.order_desc { "DESC" } else { "ASC" };
-    let rows: Vec<super::blog::PostBriefRow> = sqlx::query_as(&format!(
+    let rows: Vec<super::blog::PostBriefRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT p.id,title,slug,summary,cover,category_id,status,published_at,created_at,updated_at
          {filter} ORDER BY {sort} {order}, id DESC LIMIT ? OFFSET ?"
-    ))
+    )))
     .bind(status)
     .bind(status)
     .bind(&pattern)
@@ -180,7 +187,7 @@ async fn list(_: AuthUser, State(s): State<Shared>, Query(q): Query<Filter>) -> 
 }
 async fn detail(db: &mut Db, id: i64, lock: bool) -> Result<Value> {
     let suffix = if lock { "FOR UPDATE" } else { "" };
-    let DbJson(mut row):DbJson<Value>=sqlx::query_scalar(&format!("SELECT JSON_OBJECT('id',p.id,'title',p.title,'slug',p.slug,'content',p.content,'summary',p.summary,'cover',p.cover,'status',p.status,'views',p.views,'created_at',DATE_FORMAT(p.created_at,'%Y-%m-%dT%H:%i:%sZ'),'updated_at',DATE_FORMAT(p.updated_at,'%Y-%m-%dT%H:%i:%sZ'),'published_at',DATE_FORMAT(p.published_at,'%Y-%m-%dT%H:%i:%sZ'),'category',IF(c.id IS NULL,NULL,JSON_OBJECT('id',c.id,'name',c.name,'slug',c.slug)),'prev',NULL,'next',NULL,'related',JSON_ARRAY()) FROM posts p LEFT JOIN categories c ON c.id=p.category_id WHERE p.id=? {suffix}")).bind(id).fetch_optional(&mut *db).await?.ok_or_else(ApiError::post_not_found)?;
+    let DbJson(mut row):DbJson<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT JSON_OBJECT('id',p.id,'title',p.title,'slug',p.slug,'content',p.content,'summary',p.summary,'cover',p.cover,'status',p.status,'views',p.views,'created_at',DATE_FORMAT(p.created_at,'%Y-%m-%dT%H:%i:%sZ'),'updated_at',DATE_FORMAT(p.updated_at,'%Y-%m-%dT%H:%i:%sZ'),'published_at',DATE_FORMAT(p.published_at,'%Y-%m-%dT%H:%i:%sZ'),'category',IF(c.id IS NULL,NULL,JSON_OBJECT('id',c.id,'name',c.name,'slug',c.slug)),'prev',NULL,'next',NULL,'related',JSON_ARRAY()) FROM posts p LEFT JOIN categories c ON c.id=p.category_id WHERE p.id=? {suffix}"))).bind(id).fetch_optional(&mut *db).await?.ok_or_else(ApiError::post_not_found)?;
     let tags:Vec<super::blog::TaxonomyRow>=sqlx::query_as("SELECT t.id,t.name,t.slug FROM tags t JOIN post_tags pt ON t.id=pt.tag_id WHERE pt.post_id=? ORDER BY t.name").bind(id).fetch_all(db).await?;
     row["tags"] = json!(tags);
     Ok(row)
@@ -451,29 +458,29 @@ struct Force {
     #[serde(default)]
     force: bool,
 }
-fn usage(table: &str) -> &'static str {
+fn usage(table: &'static str) -> &'static str {
     if table == "tags" {
         "post_tags WHERE tag_id"
     } else {
         "posts WHERE category_id"
     }
 }
-async fn taxonomy(s: Shared, table: &str) -> Result {
-    let rows:Vec<(i64,String,String,i64)>=sqlx::query_as(&format!("SELECT id,name,slug,(SELECT COUNT(*) FROM {}=t.id) AS post_count FROM {table} t ORDER BY name",usage(table))).fetch_all(&s.db).await?;
+async fn taxonomy(s: Shared, table: &'static str) -> Result {
+    let rows:Vec<(i64,String,String,i64)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT id,name,slug,(SELECT COUNT(*) FROM {}=t.id) AS post_count FROM {table} t ORDER BY name",usage(table)))).fetch_all(&s.db).await?;
     Ok(ok(rows
         .into_iter()
         .map(|(id, name, slug, n)| json!({"id":id,"name":name,"slug":slug,"post_count":n}))
         .collect::<Vec<_>>()))
 }
-async fn save_term(s: Shared, table: &str, id: Option<i64>, mut v: Value) -> Result {
+async fn save_term(s: Shared, table: &'static str, id: Option<i64>, mut v: Value) -> Result {
     if !v.is_object() {
         return Err(bad());
     }
     let mut db = s.db.begin().await?;
     if let Some(i) = id {
-        let (name, slug): (String, String) = sqlx::query_as(&format!(
+        let (name, slug): (String, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT name,slug FROM {table} WHERE id=? FOR UPDATE"
-        ))
+        )))
         .bind(i)
         .fetch_one(&mut *db)
         .await?;
@@ -485,9 +492,9 @@ async fn save_term(s: Shared, table: &str, id: Option<i64>, mut v: Value) -> Res
         }
     }
     let name = required(&v, "name", 64)?;
-    let existing: Option<super::blog::TaxonomyRow> = sqlx::query_as(&format!(
+    let existing: Option<super::blog::TaxonomyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id,name,slug FROM {table} WHERE name=? AND id<>? LIMIT 1 FOR UPDATE"
-    ))
+    )))
     .bind(name)
     .bind(id.unwrap_or(0))
     .fetch_optional(&mut *db)
@@ -500,20 +507,24 @@ async fn save_term(s: Shared, table: &str, id: Option<i64>, mut v: Value) -> Res
     }
     let slug = slug(&mut db, table, name, &v, id).await?;
     let key = if let Some(i) = id {
-        sqlx::query(&format!("UPDATE {table} SET name=?,slug=? WHERE id=?"))
-            .bind(name)
-            .bind(&slug)
-            .bind(i)
-            .execute(&mut *db)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET name=?,slug=? WHERE id=?"
+        )))
+        .bind(name)
+        .bind(&slug)
+        .bind(i)
+        .execute(&mut *db)
+        .await?;
         i
     } else {
-        sqlx::query(&format!("INSERT INTO {table}(name,slug) VALUES(?,?)"))
-            .bind(name)
-            .bind(&slug)
-            .execute(&mut *db)
-            .await?
-            .last_insert_id() as i64
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table}(name,slug) VALUES(?,?)"
+        )))
+        .bind(name)
+        .bind(&slug)
+        .execute(&mut *db)
+        .await?
+        .last_insert_id() as i64
     };
     db.commit().await?;
     if id.is_some() {
@@ -521,23 +532,30 @@ async fn save_term(s: Shared, table: &str, id: Option<i64>, mut v: Value) -> Res
     }
     Ok(ok(json!({"id":key,"name":name,"slug":slug})))
 }
-async fn delete_term(s: Shared, table: &str, id: i64, q: Force) -> Result {
+async fn delete_term(s: Shared, table: &'static str, id: i64, q: Force) -> Result {
     let mut db = s.db.begin().await?;
-    sqlx::query(&format!("SELECT id FROM {table} WHERE id=? FOR UPDATE"))
-        .bind(id)
-        .fetch_one(&mut *db)
-        .await?;
-    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {}=?", usage(table)))
-        .bind(id)
-        .fetch_one(&mut *db)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {table} WHERE id=? FOR UPDATE"
+    )))
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
+    let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM {}=?",
+        usage(table)
+    )))
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
     if n > 0 && !q.force {
         return Err(ApiError::conflict("仍有文章关联").with_detail(json!({"post_count":n})));
     }
-    sqlx::query(&format!("DELETE FROM {table} WHERE id=?"))
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM {table} WHERE id=?"
+    )))
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
     db.commit().await?;
     crate::indexer::schedule_posts(s);
     Ok(ok(Value::Null))

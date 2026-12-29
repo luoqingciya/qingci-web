@@ -153,7 +153,10 @@ async fn rebuild_locked(
             let query = format!("{sql} > ? ORDER BY 1 LIMIT 50");
             loop {
                 let rows: Vec<(i64, sqlx::types::Json<Value>)> =
-                    sqlx::query_as(&query).bind(after).fetch_all(&s.db).await?;
+                    sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
+                        .bind(after)
+                        .fetch_all(&s.db)
+                        .await?;
                 let Some(last) = rows.last() else { break };
                 after = last.0;
                 total += rows.len();
@@ -217,10 +220,12 @@ pub async fn sync_post(state: Arc<AppState>, id: i64) {
     let update = tokio::spawn(async move {
         let _permit = permit;
         let _lock = LOCK.lock().await;
-        let row = sqlx::query_as::<_, (i64, sqlx::types::Json<Value>)>(&format!("{POSTS}=?"))
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await;
+        let row = sqlx::query_as::<_, (i64, sqlx::types::Json<Value>)>(sqlx::AssertSqlSafe(
+            format!("{POSTS}=?"),
+        ))
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await;
         let req = match row {
             Ok(Some((_, doc))) => m
                 .request(Method::POST, "/indexes/posts/documents")

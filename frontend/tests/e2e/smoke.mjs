@@ -68,6 +68,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const SHOT_DIR = process.env.E2E_SHOT_DIR || join(REPO_ROOT, '_smoke', 'visual')
 const ADMIN_SHOTS = [
   { name: 'admin-dashboard', path: '/admin/dashboard' },
+  { name: 'admin-analytics', path: '/admin/analytics', width:1440 },
   { name: 'admin-posts', path: '/admin/posts' },
   { name: 'admin-shares', path: '/admin/shares' },
   { name: 'admin-todos', path: '/admin/todos' },
@@ -363,6 +364,80 @@ async function checkRequestProtection(sessionId) {
   console.log('访问防护规则、429 等待时间、自动限制与手动解除：OK')
 }
 
+async function checkEngagement(sessionId, post) {
+  const run = expression => evaluate(sessionId, expression)
+  const go = path => send('Page.navigate', { url: APP + path }, sessionId)
+  const wait = (expression, label) => waitFor(sessionId, expression, label)
+  const mobile = async (name, selector) => {
+    await send('Emulation.setDeviceMetricsOverride', { width:375, height:812, deviceScaleFactor:1, mobile:true }, sessionId)
+    try {
+      await run(`document.querySelector('${selector}').scrollIntoView({block:'center',behavior:'instant'})`)
+      await sleep(400)
+      if (await run('document.documentElement.scrollWidth > innerWidth')) throw new Error(name + ' 手机页面横向溢出')
+      if (process.env.E2E_SHOT_DIR) {
+        mkdirSync(SHOT_DIR, { recursive: true })
+        const shot = await send('Page.captureScreenshot', { format:'png', captureBeyondViewport:false }, sessionId)
+        writeFileSync(join(SHOT_DIR, name + '-mobile.png'), Buffer.from(shot.data, 'base64'))
+      }
+    } finally { await send('Emulation.clearDeviceMetricsOverride', {}, sessionId) }
+  }
+  const submit = body => run(`fetch('/api/v1/blog/comments', {
+    credentials:'omit', method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({post_id:${post.id}, nickname:'测试读者', email:'reader@example.org', body:${JSON.stringify(body)}})
+  }).then(r => r.status)`)
+  const checkList = async count => {
+    const response = await run(`fetch('/api/v1/blog/posts/${post.id}/comments', {credentials:'omit'}).then(r => r.json())`)
+    const list = response.data
+    if (list?.total !== count || list.items.length !== count || list.items.some(item =>
+      Object.keys(item).sort().join(',') !== 'body,created_at,id,nickname' || item.body !== '这是一条测试留言')) {
+      throw new Error('公开留言显示或隐私校验失败')
+    }
+  }
+  await go('/blog/' + encodeURIComponent(post.slug))
+  await wait("document.querySelector('.comments .empty')", '文章留言')
+  for (const path of ['blog/admin/comments?status=0', 'blog/admin/comment-filter', 'analytics/summary?days=7']) {
+    const status = await run(`fetch('/api/v1/${path}', {credentials:'omit'}).then(r => r.status)`)
+    if (status !== 401) throw new Error('匿名访问管理接口的状态异常 ' + path + ' ' + status)
+  }
+  await mobile('article-comments', '.comments')
+  await run(setInputBySelector('.comments [autocomplete=nickname]', '测试读者'))
+  await run(setInputBySelector('.comments [type=email]', 'reader@example.org'))
+  await run(setTextarea('.comments textarea', '这是一条测试留言'))
+  await run(clickSelector('.comments form button'))
+  await wait("document.querySelector('.comments .receipt')", '提交后等待审核')
+  if (await submit('这是一条测试留言') !== 200) throw new Error('重复提交回执异常')
+  await checkList(0)
+  await go('/admin/comments')
+  await wait("document.querySelector('.review details')?.textContent.includes('reader@example.org') && document.querySelector('.review a')", '审核队列')
+  await mobile('admin-comments', '.review')
+  await run(clickSelector('details.rules summary'))
+  await wait("document.querySelector('.rules textarea:enabled')", '加载过滤词')
+  await run(setTextarea('.rules textarea', '推销\n推 销'))
+  await run(clickSelector('.rules form button'))
+  await wait("document.querySelector('.rules summary').innerText.includes('1 个过滤词')", '过滤词去重')
+  if (await submit('请联系我推 销') !== 400) throw new Error('自定义过滤词未生效')
+  await run(clickSelector('.review .button--primary'))
+  await wait("document.body.innerText.includes('暂无待审核')", '通过留言')
+  await checkList(1)
+  await run(clickByText('已通过'))
+  await wait("document.querySelector('.review .buttons')?.innerText.includes('撤下')", '已通过队列')
+  await run(clickByText('撤下'))
+  await wait("document.body.innerText.includes('暂无已通过')", '撤下留言')
+  await checkList(0)
+  await run(clickByText('已拒绝'))
+  await wait("document.querySelector('.review [aria-label=删除留言]')", '已拒绝队列')
+  await run(clickSelector('.review [aria-label=删除留言]'))
+  await wait("document.querySelector('.dialog__actions')", '确认删除留言')
+  await run(clickByText('永久删除'))
+  await wait("document.body.innerText.includes('暂无已拒绝')", '删除已拒绝留言')
+  await go('/admin/analytics')
+  await wait("document.querySelector('.trend canvas') && document.querySelector('.rankings ol')?.innerText.includes('端到端搜索测试')", '浏览统计图和热门文章')
+  await mobile('admin-analytics', '.trend')
+  await run(clickByText('30 天'))
+  await wait("document.querySelectorAll('.trend tbody tr').length === 30", '切换统计周期')
+  console.log('文章留言、匿名权限、人工审核、撤下、邮箱隐私及浏览统计：OK')
+}
+
 async function checkSettingsNavigation(sessionId) {
   const recent = await evaluate(sessionId, `(async () => {
     const { data } = await (await fetch('/api/v1/auth/me')).json()
@@ -389,6 +464,11 @@ async function checkSettingsNavigation(sessionId) {
   } finally {
     await send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
   }
+  const police = '[aria-label="显示公安备案"]'
+  await evaluate(sessionId, clickSelector(police))
+  await waitFor(sessionId, "document.querySelector('.beian-body [aria-label=备案图标地址]')", '展开备案图标设置')
+  await evaluate(sessionId, clickSelector(police))
+  await waitFor(sessionId, "!document.querySelector('.beian-body') && !document.querySelector('.tab-dot')", '还原备案开关并收起')
   const footer = '#settings-panel input[placeholder*="©"]'
   await evaluate(sessionId, setInputBySelector(footer, '页脚草稿'))
   await evaluate(sessionId, clickSelector('#settings-tab-about'))
@@ -446,6 +526,10 @@ async function checkSettingsFailure(sessionId) {
     await evaluate(sessionId, clickByText('确认保存'))
   }
   const saved = "document.querySelector('.settings-head [role=status]')?.innerText.includes('全部已保存')"
+  await evaluate(sessionId, setInputBySelector(tagline, original + '改'))
+  await waitFor(sessionId, "document.querySelector('.settings-head [role=status]')?.innerText.includes('未保存')", '识别修改')
+  await evaluate(sessionId, setInputBySelector(tagline, original))
+  await waitFor(sessionId, saved, '恢复原值自动移除改动')
   await evaluate(sessionId, setInputBySelector(tagline, original === 'test' ? 'test2' : 'test'))
   await evaluate(sessionId, clickSelector(toggle))
   await send('Network.enable', {}, sessionId)
@@ -1486,9 +1570,11 @@ async function main() {
       const created = await post('/api/v1/blog/admin/posts', { title: '端到端搜索测试', content: '端到端正文' })
       if (created.code !== 0) return false
       const result = await post('/api/v1/blog/admin/posts/' + created.data.id + '/publish', { status: 1 })
-      return result.code === 0
+      return result.code === 0 && created.data
     })()`)
     if (!seeded) throw new Error('无法发布测试文章')
+
+    await checkEngagement(sessionId, seeded)
 
     // 27) 博客搜索页（规划书第十二章）
     //

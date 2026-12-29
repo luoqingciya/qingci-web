@@ -37,7 +37,7 @@ docker compose exec -T api qingci-gateway status
 
 - [ ] `docker compose ps` 显示 `api` 与 `web`（以及启用的 `mysql` / `meilisearch`）均为 `Up (healthy)`。
 - [ ] `web` 端口仅绑定回环或预期网关（默认 `127.0.0.1:8080->80/tcp`），未将 `api:8001` 或 `mysql:3306` 直接暴露到公网。
-- [ ] `check-db` 返回数据库版本 `b92688773307`，`/api/v1/health/db` 成功。版本更旧请先用 v1.3.9 完成数据库迁移。
+- [ ] `check-db` 返回数据库版本 `qc_20261228_01`，`/api/v1/health/db` 成功。早于 `b92688773307` 的数据库需先通过 v1.3.9 升级。
 - [ ] 已验证 `uploads_data` 持久化卷正常挂载到 `api:/app/uploads` 与 `web:/data/uploads:ro`，`sites_data`、`drops_data`、`certs_data` 也已挂载。
 - [ ] 已保留本次升级前 MySQL 备份（含 `Dump completed`），且宿主机定时备份与容器 CLI 清理任务（`purge-snapshots` / `purge-sessions` / `notify-todo-due`）均已开启。
 - [ ] 启用 [Git 仓库备份](git-backup.md) 时检查私有卷、Git 子域证书和 `/healthz`，测试推送、归档，并下载一个文件克隆到新目录核对分支与标签。验证重复推送和周期内变更后恢复原状均不会产生额外的定时备份。
@@ -63,6 +63,8 @@ docker compose exec -T api qingci-gateway status
 - [ ] **网关健康检查**　`GET /api/v1/health` 的 `data.server` 为 `rust`，`GET /api/v1/health/db` 的 `data.database` 为 `up`。
 - [ ] 网页、代理、监控和脚本统一使用 `/api/v1/`，终端能连接 `/api/v1/shell/ws`，访问旧版和未知版本的接口返回 404。
 - [ ] **认证与 CSRF**：真实 HTTPS 下完成 Passkey / 密码登录、保存一次站点设置（验证外层 `X-Forwarded-Proto` 下 网关能识别携带 Cookie 的同源写请求）。
+- [ ] **留言审核** 验证过滤词、重复提交、审核前隐藏、通过后展示和撤下后隐藏。确认访客响应无邮箱，未登录无法访问审核与统计接口。
+- [ ] **浏览统计** 查看公开页面与文章后核对当日数据和热门文章。首次升级从启用后开始累计，旧文章阅读总量不回填到历史趋势。
 - [ ] **内容与上传**：发布一篇文章与一条动态，前台可见且封面图/正文图（静态 WebP 压缩与缩略图）正常加载（若含 SVG 则带 `sandbox` CSP）。
 - [ ] **考试闭环与隐私**：新建考试并导入题目与名单 → 手机浏览器端弹出知情同意（拒权可降级继续作答）→ 开考作答与交卷 → 后台可查看抓拍（经 `/api/v1/exam/proctor/snapshots/{id}/file`）与统计/四格式导出（Excel / CSV / JSON / PDF）。
 - [ ] **搜索（若启用）**：已跑 `docker compose exec api qingci-gateway rebuild-search`，可正常搜索文章并验证中文分词。

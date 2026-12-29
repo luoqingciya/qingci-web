@@ -384,10 +384,10 @@ struct Signals {
     answered: i64,
 }
 pub(super) async fn overview(db: &mut Db, e: &Exam, include_ids: bool) -> Result<Value> {
-    let submissions: Vec<submission::Submission> = sqlx::query_as(&format!(
+    let submissions: Vec<submission::Submission> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{} WHERE s.exam_id=? ORDER BY s.id",
         submission::SUB_SQL
-    ))
+    )))
     .bind(e.id)
     .fetch_all(&mut *db)
     .await?;

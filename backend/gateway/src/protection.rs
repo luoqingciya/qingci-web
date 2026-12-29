@@ -74,6 +74,7 @@ impl Policy {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Group {
+    Comment,
     Content,
     Search,
     Api,
@@ -102,6 +103,8 @@ fn group(path: &str, query: Option<&str>) -> Option<Group> {
         "/health" | "/health/db" | "/gateway/health" | "/gateway/auth/verify" => None,
         r if r.starts_with("/exam/take/") => None,
         "/search" => Some(Group::Search),
+        "/blog/comments" => Some(Group::Comment),
+        "/analytics/views" => Some(Group::Content),
         "/blog/posts" | "/share/shares" if query.is_some_and(has_keyword) => Some(Group::Search),
         "/home/config" | "/platform/modules" => Some(Group::Bootstrap),
         "/platform/portal" | "/home/about" => Some(Group::Content),
@@ -138,6 +141,7 @@ struct Client {
     last: u64,
     content: Bucket,
     search: Bucket,
+    comment: Bucket,
     api: Bucket,
     bootstrap: Bucket,
     strikes: u64,
@@ -162,6 +166,12 @@ impl Client {
             return self.until - now;
         }
         // Search has its own tighter budget, but successful queries also consume content quota.
+        if group == Group::Comment {
+            let wait = self.comment.wait(now, 3, 3);
+            if wait > 0 {
+                return wait;
+            }
+        }
         let search_wait = if group == Group::Search {
             self.search.wait(now, policy.search_per_minute, 6)
         } else {
@@ -331,7 +341,7 @@ impl Protection {
         ip: IpAddr,
     ) -> Option<Response> {
         let group = group(path, query)?;
-        let collector = matches!(group, Group::Content | Group::Search)
+        let collector = matches!(group, Group::Content | Group::Search | Group::Comment)
             && headers
                 .get(header::USER_AGENT)
                 .is_some_and(|agent| COLLECTOR.is_match(agent.as_bytes()));
@@ -375,6 +385,20 @@ fn reject(error: ApiError, retry: Option<u64>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_quota_is_separate_from_reading() {
+        let mut c = Client::default();
+        let policy = Policy::default();
+        let group = group("/api/v1/blog/comments", None).unwrap();
+        assert_eq!(group, Group::Comment);
+        for _ in 0..3 {
+            assert_eq!(c.admit(group, 0, policy), 0);
+        }
+        assert_eq!(c.admit(group, 0, policy), 20_000);
+        assert_eq!(c.admit(Group::Content, 1, policy), 0);
+        assert_eq!(c.admit(group, 20_000, policy), 0);
+    }
 
     #[test]
     fn refill_and_cooldown_do_not_extend_on_retry() {

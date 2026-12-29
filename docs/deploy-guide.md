@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.20。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.21。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.20-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.20-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.20-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.21-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.21-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.21-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.20
+version=v1.3.21
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -252,7 +252,7 @@ docker compose exec -T api qingci-gateway rebuild-search
 
 ## 五、升级和回退
 
-纯 Rust 服务可直接接管已迁移到 v1.3.9 数据库结构的站点。旧库请先在原版本备份，然后用 v1.3.9 升级至 `b92688773307`，核验后再切换服务。保留原 `SECRET_KEY`、`FERNET_KEY`、RP 配置和数据卷。详细步骤见[数据库说明](database.md)。
+升级前备份旧数据库。当前网关执行 `migrate` 时从 `b92688773307` 自动增量升级到 `qc_20261228_01`，创建留言和浏览统计表。更早的库需先用 v1.3.9 升级至 `b92688773307` 并核验。回退到只识别旧结构的版本需同步恢复升级前数据库快照。保留原 `SECRET_KEY`、`FERNET_KEY`、RP 配置和数据卷。详细步骤见[数据库说明](database.md)。
 
 1. 核对 [上线清单](launch-checklist.md)，保存当前镜像版本和完整数据备份。**沿用原部署目录、配置文件、项目名和卷**。先核对编排差异，保留自定义网络、端口和覆盖文件。勿执行 `down -v`。
 2. 离线升级按第三节校验并解开新版工具包，保留镜像包，执行 `bash install-offline.sh allinone upgrade` 或 `bash install-offline.sh compose upgrade`。一体化原容器须处于运行状态。分容器升级前请自行完成数据库快照。

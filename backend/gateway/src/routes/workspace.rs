@@ -102,7 +102,7 @@ async fn list_page<T>(
     fields: &'static str,
     table: &'static str,
     sort: &str,
-    filters: impl Fn(&mut QueryBuilder<'_, MySql>),
+    filters: impl Fn(&mut QueryBuilder<MySql>),
     payload: impl Fn(T) -> Value,
 ) -> Reply
 where

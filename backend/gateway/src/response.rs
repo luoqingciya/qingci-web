@@ -152,6 +152,9 @@ impl PageParams {
             page_size = MAX_PAGE_SIZE;
         }
 
+        if page > i64::MAX / page_size {
+            return Err(ApiError::param_invalid("页码超出范围"));
+        }
         let sort_by = raw.sort_by.as_deref().and_then(|s| {
             let trimmed = s.trim();
             if trimmed.is_empty() || trimmed.chars().count() > 64 {

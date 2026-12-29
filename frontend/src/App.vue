@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { recordPage } from './api/engagement'
 import AppBackground from './components/AppBackground.vue'
 import PageState from './components/PageState.vue'
 import { beginPage, refreshPageMeta, setPageMeta, updateBrand } from './composables/usePageMeta'
@@ -39,6 +40,9 @@ watch([() => route.path, () => route.name, moduleClosed], () => {
   if (moduleClosed.value) setPageMeta({ title: '该板块暂未开放' })
 }, { immediate:true })
 watch(() => route.query, refreshPageMeta)
+watch([() => route.path, () => site.modulesReady], () => {
+  if (site.modulesReady && !moduleClosed.value) recordPage(route.name)
+}, { immediate: true, flush: 'post' })
 onUnmounted(() => {
   window.removeEventListener('offline',networkChanged)
   window.removeEventListener('online',networkChanged)

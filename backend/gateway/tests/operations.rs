@@ -69,14 +69,18 @@ async fn ops_roundtrip() {
         "ssl_dns_accounts",
         "ssl_certificates",
     ] {
-        sqlx::query(&format!("CREATE TEMPORARY TABLE ops_test_{t} LIKE {t}"))
-            .execute(&db)
-            .await
-            .unwrap();
-        sqlx::query(&format!("ALTER TABLE ops_test_{t} RENAME TO {t}"))
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TEMPORARY TABLE ops_test_{t} LIKE {t}"
+        )))
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE ops_test_{t} RENAME TO {t}"
+        )))
+        .execute(&db)
+        .await
+        .unwrap();
     }
     sqlx::query("INSERT INTO users(id,username,display_name,created_at) VALUES(1,'ops','ops',UTC_TIMESTAMP())").execute(&db).await.unwrap();
     sqlx::query("INSERT INTO sessions(user_id,token_hash,expires_at,created_at) VALUES(1,?,UTC_TIMESTAMP()+INTERVAL 1 DAY,UTC_TIMESTAMP())").bind(sha256_hex("ops-test")).execute(&db).await.unwrap();

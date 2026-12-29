@@ -198,12 +198,12 @@ pub(super) fn resolve_post_sort_col(sort_by: Option<&str>) -> &'static str {
     }
 }
 
-fn push_post_filters<'a>(
-    qb: &mut QueryBuilder<'a, MySql>,
+fn push_post_filters(
+    qb: &mut QueryBuilder<MySql>,
     now: NaiveDateTime,
     category_id: Option<i64>,
     tag_id: Option<i64>,
-    keyword: Option<&'a str>,
+    keyword: Option<&str>,
 ) {
     if tag_id.is_some() {
         qb.push(" INNER JOIN post_tags pt ON pt.post_id = p.id");
@@ -313,9 +313,10 @@ pub async fn list_posts(
     Ok(page_response(items, total, &params))
 }
 
-pub async fn get_post(
+pub(crate) async fn get_post(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
+    client: crate::identity::Client,
 ) -> Result<Json<Value>, ApiError> {
     let now = Utc::now().naive_utc();
     let post: Option<PostDetailRow> = sqlx::query_as(
@@ -425,6 +426,10 @@ pub async fn get_post(
             .map_err(|e| ApiError::internal(format!("load related posts failed: {e}")))?
     };
 
+    // Count one successful article fetch. Statistics must never block article delivery.
+    if let Err(e) = super::analytics::record(&state, &client, "blog-post", post.id).await {
+        tracing::warn!("浏览统计写入失败: {e:?}");
+    }
     Ok(ok(json!({
         "id": post.id,
         "title": post.title,

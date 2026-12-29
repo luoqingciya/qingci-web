@@ -55,7 +55,7 @@ function onToggle(key: ModuleBoolKey, event: Event): void {
       <div class="st-card__head-info">
         <h2 class="st-card__title">平台功能模块开关</h2>
         <p class="st-card__desc">
-          按需启停各板块，关闭后前台导航栏将自动隐藏对应入口（由 Rust 网关持久化至 <code>ops_kv_state</code>）。修改后点击全局「保存」生效。
+          关闭模块后，前台导航会隐藏对应入口。
         </p>
       </div>
     </div>
@@ -84,9 +84,6 @@ function onToggle(key: ModuleBoolKey, event: Event): void {
           </label>
         </div>
         <p class="mod-card__desc">{{ item.desc }}</p>
-        <span class="mod-card__state" :class="modules[item.key] ? 'is-on' : 'is-off'">
-          {{ modules[item.key] ? '已启用' : '已停用' }}
-        </span>
       </div>
     </div>
   </section>
@@ -139,21 +136,4 @@ function onToggle(key: ModuleBoolKey, event: Event): void {
   color: var(--color-text-muted);
 }
 
-.mod-card__state {
-  align-self: flex-start;
-  padding: 0.14rem 0.5rem;
-  border-radius: var(--radius-pill);
-  font-size: 0.68rem;
-  font-weight: 500;
-}
-
-.mod-card__state.is-on {
-  background: var(--color-ok-bg);
-  color: var(--color-ok);
-}
-
-.mod-card__state.is-off {
-  background: var(--color-surface-soft);
-  color: var(--color-text-dim);
-}
 </style>

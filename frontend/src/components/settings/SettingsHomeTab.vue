@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import type { PlatformModules } from '../../api/platform'
+import { moduleLabels } from './moduleLabels'
 import { Clock3, Quote, Shuffle } from '@lucide/vue'
 import type { HomeWidget } from '../../api/types'
 import { WIDGET_LABELS, WIDGETS } from '../../utils/homeWidgets'
@@ -12,12 +15,15 @@ const options = {
 
 const props = defineProps<{
   widgets: HomeWidget[]
-  homeMode: 'classic' | 'portal'
+  modules: PlatformModules
   heroImages: string[]
   heroUploading: boolean
 }>()
 
+const homeMode = computed(() => props.modules.enable_portal ? props.modules.home_mode : 'classic')
+
 const emit = defineEmits<{
+  openModules: []
   updateWidgets: [keys: HomeWidget[]]
   updateHomeMode: [mode: 'classic' | 'portal']
   uploadHero: [files: File[]]
@@ -35,7 +41,11 @@ function toggleWidget(key: HomeWidget) {
 
 <template>
   <div class="st-stack">
-    <!-- 主站首页形态 -->
+    <p v-if="!modules.enable_portal || !modules.enable_blog" class="st-hint">
+      <template v-if="!modules.enable_portal">{{ moduleLabels.enable_portal }}已关闭，首页暂用经典模式。</template>
+      <template v-if="!modules.enable_blog">{{ moduleLabels.enable_blog }}已关闭，随机文章挂件暂时隐藏。</template>
+      <button type="button" class="button button--sm" @click="emit('openModules')">管理模块</button>
+    </p>
     <section class="st-card">
       <div class="st-card__head">
         <div class="st-card__head-info">
@@ -73,6 +83,7 @@ function toggleWidget(key: HomeWidget) {
           :class="{ 'is-active': homeMode === 'portal' }"
           type="button"
           :aria-pressed="homeMode === 'portal'"
+          :disabled="!modules.enable_portal"
           @click="emit('updateHomeMode', 'portal')"
         >
           <div class="mode-wireframe" aria-hidden="true">
@@ -113,7 +124,7 @@ function toggleWidget(key: HomeWidget) {
             <span class="st-hint">{{ options[key].hint }}</span>
           </span>
           <input type="checkbox" class="st-switch__input" :aria-label="WIDGET_LABELS[key]"
-            :checked="widgets.includes(key)" @change="toggleWidget(key)" />
+            :disabled="key === 'random' && !modules.enable_blog" :checked="widgets.includes(key)" @change="toggleWidget(key)" />
           <span class="st-switch__track"><span class="st-switch__thumb" /></span>
         </label>
       </div>
@@ -176,6 +187,7 @@ function toggleWidget(key: HomeWidget) {
 
 <style scoped src="./settings-shared.css"></style>
 <style scoped>
+.mode-card:disabled { opacity: 0.58; cursor: not-allowed; }
 .widget-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));

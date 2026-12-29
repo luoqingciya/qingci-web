@@ -173,11 +173,13 @@ pub(super) async fn verify(app: &Router, cookie: &str, pool: &MySqlPool) {
         ("categories", "slug"),
         ("exams", "token"),
     ] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE {field} LIKE ?"))
-            .bind(format!("{key}%"))
-            .execute(&mut *tx)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE {field} LIKE ?"
+        )))
+        .bind(format!("{key}%"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     }
     tx.commit().await.unwrap();
 

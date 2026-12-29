@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
+import { changedKeys } from '../utils/configChanges'
 import { moduleLabels } from './settings/moduleLabels'
 
 const labels: Record<string,string> = {
@@ -26,7 +27,7 @@ function display(val: unknown): string {
 }
 function review(before: Record<string,unknown>, after: Record<string,unknown>) {
   if (!modal.value || resolve) return Promise.resolve(false)
-  rows.value = Object.keys(after).filter(k => JSON.stringify(before[k]) !== JSON.stringify(after[k])).map(k => {
+  rows.value = changedKeys(before, after).map(k => {
     const masked = /password|secret|^ai_api_key$|webhook_url|ai_base_url/i.test(k)
       || (/url|path/i.test(k) && [before[k],after[k]].some(v => /[?@#]/.test(String(v))))
     return { name: labels[k] ?? k, before: masked ? '已隐藏' : display(before[k]), after: masked ? (after[k] ? '将更新（已隐藏）' : '将清空') : display(after[k]) }

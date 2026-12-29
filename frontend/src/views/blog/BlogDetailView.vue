@@ -7,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '../../api/client'
 import { fetchPost } from '../../api/blog'
 import type { PostDetail } from '../../api/types'
+import ArticleComments from '../../components/ArticleComments.vue'
 import ReaderTools from '../../components/ReaderTools.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import CoverImage from '../../components/CoverImage.vue'
@@ -318,6 +319,8 @@ watch(slug, load)
           </li>
         </ul>
       </section>
+
+      <ArticleComments :key="post.id" :post-id="post.id" />
 
       <button class="post__back link" type="button" @click="returnToList">
         ← 返回{{ backLabel }}

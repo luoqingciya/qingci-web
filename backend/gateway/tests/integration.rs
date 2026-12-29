@@ -54,7 +54,7 @@ async fn reset_tables(pool: &MySqlPool) {
         "shares",
         "site_config",
     ] {
-        sqlx::query(&format!("TRUNCATE TABLE `{tbl}`"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE TABLE `{tbl}`")))
             .execute(&mut *conn)
             .await
             .expect("truncate");

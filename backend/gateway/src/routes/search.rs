@@ -448,11 +448,7 @@ struct Post {
     published_at: NaiveDateTime,
 }
 
-fn matching_posts<'a>(
-    select: &str,
-    pattern: &'a str,
-    now: NaiveDateTime,
-) -> QueryBuilder<'a, MySql> {
+fn matching_posts(select: &str, pattern: &str, now: NaiveDateTime) -> QueryBuilder<MySql> {
     let mut sql = QueryBuilder::new(select.to_owned());
     sql.push(" FROM posts WHERE status = 1 AND published_at <= ")
         .push_bind(now)

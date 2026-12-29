@@ -121,7 +121,7 @@ fn row_json(r: &MySqlRow) -> ResultValue {
     }
     Ok(out)
 }
-async fn kv(s: &AppState, key: &str) -> ResultValue {
+pub(crate) async fn kv(s: &AppState, key: &str) -> ResultValue {
     let raw: Option<String> =
         sqlx::query_scalar("SELECT value_json FROM ops_kv_state WHERE `key`=?")
             .bind(key)
@@ -135,7 +135,7 @@ async fn kv(s: &AppState, key: &str) -> ResultValue {
         None => Ok(json!({})),
     }
 }
-async fn set_kv(
+pub(crate) async fn set_kv(
     conn: &mut sqlx::MySqlConnection,
     key: &str,
     value: &Value,

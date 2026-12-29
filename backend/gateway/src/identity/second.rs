@@ -122,11 +122,13 @@ pub(super) async fn disable(
     let user = locked_user(&mut tx, Some((&actor, &client))).await?;
     let mut tx = step_up(tx, &user, Step::parse(body)?).await?;
     for table in ["totp_secrets", "recovery_codes", "pending_2fa_tokens"] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE user_id=?"))
-            .bind(user.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE user_id=?"
+        )))
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
     }
     tx.commit().await.map_err(db)?;
     Ok(private_response(Value::Null))

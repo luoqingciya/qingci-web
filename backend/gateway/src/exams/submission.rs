@@ -87,19 +87,21 @@ impl Answer {
 async fn answers(db: &mut Db, sid: i64) -> Result<Vec<Answer>> {
     // A concurrent save may have committed while we waited on the submission lock.
     // Use a current read, including under MySQL's default REPEATABLE READ.
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{ANS_SQL} WHERE a.submission_id=? ORDER BY q.order_no,q.id FOR SHARE OF a"
-    ))
+    )))
     .bind(sid)
     .fetch_all(db)
     .await?)
 }
 async fn locked(db: &mut Db, sid: i64) -> Result<Submission> {
-    sqlx::query_as(&format!("{SUB_SQL} WHERE s.id=? FOR UPDATE OF s"))
-        .bind(sid)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(not_found)
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SUB_SQL} WHERE s.id=? FOR UPDATE OF s"
+    )))
+    .bind(sid)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(not_found)
 }
 fn signature(secret: &str, body: &[u8]) -> Hmac<Sha256> {
     // Existing tokens use the UTF-8 hex representation of the derived key.
@@ -505,9 +507,9 @@ pub(super) async fn result(
     if e.status == 0 {
         return Err(not_found());
     }
-    let mut a: Submission = sqlx::query_as(&format!(
+    let mut a: Submission = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SUB_SQL} WHERE s.exam_id=? AND p.student_no=? FOR UPDATE OF s"
-    ))
+    )))
     .bind(e.id)
     .bind(who.student_no.trim())
     .fetch_optional(&mut *tx)
@@ -576,7 +578,7 @@ async fn page(s: App, eid: i64, raw: RawPageQuery, pending_only: bool) -> Result
     let pattern = format!("%{}%", p.keyword.as_deref().unwrap_or_default());
     let filter =
         "WHERE s.exam_id=? AND (?=0 OR s.status=1) AND (p.name LIKE ? OR p.student_no LIKE ?)";
-    let total=sqlx::query_scalar(&format!("SELECT COUNT(*) FROM exam_submissions s JOIN exam_participants p ON p.id=s.participant_id {filter}")).bind(eid).bind(pending_only).bind(&pattern).bind(&pattern).fetch_one(&mut *db).await?;
+    let total=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM exam_submissions s JOIN exam_participants p ON p.id=s.participant_id {filter}"))).bind(eid).bind(pending_only).bind(&pattern).bind(&pattern).fetch_one(&mut *db).await?;
     let max_score = questions::sum(&questions::all(&mut db, eid).await?);
     let sql = SUB_SQL.replacen(
         "SELECT ",
@@ -584,15 +586,17 @@ async fn page(s: App, eid: i64, raw: RawPageQuery, pending_only: bool) -> Result
          needs_manual_review=1) pending, ",
         1,
     );
-    let rows = sqlx::query(&format!("{sql} {filter} ORDER BY s.id LIMIT ? OFFSET ?"))
-        .bind(eid)
-        .bind(pending_only)
-        .bind(&pattern)
-        .bind(&pattern)
-        .bind(p.limit())
-        .bind(p.offset())
-        .fetch_all(&mut *db)
-        .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{sql} {filter} ORDER BY s.id LIMIT ? OFFSET ?"
+    )))
+    .bind(eid)
+    .bind(pending_only)
+    .bind(&pattern)
+    .bind(&pattern)
+    .bind(p.limit())
+    .bind(p.offset())
+    .fetch_all(&mut *db)
+    .await?;
     let mut items = Vec::new();
     for r in rows {
         let a = Submission::from_row(&r)?;

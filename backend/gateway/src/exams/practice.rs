@@ -195,10 +195,10 @@ pub(super) async fn wrongbook(State(s): State<App>, Query(raw): Query<Key>) -> R
 }
 async fn owned(db: &mut Db, qid: i64, k: &str, lock: bool) -> Result<Question> {
     let lock = if lock { "FOR UPDATE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{Q_SQL} JOIN exams e ON e.id=q.exam_id JOIN wrong_questions w ON q.id=w.question_id
          WHERE q.id=? AND w.learner_key=? AND e.mode=1 AND e.deleted_at IS NULL {lock}"
-    ))
+    )))
     .bind(qid)
     .bind(k)
     .fetch_optional(db)

@@ -763,5 +763,29 @@ CREATE TABLE `wrong_questions` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 
+CREATE TABLE `post_comments` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `post_id` bigint NOT NULL,
+  `nickname` varchar(32) NOT NULL,
+  `email_encrypted` text NOT NULL,
+  `body` text NOT NULL,
+  `fingerprint` char(64) CHARACTER SET ascii NOT NULL,
+  `status` tinyint NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_comment_duplicate` (`post_id`,`fingerprint`),
+  KEY `ix_comments_post_status` (`post_id`,`status`,`id`),
+  KEY `ix_comments_queue` (`status`,`id`),
+  CONSTRAINT `fk_comments_post` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `page_visits` (
+  `day` date NOT NULL,
+  `page` varchar(24) CHARACTER SET ascii NOT NULL,
+  `post_id` bigint NOT NULL DEFAULT 0,
+  `visitor` binary(16) NOT NULL,
+  `views` bigint NOT NULL DEFAULT 1,
+  PRIMARY KEY (`day`,`page`,`post_id`,`visitor`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 INSERT INTO `site_config` VALUES (1,'qingci-web','记录与输出','[]','','© qingci-web','[]',0,NULL,'https://beian.miit.gov.cn/',0,NULL,NULL,NULL,UTC_TIMESTAMP(),NULL,NULL);
-INSERT INTO `alembic_version` VALUES ('b92688773307');
+INSERT INTO `alembic_version` VALUES ('qc_20261228_01');

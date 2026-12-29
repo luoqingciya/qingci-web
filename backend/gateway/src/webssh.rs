@@ -18,7 +18,7 @@ use axum::response::IntoResponse;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
+use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{client, ChannelId, ChannelMsg};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -209,9 +209,12 @@ impl client::Handler for SshClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let fp = server_public_key.fingerprint(HashAlg::Sha256).to_string();
+        let fp = server_public_key
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
         if let Some(ref expected) = self.expected_fingerprint {
             if expected != &fp {
                 let msg = format!(
@@ -489,11 +492,10 @@ async fn handle_socket(socket: WebSocket, app: Arc<AppState>, user_id: i64, hash
         return;
     }
 
-    let ssh_config = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        ..Default::default()
-    });
+    let mut config = client::Config::default();
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    config.keepalive_max = 3;
+    let ssh_config = Arc::new(config);
     let (fp_tx, fp_rx) = oneshot::channel();
     let handler = SshClientHandler {
         expected_fingerprint: params.expected_fingerprint.clone(),

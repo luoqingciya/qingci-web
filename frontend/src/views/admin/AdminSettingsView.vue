@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AdminTabBar from '../../components/AdminTabBar.vue'
 import { Globe2, Palette, PanelsTopLeft, Blocks, BookOpen, PanelBottom, Check, Save } from '@lucide/vue'
+import { changedKeys } from '../../utils/configChanges'
 import { moveTabFocus } from '../../utils/tabKeys'
 import ConfigReview from '../../components/ConfigReview.vue'
 /**
@@ -71,7 +72,6 @@ useSaveShortcut(saveButton)
 const uploading = ref(false)
 const heroUploading = ref(false)
 const iconUploading = ref(false)
-const iconError = ref(false)
 const faviconUploading = ref(false)
 const hasUpload = computed(() => uploading.value || heroUploading.value || iconUploading.value || faviconUploading.value)
 
@@ -101,12 +101,16 @@ const police = reactive({ enabled: false, number: '', link: '', icon: '' })
 const platformMods = reactive<PlatformModules>({ ...site.modules })
 const savedModulesSnapshot = ref<PlatformModules>({ ...platformMods })
 
-const dirty = ref(new Set<string>())
-function mark(field: string): void {
-  const next = new Set(dirty.value)
-  next.add(field)
-  dirty.value = next
-}
+const savedSite = ref<Record<string, unknown>>({})
+const dirty = computed(() => {
+  const fields = new Set<string>()
+  if (loading.value || loadError.value) return fields
+  for (const key of changedKeys(savedSite.value, siteValues())) fields.add(key)
+  for (const key of changedKeys({ ...savedModulesSnapshot.value }, { ...platformMods })) {
+    fields.add(key === 'home_mode' ? key : 'modules')
+  }
+  return fields
+})
 
 function tabHasDirty(tab: (typeof TABS)[number]): boolean {
   return tab.fields.some((f) => dirty.value.has(f))
@@ -132,25 +136,20 @@ function applyPreview(): void {
   applyThemeVars(buildThemeVars({ ...theme }))
 }
 
-function onThemeChange(): void {
-  mark('theme')
-  applyPreview()
-}
-
 function pickPreset(item: { accent: string; secondary: string }): void {
   theme.accent = item.accent
   theme.accent_secondary = item.secondary
-  onThemeChange()
+  applyPreview()
 }
 
 function clearBackground(): void {
   theme.background_image = null
-  onThemeChange()
+  applyPreview()
 }
 
 function onAccentPicked(event: Event, key: 'accent' | 'accent_secondary'): void {
   theme[key] = (event.target as HTMLInputElement).value
-  onThemeChange()
+  applyPreview()
 }
 
 async function onUploadBg(files: File[]): Promise<void> {
@@ -160,7 +159,7 @@ async function onUploadBg(files: File[]): Promise<void> {
   try {
     const result = await uploadFile(file, 'site_background')
     theme.background_image = result.url
-    onThemeChange()
+    applyPreview()
     toast.success('背景图已上传，记得保存')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '上传失败')
@@ -169,47 +168,21 @@ async function onUploadBg(files: File[]): Promise<void> {
   }
 }
 
-async function onUploadFavicon(files: File[]): Promise<void> {
+async function uploadIcon(files: File[], kind: 'site_icon' | 'beian_icon'): Promise<void> {
   const file = files[0]
   if (!file) return
-  faviconUploading.value = true
+  const pending = kind === 'site_icon' ? faviconUploading : iconUploading
+  pending.value = true
   try {
-    const result = await uploadFile(file, 'site_icon')
-    form.favicon = result.url
-    mark('favicon')
+    const { url } = await uploadFile(file, kind)
+    if (kind === 'site_icon') form.favicon = url
+    else police.icon = url
     toast.success('图标已上传，记得保存')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '图标上传失败')
   } finally {
-    faviconUploading.value = false
+    pending.value = false
   }
-}
-
-function clearFavicon(): void {
-  form.favicon = ''
-  mark('favicon')
-}
-
-async function onUploadPoliceIcon(files: File[]): Promise<void> {
-  const file = files[0]
-  if (!file) return
-  iconUploading.value = true
-  try {
-    const result = await uploadFile(file, 'beian_icon')
-    police.icon = result.url
-    iconError.value = false
-    mark('police')
-    toast.success('图标已上传，记得保存')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '图标上传失败')
-  } finally {
-    iconUploading.value = false
-  }
-}
-
-function onPoliceIconInput(): void {
-  iconError.value = false
-  mark('police')
 }
 
 async function onHeroUpload(files: File[]): Promise<void> {
@@ -219,7 +192,6 @@ async function onHeroUpload(files: File[]): Promise<void> {
   try {
     const result = await uploadFile(file, 'site_background')
     heroImages.value = [...heroImages.value, result.url].slice(0, 10)
-    mark('hero_images')
     toast.success('轮播图已上传，记得保存')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '上传失败')
@@ -234,12 +206,10 @@ function moveHeroImage(index: number, delta: number): void {
   const next = [...heroImages.value]
   ;[next[index], next[target]] = [next[target], next[index]]
   heroImages.value = next
-  mark('hero_images')
 }
 
 function removeHeroImage(index: number): void {
   heroImages.value = heroImages.value.filter((_, position) => position !== index)
-  mark('hero_images')
 }
 
 function addSocialLink(): void {
@@ -249,18 +219,15 @@ function addSocialLink(): void {
 
 function removeSocialLink(index: number): void {
   socialLinks.value = socialLinks.value.filter((_, position) => position !== index)
-  mark('social_links')
 }
 
 function onUpdateHomeMode(mode: 'classic' | 'portal'): void {
   if (platformMods.home_mode === mode) return
   platformMods.home_mode = mode
-  mark('home_mode')
 }
 
 function onToggleModule(key: ModuleBoolKey, value: boolean): void {
   platformMods[key] = value
-  mark('modules')
 }
 
 function fill(config: SiteConfig): void {
@@ -283,17 +250,20 @@ function fill(config: SiteConfig): void {
   police.number = config.police_number ?? ''
   police.link = config.police_link ?? ''
   police.icon = config.police_icon ?? ''
-  iconError.value = false
   applyPreview()
 }
 
-function snapshot() {
+function siteValues() {
   const selected = widgets.value.map(key => WIDGET_LABELS[key]).join('、') || '全部关闭'
-  return JSON.parse(JSON.stringify({
-    ...form, theme, home_widgets: selected, hero_images: heroImages.value, social_links: socialLinks.value, icp, police,
-  })) as Record<string, unknown>
+  return {
+    ...form, theme, home_widgets: selected, hero_images: heroImages.value, icp, police,
+    social_links: socialLinks.value.filter(link => link.name.trim() || link.url.trim()),
+  }
 }
-let savedSite: Record<string,unknown> = {}
+
+function snapshot(): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(siteValues()))
+}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -309,8 +279,7 @@ async function load(): Promise<void> {
     form.about_content = about.about_content
     Object.assign(platformMods, mods)
     savedModulesSnapshot.value = { ...mods }
-    savedSite = snapshot()
-    dirty.value = new Set()
+    savedSite.value = snapshot()
     saveFailed.value = false
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '加载失败'
@@ -374,23 +343,19 @@ async function save(): Promise<void> {
   const needModulesSave = fields.has('modules') || fields.has('home_mode')
   const needSiteSave = Object.keys(payload).length > 0
 
-  const before = { ...savedSite, ...savedModulesSnapshot.value }
+  const before = { ...savedSite.value, ...savedModulesSnapshot.value }
   const after = { ...snapshot(), ...platformMods }
   if (!await review.value?.review(before, after)) return
   saveFailed.value = false
   saving.value = true
   try {
-    const remaining = new Set(fields)
     const tasks: Promise<void>[] = []
     if (needSiteSave) {
       tasks.push(
         updateSiteConfig(payload).then((next) => {
           site.setConfig(next)
           fill(next)
-          savedSite = snapshot()
-          for (const key of fields) {
-            if (key !== 'modules' && key !== 'home_mode') remaining.delete(key)
-          }
+          savedSite.value = snapshot()
         }),
       )
     }
@@ -400,14 +365,11 @@ async function save(): Promise<void> {
           Object.assign(platformMods, saved)
           savedModulesSnapshot.value = { ...saved }
           site.setModules(saved)
-          remaining.delete('modules')
-          remaining.delete('home_mode')
         }),
       )
     }
     // 两个接口独立提交。等全部结束后再开放编辑，只重试尚未保存的分组。
     const results = await Promise.allSettled(tasks)
-    if (dirty.value === fields) dirty.value = remaining
     const failure = results.find(result => result.status === 'rejected')
     if (failure) throw failure.reason
     justSaved.value = true
@@ -476,7 +438,7 @@ onUnmounted(() => {
           v-if="!loading && !loadError"
           role="status"
           class="head__status"
-          :class="{ 'is-dirty': dirty.size, 'is-err': saveFailed }"
+          :class="{ 'is-dirty': dirty.size, 'is-err': saveFailed && dirty.size }"
         >
           <Check v-if="!dirty.size && !saving" :size="15" aria-hidden="true" />
           {{
@@ -545,9 +507,7 @@ onUnmounted(() => {
           v-show="activeTab === 'general'"
           :form="form"
           :favicon-uploading="faviconUploading"
-          @mark="mark"
-          @upload-favicon="onUploadFavicon"
-          @clear-favicon="clearFavicon"
+          @upload-favicon="uploadIcon($event, 'site_icon')"
         />
 
         <SettingsAppearanceTab
@@ -556,7 +516,7 @@ onUnmounted(() => {
           :uploading="uploading"
           :accent-preview="accentPreview"
           :presets="PRESET_ACCENTS"
-          @theme-change="onThemeChange"
+          @theme-change="applyPreview"
           @upload-bg="onUploadBg"
           @clear-bg="clearBackground"
           @pick-preset="pickPreset"
@@ -565,9 +525,10 @@ onUnmounted(() => {
 
         <SettingsHomeTab
           v-show="activeTab === 'home'"
-          :home-mode="platformMods.home_mode"
+          :modules="platformMods"
+          @open-modules="selectTab('modules')"
           :widgets="widgets"
-          @update-widgets="widgets = $event; mark('home_widgets')"
+          @update-widgets="widgets = $event"
           :hero-images="heroImages"
           :hero-uploading="heroUploading"
           @update-home-mode="onUpdateHomeMode"
@@ -576,7 +537,7 @@ onUnmounted(() => {
           @remove-hero="removeHeroImage"
         />
 
-        <SettingsAboutTab v-show="activeTab === 'about'" :form="form" @mark="mark" />
+        <SettingsAboutTab v-show="activeTab === 'about'" :form="form" />
 
         <SettingsFooterTab
           v-show="activeTab === 'footer'"
@@ -585,14 +546,9 @@ onUnmounted(() => {
           :icp="icp"
           :police="police"
           :icon-uploading="iconUploading"
-          :icon-error="iconError"
-          @mark="mark"
-          @upload-police-icon="onUploadPoliceIcon"
-          @police-icon-input="onPoliceIconInput"
-          @police-icon-error="iconError = true"
+          @upload-police-icon="uploadIcon($event, 'beian_icon')"
           @add-social="addSocialLink"
           @remove-social="removeSocialLink"
-          @social-change="mark('social_links')"
         />
 
         <SettingsModulesTab

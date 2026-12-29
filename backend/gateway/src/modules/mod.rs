@@ -67,6 +67,7 @@ pub fn spawn_background_tasks(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
         loop {
+            crate::routes::analytics::cleanup(&clean_state).await;
             pastes::cleanup_expired(&clean_state).await;
             fileshare::cleanup_expired(&clean_state).await;
             tokio::time::sleep(Duration::from_secs(900)).await;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Eye } from '@lucide/vue'
 import AdminHorizon from '../AdminHorizon.vue'
-import FileUploader from '../FileUploader.vue'
+import SettingsIconField from './SettingsIconField.vue'
 
 defineProps<{
   form: {
@@ -13,9 +13,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
-  mark: [field: string]
   uploadFavicon: [files: File[]]
-  clearFavicon: []
 }>()
 </script>
 
@@ -39,7 +37,6 @@ const emit = defineEmits<{
               type="text"
               maxlength="64"
               placeholder="例如：清辞"
-              @input="emit('mark', 'site_name')"
             />
           </label>
 
@@ -51,44 +48,15 @@ const emit = defineEmits<{
               type="text"
               maxlength="255"
               placeholder="一句简短的个人简介或标语"
-              @input="emit('mark', 'tagline')"
             />
           </label>
         </div>
 
-        <div class="st-field">
-          <span class="st-label">站点图标（Favicon）</span>
-          <div class="st-icon-row">
-            <span class="st-icon-preview">
-              <img :src="form.favicon || '/favicon.svg'" alt="站点图标预览" />
-            </span>
-            <input
-              v-model="form.favicon"
-              class="field__input st-icon-input" aria-label="站点图标地址"
-              type="text"
-              placeholder="图标地址，留空使用默认图标"
-              @input="emit('mark', 'favicon')"
-            />
-            <FileUploader
-              accept="image/png,image/svg+xml,image/x-icon,.ico"
-              :disabled="faviconUploading"
-              :label="faviconUploading ? '上传中…' : '上传图标'"
-              compact
-              @select="emit('uploadFavicon', $event)"
-            />
-            <button
-              v-if="form.favicon"
-              class="button button--sm"
-              type="button"
-              @click="emit('clearFavicon')"
-            >
-              清除
-            </button>
-          </div>
-          <p class="st-hint">
-            支持 PNG、SVG 或 ICO，建议尺寸 32 × 32 或 64 × 64。
-          </p>
-        </div>
+        <SettingsIconField v-model="form.favicon" label="站点图标" fallback="/favicon.svg"
+          accept="image/png,image/svg+xml,image/x-icon,.ico" :uploading="faviconUploading"
+          @upload="emit('uploadFavicon', $event)">
+          支持 PNG、SVG 或 ICO，建议尺寸 32 × 32 或 64 × 64。
+        </SettingsIconField>
       </div>
       <aside class="brand-preview" aria-label="品牌预览">
         <span class="preview-label"><Eye :size="15" aria-hidden="true"/> 品牌预览</span>

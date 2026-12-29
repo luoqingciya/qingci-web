@@ -2,21 +2,21 @@
  * ECharts 轻封装（规划书 11.13 指定 ECharts）。
  *
  * 只注册用到的图表与组件：全量 `import * as echarts from 'echarts'` 会把整个
- * 图形库塞进产物（1MB+），而统计页只需要柱状图、饼图与雷达图。
+ * 图形库塞进产物（1MB+），项目只注册柱状图、折线图和雷达图。
  *
  * 主题色在 `CHART_THEME` 里集中定义，避免两个页面各写一套颜色导致风格漂移。
  */
 import { onBeforeUnmount, onMounted, watch, type Ref } from 'vue'
 
-import { BarChart, RadarChart } from 'echarts/charts'
+import { BarChart, LineChart, RadarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { EChartsCoreOption } from 'echarts/core'
 
 // 只注册实际用到的图表与组件：多注册一个就是一个白付的体积。
-// 当前用到：柱状图（分数段、知识点）、雷达图（单考生知识点）；无饼图、无图例。
-echarts.use([BarChart, RadarChart, GridComponent, TooltipComponent, CanvasRenderer])
+// 浏览趋势与考试报表复用同一份注册和主题。
+echarts.use([BarChart, LineChart, RadarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 export type ChartOption = EChartsCoreOption
 

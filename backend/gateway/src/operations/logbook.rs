@@ -49,7 +49,7 @@ async fn audits(_: AuthUser, State(s): State<Shared>, Query(q): Query<Page>) -> 
     let a = q.level.unwrap_or_default();
     let b = q.module.unwrap_or_default();
     let c = q.keyword.unwrap_or_default();
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*){filter}"))
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*){filter}")))
         .bind(&a)
         .bind(&a)
         .bind(&b)
@@ -58,9 +58,9 @@ async fn audits(_: AuthUser, State(s): State<Shared>, Query(q): Query<Page>) -> 
         .bind(&c)
         .fetch_one(&s.db)
         .await?;
-    let items = sqlx::query(&format!(
+    let items = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT *{filter} ORDER BY id DESC LIMIT ? OFFSET ?"
-    ))
+    )))
     .bind(&a)
     .bind(&a)
     .bind(&b)

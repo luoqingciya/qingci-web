@@ -105,14 +105,16 @@ async fn backup_roundtrip_one_connection() {
                         continue;
                     };
                     let table = create.split('`').next().unwrap();
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         "CREATE TEMPORARY TABLE backup_shadow LIKE `{table}`"
-                    ))
+                    )))
                     .execute(&mut *conn)
                     .await?;
-                    sqlx::query(&format!("ALTER TABLE backup_shadow RENAME TO `{table}`"))
-                        .execute(&mut *conn)
-                        .await?;
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "ALTER TABLE backup_shadow RENAME TO `{table}`"
+                    )))
+                    .execute(&mut *conn)
+                    .await?;
                 }
                 Ok(())
             })
@@ -161,6 +163,26 @@ async fn backup_roundtrip_one_connection() {
     let parent = format!("records/{}", first["record"]["backup_id"].as_str().unwrap());
     fs::write(&path, b"second").unwrap();
     sqlx::query("INSERT INTO notes(content,tags,created_at,updated_at) VALUES('恢复',JSON_ARRAY('tag'),UTC_TIMESTAMP(),UTC_TIMESTAMP())").execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO posts(id,title,slug,content,status,created_at,updated_at)
+                 VALUES(1,'文章','demo','正文',1,UTC_TIMESTAMP(),UTC_TIMESTAMP())",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO post_comments(post_id,nickname,email_encrypted,body,fingerprint,created_at)
+                 VALUES(1,'访客','ciphertext','等待审核','digest',UTC_TIMESTAMP())",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO page_visits(day,page,visitor) VALUES(CURDATE(),'home',RANDOM_BYTES(16))",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     let second = call(&app, "POST", "run", json!({"mode":"incremental"}), 200).await;
     assert_eq!(second["record"]["mode"], "incremental");
     let node = format!(
@@ -170,6 +192,14 @@ async fn backup_roundtrip_one_connection() {
     let restore = format!("{node}/restore");
     let preview = call(&app, "GET", &format!("{node}/preview"), Value::Null, 200).await;
     assert_eq!(preview["chain"].as_array().unwrap().len(), 2);
+    sqlx::query("DELETE FROM post_comments")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM page_visits")
+        .execute(&db)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM notes").execute(&db).await.unwrap();
     sqlx::query("DELETE FROM passkey_credentials")
         .execute(&db)
@@ -230,6 +260,22 @@ async fn backup_roundtrip_one_connection() {
     )
     .await;
     assert_eq!(result["removed_files"], 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT email_encrypted FROM post_comments WHERE status=0 AND post_id=1"
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap(),
+        "ciphertext"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM page_visits")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(fs::read(&path).unwrap(), b"second");
     assert!(!extra.exists());
     assert_eq!(

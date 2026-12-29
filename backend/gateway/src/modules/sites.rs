@@ -323,11 +323,13 @@ fn dir_stats_sync(root: &Path) -> (i32, i64) {
 }
 
 async fn load_site(state: &AppState, id: i64) -> Result<SiteRow, ApiError> {
-    let row: Option<SiteRow> = sqlx::query_as(&format!("{SITE_SELECT} WHERE id = ? LIMIT 1"))
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let row: Option<SiteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SITE_SELECT} WHERE id = ? LIMIT 1"
+    )))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     row.ok_or_else(|| ApiError::not_found("静态站点不存在"))
 }
 
@@ -343,10 +345,12 @@ async fn list_sites(
     _user: AuthUser,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, ApiError> {
-    let rows: Vec<SiteRow> = sqlx::query_as(&format!("{SITE_SELECT} ORDER BY id DESC"))
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let rows: Vec<SiteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SITE_SELECT} ORDER BY id DESC"
+    )))
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     let items: Vec<Value> = rows.into_iter().map(site_to_json).collect();
     Ok(ok(items))
 }
@@ -573,7 +577,10 @@ fn unpack_zip_sync(
             let Ok(entry) = archive.by_index_raw(i) else {
                 continue;
             };
-            let raw_name = entry.name().replace('\\', "/");
+            let raw_name = entry
+                .name()
+                .map_err(|_| "压缩包文件名无效")?
+                .replace('\\', "/");
             let Some(rel) = sanitize_rel_path(&raw_name) else {
                 return Err(format!("压缩包包含非法路径：{raw_name}"));
             };
@@ -606,7 +613,10 @@ fn unpack_zip_sync(
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("读取 ZIP 条目失败：{e}"))?;
-        let raw_name = entry.name().replace('\\', "/");
+        let raw_name = entry
+            .name()
+            .map_err(|_| "压缩包文件名无效")?
+            .replace('\\', "/");
         if raw_name.ends_with('/') || entry.is_dir() {
             continue;
         }

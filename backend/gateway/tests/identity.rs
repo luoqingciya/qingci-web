@@ -95,16 +95,18 @@ async fn identity_flow() {
         "ops_audit_logs",
         "ops_alert_configs",
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TEMPORARY TABLE scratch_{table} LIKE {table}"
-        ))
+        )))
         .execute(&db)
         .await
         .unwrap();
-        sqlx::query(&format!("ALTER TABLE scratch_{table} RENAME TO {table}"))
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE scratch_{table} RENAME TO {table}"
+        )))
+        .execute(&db)
+        .await
+        .unwrap();
     }
     let app = build_router(Arc::new(AppState {
         webssh: Arc::new(WebSshState::new(&cfg.secret_key, vec![], 1, 600)),

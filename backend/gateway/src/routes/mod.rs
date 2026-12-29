@@ -1,5 +1,7 @@
 pub mod account;
+pub(crate) mod analytics;
 pub mod blog;
+mod comments;
 pub mod dashboard;
 mod editor;
 pub use editor::release_scheduled;
@@ -20,6 +22,8 @@ use crate::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .merge(analytics::router())
+        .merge(comments::router())
         .merge(editor::router())
         // Health checks
         .route("/gateway/health", get(health::gateway_health))

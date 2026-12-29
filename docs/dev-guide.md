@@ -72,6 +72,10 @@ cargo run --locked -- serve
 <a id="backend-tests"></a>
 ### 4. 检查与测试
 
+依赖审计在仓库根目录运行 `npm --prefix frontend audit` 和 `cargo audit --file backend/Cargo.lock`（需安装 cargo-audit）。同时检查停止维护的依赖提示。升级 SQLx 后仅允许在可信静态模板和白名单标识符上使用 `AssertSqlSafe`，外部值一律使用绑定参数。
+
+浏览器测试在临时库发布文章，核对昵称和邮箱输入、过滤词与去重、审核与撤下、匿名访问权限、统计周期切换以及小屏布局。WebDAV 测试单独核对留言密文恢复和本地统计排除。
+
 本地和 CI 共用仓库根目录下的检查脚本。完整检查需要 Linux、Bash、带 rustfmt 和 Clippy 的 Rust 稳定版、Git、Docker 与 Compose v2、OpenSSL、Node.js（推荐 22.12 及以上的 22.x 或 24.x）、npm、curl、jq 和 timeout。依赖初次安装或前端锁文件变动后执行 `npm --prefix frontend ci`。
 
 ```bash

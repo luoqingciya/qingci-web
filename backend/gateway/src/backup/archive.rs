@@ -15,6 +15,7 @@ use std::{
 type Schema = BTreeMap<String, BTreeMap<String, String>>;
 const EXCLUDED: &[&str] = &[
     "alembic_version",
+    "page_visits", // Ephemeral daily visitor tokens stay local.
     "webdav_configs",
     "backup_records",
     "login_ip_windows",
@@ -104,7 +105,9 @@ pub async fn snapshot(
             .collect::<Vec<_>>()
             .join(",");
         let query = format!("SELECT JSON_OBJECT({expr}) FROM `{table}`");
-        let mut rows = sqlx::query_scalar::<_, sqlx::types::Json<Value>>(&query).fetch(&mut *tx);
+        let mut rows =
+            sqlx::query_scalar::<_, sqlx::types::Json<Value>>(sqlx::AssertSqlSafe(query))
+                .fetch(&mut *tx);
         let mut count = 0;
         let mut encoder = flate2::write::GzEncoder::new(
             File::create(&path).map_err(io)?,
@@ -249,13 +252,25 @@ async fn restore_db(
         }
         rows.retain(|t, _| !SECURITY.contains(&t.as_str()))
     }
+    // Never attach a newer discussion to an unrelated article with a reused ID.
+    if rows.contains_key("posts")
+        && !rows.contains_key("post_comments")
+        && sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM post_comments")
+            .fetch_one(&mut *db)
+            .await?
+            > 0
+    {
+        return Err(bad(
+            "此备份不含留言表，当前站点已有留言。请在空库恢复旧版备份，避免留言与文章错配。",
+        ));
+    }
     conn.checks_disabled = true;
     sqlx::query("SET FOREIGN_KEY_CHECKS=0")
         .execute(&mut *db)
         .await?;
     let mut total = 0;
     for (t, path) in &rows {
-        sqlx::query(&format!("DELETE FROM `{t}`"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM `{t}`")))
             .execute(&mut *db)
             .await?;
         for line in BufReader::new(File::open(path).map_err(io)?).lines() {

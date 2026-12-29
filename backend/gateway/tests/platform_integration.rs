@@ -175,7 +175,7 @@ async fn test_platform_modules_end_to_end() {
         "platform_static_sites",
         "ops_proxy_rules",
     ] {
-        sqlx::query(&format!("DELETE FROM {tbl}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {tbl}")))
             .execute(&pool)
             .await
             .expect("clean table");

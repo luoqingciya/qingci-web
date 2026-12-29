@@ -89,12 +89,14 @@ pub(super) async fn detail(
     id: ItemId,
 ) -> Reply {
     let Path(id) = id.map_err(invalid)?;
-    let row = sqlx::query_as(&format!("SELECT {NOTE_FIELDS} FROM notes WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(missing)?;
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {NOTE_FIELDS} FROM notes WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(db_error)?
+    .ok_or_else(missing)?;
     Ok(private_response(payload(row)))
 }
 
@@ -194,9 +196,9 @@ pub(super) async fn update(
     let Path(id) = id.map_err(invalid)?;
     let Json(edit) = body.map_err(invalid)?;
     let mut tx = state.db.begin().await.map_err(db_error)?;
-    let mut row = sqlx::query_as(&format!(
+    let mut row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {NOTE_FIELDS} FROM notes WHERE id = ? FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await

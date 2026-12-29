@@ -153,18 +153,18 @@ impl Exam {
 }
 async fn exam(db: &mut Db, eid: i64, write: bool) -> Result<Exam> {
     let lock = if write { "FOR UPDATE" } else { "" };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{EXAM_SQL} WHERE id=? AND deleted_at IS NULL {lock}"
-    ))
+    )))
     .bind(eid)
     .fetch_optional(db)
     .await?
     .ok_or_else(not_found)
 }
 async fn by_token(db: &mut Db, token: &str) -> Result<Exam> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{EXAM_SQL} WHERE token=? AND deleted_at IS NULL FOR SHARE"
-    ))
+    )))
     .bind(token)
     .fetch_optional(db)
     .await?

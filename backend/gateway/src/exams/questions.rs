@@ -50,20 +50,22 @@ impl Question {
     }
 }
 pub(super) async fn all(db: &mut Db, eid: i64) -> Result<Vec<Question>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{Q_SQL} WHERE q.exam_id=? ORDER BY q.order_no,q.id"
-    ))
+    )))
     .bind(eid)
     .fetch_all(db)
     .await?)
 }
 pub(super) async fn single(db: &mut Db, eid: i64, qid: i64) -> Result<Question> {
-    sqlx::query_as(&format!("{Q_SQL} WHERE q.exam_id=? AND q.id=?"))
-        .bind(eid)
-        .bind(qid)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(not_found)
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{Q_SQL} WHERE q.exam_id=? AND q.id=?"
+    )))
+    .bind(eid)
+    .bind(qid)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(not_found)
 }
 pub(super) fn sum(q: &[Question]) -> f64 {
     q.iter()
@@ -451,22 +453,23 @@ pub(super) async fn participants(
     let mut db = s.db.acquire().await?;
     exam(&mut db, eid, false).await?;
     let filter="FROM exam_participants p LEFT JOIN exam_submissions s ON s.exam_id=p.exam_id AND s.participant_id=p.id WHERE p.exam_id=? AND (p.name LIKE ? OR p.student_no LIKE ?)";
-    let total = sqlx::query_scalar(&format!("SELECT COUNT(*) {filter}"))
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) {filter}")))
         .bind(eid)
         .bind(&kw)
         .bind(&kw)
         .fetch_one(&mut *db)
         .await?;
-    let items = sqlx::query_as::<_, (i64, String, String, Option<i8>)>(&format!(
+    let items =
+        sqlx::query_as::<_, (i64, String, String, Option<i8>)>(sqlx::AssertSqlSafe(format!(
         "SELECT p.id,p.name,p.student_no,s.status {filter} ORDER BY p.student_no LIMIT ? OFFSET ?"
-    ))
-    .bind(eid)
-    .bind(&kw)
-    .bind(&kw)
-    .bind(p.limit())
-    .bind(p.offset())
-    .fetch_all(&mut *db)
-    .await?;
+    )))
+        .bind(eid)
+        .bind(&kw)
+        .bind(&kw)
+        .bind(p.limit())
+        .bind(p.offset())
+        .fetch_all(&mut *db)
+        .await?;
     Ok(page_response(items.into_iter().map(|(id,name,no,status)|json!({"id":id,"name":name,"student_no":no,"has_submission":status.is_some(),"submission_status":status})).collect(),total,&p))
 }
 pub(super) async fn remove_participant(

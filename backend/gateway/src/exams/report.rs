@@ -163,9 +163,9 @@ struct Dataset {
 }
 impl Dataset {
     async fn load(db: &mut Db, eid: i64, allow_deleted: bool) -> Result<Self> {
-        let e: Exam = sqlx::query_as(&format!(
+        let e: Exam = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{EXAM_SQL} WHERE id=? AND (? OR deleted_at IS NULL)"
-        ))
+        )))
         .bind(eid)
         .bind(allow_deleted)
         .fetch_optional(&mut *db)
@@ -178,7 +178,7 @@ impl Dataset {
             .unwrap_or_default() as usize;
         let rows = std::mem::take(overview["rows"].as_array_mut().ok_or_else(not_found)?);
         let mut answers = BTreeMap::<_, Vec<_>>::new();
-        let data:Vec<submission::Answer>=sqlx::query_as(&format!("{} JOIN exam_submissions s ON a.submission_id=s.id WHERE s.exam_id=? ORDER BY a.submission_id,q.order_no,q.id",submission::ANS_SQL)).bind(eid).fetch_all(db).await?;
+        let data:Vec<submission::Answer>=sqlx::query_as(sqlx::AssertSqlSafe(format!("{} JOIN exam_submissions s ON a.submission_id=s.id WHERE s.exam_id=? ORDER BY a.submission_id,q.order_no,q.id",submission::ANS_SQL))).bind(eid).fetch_all(db).await?;
         for a in data {
             answers.entry(a.submission_id).or_default().push(a)
         }

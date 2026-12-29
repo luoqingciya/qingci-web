@@ -48,11 +48,7 @@ pub(super) fn serialize_share(row: ShareRow) -> Value {
     })
 }
 
-fn push_share_filters<'a>(
-    qb: &mut QueryBuilder<'a, MySql>,
-    keyword: Option<&'a str>,
-    mood: Option<&'a str>,
-) {
+fn push_share_filters(qb: &mut QueryBuilder<MySql>, keyword: Option<&str>, mood: Option<&str>) {
     let mut has_where = false;
     if let Some(kw) = keyword {
         qb.push(if has_where { " AND " } else { " WHERE " });
@@ -138,7 +134,7 @@ fn db_error(err: sqlx::Error) -> ApiError {
 const SELECT_SHARE: &str = "SELECT id, content, images, mood, created_at FROM shares WHERE id = ?";
 
 async fn lock_share(db: &mut MySqlConnection, id: i64) -> Result<ShareRow, ApiError> {
-    sqlx::query_as(&format!("{SELECT_SHARE} FOR UPDATE"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT_SHARE} FOR UPDATE")))
         .bind(id)
         .fetch_optional(db)
         .await

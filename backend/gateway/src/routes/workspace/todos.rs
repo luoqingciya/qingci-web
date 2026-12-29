@@ -127,12 +127,14 @@ pub(super) async fn detail(
     id: ItemId,
 ) -> Reply {
     let Path(id) = id.map_err(invalid)?;
-    let row = sqlx::query_as(&format!("SELECT {TODO_FIELDS} FROM todos WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(missing)?;
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {TODO_FIELDS} FROM todos WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(db_error)?
+    .ok_or_else(missing)?;
     Ok(private_response(todo_payload(row, Utc::now().naive_utc())))
 }
 
@@ -280,9 +282,9 @@ async fn modify(
 ) -> Reply {
     // 表单修改与勾选完成可以并发到达。先锁定同一行，再从最新值合并未提交的字段。
     let mut tx = state.db.begin().await.map_err(db_error)?;
-    let mut row: TodoRow = sqlx::query_as(&format!(
+    let mut row: TodoRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TODO_FIELDS} FROM todos WHERE id = ? FOR UPDATE"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await

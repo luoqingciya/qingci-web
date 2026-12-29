@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_ICP_LINK } from '../utils/registration'
 import { version } from '../../package.json'
 import LakeNight from './LakeNight.vue'
 import { computed } from 'vue'
@@ -9,8 +10,6 @@ import { useSiteStore } from '../stores/site'
 const site = useSiteStore()
 
 const props = defineProps<{ config: SiteConfig | null; landscape?: boolean }>()
-
-const DEFAULT_ICP_LINK = 'https://beian.miit.gov.cn/'
 
 /**
  * 链接协议白名单。

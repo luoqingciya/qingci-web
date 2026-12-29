@@ -405,7 +405,7 @@ async fn apply(state: Arc<AppState>, change: Change) -> Result<Json<Value>, ApiE
 async fn apply_locked(state: &AppState, change: Change) -> Result<Json<Value>, ApiError> {
     let admins = admin_hosts(state).await?;
     let mut tx = state.db.begin().await.map_err(internal)?;
-    let mut rows = sqlx::query_as::<_, Row>(&format!("{SELECT} FOR UPDATE"))
+    let mut rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!("{SELECT} FOR UPDATE")))
         .fetch_all(&mut *tx)
         .await
         .map_err(internal)?;

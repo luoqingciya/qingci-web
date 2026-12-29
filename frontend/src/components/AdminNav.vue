@@ -3,7 +3,7 @@ import '../styles/admin.css'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  LayoutDashboard, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
+  LayoutDashboard, ChartNoAxesCombined, MessageSquareText, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
   Wrench, Globe, FolderOpen, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, GitBranch, Settings, LockKeyhole,
   Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, Database, Plus, ArrowUpRight, LogOut,
 } from '@lucide/vue'
@@ -16,10 +16,13 @@ import { useDialog } from '../composables/useDialog'
 import { useToast } from '../composables/useToast'
 
 const groups = [
-  { title: '概览', links: [{ path: '/dashboard', label: '仪表盘', icon: LayoutDashboard }] },
+  { title: '概览', links: [{ path: '/dashboard', label: '仪表盘', icon: LayoutDashboard },
+    { path: '/analytics', label: '浏览统计', icon: ChartNoAxesCombined, keywords: '访问量 阅读量 热门文章 访客' }
+  ] },
   { title: '门户与内容', links: [
     { path: '/portal', label: '导航门户', icon: Compass },
     { path: '/posts', label: '文章', icon: FileText },
+    { path: '/comments', label: '留言审核', icon: MessageSquareText, keywords: '文章评论 过滤词 屏蔽词' },
     { path: '/taxonomy', label: '标签分类', icon: Tags },
     { path: '/shares', label: '动态', icon: MessagesSquare },
     { path: '/exams', label: '考试', icon: GraduationCap },

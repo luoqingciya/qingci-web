@@ -115,16 +115,19 @@ async fn run_once(state: &AppState, trigger: &str, dry_run: bool) -> Result<Valu
         ),
     ] {
         result[item] = if dry_run {
-            let count: i64 =
-                sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE {cond}"))
-                    .fetch_one(&mut *tx)
-                    .await?;
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {table} WHERE {cond}"
+            )))
+            .fetch_one(&mut *tx)
+            .await?;
             json!(count)
         } else {
-            json!(sqlx::query(&format!("DELETE FROM {table} WHERE {cond}"))
-                .execute(&mut *tx)
-                .await?
-                .rows_affected())
+            json!(sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE {cond}"
+            )))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected())
         }
     }
     tx.commit().await?;
@@ -145,7 +148,7 @@ async fn run_once(state: &AppState, trigger: &str, dry_run: bool) -> Result<Valu
         if !name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()) {
             continue;
         }
-        sqlx::query(&format!("ANALYZE TABLE `{name}`"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("ANALYZE TABLE `{name}`")))
             .execute(&mut conn)
             .await?;
         analyzed += 1;

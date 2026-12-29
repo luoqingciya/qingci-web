@@ -4,7 +4,6 @@ import { Eye, PenLine, BookOpen } from '@lucide/vue'
 import { renderMarkdown } from '../../composables/useMarkdown'
 
 const props = defineProps<{ form: { about_content: string } }>()
-const emit = defineEmits<{ mark: [field: string] }>()
 const preview = ref(false)
 const aboutHtml = computed(() => renderMarkdown(props.form.about_content))
 const aboutLength = computed(() => props.form.about_content.length)
@@ -34,7 +33,6 @@ const aboutLength = computed(() => props.form.about_content.length)
           class="field__textarea about-editor"
           rows="10"
           placeholder="# 关于我&#10;&#10;写点介绍、技术栈或联系方式…"
-          @input="emit('mark', 'about_content')"
         />
       </label>
       <span class="st-hint counter">{{ aboutLength }} 字符</span>
