@@ -32,8 +32,8 @@ const defaultNight = computed(() => !heroImages.value.length && !site.background
 const siteName = computed(() => site.config?.site_name ?? '清辞')
 const tagline = computed(() => site.config?.tagline ?? '')
 
-watch([siteName,tagline,heroImages], () => {
-  setPageMeta({ title:siteName.value, siteName:siteName.value, description:tagline.value || '写下所思，记录日常。', image:heroImages.value[0] })
+watch([siteName,tagline, () => site.config?.sharing], () => {
+  setPageMeta({ title:siteName.value, siteName:siteName.value, description:site.config?.sharing?.summary || tagline.value || '写下所思，记录日常。' })
 }, { immediate:true })
 
 const hero = ref<HTMLElement>()

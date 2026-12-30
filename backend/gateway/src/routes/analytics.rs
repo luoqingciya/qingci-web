@@ -58,6 +58,13 @@ pub(super) async fn record(
 }
 
 pub(crate) async fn cleanup(s: &AppState) {
+    if let Err(e) =
+        sqlx::query("DELETE FROM link_stats WHERE day_utc<UTC_DATE()-INTERVAL 29 DAY LIMIT 10000")
+            .execute(&s.db)
+            .await
+    {
+        tracing::warn!("短链统计清理失败: {e}");
+    }
     if let Err(e) = sqlx::query("DELETE FROM page_visits WHERE day<? LIMIT 10000")
         .bind(today() - Duration::days(29))
         .execute(&s.db)

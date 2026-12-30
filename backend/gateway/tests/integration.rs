@@ -199,6 +199,27 @@ async fn verify_previews(config: &GatewayConfig, pool: &MySqlPool) -> axum::Rout
         preview(&production, host, "/", StatusCode::NOT_FOUND).await;
     }
 
+    // Settings edits alter the preview immediately, without leaking a cached page.
+    sqlx::query("INSERT INTO ops_kv_state(`key`,value_json,updated_at) VALUES('links.sharing',?,UTC_TIMESTAMP())")
+        .bind(r#"{"title_template":"{title} | {site}","cover":"/uploads/social.jpg","summary":"中文摘要"}"#)
+        .execute(pool).await.unwrap();
+    let updated = preview(&app, "localhost", "/", StatusCode::OK).await;
+    for sample in [
+        r#"property="og:title" content="测试站点""#,
+        "中文摘要",
+        "http://localhost:5173/uploads/social.jpg",
+    ] {
+        assert!(updated.contains(sample), "{updated}");
+    }
+    let article = preview(&app, "localhost", "/blog/post-new", StatusCode::OK).await;
+    assert!(article.contains("Rust 最新篇 | 测试站点"));
+    sqlx::query("DELETE FROM ops_kv_state WHERE `key`='links.sharing'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let original = preview(&app, "localhost", "/", StatusCode::OK).await;
+    assert!(!original.contains("中文摘要"));
+    assert!(original.contains("uploads/a.webp"));
     sqlx::query("UPDATE posts SET slug = 'lü-xing', cover = '/uploads/trip.webp' WHERE id = 3")
         .execute(pool)
         .await

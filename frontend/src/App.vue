@@ -32,7 +32,7 @@ function networkChanged() {
     void site.loadModules()
   }
 }
-watch(() => site.config, config => { if (config) updateBrand(config.site_name, config.hero_images) })
+watch(() => site.config, config => { if (config) updateBrand(config.site_name, config.hero_images, config.sharing) })
 const moduleClosed = computed(() => Boolean(publicModule.value && site.modulesReady && !site.modules[publicModule.value]))
 // 首次导航到子域根路径时，路径始终为 /，需要同时观察路由名称。
 watch([() => route.path, () => route.name, moduleClosed], () => {

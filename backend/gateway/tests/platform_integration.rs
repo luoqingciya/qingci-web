@@ -326,6 +326,80 @@ async fn test_platform_modules_end_to_end() {
     assert_eq!(st, StatusCode::FOUND);
     assert_eq!(hdrs.get(header::LOCATION).unwrap(), "https://github.com");
 
+    for (method, name, value) in [
+        (Method::HEAD, "user-agent", "Browser"),
+        (Method::GET, "sec-purpose", "prefetch;prerender"),
+        (Method::GET, "user-agent", "WeChatShare/1"),
+        (Method::GET, "user-agent", "QQShare"),
+        (Method::GET, "user-agent", "TelegramBot"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/go/gh")
+                    .method(method)
+                    .header(name, value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(!response.headers().contains_key(header::LOCATION));
+    }
+    let (st,audit)=req_json(&app,Method::POST,"/api/v1/links/admin/check",Some(&cookie),Some(json!({
+        "slug":"check","urls":["/go/gh","/uploads/missing.jpg","https://external.example/","/uploads/proctor/img.png","/blog/no-such-post"]
+    }))).await;
+    assert_eq!(st, StatusCode::OK, "{audit}");
+    assert_eq!(
+        audit["data"],
+        json!(["ok", "image", "external", "invalid", "missing"])
+    );
+    let visit = || req_raw(&app, Method::GET, "/go/gh", None, None, Body::empty());
+    let (a, b) = tokio::join!(visit(), visit());
+    assert!(matches!(
+        (a.0, b.0),
+        (StatusCode::NOT_FOUND, StatusCode::FOUND) | (StatusCode::FOUND, StatusCode::NOT_FOUND)
+    ));
+    let (st, stats) = req_json(
+        &app,
+        Method::GET,
+        "/api/v1/links/admin/stats?code=gh",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{stats}");
+    assert_eq!(stats["data"]["top"][0], json!(["gh", 2, 1]));
+    let previews: i64 = stats["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[1] == "preview")
+        .map(|row| row[3].as_i64().unwrap())
+        .sum();
+    assert_eq!(previews, 5);
+    // Simulate a write error. No 302 or partial counter update may escape.
+    sqlx::query("UPDATE platform_short_links SET clicks=9223372036854775807,max_clicks=NULL WHERE code='gh'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, headers, _) = visit().await;
+    assert!(status.is_server_error());
+    assert!(!headers.contains_key(header::LOCATION));
+
+    sqlx::query("DELETE FROM platform_short_links WHERE code='gh'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM link_stats")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
     // 5. Encrypted paste with password & burn-after-read
     let (st, p) = req_json(
         &app,

@@ -7,6 +7,7 @@ mod editor;
 pub use editor::release_scheduled;
 pub mod health;
 pub mod home;
+pub(crate) mod links;
 pub mod revisions;
 pub mod search;
 pub mod seo;
@@ -23,6 +24,7 @@ use crate::AppState;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .merge(analytics::router())
+        .merge(links::router())
         .merge(comments::router())
         .merge(editor::router())
         // Health checks
@@ -73,6 +75,7 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
         .route("/sitemap.xml", get(seo::sitemap))
         .route("/robots.txt", get(seo::robots))
         .route("/feed.xml", get(seo::feed))
+        .route("/social-card/_/resolve", get(seo::resolve_alias))
         .route("/social-card/_/meta", get(seo::social_meta))
         .route("/social-card/{slug}", get(seo::social_card))
 }

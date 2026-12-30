@@ -4,7 +4,7 @@ import { version } from '../../package.json'
 import LakeNight from './LakeNight.vue'
 import { computed, defineAsyncComponent } from 'vue'
 import { Share2 } from '@lucide/vue'
-import { preview, sharing } from '../composables/usePageMeta'
+import { preview, sharing, selectedPreview } from '../composables/usePageMeta'
 import { contactHref, portalHref } from '../utils/nav'
 
 import type { SiteConfig } from '../api/types'
@@ -29,7 +29,7 @@ const policeHref = computed(() => portalHref(props.config?.police_link ?? ''))
 
 <template>
   <LakeNight v-if="landscape && !site.backgroundReady" distant />
-  <PageShareDialog v-if="preview && sharing" :page="preview" @close="sharing = false" />
+  <PageShareDialog v-if="preview && sharing" :page="selectedPreview || preview" @close="sharing = false" />
   <footer class="footer">
     <div class="footer__row">
       <button v-if="preview" class="footer__link" type="button" aria-haspopup="dialog" @click="sharing = true">

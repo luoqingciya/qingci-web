@@ -65,7 +65,61 @@ pub(super) async fn verify(app: &axum::Router, cookie: &str, state: &Arc<AppStat
         let saved = call(Method::PATCH, &path, Some(patch)).await;
         assert_eq!(saved["slug"], custom);
     }
+    let history = "/api/v1/links/admin/history";
+    let first = get(history).await;
+    assert!(!first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["old"] == auto["slug"]));
+    post(&format!("{path}/publish"), json!({"status":1})).await;
+    let mid = format!("middle-{suffix}");
+    for next in [&mid, auto["slug"].as_str().unwrap()] {
+        call(Method::PATCH, &path, Some(json!({"slug":next}))).await;
+    }
+    let rows = get(history).await;
+    for old in [&custom, &mid] {
+        assert!(rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["old"] == *old
+                && item["slug"] == auto["slug"]
+                && item["active"] == true));
+        let (status, _) = req_json(
+            app,
+            Method::POST,
+            POSTS,
+            auth,
+            Some(json!({"title":"冲突","slug":old})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let from_alias = get(&format!("/api/v1/blog/posts/{custom}")).await;
+    assert_eq!(from_alias["slug"], auto["slug"]);
+    assert_eq!(from_alias["views"], 0);
+    call(Method::PATCH, &path, Some(json!({"slug":custom}))).await;
+    assert_eq!(
+        get(&format!("/api/v1/blog/posts/{mid}")).await["slug"],
+        custom
+    );
+    post(&format!("{path}/publish"), json!({"status":0})).await;
+    let (status, _) = req_json(
+        app,
+        Method::GET,
+        &format!("/api/v1/blog/posts/{mid}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     delete(&path).await;
+    assert!(!get(history).await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["old"] == mid));
     delete(&format!("{POSTS}/{}", duplicate["id"])).await;
 
     let term = post(TERMS, json!({"name":format!("旅行手记{suffix}")})).await;

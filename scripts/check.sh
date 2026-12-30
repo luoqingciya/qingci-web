@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 check_repo() (
+  node scripts/sync-previews.mjs --check
   node scripts/version.mjs --check "${1:-}"
   node --test scripts/version.test.mjs
   bash scripts/upgrade-retention.test.sh

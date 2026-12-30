@@ -321,9 +321,9 @@ pub(crate) async fn get_post(
     let now = Utc::now().naive_utc();
     let post: Option<PostDetailRow> = sqlx::query_as(
         "SELECT id, title, slug, summary, content, cover, category_id, status, \
-         published_at, created_at, updated_at FROM posts WHERE slug = ? LIMIT 1",
+         published_at, created_at, updated_at FROM posts WHERE slug = ? OR id = (SELECT post_id FROM post_aliases WHERE slug = ?) ORDER BY slug = ? DESC LIMIT 1",
     )
-    .bind(&slug)
+    .bind(&slug).bind(&slug).bind(&slug)
     .fetch_optional(&state.db)
     .await
     .map_err(|e| ApiError::internal(format!("get post failed: {e}")))?;
@@ -336,11 +336,14 @@ pub(crate) async fn get_post(
         return Err(ApiError::post_not_found());
     }
 
-    sqlx::query("UPDATE posts SET views = views + 1 WHERE id = ?")
-        .bind(post.id)
-        .execute(&state.db)
-        .await
-        .map_err(|e| ApiError::internal(format!("increment post views failed: {e}")))?;
+    // The router replaces an old slug and then loads the canonical article. Count only the latter.
+    if post.slug == slug {
+        sqlx::query("UPDATE posts SET views = views + 1 WHERE id = ?")
+            .bind(post.id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| ApiError::internal(format!("increment post views failed: {e}")))?;
+    }
     let views: i64 = sqlx::query_scalar("SELECT views FROM posts WHERE id = ?")
         .bind(post.id)
         .fetch_one(&state.db)
@@ -427,8 +430,10 @@ pub(crate) async fn get_post(
     };
 
     // Count one successful article fetch. Statistics must never block article delivery.
-    if let Err(e) = super::analytics::record(&state, &client, "blog-post", post.id).await {
-        tracing::warn!("浏览统计写入失败: {e:?}");
+    if post.slug == slug {
+        if let Err(e) = super::analytics::record(&state, &client, "blog-post", post.id).await {
+            tracing::warn!("浏览统计写入失败: {e:?}");
+        }
     }
     Ok(ok(json!({
         "id": post.id,

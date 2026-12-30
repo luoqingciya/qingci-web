@@ -489,6 +489,22 @@ CREATE TABLE `posts` (
   KEY `ix_posts_status_published_at` (`status`,`published_at`),
   CONSTRAINT `fk_posts_category_id_categories` FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `post_aliases` (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  slug varchar(255) NOT NULL UNIQUE,
+  post_id bigint NOT NULL,
+  created_at datetime NOT NULL,
+  CONSTRAINT fk_alias_post FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `link_stats` (
+  day_utc date NOT NULL,
+  link_id bigint NOT NULL,
+  outcome varchar(16) NOT NULL,
+  source varchar(16) NOT NULL,
+  hits bigint NOT NULL,
+  PRIMARY KEY (day_utc, link_id, outcome, source),
+  CONSTRAINT fk_stats_link FOREIGN KEY (link_id) REFERENCES platform_short_links(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `proctor_events` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `submission_id` bigint NOT NULL,

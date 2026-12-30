@@ -321,6 +321,19 @@ async fn restore_db(
             "此备份不含留言表，当前站点已有留言。请在空库恢复旧版备份，避免留言与文章错配。",
         ));
     }
+    // A pre-link-center snapshot can reuse IDs. Never attach newer links to old rows.
+    for (parent, child, clear) in [
+        ("posts", "post_aliases", "DELETE FROM post_aliases"),
+        (
+            "platform_short_links",
+            "link_stats",
+            "DELETE FROM link_stats",
+        ),
+    ] {
+        if rows.contains_key(parent) && !rows.contains_key(child) {
+            sqlx::query(clear).execute(&mut *db).await?;
+        }
+    }
     conn.checks_disabled = true;
     sqlx::query("SET FOREIGN_KEY_CHECKS=0")
         .execute(&mut *db)

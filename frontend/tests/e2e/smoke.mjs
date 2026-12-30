@@ -81,6 +81,10 @@ const ADMIN_SHOTS = [
   { name: 'admin-maintenance', path: '/admin/maintenance', width: 1440 },
   { name: 'admin-ops-jobs', path: '/admin/ops?tab=jobs', width: 1440 },
   { name: 'admin-ops-mobile', path: '/admin/ops?tab=jobs', width: 375 },
+  { name: 'admin-links', path: '/admin/links', width:1440 },
+  { name: 'admin-links-mobile', path: '/admin/links', width:375 },
+  { name: 'admin-sharing-mobile', path: '/admin/links?tab=sharing', width:375 },
+  { name: 'admin-linkstats-mobile', path: '/admin/links?tab=stats', width:375 },
   { name: 'admin-tools-cron', path: '/admin/tools?tab=cron', width: 1440 },
   { name: 'admin-server', path: '/admin/server', width: 1440 },
   { name: 'admin-backup', path: '/admin/backup', width: 1440 },
@@ -434,6 +438,54 @@ async function checkRequestProtection(sessionId) {
   console.log('访问防护规则、429 等待时间、自动限制与手动解除：OK')
 }
 
+async function checkLinks(sessionId, post) {
+  const run = expr => evaluate(sessionId, expr)
+  const visit = path => send('Page.navigate', {url:APP + path}, sessionId)
+  const wait = (expr, label) => waitFor(sessionId, expr, label)
+  const route = async (path, sel) => {
+    await visit(path)
+    await wait("location.pathname === '/admin/links' && document.querySelector(" + JSON.stringify(sel) + ")", '链接中心 ' + path)
+  }
+  await route('/admin/tools?tab=links', '.tool-form')
+  await run(setInputBySelector('.tool-form input[type=url]', APP + '/about'))
+  await run(setInputBySelector('.tool-form input[placeholder=留空自动生成]', 'hello'))
+  await run(setInputBySelector('.tool-form input[type=number]', '1'))
+  await run(clickSelector('#shortlink-expiry'))
+  await wait("document.querySelector('.dt__quick-btn--confirm')", '到期时间选择器')
+  await run(clickByText('一周后'))
+  await run(clickSelector('.dt__quick-btn--confirm'))
+  await wait("document.querySelector('#shortlink-expiry .dt__value')", '确认到期时间')
+  await run(clickByText('创建短链'))
+  await wait("document.querySelector('.tool-link')?.innerText.includes('/go/hello')", '新建短链')
+  for (const [agent, expected] of [['WeChatShare', 204], ['MicroMessenger/8.0', 302], ['QQ/9', 404]]) {
+    const redirect = await fetch(APP + '/go/hello', { redirect:'manual', headers:{'User-Agent':agent} })
+    if (redirect.status !== expected) throw new Error('短链预览与计数失败 ' + agent + ' ' + redirect.status)
+  }
+  await route('/admin/certs?tab=redirects', '.actions .button--primary')
+  await route('/admin/links?tab=stats', '.chart')
+  await wait("document.querySelector('.columns')?.innerText.includes('/go/hello') && document.querySelector('.alert')", '短链失效提示')
+  await route('/admin/links?tab=sharing', '.sample img')
+  await run(setInputBySelector('fieldset input[placeholder*=title]', '{title} · 清辞测试'))
+  await run(clickByText('保存设置'))
+  await wait("document.body.innerText.includes('分享卡片已更新')", '保存分享模板')
+  const configured = await (await fetch(APP + '/blog/' + post.slug, {headers:{'User-Agent':'WeChatShare'}})).text()
+  if (!configured.includes('端到端搜索测试 · 清辞测试')) throw new Error('模板保存后未刷新分享卡片')
+  await route('/admin/links?tab=check', 'section progress, section [role=status]')
+  await run(clickByText('开始检查'))
+  await wait("document.body.innerText.includes('检查完成') && document.body.innerText.includes('test-missing-page')", '文章失效链接')
+  const old = '/blog/' + post.slug
+  const changed = await run("fetch('/api/v1/blog/admin/posts/" + post.id + "', {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({slug:'updated-search-post'})}).then(r=>r.ok)")
+  if (!changed) throw new Error('文章改址失败')
+  await route('/admin/links?tab=history', 'article .share-link')
+  for (const agent of ['MicroMessenger/8.0', 'QQ/9.0', 'WeChatShare']) {
+    const moved = await fetch(APP + old, {redirect:'manual', headers:{'User-Agent':agent}})
+    if (moved.status !== 301 || moved.headers.get('location') !== APP + '/blog/updated-search-post') throw new Error('旧地址跳转异常 ' + agent + ' ' + moved.status)
+  }
+  await visit(old + '#heading-0')
+  await wait("location.pathname === '/blog/updated-search-post' && location.hash === '#heading-0' && document.getElementById('heading-0')", '文章旧地址与章节')
+  console.log('链接中心、旧入口、失效引用和文章改址通过')
+}
+
 async function checkEngagement(sessionId, post) {
   const run = expression => evaluate(sessionId, expression)
   const go = path => send('Page.navigate', { url: APP + path }, sessionId)
@@ -486,6 +538,17 @@ async function checkEngagement(sessionId, post) {
     throw new Error('分享地址与正式文章链接不一致')
   }
   await mobile('article-preview', modal)
+  for (const [index, label] of [[2, '二维码'], [3, '海报']]) {
+    await run(clickSelector(modal + ' .switch button:nth-child(' + index + ')'))
+    await wait("document.querySelector('dialog[open] .generated')?.naturalWidth > 0 && document.querySelector('dialog[open] [download]')?.href.startsWith('data:image/png')", label)
+    await mobile(index === 2 ? 'qr' : 'poster', modal)
+  }
+  await run(clickSelector(modal + ' .switch button:first-child'))
+  await run(clickSelector(modal + ' .formats button:nth-child(2)'))
+  await wait("document.querySelector('dialog[open] textarea').value.startsWith('[端到端搜索测试](')", '复制 Markdown')
+  await run(clickSelector(modal + ' .formats button:nth-child(3)'))
+  await wait("document.querySelector('dialog[open] textarea').value.startsWith('端到端搜索测试\\nhttp')", '复制标题和网址')
+  await run(clickSelector(modal + ' .formats button:first-child'))
   await run(`Object.defineProperty(navigator, 'clipboard', { configurable:true, value:undefined })`)
   await run(clickSelector(modal + ' .button--primary'))
   await wait(`document.querySelector('${modal} [role=status]') && document.activeElement.selectionEnd === ${clean.length}`, '手动复制回退')
@@ -495,8 +558,11 @@ async function checkEngagement(sessionId, post) {
   await run(clickSelector('.footer button[aria-haspopup=dialog]'))
   await wait(`document.querySelector('${modal} textarea')?.value === ${JSON.stringify(clean)}`, '页脚与文章分享地址一致')
   await run(clickSelector(modal + ' [aria-label=关闭分享]'))
-  console.log('分享预览、规范链接、手机布局与手动复制：OK')
-  for (const path of ['blog/admin/comments?status=0', 'blog/admin/comment-filter', 'analytics/summary?days=7']) {
+  await run(clickSelector('.section-share'))
+  await wait("document.querySelector('dialog[open] textarea')?.value.endsWith('#heading-0')", '章节链接')
+  await run(clickSelector(modal + ' [aria-label=关闭分享]'))
+  console.log('文章预览、规范网址、分享格式、章节、二维码与海报通过')
+  for (const path of ['blog/admin/comments?status=0', 'blog/admin/comment-filter', 'analytics/summary?days=7', 'links/admin/history', 'links/admin/stats', 'links/admin/sharing']) {
     const status = await run(`fetch('/api/v1/${path}', {credentials:'omit'}).then(r => r.status)`)
     if (status !== 401) throw new Error('匿名访问管理接口的状态异常 ' + path + ' ' + status)
   }
@@ -1080,7 +1146,19 @@ async function main() {
       `document.body.innerText.includes(${JSON.stringify(marker)})`,
       '前台时间线显示该动态',
     )
-    console.log('步骤 10 发布动态并在时间线可见：OK')
+    const moment = await evaluate(sessionId, "document.querySelector('.moment-date').href")
+    if (!moment.startsWith(APP + '/share/moment/')) throw new Error('动态网址错误')
+    await evaluate(sessionId, clickSelector('.moment-share'))
+    await waitFor(sessionId, "document.querySelector('dialog[open] textarea')?.value === " + JSON.stringify(moment), '分享单条动态')
+    for (const agent of ['WeChatShare', 'QQShare']) {
+      const card = await (await fetch(moment, { headers: { 'User-Agent':agent } })).text()
+      if (!card.includes('property="og:title" content="生活分享"') ||
+          !card.includes('property="og:description" content="' + marker + '"') ||
+          !card.includes('itemprop="image"') || !card.includes(moment)) throw new Error(agent + ' 动态预览失败')
+    }
+    await send('Page.navigate', { url: moment }, sessionId)
+    await waitFor(sessionId, "document.querySelector('.entry__text')?.textContent.includes('端到端动态内容') && document.querySelectorAll('.entry').length === 1", '单条动态详情')
+    console.log('步骤 10 发布动态、时间线、单条动态和分享预览通过')
 
     await checkAdminForms(sessionId)
     await checkSettingsNavigation(sessionId)
@@ -1681,7 +1759,7 @@ async function main() {
       })).json()
       const created = await post('/api/v1/blog/admin/posts', {
         title: '端到端搜索测试', summary: '端到端正文',
-        content: '端到端正文 [站内导航](/portal) [外部参考](https://example.org/docs)'
+        content: '## 测试章节\\n\\n端到端正文 [站内导航](/portal) [外部参考](https://example.org/docs) [旧引用](/blog/test-missing-page)'
       })
       if (created.code !== 0) return false
       const result = await post('/api/v1/blog/admin/posts/' + created.data.id + '/publish', { status: 1 })
@@ -1690,6 +1768,7 @@ async function main() {
     if (!seeded) throw new Error('无法发布测试文章')
 
     await checkEngagement(sessionId, seeded)
+    await checkLinks(sessionId, seeded)
 
     // 27) 博客搜索页（规划书第十二章）
     //

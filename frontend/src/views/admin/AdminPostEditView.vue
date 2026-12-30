@@ -592,7 +592,7 @@ onMounted(async () => {
   setPageMeta({ title: heading.value })
   await load()
   autosaveTimer = window.setInterval(() => {
-    // 改网址需要手动保存，防止输入途中意外让原链接失效。
+    // 改网址需要手动保存，避免输入过程中生成临时历史网址。
     if (slugChanged.value || slugError.value) return
     if (!restored.value && dirty.value && form.title.trim() && !saving.value && !activeSavePromise) {
       void save(true)
@@ -776,7 +776,7 @@ function returnToList() {
             <template v-else>
               <span class="slug-preview" dir="ltr">{{ previewUrl }}{{ typedSlug || savedSlug ? '' : '…' }}</span>
               <span v-if="form.slug.length >= 230" class="slug-warning">已输入 {{ form.slug.length }} / 255 个字符。 </span>
-              <span v-if="slugChanged" class="slug-warning">手动保存后，原链接将失效。</span>
+              <span v-if="slugChanged" class="slug-warning">手动保存后，已发布文章的旧网址会自动跳转。</span>
               <span v-else-if="!typedSlug && savedSlug">留空保留原网址。</span>
               <span v-else-if="!typedSlug">首次保存时自动生成，之后改标题不影响网址。</span>
             </template>

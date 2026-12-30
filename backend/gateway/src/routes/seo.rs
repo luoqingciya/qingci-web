@@ -1,4 +1,9 @@
-use std::sync::Arc;
+use super::links::{read_sharing, Sharing};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use axum::extract::{Path, State};
 use axum::http::{header, uri::Authority, HeaderMap, StatusCode};
@@ -45,11 +50,13 @@ struct ArticleRow {
     site: SiteCard,
 }
 
-#[derive(Debug, Default, FromRow)]
+#[derive(Debug, Default, FromRow, serde::Serialize)]
 struct SiteCard {
     site_name: Option<String>,
     tagline: Option<String>,
     hero_images: Option<Json<Value>>,
+    #[sqlx(skip)]
+    sharing: Sharing,
 }
 
 fn escape_markup(input: &str, quote: bool) -> String {
@@ -243,6 +250,7 @@ fn card_image(site_url: &str, cover: Option<&str>, site: &SiteCard) -> String {
     let base = Url::parse(site_url).ok();
     cover
         .into_iter()
+        .chain([site.sharing.cover.as_str()])
         .chain(heroes.into_iter().flatten().filter_map(Value::as_str))
         .filter(|s| !s.contains(['\\', '#']) && !s.chars().any(char::is_control))
         .map(str::trim)
@@ -258,12 +266,14 @@ fn card_image(site_url: &str, cover: Option<&str>, site: &SiteCard) -> String {
         .unwrap_or_else(|| format!("{site_url}/lake-card.jpg"))
 }
 
+#[derive(serde::Serialize)]
 enum CardKind {
     Website,
     Article,
     LegacyArticle,
 }
 
+#[derive(serde::Serialize)]
 struct Card<'a> {
     kind: CardKind,
     title: Option<&'a str>,
@@ -272,8 +282,39 @@ struct Card<'a> {
     canonical: String,
 }
 
-fn card_response(site: &SiteCard, site_url: &str, card: Card<'_>) -> Response {
-    (CARD_HEADERS, Html(render_card(site, site_url, card))).into_response()
+// Re-check visibility and metadata on every request. An edit, restore or template
+// change produces a different key even across multiple gateway processes.
+#[derive(Default)]
+pub struct CardCache(Mutex<VecDeque<(Instant, String, String)>>);
+
+async fn card_response(
+    state: &AppState,
+    mut site: SiteCard,
+    card: Card<'_>,
+) -> Result<Response, ApiError> {
+    site.sharing = read_sharing(state).await?;
+    let key =
+        serde_json::to_string(&(&site, &card)).map_err(|_| ApiError::internal("预览数据错误"))?;
+    let mut cache = state.cards.0.lock().unwrap_or_else(|e| e.into_inner());
+    while cache
+        .front()
+        .is_some_and(|(t, _, _)| t.elapsed() > Duration::from_secs(300))
+    {
+        cache.pop_front();
+    }
+    let html = if let Some((_, _, html)) = cache.iter().find(|(_, k, _)| *k == key) {
+        html.clone()
+    } else {
+        let html = render_card(&site, &state.config.site_url, card);
+        if key.len() + html.len() <= 32 * 1024 {
+            if cache.len() >= 128 {
+                cache.pop_front();
+            }
+            cache.push_back((Instant::now(), key, html.clone()));
+        }
+        html
+    };
+    Ok((CARD_HEADERS, Html(html)).into_response())
 }
 
 fn render_card(site: &SiteCard, site_url: &str, card: Card<'_>) -> String {
@@ -282,17 +323,23 @@ fn render_card(site: &SiteCard, site_url: &str, card: Card<'_>) -> String {
         Some(name) => (name, site.tagline.as_deref()),
         None => ("清辞", Some("记录与输出")),
     };
-    let title = card.title.unwrap_or(name);
-    let description = [card.description, tagline, Some(title)]
-        .into_iter()
-        .flatten()
-        .map(|text| derive_summary(text, 200))
-        .find(|text| !text.is_empty())
-        .unwrap_or_default();
+    let formatted = site.sharing.title(card.title.unwrap_or(name), name);
+    let title = formatted.as_str();
+    let description = [
+        card.description,
+        Some(&site.sharing.summary),
+        tagline,
+        Some(title),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|text| derive_summary(text, 200))
+    .find(|text| !text.is_empty())
+    .unwrap_or_default();
     let description = html_escape(&description);
     let name = html_escape(name);
     let title = html_escape(title);
-    let page_title = if title == name {
+    let page_title = if title == name || !site.sharing.title_template.is_empty() {
         title.clone()
     } else {
         format!("{title} · {name}")
@@ -318,12 +365,13 @@ fn render_card(site: &SiteCard, site_url: &str, card: Card<'_>) -> String {
 <link rel="canonical" href="{url}"><meta name="description" content="{description}">
 <meta property="og:type" content="{kind}"><meta property="og:site_name" content="{name}">
 <meta property="og:locale" content="zh_CN">
+<meta itemprop="name" content="{title}"><meta itemprop="description" content="{description}"><meta itemprop="image" content="{image}">
 <meta property="og:url" content="{url}"><meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}"><meta property="og:image" content="{image}">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{title}">
 <meta name="twitter:description" content="{description}"><meta name="twitter:image" content="{image}">
 {redirect}</head>
-<body><a href="{url}">{title}</a></body></html>"#
+<body><a href="{url}"><img src="{image}" alt="" width="300" referrerpolicy="no-referrer">{title}</a></body></html>"#
     )
 }
 
@@ -332,9 +380,9 @@ async fn article_card(state: &AppState, slug: &str, kind: CardKind) -> Result<Re
     let post: Option<ArticleRow> = sqlx::query_as(
         "SELECT p.slug, p.title, p.summary, p.cover, s.site_name, s.tagline, s.hero_images FROM posts p \
          LEFT JOIN (SELECT site_name, tagline, hero_images FROM site_config ORDER BY id LIMIT 1) s ON TRUE \
-         WHERE p.slug = ? AND p.status = ? AND p.published_at IS NOT NULL AND p.published_at <= ?",
+         WHERE (p.slug = ? OR p.id=(SELECT post_id FROM post_aliases WHERE slug=?)) AND p.status = ? AND p.published_at IS NOT NULL AND p.published_at <= ?",
     )
-    .bind(slug)
+    .bind(slug).bind(slug)
     .bind(POST_STATUS_PUBLISHED)
     .bind(Utc::now().naive_utc())
     .fetch_optional(&state.db)
@@ -343,9 +391,12 @@ async fn article_card(state: &AppState, slug: &str, kind: CardKind) -> Result<Re
     let Some(post) = post else {
         return Ok(no_card());
     };
-    Ok(card_response(
-        &post.site,
-        &state.config.site_url,
+    if matches!(kind, CardKind::Article) && slug != post.slug {
+        return Ok(permanent(state, &post.slug));
+    }
+    card_response(
+        state,
+        post.site,
         Card {
             kind,
             title: Some(&post.title),
@@ -353,7 +404,8 @@ async fn article_card(state: &AppState, slug: &str, kind: CardKind) -> Result<Re
             cover: post.cover.as_deref(),
             canonical: state.config.post_url(&post.slug),
         },
-    ))
+    )
+    .await
 }
 
 pub async fn social_card(
@@ -475,6 +527,52 @@ fn list_url(area: &str, base: String, uri: &str) -> String {
     url.into()
 }
 
+async fn read_site(state: &AppState) -> Result<SiteCard, ApiError> {
+    Ok(sqlx::query_as(
+        "SELECT site_name, tagline, hero_images FROM site_config ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await?
+    .unwrap_or_default())
+}
+fn permanent(state: &AppState, slug: &str) -> Response {
+    (
+        StatusCode::MOVED_PERMANENTLY,
+        CARD_HEADERS,
+        [(header::LOCATION, state.config.post_url(slug))],
+    )
+        .into_response()
+}
+
+// Internal lookup; Nginx serves the SPA on a miss. Never expose a draft or a future post.
+pub async fn resolve_alias(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(("blog", slug)) = headers
+        .get("x-qingci-page")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|uri| preview_route(&state.config, &headers, uri))
+    else {
+        return Ok([("x-accel-redirect", "/index.html")].into_response());
+    };
+    if slug.is_empty()
+        || slug.contains('/')
+        || slug.chars().count() > 255
+        || matches!(slug.as_str(), "archive" | "search")
+    {
+        return Ok([("x-accel-redirect", "/index.html")].into_response());
+    }
+    let current:Option<String>=sqlx::query_scalar("SELECT p.slug FROM post_aliases a JOIN posts p ON p.id=a.post_id WHERE a.slug=? AND p.status=1 AND p.published_at<=UTC_TIMESTAMP() AND NOT EXISTS(SELECT 1 FROM posts WHERE slug=?)")
+        .bind(&slug).bind(&slug).fetch_optional(&state.db).await?;
+    if let Some(name) = current {
+        if name != slug && try_read_modules(&state).await?.enable_blog {
+            return Ok(permanent(&state, &name));
+        }
+    }
+    Ok([("x-accel-redirect", "/index.html")].into_response())
+}
+
 pub async fn social_meta(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -514,6 +612,36 @@ pub async fn social_meta(
             Some("记录当下的状态。"),
             list_url(area, config.area_url(area), uri),
         ),
+        ("share", p) if modules.enable_share && p.starts_with("moment/") => {
+            let Ok(id) = p[7..].parse::<i64>() else {
+                return Ok(no_card());
+            };
+            if id <= 0 || id.to_string() != p[7..] {
+                return Ok(no_card());
+            }
+            let Some((content, images)) = sqlx::query_as::<_, (String, Option<Json<Vec<String>>>)>(
+                "SELECT LEFT(content,1000),images FROM shares WHERE id=?",
+            )
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?
+            else {
+                return Ok(no_card());
+            };
+            let site = read_site(&state).await?;
+            return card_response(
+                &state,
+                site,
+                Card {
+                    kind: CardKind::Article,
+                    title: Some("生活分享"),
+                    description: Some(&content),
+                    cover: images.as_ref().and_then(|v| v.first()).map(String::as_str),
+                    canonical: format!("{}/moment/{id}", config.area_url(area)),
+                },
+            )
+            .await;
+        }
         ("blog", _) if !modules.enable_blog => return Ok(no_card()),
         ("blog", "") => (
             Some("博客"),
@@ -551,16 +679,10 @@ pub async fn social_meta(
         }
         _ => return Ok(no_card()),
     };
-    let site: SiteCard = sqlx::query_as(
-        "SELECT site_name, tagline, hero_images FROM site_config ORDER BY id LIMIT 1",
-    )
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ApiError::internal(format!("load preview settings failed: {e}")))?
-    .unwrap_or_default();
-    Ok(card_response(
-        &site,
-        home,
+    let site = read_site(&state).await?;
+    card_response(
+        &state,
+        site,
         Card {
             kind: CardKind::Website,
             title,
@@ -568,7 +690,8 @@ pub async fn social_meta(
             cover: None,
             canonical,
         },
-    ))
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -639,6 +762,7 @@ mod tests {
             site_name: Some("<站名>".into()),
             tagline: Some("站点签名".into()),
             hero_images: None,
+            sharing: Sharing::default(),
         };
         let render = |site: &SiteCard, description: &str| {
             render_card(

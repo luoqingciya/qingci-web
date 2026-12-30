@@ -74,7 +74,9 @@ fn normalize_array(raw: Option<SqlxJson<Value>>) -> Value {
 }
 
 pub async fn get_config(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    read_config(&state.db).await
+    let mut response = read_config(&state.db).await?;
+    response.0["data"]["sharing"] = json!(super::links::read_sharing(&state).await?);
+    Ok(response)
 }
 
 async fn read_config<'a>(
@@ -362,8 +364,9 @@ pub async fn update_config(
     }
     update.push(" WHERE id = ").push_bind(id);
     update.build().execute(&mut *tx).await.map_err(db_error)?;
-    let response = read_config(&mut *tx).await?;
+    let mut response = read_config(&mut *tx).await?;
     tx.commit().await.map_err(db_error)?;
+    response.0["data"]["sharing"] = json!(super::links::read_sharing(&state).await?);
     Ok(response)
 }
 

@@ -93,9 +93,11 @@ fn has_keyword(query: &str) -> bool {
 fn group(path: &str, query: Option<&str>) -> Option<Group> {
     let Some(route) = path.strip_prefix(crate::API_V1) else {
         return match path {
-            "/social-card/{slug}" | "/social-card/_/meta" | "/feed.xml" | "/sitemap.xml" => {
-                Some(Group::Content)
-            }
+            "/social-card/{slug}"
+            | "/social-card/_/meta"
+            | "/social-card/_/resolve"
+            | "/feed.xml"
+            | "/sitemap.xml" => Some(Group::Content),
             "/go/{code}" | "/uploads/{*path}" | "/s/{slug}" | "/s/{slug}/"
             | "/s/{slug}/{*rest}" => Some(Group::Api),
             _ => None, // Git 独立协议、robots.txt

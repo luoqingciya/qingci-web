@@ -9,6 +9,8 @@
  * 视口顶部区域**的——比滚动事件里逐个算 offsetTop 便宜，也不会在长文里抖。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Link2 } from '@lucide/vue'
+import { preview, shareItem } from '../composables/usePageMeta'
 import { scrollToElement } from '../utils/scroll'
 
 import type { MarkdownHeading } from '../composables/useMarkdown'
@@ -56,6 +58,12 @@ function setup(): void {
   }
 }
 
+function shareHeading(heading: MarkdownHeading) {
+  const page = preview.value
+  if (!page) return
+  shareItem({ ...page, title: heading.text + ' · ' + page.title, url: page.url + '#' + heading.id })
+}
+
 function scrollTo(id: string): void {
   const element = document.getElementById(id)
   if (!element) return
@@ -89,6 +97,9 @@ onBeforeUnmount(teardown)
         >
           {{ heading.text }}
         </button>
+        <button class="section-share" type="button" :aria-label="'分享章节 ' + heading.text" title="分享章节" aria-haspopup="dialog" @click="shareHeading(heading)">
+          <Link2 :size="16" aria-hidden="true" />
+        </button>
       </li>
     </ul>
   </nav>
@@ -119,7 +130,14 @@ onBeforeUnmount(teardown)
   border-left: 1px solid var(--color-border-soft);
 }
 
+.toc__list li { display: flex; align-items: center; }
+.section-share {
+  flex: none; width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer;
+  background: transparent; border: none; border-radius: var(--radius-sm); color: var(--color-text-muted);
+}
+.section-share:hover, .section-share:focus-visible { background: var(--color-hover); color: var(--color-accent); }
 .toc__link {
+  min-width: 0; overflow-wrap: anywhere; min-height: 44px;
   display: block;
   width: 100%;
   padding: 0.3rem 0.65rem;

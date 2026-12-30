@@ -149,13 +149,22 @@ async fn slug(
     }
     let mut candidate = base.clone();
     for i in 2..=1000 {
-        if !sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS(SELECT 1 FROM {table} WHERE slug=? AND id<>?)"
-        )))
-        .bind(&candidate)
-        .bind(id.unwrap_or(0))
-        .fetch_one(&mut *db)
-        .await?
+        let reserved = table == "posts"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM post_aliases WHERE slug=? AND post_id<>?)",
+            )
+            .bind(&candidate)
+            .bind(id.unwrap_or(0))
+            .fetch_one(&mut *db)
+            .await?;
+        if !reserved
+            && !sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+                "SELECT EXISTS(SELECT 1 FROM {table} WHERE slug=? AND id<>?)"
+            )))
+            .bind(&candidate)
+            .bind(id.unwrap_or(0))
+            .fetch_one(&mut *db)
+            .await?
         {
             return Ok(candidate);
         }
@@ -261,6 +270,8 @@ async fn edit(
 }
 async fn save(s: Shared, id: Option<i64>, patch: Value) -> Result {
     let mut db = s.db.begin().await?;
+    // Serialize changes to the shared posts/aliases namespace before taking a snapshot.
+    sqlx::query("INSERT INTO ops_kv_state(`key`, value_json, updated_at) VALUES ('blog.slug_lock','{}',UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE updated_at=UTC_TIMESTAMP()").execute(&mut *db).await?;
     let old = if let Some(key) = id {
         detail(&mut db, key, true).await?
     } else {
@@ -301,6 +312,20 @@ async fn save(s: Shared, id: Option<i64>, patch: Value) -> Result {
     }
     let cat = v["category_id"].as_i64();
     let key = if let Some(key) = id {
+        if old["slug"] != slug {
+            // The ID is stable across renames. No chains, including A -> B -> A.
+            sqlx::query(
+                "INSERT INTO post_aliases(slug,post_id,created_at) SELECT slug,id,UTC_TIMESTAMP() FROM posts WHERE id=? AND published_at<=UTC_TIMESTAMP()",
+            )
+            .bind(key)
+            .execute(&mut *db)
+            .await?;
+            sqlx::query("DELETE FROM post_aliases WHERE post_id=? AND slug=?")
+                .bind(key)
+                .bind(&slug)
+                .execute(&mut *db)
+                .await?;
+        }
         sqlx::query("INSERT INTO post_revisions(post_id,title,snapshot,created_at) VALUES(?,?,?,UTC_TIMESTAMP())").bind(key).bind(old["title"].as_str()).bind(old.to_string()).execute(&mut *db).await?;
         sqlx::query("DELETE FROM post_revisions WHERE post_id=? AND id < (SELECT id FROM (SELECT id FROM post_revisions WHERE post_id=? ORDER BY id DESC LIMIT 1 OFFSET 29) AS cutoff)").bind(key).bind(key).execute(&mut *db).await?;
         sqlx::query("UPDATE posts SET title=?,slug=?,summary=?,content=?,cover=?,category_id=?,updated_at=UTC_TIMESTAMP() WHERE id=?").bind(title).bind(slug).bind(summary).bind(body).bind(cover).bind(cat).bind(key).execute(&mut *db).await?;

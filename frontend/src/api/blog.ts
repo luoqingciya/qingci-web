@@ -49,8 +49,8 @@ export function fetchAdminPosts(query: ListQuery = {}, signal?: AbortSignal): Pr
   return http.get<Paged<PostBrief>>('/blog/admin/posts', { signal, params: toParams(query) })
 }
 
-export function fetchAdminPost(id: number): Promise<PostDetail> {
-  return http.get<PostDetail>(`/blog/admin/posts/${id}`)
+export function fetchAdminPost(id: number, signal?: AbortSignal): Promise<PostDetail> {
+  return http.get<PostDetail>(`/blog/admin/posts/${id}`, { signal })
 }
 
 export function createPost(payload: PostWritePayload): Promise<PostDetail> {

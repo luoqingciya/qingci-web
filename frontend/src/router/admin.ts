@@ -33,6 +33,7 @@ export const adminRoutes: RouteRecordRaw[] = [
   adminPage('/certs', 'admin-certs', () => import('../views/admin/AdminCertsView.vue')),
   adminPage('/portal', 'admin-portal', () => import('../views/admin/AdminPortalView.vue'), { restoreList: true }),
   adminPage('/sites', 'admin-sites', () => import('../views/admin/AdminSitesView.vue'), { restoreList: true }),
+  adminPage('/links', 'admin-links', () => import('../views/admin/AdminLinksView.vue')),
   adminPage('/tools', 'admin-tools', () => import('../views/admin/AdminToolsView.vue')),
   adminPage('/ops', 'admin-ops', () => import('../views/admin/AdminOpsView.vue')),
   adminPage('/files', 'admin-files', () => import('../views/admin/AdminFilesView.vue')),

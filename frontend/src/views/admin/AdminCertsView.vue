@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Globe2, KeyRound, Network, Route, ShieldCheck } from '@lucide/vue'
+import { Globe2, KeyRound, Network, ShieldCheck } from '@lucide/vue'
 import AdminTabBar from '../../components/AdminTabBar.vue'
 import ContentPage from '../../components/ContentPage.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import PageState from '../../components/PageState.vue'
-import RedirectRules from '../../components/RedirectRules.vue'
 import '../../components/certs/shared.css'
 import AcmeAccounts from '../../components/certs/AcmeAccounts.vue'
 import CertificateEditor from '../../components/certs/CertificateEditor.vue'
@@ -25,7 +24,6 @@ const tabs = computed(() => [
   { id: 'dns', icon: Globe2, label: 'DNS 账户', short: 'DNS', count: overview.value?.dns_accounts.length },
   { id: 'acme', icon: KeyRound, label: 'ACME 账户', short: 'ACME', count: overview.value?.acme_accounts.length },
   { id: 'proxy', icon: Network, label: '反向代理规则', short: '反代', count: overview.value ? rules.value.length : undefined },
-  { id: 'redirects', icon: Route, label: '重定向规则', short: '重定向' },
 ])
 const route = useRoute()
 const router = useRouter()
@@ -36,28 +34,16 @@ const activeTab = computed({
 })
 const editor = ref<InstanceType<typeof CertificateEditor>>()
 const upload = ref<InstanceType<typeof PemUpload>>()
-const isRedirects = computed(() => activeTab.value === 'redirects')
-const redirectPanel = ref<InstanceType<typeof RedirectRules>>()
-
-// 重定向由网关独立管理，直接访问时无需等待证书服务。
-watch(isRedirects, (active) => {
-  setPageMeta({ title: active ? '重定向规则' : '域名证书与 DNS 账户' })
-  if (!active && !overview.value && !loading.value) refresh()
-}, { immediate: true })
+onMounted(() => {
+  setPageMeta({ title: '域名证书与 DNS 账户' })
+  void refresh()
+})
 </script>
 
 <template>
   <ContentPage area="admin">
-    <PageHeader :title="isRedirects ? '重定向规则' : '域名证书'">
-      <div v-if="isRedirects" class="header-actions">
-        <button class="button button--sm" type="button" :disabled="redirectPanel?.busy" @click="redirectPanel?.load()">
-          {{ redirectPanel?.loading ? '刷新中…' : '刷新' }}
-        </button>
-        <button class="button button--sm button--primary" type="button" :disabled="redirectPanel?.busy || !!redirectPanel?.error" @click="redirectPanel?.open()">
-          新增重定向
-        </button>
-      </div>
-      <div v-else class="header-actions">
+    <PageHeader title="域名证书">
+      <div class="header-actions">
         <button class="button button--sm" type="button" :disabled="refreshing" @click="refresh">
           {{ refreshing ? '刷新中…' : '刷新' }}
         </button>
@@ -67,9 +53,9 @@ watch(isRedirects, (active) => {
     </PageHeader>
     <p v-if="domain">{{ domain }} · <RouterLink class="link" :to="{ query:{ tab:activeTab } }">清除域名筛选</RouterLink></p>
 
-    <PageState v-if="!isRedirects && loading && !overview" kind="loading" title="正在加载证书与账户" />
+    <PageState v-if="loading && !overview" kind="loading" title="正在加载证书与账户" />
     <PageState
-      v-else-if="!isRedirects && error && !overview"
+      v-else-if="error && !overview"
       kind="error"
       title="加载失败"
       :description="error"
@@ -77,9 +63,9 @@ watch(isRedirects, (active) => {
       @action="refresh"
     />
 
-    <template v-else-if="isRedirects || overview">
+    <template v-else-if="overview">
       <!-- 顶部统计与部署目录 -->
-      <section v-if="!isRedirects && overview" class="card summary-strip">
+      <section v-if="overview" class="card summary-strip">
         <div class="stat-mini">
           <span class="stat-mini__val">{{ overview.summary.total }}</span>
           <span class="stat-mini__label">证书总数</span>
@@ -98,7 +84,7 @@ watch(isRedirects, (active) => {
         </div>
       </section>
 
-      <RuntimeSettings v-if="overview && runtime" v-show="!isRedirects" :overview="overview" v-model="runtime" />
+      <RuntimeSettings v-if="overview && runtime" :overview="overview" v-model="runtime" />
 
       <AdminTabBar class="cert-tabs form-tabs--compact" role="tablist" @keydown="moveTabFocus" aria-label="证书管理分组">
         <button
@@ -119,7 +105,6 @@ watch(isRedirects, (active) => {
         <AcmeAccounts :active="activeTab === 'acme'" :overview="overview" :reload="load" />
         <ProxyRules :active="activeTab === 'proxy'" :rules="rules" :domain="domain" :reload="loadProxyRules" />
       </template>
-      <RedirectRules v-if="isRedirects" ref="redirectPanel" :domain="domain" />
     </template>
 
     <CertificateEditor ref="editor" :overview="overview" @saved="load" />

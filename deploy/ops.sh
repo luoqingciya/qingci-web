@@ -142,6 +142,8 @@ qc_site() {
   domain=${domain:-localhost}
   [[ "$domain" =~ ^[[:alnum:]][[:alnum:].-]*$ ]] || { qc_warn 'SITE_DOMAIN 格式不正确'; return 1; }
   git_host="git.${domain#www.}"
+  blog_host="blog.${domain#www.}"
+  share_host="share.${domain#www.}"
   admin_host="admin.${domain#www.}"
   web_addr=127.0.0.1
   [[ "$mode" == allinone ]] || web_addr=web
@@ -164,7 +166,7 @@ qc_detect_tls() {
       if [ -s "$f" ]; then openssl x509 -in "$f" -noout -ext subjectAltName; fi
     done') || return 1
   fi
-  for host in "$domain" "$admin_host" "$git_host"; do
+  for host in "$domain" "$admin_host" "$git_host" "$blog_host" "$share_host"; do
     if [[ " ${QINGCI_HTTPS_HOSTS:-} " == *" $host "* ]] ||
        tr ' ,' '\n' <<<"$certs" | grep -Fxi -e "DNS:$host" -e "DNS:*.${host#*.}" >/dev/null; then
       [[ " $tls_hosts " == *" $host "* ]] || tls_hosts+=" $host"
@@ -193,8 +195,19 @@ qc_assets() {
   done
   ((js && css)) || { qc_warn "$host 缺少入口脚本或样式"; return 1; }
 }
+qc_card() {
+  local html
+  html=$(qc_web_get "$1" "$2" -A Twitterbot -w '\n%{http_code}') || return 1
+  if [[ $html != *$'\n200' || $html == *'<div id="app"'* ]] ||
+     ! grep -Eq 'property="og:title" content="[^"]+"' <<<"$html" ||
+     ! grep -Eq 'property="og:image" content="https?://[^"]+"' <<<"$html" ||
+     ! grep -Eq 'rel="canonical" href="https?://[^"]+"' <<<"$html"; then
+    qc_warn "$1$2 分享预览异常"
+    return 1
+  fi
+}
 qc_deep() {
-  local body host result alternate
+  local body host result alternate modules area enabled page slug
   qc_detect_tls "$new_cid" || return 1
   # 根域和 www 可互为主站。只接受一次站内首页跳转，仍从原服务取页面并校验 TLS。
   alternate="www.$domain"
@@ -217,7 +230,26 @@ qc_deep() {
     qc_assets "$host" "$body" || return 1
   done
   qc_web_get "$admin_host" /api/v1/auth/setup/status | jq -e '.code==0 and (.data.initialized|type=="boolean")' >/dev/null || return 1
-  qc_web_get "$domain" '/api/v1/blog/posts?page_size=1' | jq -e '.code==0 and (.data.items|type=="array")' >/dev/null || return 1
+  modules=$(qc_web_get "$domain" /api/v1/platform/modules) || return 1
+  page=$(qc_web_get "$domain" '/api/v1/blog/posts?page_size=1') || return 1
+  jq -e '.code==0 and (.data.items|type=="array")' <<<"$page" >/dev/null || return 1
+  for area in home blog share; do
+    host=$domain
+    if [[ $area != home ]]; then
+      enabled=$(jq -r --arg k "enable_$area" 'if .code==0 and (.data[$k]|type=="boolean") then .data[$k] else error("模块配置无效") end' <<<"$modules") || return 1
+      [[ $enabled == true ]] || continue
+      host=$blog_host
+      if [[ $area == share ]]; then host=$share_host; fi
+      body=$(qc_web_get "$host" / -w '\n%{http_code} %{redirect_url}') || return 1
+      [[ $body == *$'\n200 ' && $body == *'<div id="app"'* ]] || { qc_warn "$host 页面异常"; return 1; }
+      qc_assets "$host" "$body" || return 1
+    fi
+    qc_card "$host" / || return 1
+    if [[ $area == blog ]]; then
+      slug=$(jq -r '.data.items[0].slug // empty | @uri' <<<"$page") || return 1
+      if [[ -n $slug ]]; then qc_card "$host" "/$slug" || return 1; fi
+    fi
+  done
   body=$(qc_web_get "$domain" '/api/v1/search?q=qingci&type=post&limit=1') || return 1
   jq -e '.code==0 and (.data.total|type=="number" and .>=0)' <<<"$body" >/dev/null || return 1
   if [[ " $tls_hosts " == *" $git_host "* ]]; then
@@ -226,7 +258,7 @@ qc_deep() {
     docker exec "$new_cid" curl --noproxy '*' -fsS --max-time 10 -H "Host: $git_host" -H 'X-Forwarded-Proto: https' \
       http://127.0.0.1:8001/healthz | grep -Fx ok >/dev/null || return 1
   fi
-  qc_note "业务验证通过 首页、后台、入口资源、文章、搜索、Git。HTTPS 域名 ${tls_hosts:-无}"
+  qc_note "业务验证通过 首页、后台、入口资源、已启用的博客与生活分享、分享卡片、文章、搜索、Git。HTTPS 域名 ${tls_hosts:-无}"
 }
 
 qc_bundle() {

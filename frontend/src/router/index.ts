@@ -11,6 +11,9 @@ export const router: Router = createRouter({
 })
 
 router.beforeEach(to => {
+  if ((to.name === 'admin-certs' && to.query.tab === 'redirects') || (to.name === 'admin-tools' && to.query.tab === 'links')) {
+    return { name: 'admin-links', query: to.query, hash: to.hash, replace: true }
+  }
   const legacy = legacyToolUrl(to.fullPath)
   if (!legacy) return checkAccess(to)
   window.location.replace(legacy)

@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises'
+import agents from './preview-agents.json' with { type: 'json' }
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
@@ -11,16 +12,16 @@ const compress = promisify(gzip)
 
 // 对应三个部署模板的分享预览分流，本地用 /blog 和 /share 代替子域。
 function socialPreview(): Plugin {
-  const previewAgent = /facebookexternalhit|Facebot|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|WhatsApp|SkypeUriPreview|Pinterestbot|Embedly|redditbot|vkShare|LinePagePoker|Quora Link Preview|Iframely|Mastodon\/|Bluesky Cardyb/i
-  const publicPath = /^\/(?:about|portal|cube|share|blog(?:\/(?:[^./]+|archive\/\d+))?)?\/?$/
+  const previewAgent = new RegExp(agents, 'i')
+  const publicPath = /^\/(?:about|portal|cube|share(?:\/moment\/\d+)?|blog(?:\/(?:[^./]+|archive\/\d+))?)?\/?$/
   return {
     name: 'qingci-social-preview',
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
+      server.middlewares.use(async (req, res, next) => {
         const page = req.url || '/'
         const path = page.split('?')[0]!
         delete req.headers['x-qingci-page']
-        if (path === '/social-card/_/meta') {
+        if (path.startsWith('/social-card/_/')) {
           res.statusCode = 404
           res.end()
           return
@@ -30,6 +31,20 @@ function socialPreview(): Plugin {
           delete req.headers.authorization
           req.headers['x-qingci-page'] = page
           req.url = '/social-card/_/meta'
+        } else if (/^\/blog\/[^./]+\/?$/.test(path)) {
+          try {
+            const result = await fetch(gateway.target + '/social-card/_/resolve', {
+              headers: { host: req.headers.host || 'localhost', 'x-qingci-page': page },
+              redirect: 'manual', signal: AbortSignal.timeout(2000),
+            })
+            const target = result.headers.get('location')
+            await result.body?.cancel()
+            if (result.status === 301 && target) {
+              res.writeHead(301, { location: target, 'cache-control': 'no-store', vary: 'User-Agent' })
+              res.end()
+              return
+            }
+          } catch { /* 后端离线时保留本地 SPA */ }
         }
         next()
       })

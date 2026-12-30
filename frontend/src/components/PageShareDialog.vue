@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Check, Copy, Link2, Share2, X } from '@lucide/vue'
+import { shareText, type CopyFormat } from '../utils/shareText'
+import { Check, Copy, Download, Image as ImageIcon, Link2, QrCode, Share2, X } from '@lucide/vue'
 import type { PagePreview } from '../composables/usePageMeta'
 import { useCopyLink } from '../composables/useCopyLink'
 import { publicUrl } from '../utils/nav'
@@ -9,7 +10,29 @@ const props = defineProps<{ page: PagePreview }>()
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const field = ref<HTMLTextAreaElement>()
-const { state, copy } = useCopyLink(() => props.page.url)
+const format = ref<CopyFormat>('url')
+const options = [['url', '网址'], ['markdown', 'Markdown'], ['title', '标题和网址']] as const
+const text = computed(() => shareText(format.value, props.page))
+const { state, copy } = useCopyLink(() => text.value)
+const mode = ref<'text' | 'qr' | 'poster'>('text')
+const png = ref('')
+const failure = ref(false)
+
+watch([mode, () => props.page], async ([tab, page], _, cleanup) => {
+  png.value = ''
+  failure.value = false
+  nativeError.value = false
+  if (tab === 'text') return
+  let active = true
+  cleanup(() => { active = false })
+  try {
+    const { shareImage } = await import('../utils/shareImage')
+    const image = await shareImage(page, tab === 'poster')
+    if (active) png.value = image
+  } catch {
+    if (active) failure.value = true
+  }
+})
 const hasShare = typeof navigator.share === 'function'
 const nativeError = ref(false)
 const host = computed(() => new URL(props.page.url).host)
@@ -52,6 +75,12 @@ async function send() {
             <X :size="20" aria-hidden="true" />
           </button>
         </header>
+        <div class="switch" role="group" aria-label="分享方式">
+          <button :aria-pressed="mode === 'text'" @click="mode = 'text'"><Link2 :size="16" /> 链接</button>
+          <button :aria-pressed="mode === 'qr'" @click="mode = 'qr'"><QrCode :size="16" /> 二维码</button>
+          <button :aria-pressed="mode === 'poster'" @click="mode = 'poster'"><ImageIcon :size="16" /> 海报</button>
+        </div>
+        <template v-if="mode === 'text'">
         <article>
           <img v-if="cover" :src="cover" alt="" referrerpolicy="no-referrer"
             @error="cover = cover === fallback ? '' : fallback" />
@@ -61,9 +90,12 @@ async function send() {
             <p v-if="page.description !== page.title">{{ page.description }}</p>
           </div>
         </article>
+        <div class="switch formats" role="group" aria-label="复制格式">
+          <button v-for="[key, label] in options" :key="key" :aria-pressed="format === key" @click="format = key">{{ label }}</button>
+        </div>
         <label>
           <Link2 :size="17" aria-hidden="true" />
-          <textarea ref="field" dir="ltr" readonly rows="2" aria-label="分享链接" :value="page.url"
+          <textarea ref="field" dir="ltr" readonly rows="2" aria-label="分享链接" :value="text"
             @focus="field?.select()" @click="field?.select()" />
         </label>
         <p v-if="state === 'manual' || nativeError" role="status">
@@ -78,6 +110,14 @@ async function send() {
             <Share2 :size="17" aria-hidden="true" /> 系统分享
           </button>
         </div>
+        </template>
+        <template v-else>
+          <img v-if="png" class="generated" :class="mode" :src="png" :alt="mode === 'qr' ? '分享二维码' : '分享海报'" />
+          <p v-else role="status">{{ failure ? '生成失败，请切换到链接分享。' : '正在本机生成…' }}</p>
+          <a v-if="png" :href="png" class="button button--primary" :download="'qingci-' + mode + '.png'">
+            <Download :size="17" /> 下载{{ mode === 'qr' ? '二维码' : '海报' }}
+          </a>
+        </template>
       </section>
     </dialog>
   </Teleport>
@@ -123,6 +163,17 @@ textarea {
   padding: .65rem 0; overflow-wrap: anywhere; border: 0; outline: 0; background: none;
   color: var(--color-text-secondary); font: inherit; font-size: 1rem; line-height: 1.45;
 }
+.switch { display: flex; padding: .2rem; background: var(--color-input); border-radius: var(--radius-md); }
+.switch button {
+  flex: 1; min-height: 44px; padding: 0 .15rem; background: transparent; border: 0; color: var(--color-text-secondary);
+  display: flex; gap: .35rem; align-items: center; justify-content: center; border-radius: var(--radius-sm);
+  font: inherit; font-size: var(--text-sm); cursor: pointer;
+}
+.switch button[aria-pressed=true] { color: var(--color-accent); background: var(--color-accent-soft); }
+.formats { background: none; margin: -.35rem 0 -.6rem; }
+.formats button { font-size: .82rem; }
+.generated { margin: auto; width: auto; max-width: 100%; height: auto; max-height: 56dvh; object-fit: contain; border-radius: var(--radius-md); }
+.generated.qr { width: min(17rem, 100%); }
 .actions button { flex: 1; min-height: 44px; padding-inline: .4rem; }
 @media (max-width: 22rem) { .actions { flex-direction: column; align-items: stretch; } }
 @media (prefers-reduced-motion: no-preference) { dialog[open] { animation: reader-enter .22s var(--ease-out); } }

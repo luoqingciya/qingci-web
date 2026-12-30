@@ -1,4 +1,5 @@
-import { ref, shallowRef } from 'vue'
+import type { SharingDefaults } from '../api/types/home'
+import { ref, shallowRef, watch } from 'vue'
 import { publicUrl } from '../utils/nav'
 
 /** 路由切换时只保留当前页的元数据。非公开页面不输出含令牌的地址。 */
@@ -22,6 +23,15 @@ export interface PagePreview {
 
 export const preview = shallowRef<PagePreview>()
 export const sharing = ref(false)
+export const selectedPreview = shallowRef<PagePreview>()
+watch(sharing, active => { if (!active) selectedPreview.value = undefined }, { flush: 'sync' })
+
+export function shareItem(page: PagePreview) {
+  selectedPreview.value = page
+  sharing.value = true
+}
+
+let defaults: SharingDefaults | undefined
 let brand = '清辞'
 let covers: string[] = []
 let publicPage = false
@@ -51,7 +61,7 @@ export function pageAddress(address: string, list?: PageMeta['list']) {
 
 function pageImage(image?: string | null) {
   const base = publicUrl()
-  for (const raw of [image, ...covers]) {
+  for (const raw of [image, defaults?.cover, ...covers]) {
     if (typeof raw !== 'string' || !raw.trim() || /[\\#\p{Cc}]/u.test(raw)) continue
     try {
       const candidate = new URL(raw, base)
@@ -75,7 +85,20 @@ function meta(key:string, value?:string) {
   el.content = value
 }
 
-export function updateBrand(name:string, images: string[] = []) {
+export function formatShareTitle(title: string, site: string, template?: string) {
+  if (title === site && template?.includes('{site}')) return title
+  return template ? template.replace(/\{(title|site)\}/g, (_, key) => key === 'title' ? title : site) : title
+}
+
+export function makePreview(page: PageMeta, url: string): PagePreview {
+  const siteName = page.siteName || brand
+  const title = formatShareTitle(page.title || siteName, siteName, defaults?.title_template)
+  const description = page.description?.trim() || defaults?.summary || title
+  return { title, description, image: pageImage(page.image), url, siteName }
+}
+
+export function updateBrand(name:string, images: string[] = [], sharingDefaults?: SharingDefaults) {
+  defaults = sharingDefaults
   brand = name
   covers = images
   if (current) setPageMeta(current)
@@ -94,17 +117,16 @@ export function beginPage(isPublic:boolean) {
 export function setPageMeta(page:PageMeta) {
   current = page
   const name = page.siteName || brand
-  const title = page.title || name
-  document.title = publicPage && title !== name ? title + ' · ' + name : title
+  const label = page.title || name
+  document.title = publicPage && label !== name ? label + ' · ' + name : label
   if (!publicPage) return
   const url = pageAddress(page.url || location.href, page.list)
   const link = document.head.querySelector<HTMLLinkElement>('link[rel=canonical]') || document.createElement('link')
   link.rel = 'canonical'
   link.href = url
   if (!link.isConnected) document.head.appendChild(link)
-  const image = pageImage(page.image)
-  const description = page.description?.trim() || document.title
-  preview.value = { title, description, image, url, siteName: name }
+  preview.value = makePreview(page, url)
+  const { title, description, image } = preview.value
   meta('description',description)
   meta('og:type', page.type || 'website')
   meta('og:site_name',name)

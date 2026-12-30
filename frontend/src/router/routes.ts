@@ -44,6 +44,8 @@ const routes: Record<Area, RouteRecordRaw[]> = {
   share: [
     { path: '/', name: 'share', component: () => import('../views/share/ShareTimelineView.vue'),
       meta: { platformModule: 'enable_share', indexable: true } },
+    { path: '/moment/:id', name: 'share-moment', component: () => import('../views/share/ShareTimelineView.vue'),
+      meta: { platformModule: 'enable_share', indexable: true } },
     { path: '/:pathMatch(.*)*', name: 'share-not-found', component: notFound },
   ],
   // 保留已发出的考试、剪贴板和文件链接的访问语义，由对应接口校验凭据。

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MessagesSquare } from '@lucide/vue'
+import { MessagesSquare, Share2 } from '@lucide/vue'
 /**
  * 生活分享时间线（规划书 9.3：时间线流 + 图片墙）。
  *
@@ -9,13 +9,14 @@ import { MessagesSquare } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { fetchShares } from '../../api/share'
+import { fetchShare, fetchShares } from '../../api/share'
 import type { Share } from '../../api/types'
 import ContentPage from '../../components/ContentPage.vue'
 import Pagination from '../../components/Pagination.vue'
 import PageState from '../../components/PageState.vue'
 import ImageLightbox from '../../components/ImageLightbox.vue'
-import { setPageMeta } from '../../composables/usePageMeta'
+import { areaPath } from '../../utils/nav'
+import { beginPage, makePreview, setPageMeta, shareItem } from '../../composables/usePageMeta'
 import { formatDateTime } from '../../utils/format'
 import { buildImageSrcset } from '../../utils/image'
 
@@ -53,6 +54,22 @@ function imageSizes(count: number): string {
   return '(max-width: 46rem) 33vw, 160px'
 }
 
+const detail = route.name === 'share-moment'
+const momentId = String(route.params.id || '')
+
+function momentPage(item: Share) {
+  const url = new URL(areaPath('share', '/moment/' + item.id), location.origin).href
+  return {
+    title: '生活分享', url, type: 'article', image: item.images[0],
+    description: [...(item.content.trim() || '记录当下的状态。')].slice(0, 200).join(''),
+  }
+}
+
+function shareMoment(item: Share) {
+  const meta = momentPage(item)
+  shareItem(makePreview(meta, meta.url))
+}
+
 const page = computed(() => Math.max(1, Number(route.query.page ?? 1) || 1))
 const activeMood = computed(() => String(route.query.mood ?? '').trim())
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
@@ -64,6 +81,17 @@ async function load(): Promise<void> {
   error.value = null
   lightbox.value = null
   try {
+    if (detail) {
+      const id = Number(momentId)
+      if (!Number.isSafeInteger(id) || id < 1 || String(id) !== momentId) throw new Error('动态地址无效')
+      const item = await fetchShare(id)
+      if (reqId !== loadRequestId || route.params.id !== momentId) return
+      shares.value = [item]
+      total.value = 1
+      beginPage(true)
+      setPageMeta(momentPage(item))
+      return
+    }
     const data = await fetchShares({
       page: page.value,
       page_size: PAGE_SIZE,
@@ -74,6 +102,10 @@ async function load(): Promise<void> {
     total.value = data.total
   } catch (err) {
     if (reqId !== loadRequestId) return
+    if (detail && route.params.id === momentId) {
+      beginPage(false)
+      setPageMeta({ title: '动态不可用' })
+    }
     error.value = err instanceof Error ? err.message : '加载失败'
   } finally {
     if (reqId === loadRequestId) loading.value = false
@@ -82,7 +114,7 @@ async function load(): Promise<void> {
 
 function toggleMood(mood: string): void {
   const next = activeMood.value === mood ? undefined : mood
-  void router.push({ query: { ...route.query, mood: next, page: undefined } })
+  void router.push({ name: 'share', query: { ...route.query, mood: next, page: undefined } })
 }
 
 function clearMood(): void {
@@ -94,7 +126,7 @@ function goToPage(next: number): void {
 }
 
 onMounted(() => {
-  setPageMeta({ list: 'share', title: '生活分享', description: '记录当下的状态。' })
+  if (!detail) setPageMeta({ list: 'share', title: '生活分享', description: '记录当下的状态。' })
   void load()
 })
 
@@ -105,7 +137,8 @@ watch(() => [route.query.page, route.query.mood], load)
   <ContentPage area="share">
     <div class="head">
       <h1 class="title">生活分享</h1>
-      <div v-if="activeMood" class="mood-filter">
+      <RouterLink v-if="detail" class="button" :to="{ name: 'share' }">全部动态</RouterLink>
+      <div v-else-if="activeMood" class="mood-filter">
         <span class="mood-filter__label">心情筛选：{{ activeMood }}</span>
         <button class="chip" type="button" @click="clearMood">查看全部</button>
       </div>
@@ -134,7 +167,9 @@ watch(() => [route.query.page, route.query.mood], load)
           <div class="entry__dot" />
           <div class="entry__body">
             <div class="entry__meta">
-              <time :datetime="share.created_at ?? undefined">{{ formatDateTime(share.created_at) }}</time>
+              <RouterLink class="moment-date" :to="{ name: 'share-moment', params: { id: share.id } }">
+                <time :datetime="share.created_at ?? undefined">{{ formatDateTime(share.created_at) }}</time>
+              </RouterLink>
               <button
                 v-if="share.mood"
                 class="mood"
@@ -145,6 +180,9 @@ watch(() => [route.query.page, route.query.mood], load)
                 @click="toggleMood(share.mood)"
               >
                 {{ share.mood }}
+              </button>
+              <button type="button" class="moment-share" aria-label="分享这条动态" aria-haspopup="dialog" @click="shareMoment(share)">
+                <Share2 :size="16" aria-hidden="true" /> 分享
               </button>
             </div>
 
@@ -196,6 +234,9 @@ watch(() => [route.query.page, route.query.mood], load)
 </template>
 
 <style scoped>
+.moment-date, .moment-share { display: inline-flex; gap: .45rem; min-height: 44px; align-items: center; color: inherit; }
+.moment-share { margin-left: auto; padding: 0 .5rem; border: 0; background: transparent; font: inherit; cursor: pointer; }
+.moment-share:hover, .moment-date:hover { color: var(--color-accent); }
 .head {
   display: flex;
   flex-wrap: wrap;

@@ -43,6 +43,6 @@ const pages = new Set(['home', 'about', 'portal', 'cube', 'blog', 'blog-archive'
 
 // 文章由详情接口记录。不上报用户输入、搜索词、私密链接或后台路由。
 export function recordPage(name: unknown) {
-  const page = name === 'blog-archive-year' ? 'blog-archive' : String(name)
+  const page = name === 'share-moment' ? 'share' : name === 'blog-archive-year' ? 'blog-archive' : String(name)
   if (pages.has(page)) void http.post('/analytics/views', { page }).catch(() => {})
 }

@@ -48,7 +48,7 @@ const shortcuts = [
   { name:'新建待办', icon:ListPlus, path:'/todos' },
   { name:'随手记', icon:NotebookPen, path:'' },
   { name:'上传文件', icon:CloudUpload, path:'/tools?tab=drops' },
-  { name:'创建短链', icon:Link2, path:'/tools?tab=links' },
+  { name:'创建短链', icon:Link2, path:'/links' },
   { name:'终端', icon:Terminal, path:'/shell' },
   { name:'静态站点', icon:Globe, path:'/sites' },
   { name:'备份与恢复', icon:DatabaseBackup, path:'/backup' },

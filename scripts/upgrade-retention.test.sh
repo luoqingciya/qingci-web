@@ -48,7 +48,11 @@ case "$1 $2" in
     case "$*" in
       *subjectAltName*) if [[ -f redirect ]]; then echo 'DNS:example.test, DNS:www.example.test, DNS:admin.example.test'; fi ;;
       *'du -sm'*) echo 1 ;;
-      *'/api/v1/blog/posts'*) echo '{"code":0,"data":{"items":[]}}' ;;
+      *'/api/v1/platform/modules'*) echo '{"code":0,"data":{"enable_blog":true,"enable_share":true}}' ;;
+      *Twitterbot*)
+        if [[ -f bad-card && $* == *://share.* ]]; then printf '<div id="app"></div>\n200'
+        else printf '<link rel="canonical" href="https://example.test/"><meta property="og:title" content="中文标题"><meta property="og:image" content="https://example.test/cover.jpg">\n200'; fi ;;
+      *'/api/v1/blog/posts'*) echo '{"code":0,"data":{"items":[{"slug":"abc"}]}}' ;;
       *'/api/v1/auth/setup/status'*) echo '{"code":0,"data":{"initialized":true}}' ;;
       *'/api/v1/search'*)
         if [[ -f fail-search ]]; then exit 22
@@ -229,6 +233,11 @@ grep -Fq 'https://www.example.test/api/v1/blog/posts?' docker.log
 grep -Fq 'https://www.example.test/api/v1/search?' docker.log
 grep -Fq 'https://www.example.test/assets/index-abc.js' docker.log
 grep -Fq 'https://admin.example.test/assets/index-abc.css' docker.log
+grep -Fq 'blog.example.test/abc' docker.log
+grep -Fq 'share.example.test/' docker.log
+touch bad-card
+if upgrade qingci.sh check; then echo '未拦截预览卡片回落到 SPA' >&2; exit 1; fi
+rm bad-card
 for result in '200 100 text/html' '200 0 text/javascript' '302 123 text/javascript'; do
   echo "$result" >bad-asset
   if upgrade qingci.sh check; then echo '未拦截异常静态资源' >&2; exit 1; fi

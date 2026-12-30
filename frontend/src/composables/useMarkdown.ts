@@ -124,6 +124,18 @@ export function renderMarkdownWithHeadings(source: string | null | undefined): {
   return { html, headings: env.headings ?? [] }
 }
 
+/** 后台检查与正文共用解析器，不把示例代码或原始 HTML 当作链接。 */
+export function markdownLinks(source: string) {
+  const links = new Map<string, string>()
+  for (const block of md.parse(source, {})) {
+    for (const token of block.children ?? []) {
+      if (token.type === 'image') links.set(String(token.attrGet('src') || ''), '图片')
+      if (token.type === 'link_open') links.set(String(token.attrGet('href') || ''), '链接')
+    }
+  }
+  return links
+}
+
 /**
  * 只收集目录，不产出 HTML。
  *

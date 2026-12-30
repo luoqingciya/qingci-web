@@ -23,6 +23,7 @@ export function pageScroll(isCurrent: (route: RouteLocationNormalized) => boolea
       })
     }
     if (savedPosition) return savedPosition
+    if (to.name === 'blog-post' && /^#heading-\d+$/.test(to.hash) && to.path !== _from.path) return false
     if (to.hash) {
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
       // top 让标题不被吸顶导航遮住（与 global.css 的 scroll-margin-top 一致）

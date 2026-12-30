@@ -1,19 +1,20 @@
-## v1.3.24 · 公开网址与分享预览修复
+## v1.3.25 · 修复文章改址与短链计数，新增链接中心
 
-- **文章网址**　新文章按标题生成的地址最长 48 个字符，优先保留完整的拼音音节和单词，重名时自动加序号。已有文章改标题、清空网址字段或恢复历史版本都会保留原网址。更改已保存的网址需手动确认保存。
-- **跨域链接**　修复后台复制的剪贴板、文件分享链接误指向管理域名，以及在博客或生活分享页搜索服务时打开错误子域的问题。旧版管理域名下的剪贴板和文件分享地址自动转到主站。导航同步按托管站点实际开放的域名和子路径生成入口。
-- **打开与复制**　统一文章、考试、工具箱、导航和静态托管的地址展示。移动端长链接可换行，浏览器不允许写入剪贴板时可手动复制。正文中的跨站链接增加箭头提示。
-- **分享卡片**　公开页面支持预览标题、摘要和封面，并可使用设备的系统分享。兼容旧版文章分享地址。支持常见分享服务直接抓取公开网址，过滤跟踪参数，抓取不增加文章阅读数。草稿、定时未发布文章、后台和令牌页不生成专属卡片。
+- **文章网址**　升级后，已发布文章改址会保留旧网址并直接 301 跳转到当前地址。连续改名或改回原名不会产生跳转链。撤回文章后停止跳转。
+- **短链计数**　HEAD、已识别的分享预览和预取不再消耗访问次数。并发请求不能超出次数上限，计数写入失败时不会跳转。
+- **链接中心**　在「后台 → 服务托管 → 链接中心」管理短链、重定向、历史网址和分享模板。可检查站内链接与上传图片，查看近 30 天的短链来源、失效原因和流量变化。原有后台入口仍可用。
+- **前台分享**　新增章节链接、单条动态地址、网址与 Markdown 等三种复制格式，以及在浏览器内生成的二维码和海报。优化微信和 QQ 等分享预览，统一抓取规则，公开内容变更后更新卡片缓存。
+- **升级验证**　一键升级会检查已启用的博客与生活分享子域、入口资源和分享卡片，验证通过后再轮转备份和离线包。
 
 ## 升级注意
 
-- 从 v1.3.23 升级无需变更数据库结构，版本仍为 `qc_20261228_01`。使用同一版本的部署包和镜像，沿用原部署目录、项目名、数据卷与密钥。重建容器期间访问会短暂中断。外部 MySQL 需单独备份。
-- 内置 Nginx 已包含预览分流。使用独立 OpenResty 直服前端的站点请同步合并新版 `deploy/openresty/qingci-locations.conf`，保留现有域名与证书配置。外层代理应保留 `Host` 和 `User-Agent`，缓存需遵守 `Vary` 与 `Cache-Control`。
+- 从 v1.3.24 升级时自动增建 `post_aliases` 和 `link_stats` 两张表，保留原有文章和短链累计点击数。历史网址和分类统计从升级后开始记录。数据库基线仍为 `qc_20261228_01`。使用同版部署包和镜像，保留原部署目录、项目名、数据卷与密钥。重建容器会短暂中断访问，外部 MySQL 需另行备份。
+- 内置 Nginx 已包含历史网址查询和预览分流。使用独立 OpenResty 直服前端的站点请同步合并新版 `deploy/openresty/qingci-locations.conf`，保留现有域名与证书配置。外层代理应保留 `Host` 和 `User-Agent`，缓存需遵守 `Vary` 与 `Cache-Control`。
 - 升级验证通过后默认保留当前版和上一版。若需暂缓清理，在升级命令前加 `QINGCI_AUTO_CLEANUP=0`，核验后可用 `./qingci.sh cleanup --dry-run` 预览，再执行 `./qingci.sh cleanup`。
 
 ## 离线附件
 
-下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.24-deploy.tar.gz` 和一种 Linux amd64 镜像包。
+下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.25-deploy.tar.gz` 和一种 Linux amd64 镜像包。
 
 | 镜像包后缀 | 适用场景 |
 | --- | --- |
@@ -25,11 +26,11 @@
 旧版首次升级时，在原部署目录放好三个文件，先仅提取运维脚本，保留原编排供升级前备份。
 
 ```bash
-pack=qingci-web-v1.3.24-deploy.tar.gz
+pack=qingci-web-v1.3.25-deploy.tar.gz
 tar -xzf "$pack" ./qingci.sh ./deploy/{compose-files,ops,recovery,upgrade}.sh
 ./qingci.sh check
 ./qingci.sh upgrade --bundle "$pack"
 ./qingci.sh verify
 ```
 
-详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.24/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.24/docs/backup-restore.md)。
+详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.25/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.25/docs/backup-restore.md)。

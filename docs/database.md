@@ -95,6 +95,8 @@ pk_<表名>
 
 | 表 | 核心列与约束 |
 | --- | --- |
+| `post_aliases` | 唯一旧网址、文章外键和创建时间。文章删除时级联删除。已发文章改址时与文章更新在同一事务内写入，重用自己的历史网址会解除该条映射。 |
+| `link_stats` | 按 UTC 日期、短链 ID、结果和来源分类聚合最近 30 天的请求。短链删除时级联删除，不记录来源完整网址、IP 或客户端标识。 |
 | `post_comments` | 文章外键级联删除。状态 0 待审、1 通过、2 拒绝。邮箱以 `FERNET_KEY` 加密，按文章与带密钥的留言指纹去重。按状态、文章和 ID 分页。过滤词保存在 `ops_kv_state` 表的 `comment_filter` 键中。 |
 | `page_visits` | 按北京时间日期、公开页面类型、文章 ID 和每日访客标识累计浏览次数。标识为使用 `SECRET_KEY` 对日期与客户端 IP 计算的 16 字节截断 HMAC。此表不存原始 IP、搜索词、完整网址或登录账号。每天跨页面去重，定期分批清理 30 天窗口之前的数据。 |
 | `posts` | `slug` UNIQUE、`content` LONGTEXT、`status`（0 草稿 / 1 发布）、`published_at`、`views`、`category_id`（`ON DELETE SET NULL`）；复合索引 `ix_posts_status_published_at(status, published_at)` |
@@ -163,7 +165,7 @@ cargo run --locked -- migrate
 cargo run --locked -- check-db
 ```
 
-`migrate` 取得数据库迁移锁后检查现有表。空库将创建业务表和站点初始记录，已在基线版本的数据库可以重复执行。升级与备份兼容使用原有 `alembic_version.version_num`，当前值为 `qc_20261228_01`。版本记录只标识迁移进度，不能替代业务表和关键数据核验。
+`migrate` 取得数据库迁移锁后检查现有表。空库将创建业务表和站点初始记录，已在基线版本的数据库可以重复执行。升级与备份兼容使用原有 `alembic_version.version_num`，当前值为 `qc_20261228_01`。网关在此基线上幂等补建 `post_aliases` 和 `link_stats`，无需改变已有表列。旧版快照不含这两张表时，恢复对应父表会在同一事务清空旧映射或统计，避免相同 ID 关联到不同对象。分享默认设置保存在 `ops_kv_state` 的 `links.sharing` 键中。版本记录只标识迁移进度，不能替代业务表和关键数据核验。
 
 - 升级前保存 MySQL 一致性备份、上传文件和原站密钥。早于 `b92688773307` 的数据库先使用 v1.3.9 及其配套工具完成迁移并核验，再启动 Rust 版本。
 - 若发现未知版本、版本记录缺失或非空的无关数据库，先核对连接和备份。禁止手工改版本号跳过结构升级。

@@ -174,6 +174,10 @@ async function load(): Promise<void> {
   try {
     const data = await fetchPost(slug)
     if (reqId !== loadRequestId || route.params.slug !== slug) return
+    if (data.slug !== slug) {
+      await router.replace({ path: postPath(data.slug), hash: route.hash })
+      return
+    }
     post.value = data
     setPageMeta({
       title: data.title,
@@ -193,7 +197,11 @@ async function load(): Promise<void> {
     if (reqId === loadRequestId) {
       loading.value = false
       // 正文换了一篇，进度归零（高度也变了）
-      void Promise.resolve().then(onScroll)
+      await nextTick()
+      onScroll()
+      if (route.params.slug === slug && headings.value.some(h => '#' + h.id === route.hash)) {
+        document.getElementById(route.hash.slice(1))?.scrollIntoView({ block: 'start' })
+      }
     }
   }
 }

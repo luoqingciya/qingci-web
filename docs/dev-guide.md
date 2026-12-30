@@ -227,7 +227,8 @@ cargo test --workspace --locked -- --test-threads=1
 
 - 地址生成集中在 `frontend/src/utils/nav.ts`。同板块路由用 `areaPath` 或 `postPath`，跨板块跳转用 `areaUrl` 或 `homeUrl`。复制时用 `publicUrl`、`postUrl`、`examUrl` 生成包含协议和端口的完整地址。文章标识和令牌传原值，路径段只编码一次。后台复用 `ShareLink.vue` 与 `useCopyLink`。
 - 公开页用 `setPageMeta` 设置标题、摘要和封面，分享弹窗与页面元数据共用同一份内容。文章分享地址使用数据库返回的标识。列表只保留有效筛选和非首页页码。令牌页、搜索页和管理页不生成公开预览。
-- 新增可分享页面时，一起更新 `routes/seo.rs` 的公开路由、Vite 中间件及三套 Nginx 模板，保持浏览器和抓取服务看到的规范地址一致。内部分流会覆盖 `X-Qingci-Page`，由 Rust 按已配置主机和模块开关读取公开元数据。文章预览不增加阅读数。旧版 `/social-card/{slug}` 保留跳转，普通文章地址的预览不跳转。
+- 在 `backend/gateway/src/preview-agents.txt` 维护明确的抓取标识。运行 `node scripts/sync-previews.mjs` 更新 Vite 和三套 Nginx 模板，仓库检查会验证生成结果。不要把普通内置浏览器标识列为抓取代理。
+- 新增可分享页面时，一起更新 `routes/seo.rs` 的公开路由、Vite 的开发路径与同步脚本的生产路径，保持浏览器和抓取服务看到的规范地址一致。内部分流会覆盖 `X-Qingci-Page`，由 Rust 按已配置主机和模块开关读取公开元数据。文章预览不增加阅读数。旧版 `/social-card/{slug}` 保留跳转，当前文章地址的预览不跳转。站点、内容与模板共同决定服务端预览缓存键。每次都重新核实可见性，每实例最多保留 128 条，5 分钟过期。
 - 使用 `bash scripts/check.sh e2e` 验证抓取响应、分享弹窗和复制失败回退。构建一体化镜像后，`bash deploy/allinone/test-rust-routes.sh <镜像名>` 验证 Nginx 和网关之间的实际分流。
 
 ---
@@ -264,7 +265,7 @@ bash scripts/check.sh
   - `sites.rs` 注册静态站点路由，`sites/` 分别管理归档解压、路径、文件、发布、Nginx 映射及 `/s/{slug}/` 子路径访问。同一站点的写操作串行执行。`.zip` 和 `.tar.gz` 在临时目录校验并解压，拒绝路径穿越和符号链接，限 5000 文件与 200 MB 解压总量，支持 `strip_root` 与 `replace`/`merge`。发布及失败回退的集成用例见 `tests/cases/sites.rs`。
   - `gateway_rules.rs`：自定义 301/302 重定向规则（同步 `.redirects.tsv`）与服务健康探针（60s 巡检反代与门户卡片，状态跃迁写入 `ops_audit_logs`）。
   - `portal.rs`：个人服务导航门户（公开访客仅见 `public`，管理员登录态可见 `admin` 与实时状态）、一键同步静态站/反代，以及模块开关与首页模式（`ops_kv_state.platform_modules`）。
-  - `shortlinks.rs`：短链 CRUD 与 `/go/{code}` 毫秒级 302 跳转（支持过期时间与原子最大点击计数）。
+  - `shortlinks.rs`：短链 CRUD 与 `/go/{code}` 跳转。可用短链对 HEAD、识别出的预取和预览请求返回 204，不下发目标地址。普通访问在计数与统计事务提交后返回 302。`/api/v1/links/admin/` 下的统计、历史网址、检查及模板均要求登录。
   - `pastes.rs`：AES-256-GCM 加密剪贴板（`GET /api/v1/platform/pastes/s/{slug}` 对密码/阅后即焚仅返回元数据防预抓取误销毁，`POST .../unlock` 校验并消费）。
   - `fileshare.rs`：文件中转站（流式下载、SHA-256、提取码、过期清理与原子最大下载次数）。
   - `cron.rs` 管理 HTTP 任务，`cron/dispatch.rs` 在短事务中领取任务，释放数据库连接后发起请求，最后用同一个事务写入结果和日志。每轮最多同时发送 4 个不同任务。执行状态和恢复规则见[运维中心](ops-center.md#定时任务)。

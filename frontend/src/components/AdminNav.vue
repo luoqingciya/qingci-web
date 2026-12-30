@@ -35,7 +35,7 @@ const groups = [
   { title: '服务托管', links: [
     { path: '/sites', label: '静态站点', icon: Globe },
     { path: '/certs', label: '证书与反代', icon: ShieldCheck },
-    { path: '/certs?tab=redirects', label: '重定向', icon: Route },
+    { path: '/links', label: '链接中心', icon: Route, keywords: '重定向 短链接 永久地址 分享卡片 链接检查' },
   ] },
   { title: '基础设施', links: [
     { path: '/server', label: '服务器', icon: Server },
@@ -66,9 +66,6 @@ const stars = useAdminPreference<string[]>('stars', [])
 const compact = computed(() => slim.value && !mobile.value)
 const all = groups.flatMap(g => g.links)
 const parent = computed(() => all.find(link => {
-  if (route.name === 'admin-certs' && route.query.tab === 'redirects') {
-    return link.path === '/certs?tab=redirects'
-  }
   const path = areaPath('admin', link.path)
   return route.path === path || route.path.startsWith(path + '/')
 }))

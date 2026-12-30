@@ -43,6 +43,7 @@ pub struct AppState {
     pub webssh: Arc<WebSshState>,
     pub http_client: reqwest::Client,
     pub traffic: Arc<TrafficTracker>,
+    pub cards: routes::seo::CardCache,
 }
 
 impl AppState {
@@ -66,6 +67,7 @@ impl AppState {
             webssh,
             http_client,
             traffic: Arc::new(TrafficTracker::new()),
+            cards: Default::default(),
         }
     }
 }

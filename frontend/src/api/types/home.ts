@@ -23,7 +23,14 @@ export interface SiteTheme {
   accent_secondary: string | null
 }
 
+export interface SharingDefaults {
+  title_template: string
+  summary: string
+  cover: string
+}
+
 export interface SiteConfig {
+  sharing?: SharingDefaults
   site_name: string
   tagline: string | null
   /** 站点图标（favicon）：站内路径或完整 URL；留空用内置默认 */
@@ -49,4 +56,4 @@ export interface AboutContent {
 }
 
 /** 站点配置的可更新字段。 */
-export type SiteConfigUpdate = Partial<Omit<SiteConfig, 'updated_at'>>
+export type SiteConfigUpdate = Partial<Omit<SiteConfig, 'updated_at' | 'sharing'>>

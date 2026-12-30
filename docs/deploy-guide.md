@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.24。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.25。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.24-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.24-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.24-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.25-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.25-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.25-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.24
+version=v1.3.25
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -113,6 +113,10 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 
 一体化和分容器镜像已包含分享预览规则。使用自管 OpenResty 直服前端时，升级时请同步合并 `deploy/openresty/qingci-locations.conf` 的预览规则并保留本机域名和证书配置。外层代理要保留原始 `Host` 和 `User-Agent`，缓存需遵守 `Vary: User-Agent` 和 `Cache-Control: no-store`，防止普通访问收到预览专用 HTML。
 
+博客子域由内部路径 `/social-card/_/resolve` 查询历史网址。已公开的旧文章地址直接跳转至当前文章，没有匹配项时由 Nginx 内部返回前端入口。外部请求不能直达这两个内部路径。更新自管代理时同时保留 `internal`、原始请求头覆盖和 `X-Accel-Redirect` 处理。
+
+单条动态的正式地址为 `https://share.example.com/moment/123`。通过微信或 QQ 内置浏览器打开时仍可交互。支持识别明确的分享预览代理，包括 `WeChatShare` 和 `QQShare`。不同平台可能自行缓存或选择不展示预览。需要生成海报时，建议使用站内上传的封面，外部图片需允许跨域读取。
+
 用公开文章的真实地址替换下方示例。第一条应能看到标题、封面和规范地址，第二条应返回前端应用入口。若网址的协议、主域或端口有误，检查网关的 `SITE_DOMAIN` 和 `SITE_URL`。预览封面需要允许访客直接读取。
 
 ```bash
@@ -145,7 +149,7 @@ curl -fsSL -A 'Mozilla/5.0' "$url" | grep 'id="app"'
 <a id="redirect-rules"></a>
 ### 域名和路径重定向
 
-在「服务托管 → 重定向」新增、编辑、暂停或删除规则。先将来源域名解析到当前服务器，使用 HTTPS 时还需为来源域名配置有效证书。建议先用 302 测试，浏览器可能缓存 301，暂停规则不会清除已有缓存。
+在「服务托管 → 链接中心 → 重定向」新增、编辑、暂停或删除规则。先将来源域名解析到当前服务器，使用 HTTPS 时还需为来源域名配置有效证书。建议先用 302 测试，浏览器可能缓存 301，暂停规则不会清除已有缓存。
 
 | 来源域名 | 匹配范围 | 目标地址 | 结果 |
 | --- | --- | --- | --- |
@@ -274,7 +278,7 @@ docker compose exec -T api qingci-gateway rebuild-search
 | --- | --- |
 | `./qingci.sh install` | 首次安装。默认一体化，可加 `--offline` |
 | `./qingci.sh status`、`./qingci.sh logs` | 查看容器及实时日志。用 `logs --upgrade` 查看最近 100 行运维记录 |
-| `./qingci.sh check` | 预检可用内存和部署盘空间，校验 Docker、运行版本、数据库、前后台页面及其脚本与样式、文章、搜索及 Git 服务 |
+| `./qingci.sh check` | 预检可用内存和部署盘空间，校验 Docker、运行版本、数据库、前后台页面及其脚本与样式、已启用的博客与动态子域、分享预览、文章、搜索及 Git 服务 |
 | `./qingci.sh upgrade` | 按当前工具包版本在线升级，也可追加正式版标签指定镜像。编排变化时使用配套部署包 |
 | `./qingci.sh upgrade --bundle <部署包.tar.gz>` | 同目录准备新版工具包、镜像包及 `SHA256SUMS`，校验后先保存原配置和编排再解包升级 |
 | `./qingci.sh upgrade --offline` | 使用已解开的同版本工具包和镜像包。提前解包会覆盖原编排，先独立备份 |
