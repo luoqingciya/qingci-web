@@ -1,6 +1,7 @@
 //! WebAuthn challenge/response；仅服务端可信的来源、RP ID 和已存凭据参与验证。
 use super::*;
 use crate::crypto::{decrypt_text, encrypt_text};
+use crate::edge::{Driver, EDGE};
 use reqwest::Url;
 use serde_cbor_2::Value as Cbor;
 use webauthn_rs_core::{
@@ -40,7 +41,7 @@ fn verifier(state: &AppState) -> Result<WebauthnCore> {
         && (matches!(
             env("FORCE_HTTPS", "").to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
-        ) || state.config.cert_dir.join(".runtime.env").is_file())
+        ) || state.config.cert_dir.join(EDGE.runtime_file()).is_file())
     {
         let mut https = origin;
         https.set_scheme("https").map_err(|_| invalid())?;

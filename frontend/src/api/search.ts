@@ -36,6 +36,6 @@ export interface SearchStatus {
   indexes?: Record<string, { numberOfDocuments: number }>
 }
 
-export const fetchSearchStatus = () => http.get<SearchStatus>('/search/status')
+export const fetchSearchStatus = (signal?: AbortSignal) => http.get<SearchStatus>('/search/status', { signal })
 export const rebuildSearch = () =>
   http.post<{ documents: Record<string, number> }>('/search/rebuild', undefined, { timeout: 120_000 })

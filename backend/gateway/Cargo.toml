@@ -60,7 +60,8 @@ tempfile = "3"
 rustix = { version = "1", features = ["fs"] }
 pinyin = "0.10"
 
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["avif"] }
+webp = "0.3"
 rpassword = "7"
 
 [dev-dependencies]

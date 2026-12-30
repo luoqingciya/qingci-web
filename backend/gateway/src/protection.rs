@@ -96,6 +96,7 @@ fn group(path: &str, query: Option<&str>) -> Option<Group> {
             "/social-card/{slug}"
             | "/social-card/_/meta"
             | "/social-card/_/resolve"
+            | "/social-card/_/page"
             | "/feed.xml"
             | "/sitemap.xml" => Some(Group::Content),
             "/go/{code}" | "/uploads/{*path}" | "/s/{slug}" | "/s/{slug}/"
@@ -108,9 +109,11 @@ fn group(path: &str, query: Option<&str>) -> Option<Group> {
         r if r.starts_with("/exam/take/") => None,
         "/search" => Some(Group::Search),
         "/blog/comments" => Some(Group::Comment),
-        "/analytics/views" => Some(Group::Content),
+        "/analytics/vitals" | "/analytics/views" => Some(Group::Content),
         "/blog/posts" | "/share/shares" if query.is_some_and(has_keyword) => Some(Group::Search),
-        "/home/config" | "/platform/modules" => Some(Group::Bootstrap),
+        "/home/bootstrap" | "/home/background/{name}" | "/home/config" | "/platform/modules" => {
+            Some(Group::Bootstrap)
+        }
         "/platform/portal" | "/home/about" => Some(Group::Content),
         r if r.starts_with("/blog/") && !r.starts_with("/blog/admin/") => Some(Group::Content),
         r if r.starts_with("/share/shares") => Some(Group::Content),
@@ -299,6 +302,16 @@ impl Protection {
             return true;
         }
         false
+    }
+
+    pub(crate) fn active_bans(&self) -> usize {
+        let state = self.lock();
+        let now = self.now();
+        state
+            .clients
+            .values()
+            .filter(|client| client.until > now)
+            .count()
     }
 
     pub(crate) fn summary(&self, filter: &str) -> Value {

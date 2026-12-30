@@ -126,7 +126,7 @@ struct Filter {
     level: Option<String>,
     keyword: Option<String>,
 }
-fn path(name: &str) -> PathBuf {
+pub(super) fn path(name: &str) -> PathBuf {
     let root = env("LOG_DIR");
     PathBuf::from(if root.is_empty() { "logs" } else { &root }).join(name)
 }
@@ -164,7 +164,7 @@ fn preview(line: &str) -> String {
 }
 fn preview_access(line: &str) -> String {
     // The old combined format ended in quoted forwarding headers. The new
-    // format ends at the response size and needs no extra parsing.
+    // format ends with numeric timings and an opaque request ID.
     if line.ends_with('"') {
         preview(&LEGACY_ACCESS.replace(line, "$1 - - $2"))
     } else {
@@ -191,7 +191,7 @@ fn level(src: &str, line: &str) -> &'static str {
             _ => "ERROR",
         })
 }
-fn open_log(path: &std::path::Path) -> Option<(File, u64)> {
+pub(super) fn open_log(path: &std::path::Path) -> Option<(File, u64)> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
     let meta = file.metadata().ok()?;

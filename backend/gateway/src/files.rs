@@ -69,7 +69,11 @@ fn allowed(name: &str) -> bool {
         && !name.contains(['/', '\\'])
         && !name.chars().any(char::is_control)
 }
-fn read_at(root: &std::path::Path, path: &str, is_dir: bool) -> Result<(File, u64), ApiError> {
+pub(crate) fn read_at(
+    root: &std::path::Path,
+    path: &str,
+    is_dir: bool,
+) -> Result<(File, u64), ApiError> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let mut fd = open(root, flags | OFlags::DIRECTORY, Mode::empty()).map_err(|_| missing())?;
     if !path.is_empty() {
@@ -242,7 +246,7 @@ async fn upload(
     let (mut scene, mut ext, mut input) = (String::new(), String::new(), None);
     while let Some(field) = form.next_field().await.map_err(|_| invalid())? {
         match field.name() {
-            Some("scene") => scene = field.text().await.map_err(|_| invalid())?,
+            Some("scene") => scene = crate::modules::upload::text(field).await?,
             Some("file") => {
                 ext = field
                     .file_name()
@@ -250,12 +254,24 @@ async fn upload(
                     .rsplit_once('.')
                     .map(|v| v.1.to_lowercase())
                     .ok_or_else(invalid)?;
-                input = Some(field.bytes().await.map_err(|_| invalid())?);
+                if input.is_some() {
+                    return Err(invalid());
+                }
+                input = Some(
+                    crate::modules::upload::stage(
+                        field,
+                        &std::env::temp_dir(),
+                        12 * 1024 * 1024,
+                        "文件超出上传限制",
+                        |_| {},
+                    )
+                    .await?,
+                );
             }
             _ => {}
         }
     }
-    let bytes = input.ok_or_else(invalid)?;
+    let (file, size) = input.ok_or_else(invalid)?;
     let (folder, kb): (&str, usize) = match scene.as_str() {
         "blog_cover" => ("blog", 5120),
         "blog_image" => ("blog", 10240),
@@ -278,7 +294,7 @@ async fn upload(
         .as_u64()
         .unwrap_or(80)
         .clamp(40, 95) as u8;
-    if bytes.is_empty() || bytes.len() > (kb * 1024).min(total_limit * 1024 * 1024) {
+    if size == 0 || size > (kb * 1024).min(total_limit * 1024 * 1024) {
         return Err(invalid());
     }
     let raw = kb == 200;
@@ -287,7 +303,16 @@ async fn upload(
     } else {
         format!("{folder}/{}", chrono::Utc::now().format("%Y/%m"))
     };
+    // Hold the permit until decoding finishes, even if the client disconnects.
+    static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = DECODERS
+        .acquire()
+        .await
+        .map_err(|_| ApiError::internal("图片处理服务不可用"))?;
     let (data, thumb, quality, ext) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let bytes =
+            std::fs::read(file.path()).map_err(|_| ApiError::internal("无法读取上传文件"))?;
         if raw && ext == "svg" {
             return qingci_accel::svg::sanitize_svg_core(&bytes)
                 .map(|v| (v, None, None, ext))
@@ -302,12 +327,12 @@ async fn upload(
                 return Err(invalid());
             }
             let mut reader =
-                image::ImageReader::with_format(std::io::Cursor::new(bytes.as_ref()), fmt);
+                image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), fmt);
             let mut limits = image::Limits::default();
             limits.max_alloc = Some(128 * 1024 * 1024);
             reader.limits(limits);
             reader.decode().map_err(|_| invalid())?;
-            return Ok((bytes.to_vec(), None, None, ext));
+            return Ok((bytes, None, None, ext));
         }
         if !(matches!(ext.as_str(), "jpg" | "jpeg" | "webp" | "png")
             || (scene == "blog_image" && ext == "gif"))

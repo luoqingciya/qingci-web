@@ -1,12 +1,11 @@
 use super::paths::{is_safe_index_file, is_valid_domain, is_valid_slug};
-use crate::{modules::gateway_rules::trigger_nginx_reload, AppState};
-use tokio::sync::Mutex;
+use crate::{
+    edge::{self, Driver, Rule, EDGE},
+    AppState,
+};
 
-// Serialize the read, replacement and reload so a slower writer cannot install an older snapshot.
-static RELOAD: Mutex<()> = Mutex::const_new(());
-
-pub(super) async fn sync_sites_tsv_and_reload(state: &AppState) -> String {
-    let _guard = RELOAD.lock().await;
+pub(super) async fn publish(state: &AppState) -> String {
+    let _guard = edge::LOCK.lock().await;
     #[derive(sqlx::FromRow)]
     struct SiteTsvRow {
         slug: String,
@@ -55,34 +54,30 @@ pub(super) async fn sync_sites_tsv_and_reload(state: &AppState) -> String {
         if !is_valid_slug(&slug) || !is_valid_domain(&domain) || !is_safe_index_file(&idx_file) {
             continue;
         }
-        content.push_str(&format!(
-            "{slug}|{domain}|{}|{}|{}|{idx_file}|{}\n",
-            if spa { 1 } else { 0 },
-            if autoindex { 1 } else { 0 },
-            if req_auth { 1 } else { 0 },
-            if cache_assets { 1 } else { 0 },
-        ));
+        content.push_str(&EDGE.encode(Rule::Site {
+            slug: &slug,
+            host: &domain,
+            spa,
+            listing: autoindex,
+            auth: req_auth,
+            index: &idx_file,
+            cache: cache_assets,
+        }));
     }
 
-    let dir = state.config.cert_dir.clone();
-    let result = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        use std::io::Write;
-        std::fs::create_dir_all(&dir)?;
-        let destination = dir.join(".static-sites.tsv");
-        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-        file.write_all(content.as_bytes())?;
-        if let Ok(meta) = std::fs::symlink_metadata(&destination) {
-            if meta.is_file() {
-                file.as_file().set_permissions(meta.permissions())?;
-            }
-        }
-        file.persist(destination)?;
-        Ok(())
+    let path = state.config.cert_dir.join(EDGE.sites_file());
+    let files = vec![(path, content.into_bytes(), 0o644)];
+    edge::publish(
+        state,
+        files,
+        true,
+        |e| crate::response::ApiError::internal(e.to_owned()),
+        async { Ok(()) },
+    )
+    .await
+    .map(|p| p.message)
+    .unwrap_or_else(|error| {
+        tracing::error!(?error, "静态站点网关发布失败");
+        "站点已保存，网关配置发布失败，请检查日志后重新保存".into()
     })
-    .await;
-    match result {
-        Ok(Ok(())) => trigger_nginx_reload(state).await,
-        Ok(Err(e)) => format!("写入 .static-sites.tsv 失败: {e}"),
-        Err(e) => format!("同步 .static-sites.tsv 失败: {e}"),
-    }
 }

@@ -169,7 +169,7 @@ onBeforeUnmount(() => {
       </p>
     </header>
 
-    <PageState v-if="loading" kind="loading" title="正在加载归档" />
+    <PageState v-if="loading" list kind="loading" title="正在加载归档" />
     <PageState v-else-if="error" kind="error" title="归档加载失败" :description="error" action-label="重试" @action="load" />
     <PageState v-else-if="!groups.length" kind="empty" :icon="CalendarDays" title="还没有已发布的文章" description="文章发布后会按年份整理在这里。" />
 

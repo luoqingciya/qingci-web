@@ -9,6 +9,8 @@
 | MySQL Community Server 8.4 | [Oracle 社区版下载及源代码](https://dev.mysql.com/downloads/mysql/8.4.html)、[官方容器构建文件](https://github.com/docker-library/mysql) |
 | Git | [Git 源代码与许可](https://github.com/git/git/blob/master/COPYING)，容器通过 Debian 软件包提供 |
 | Nginx | [Nginx 许可文本](https://nginx.org/LICENSE)、[发行源代码](https://nginx.org/en/download.html) |
+| web-vitals 5.3.0 | [浏览器体验指标](https://github.com/GoogleChrome/web-vitals)，Apache-2.0 |
+| ravif 0.13.0 | [AVIF 编码器](https://crates.io/crates/ravif/0.13.0)，BSD-3-Clause |
 | rubik-solver 0.1.2 | [三阶魔方两阶段求解器](https://www.npmjs.com/package/rubik-solver/v/0.1.2)。[MIT 许可声明](#rubik-solver)随求解器工作线程一同分发 |
 
 完整依赖版本见源码的 `frontend/package-lock.json` 和 `backend/Cargo.lock`。镜像内的操作系统组件还提供各自的软件包记录和版权说明。分发修改版时请同步更新页脚的源码地址和部署包中的许可文件。

@@ -99,17 +99,20 @@ instance.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiEnvelope<unknown>>) => {
     const body = error.response?.data
+    const id = error.response?.headers?.['x-request-id']
+    const trace = (error.response?.status ?? 0) >= 500 && typeof id === 'string' && /^[a-zA-Z0-9_-]{20,32}$/.test(id)
+      ? '（请求编号 ' + id + '）' : ''
     if (body && typeof body.code === 'number' && body.code !== 0) {
       notifySessionInvalid(error.config?.url, body.code)
       return Promise.reject(
-        new ApiError(body.message || '请求失败', body.code, {
+        new ApiError((body.message || '请求失败') + trace, body.code, {
           detail: body.detail,
           status: error.response?.status,
         }),
       )
     }
     return Promise.reject(
-      new ApiError(requestFailureMessage(error.response?.status, error.code), NETWORK_ERROR_CODE, {
+      new ApiError(requestFailureMessage(error.response?.status, error.code) + trace, NETWORK_ERROR_CODE, {
         status: error.response?.status,
       }),
     )

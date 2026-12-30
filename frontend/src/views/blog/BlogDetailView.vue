@@ -185,6 +185,7 @@ async function load(): Promise<void> {
       description: data.summary?.trim() || markdownToPlainText(data.content).slice(0, 150),
       image: data.cover,
       type: 'article',
+      article: { published: data.published_at, modified: data.updated_at },
     })
   } catch (err) {
     if (reqId !== loadRequestId || route.params.slug !== slug) return

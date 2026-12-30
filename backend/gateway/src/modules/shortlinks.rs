@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthUser;
 use crate::crypto::random_code;
-use crate::response::{ok, to_iso8601, to_iso8601_opt, ApiError};
+use crate::response::{
+    ok, page_response, to_iso8601, to_iso8601_opt, ApiError, PageParams, RawPageQuery,
+};
 use crate::AppState;
 
 type ShortLinkRow = (
@@ -139,16 +141,27 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
 async fn list_links(
     _user: AuthUser,
     State(state): State<Arc<AppState>>,
+    Query(raw): Query<RawPageQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let paged = raw.page.is_some() || raw.page_size.is_some();
+    let params = PageParams::from_raw(&raw)?;
     let rows: Vec<ShortLinkRow> = sqlx::query_as(
         "SELECT id, code, target_url, title, clicks, max_clicks, expires_at, enabled, created_at, updated_at \
-         FROM platform_short_links ORDER BY id DESC LIMIT 500",
+         FROM platform_short_links ORDER BY id DESC LIMIT ? OFFSET ?",
     )
+    .bind(if paged {params.page_size} else {500})
+    .bind(params.offset())
     .fetch_all(&state.db)
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
 
     let items: Vec<Value> = rows.into_iter().map(row_to_json).collect();
+    if paged {
+        let total = sqlx::query_scalar("SELECT COUNT(*) FROM platform_short_links")
+            .fetch_one(&state.db)
+            .await?;
+        return Ok(page_response(items, total, &params));
+    }
     Ok(ok(items))
 }
 

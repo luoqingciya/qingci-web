@@ -1,7 +1,6 @@
 //! 精确路径优先，整域规则以 /* 表示。匹配语义与 reload-nginx.sh 保持一致。
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
-use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -15,11 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::FromRow;
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
-use tokio::sync::Mutex;
 
-use super::{reload_nginx, NOT_RELOADED, RELOADED};
 use crate::auth::AuthUser;
+use crate::edge::{self, Driver, Rule as EdgeRule, EDGE};
 use crate::response::{ok, to_iso8601, ApiError};
 use crate::AppState;
 
@@ -118,12 +115,12 @@ fn admin_host(domain: &str) -> String {
 // 后台可热更新站点主域名，容器环境变量在重启之前不会同步改变。
 async fn admin_hosts(state: &AppState) -> Result<Vec<String>, ApiError> {
     let mut hosts = vec![admin_host(&state.config.site_domain)];
-    match fs::read_to_string(state.config.cert_dir.join(".runtime.env")).await {
-        Ok(data) => hosts.extend(
-            data.lines()
-                .filter_map(|line| line.strip_prefix("SITE_DOMAIN="))
-                .map(admin_host),
-        ),
+    match fs::read_to_string(state.config.cert_dir.join(EDGE.runtime_file())).await {
+        Ok(data) => {
+            if let Some(domain) = EDGE.parse_runtime(&data).get("SITE_DOMAIN") {
+                hosts.push(admin_host(domain));
+            }
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(internal(e)),
     }
@@ -282,10 +279,12 @@ fn render(rows: &mut [Row], admins: &[String]) -> Result<String, ApiError> {
                 "同域名下该来源已有启用的规则，请先停用原规则",
             ));
         }
-        content.push_str(&format!(
-            "{}|{}|{}|{}\n",
-            rule.domain, rule.source_path, rule.target_url, rule.status_code
-        ));
+        content.push_str(&EDGE.encode(EdgeRule::Redirect {
+            host: &rule.domain,
+            path: &rule.source_path,
+            target: &rule.target_url,
+            status: rule.status_code,
+        }));
     }
     let mut checked = HashSet::new();
     for start in links.keys() {
@@ -363,39 +362,10 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
     ApiError::internal(err.to_string())
 }
 
-// 在同一个目录创建独占临时文件。任何写入失败均不会清空上一次的完整规则。
-async fn replace_file(path: &FsPath, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .await?;
-    let result = async {
-        file.write_all(data).await?;
-        file.sync_all().await?;
-        fs::rename(&tmp, path).await
-    }
-    .await;
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp).await;
-    }
-    result
-}
-
-async fn restore(path: &FsPath, previous: Option<&[u8]>) -> Result<(), ApiError> {
-    match previous {
-        Some(bytes) => replace_file(path, bytes).await,
-        None => fs::remove_file(path).await,
-    }
-    .map_err(internal)
-}
-
 async fn apply(state: Arc<AppState>, change: Change) -> Result<Json<Value>, ApiError> {
     // 一次变更覆盖整份 TSV。序列化写操作，客户端断开也要完成提交或回退。
-    static WRITES: Mutex<()> = Mutex::const_new(());
     crate::background::spawn_write(async move {
-        let _guard = WRITES.lock().await;
+        let _guard = edge::LOCK.lock().await;
         apply_locked(&state, change).await
     })
     .await
@@ -422,47 +392,35 @@ async fn apply_locked(state: &AppState, change: Change) -> Result<Json<Value>, A
         Err(_) if repairing => {
             tx.commit().await.map_err(internal)?;
             output["reload_ok"] = json!(false);
-            output["reload_message"] = json!(
-                "修改已保存，仍有旧规则无效或冲突。请继续修复或停用，Nginx 暂时保留上次配置。"
-            );
+            output["reload_message"] =
+                json!("修改已保存，仍有旧规则无效或冲突。请继续修复或停用，网关暂时保留上次配置。");
             return Ok(ok(output));
         }
         Err(e) => return Err(e),
     };
 
-    let dir = &state.config.cert_dir;
-    fs::create_dir_all(dir).await.map_err(internal)?;
-    let path = dir.join(".redirects.tsv");
-    let previous = match fs::read(&path).await {
-        Ok(bytes) => Some(bytes),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(internal(e)),
-    };
-    replace_file(&path, content.as_bytes())
-        .await
-        .map_err(internal)?;
-    let cmd = &state.config.cert_reload_cmd;
-    let applied = match reload_nginx(cmd).await {
-        Ok(applied) => applied,
-        Err(message) => {
+    let files = vec![(
+        state.config.cert_dir.join(EDGE.redirects_file()),
+        content.into_bytes(),
+        0o644,
+    )];
+    let published = edge::publish(
+        state,
+        files,
+        true,
+        |message| {
             tracing::error!("redirects: {message}");
-            restore(&path, previous.as_deref()).await?;
-            return Err(ApiError::new(
+            ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 10500,
-                "Nginx 重载失败，重定向规则未保存，请检查服务配置",
-            ));
-        }
-    };
-    if let Err(err) = tx.commit().await {
-        restore(&path, previous.as_deref()).await?;
-        if let Err(msg) = reload_nginx(cmd).await {
-            tracing::error!("redirects rollback: {msg}");
-        }
-        return Err(internal(err));
-    }
-    output["reload_ok"] = json!(applied);
-    output["reload_message"] = json!(if applied { RELOADED } else { NOT_RELOADED });
+                "网关重载失败，重定向规则未保存，请检查服务配置",
+            )
+        },
+        async { tx.commit().await.map_err(internal) },
+    )
+    .await?;
+    output["reload_ok"] = json!(published.activated);
+    output["reload_message"] = json!(published.message);
     Ok(ok(output))
 }
 

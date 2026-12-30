@@ -1,5 +1,6 @@
 /** 个人 Web 服务平台 API（全部直连 Rust qingci-gateway /api/v1/platform/*）。 */
 
+import type { Paged } from './types/common'
 import { http } from './client'
 
 // ---------------- 模块开关 ----------------
@@ -259,6 +260,10 @@ export interface ShortLink {
   enabled: boolean
   created_at: string
   updated_at: string
+}
+
+export function fetchShortLinkPage(page: number, page_size: number) {
+  return http.get<Paged<ShortLink>>('/platform/shortlinks', { params: { page, page_size } })
 }
 
 export function fetchShortLinks(): Promise<ShortLink[]> {

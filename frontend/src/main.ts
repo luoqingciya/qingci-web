@@ -32,3 +32,10 @@ onSessionInvalid(() => {
       redirecting = false
     })
 })
+
+if (import.meta.env.PROD && navigator.doNotTrack !== '1') {
+  void router.isReady().then(() => {
+    if (router.currentRoute.value.meta.indexable !== true) return
+    void import('./utils/vitals').then(m => m.collectVitals()).catch(() => {})
+  })
+}

@@ -18,6 +18,8 @@ import ConfigReview from '../../components/ConfigReview.vue'
  * 2. 运行日志查看器（Rust 网关 / Nginx 错误与访问日志，支持搜索与级别筛选）；
  * 3. 安全与运维操作审计日志（登录、证书、备份恢复、SSH 票据等关键记录）。
  */
+import { useFormGuard } from '../../composables/useFormGuard'
+import { changedKeys } from '../../utils/configChanges'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import {
@@ -56,8 +58,10 @@ const review = ref<InstanceType<typeof ConfigReview>>()
 
 const route = useRoute()
 const router = useRouter()
+const PerformancePanel = defineAsyncComponent(() => import('../../components/ops/PerformancePanel.vue'))
 const tabs = [
   ['alerts', '告警设置', '告警', Bell],
+  ['performance', '性能监控', '性能', Activity],
   ['jobs', '版本与任务', '任务', CalendarClock],
   ['protection', '登录保护', '防护', ShieldCheck],
   ['requests', '访问防护', '反爬', ShieldBan],
@@ -77,8 +81,8 @@ const alertSaving = ref(false)
 const testingChannel = ref<'all' | 'smtp' | 'webhook' | null>(null)
 const rawConfig = ref<OpsAlertConfig | null>(null)
 
-let savedAlerts = {}
-let savedRuntime = {}
+const savedAlerts = ref({})
+const savedRuntime = ref({})
 const alertForm = reactive({
   enabled: false,
   smtp_enabled: false,
@@ -213,7 +217,7 @@ function hydrateAlertForm(cfg: OpsAlertConfig): void {
   alertForm.alert_login_new_device = cfg.alert_login_new_device
   alertForm.alert_recovery_enabled = cfg.alert_recovery_enabled
   alertForm.audit_retain_days = cfg.audit_retain_days
-  savedAlerts = { ...alertForm }
+  savedAlerts.value = { ...alertForm }
 }
 
 async function loadAlertConfig(): Promise<void> {
@@ -230,7 +234,7 @@ async function loadAlertConfig(): Promise<void> {
 }
 
 async function saveAlertConfig(): Promise<void> {
-  if (alertSaving.value || !await review.value?.review(savedAlerts, alertForm)) return
+  if (alertSaving.value || !await review.value?.review(savedAlerts.value, alertForm)) return
   alertSaving.value = true
   try {
     const saved = await updateAlertConfig({
@@ -397,7 +401,7 @@ function hydrateRuntimeForm(view: RuntimeSettingsView): void {
   runtimeForm.image_quality = view.image_quality ?? ''
   runtimeForm.db_maintenance_interval_hours = view.db_maintenance_interval_hours ?? ''
   runtimeForm.snapshot_retain_days = view.snapshot_retain_days ?? ''
-  savedRuntime = { ...runtimeForm }
+  savedRuntime.value = { ...runtimeForm }
 }
 
 async function loadRuntimeSettings(): Promise<void> {
@@ -418,7 +422,7 @@ function toOptNum(val: string | number): number | null {
 }
 
 async function saveRuntimeSettings(): Promise<void> {
-  if (runtimeSaving.value || !await review.value?.review(savedRuntime, runtimeForm)) return
+  if (runtimeSaving.value || !await review.value?.review(savedRuntime.value, runtimeForm)) return
   runtimeSaving.value = true
   try {
     const saved = await updateRuntimeSettings({
@@ -443,7 +447,15 @@ async function saveRuntimeSettings(): Promise<void> {
   }
 }
 
+const unsaved = computed(() =>
+  Boolean(rawConfig.value && changedKeys(savedAlerts.value, alertForm).length) ||
+  Boolean(runtimeView.value && changedKeys(savedRuntime.value, runtimeForm).length))
+useFormGuard(unsaved, computed(() => alertSaving.value || runtimeSaving.value))
 watch(activeTab, (tab) => {
+  if (tab === 'alerts' && !rawConfig.value && !alertError.value) {
+    void loadAlertConfig()
+    void loadAlertHistory()
+  }
   if (tab === 'logs') void loadTraffic()
   if (tab === 'audit') void loadAudit()
   if (tab === 'runtime' && !runtimeView.value) void loadRuntimeSettings()
@@ -451,8 +463,6 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
   setPageMeta({ title: '运维中心' })
-  void loadAlertConfig()
-  void loadAlertHistory()
 })
 
 </script>
@@ -473,11 +483,13 @@ onMounted(() => {
         </button>
       </AdminTabBar>
     </PageHeader>
+    <p v-if="unsaved" class="muted" role="status">{{ alertSaving || runtimeSaving ? '正在保存…' : '有尚未保存的运维设置' }}</p>
 
     <KeepAlive>
       <LoginProtection v-if="activeTab === 'protection'" />
       <RequestProtection v-else-if="activeTab === 'requests'" />
     </KeepAlive>
+    <PerformancePanel v-if="activeTab === 'performance'" />
     <DeploymentJobs v-if="activeTab === 'jobs'" />
 
     <!-- ============ Tab 1: 告警与定时任务 ============ -->

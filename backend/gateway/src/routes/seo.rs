@@ -42,6 +42,9 @@ struct FeedRow {
 
 #[derive(Debug, FromRow)]
 struct ArticleRow {
+    content: Option<String>,
+    published_at: NaiveDateTime,
+    updated_at: NaiveDateTime,
     slug: String,
     title: String,
     summary: Option<String>,
@@ -291,8 +294,13 @@ async fn card_response(
     state: &AppState,
     mut site: SiteCard,
     card: Card<'_>,
+    page: Option<Page<'_>>,
 ) -> Result<Response, ApiError> {
     site.sharing = read_sharing(state).await?;
+    if let Some(page) = page {
+        let html = render_page(&site, &state.config.site_url, card, page);
+        return Ok((CARD_HEADERS, Html(html)).into_response());
+    }
     let key =
         serde_json::to_string(&(&site, &card)).map_err(|_| ApiError::internal("预览数据错误"))?;
     let mut cache = state.cards.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -375,14 +383,62 @@ fn render_card(site: &SiteCard, site_url: &str, card: Card<'_>) -> String {
     )
 }
 
-async fn article_card(state: &AppState, slug: &str, kind: CardKind) -> Result<Response, ApiError> {
+#[derive(Default)]
+struct Page<'a> {
+    article: Option<(&'a str, NaiveDateTime, NaiveDateTime)>,
+}
+
+// Only server-controlled markup reaches the SSI filter. All authored content
+// is plain text, including Markdown, inline HTML and SSI-looking comments.
+fn render_page(site: &SiteCard, base: &str, card: Card<'_>, page: Page<'_>) -> String {
+    let mut schema = serde_json::json!({"@context":"https://schema.org","@type":"WebPage","url":card.canonical,"name":card.title.or(site.site_name.as_deref()).unwrap_or("清辞")});
+    let mut body = String::new();
+    if let Some((content, published, changed)) = page.article {
+        let title = card.title.unwrap_or_default();
+        let root = card.canonical.rsplit_once('/').map_or(base, |v| v.0);
+        schema = serde_json::json!({"@context":"https://schema.org","@graph":[
+          {"@type":"Article","headline":title,"url":card.canonical,"datePublished":published.and_utc().to_rfc3339(),"dateModified":changed.and_utc().to_rfc3339(),
+           "image":card_image(base,card.cover,site),"description":card.description.unwrap_or_default()},
+          {"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"博客","item":format!("{root}/")},{"@type":"ListItem","position":2,"name":title,"item":card.canonical}]}
+        ]});
+        body = format!("<article><h1>{}</h1>", html_escape(title));
+        for p in content.split("\n\n").take(512) {
+            let text = derive_summary(p, 4096);
+            if !text.is_empty() {
+                body.push_str(&format!("<p>{}</p>", html_escape(&text)));
+            }
+        }
+        body.push_str("</article>");
+    }
+    let data = schema
+        .to_string()
+        .replace('<', r"\u003c")
+        .replace('>', r"\u003e")
+        .replace('&', r"\u0026");
+    let meta = render_card(site, base, card);
+    let head = meta.split_once("</head>").expect("fixed card template").0;
+    format!(
+        r##"{head}<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<meta name="theme-color" content="#070810"><link rel="icon" href="/favicon.svg">
+<style>html{{background:#070810;color:#f6f0e3}} #app>article{{max-width:46rem;margin:auto;padding:1rem;overflow-wrap:anywhere}}@media(prefers-reduced-motion:no-preference){{@view-transition{{navigation:auto}}}}</style>
+<script id="qc-schema" type="application/ld+json">{data}</script>
+<!--# include virtual="/qc-entry.html" --></head><body><div id="app">{body}</div></body></html>"##
+    )
+}
+
+async fn article_card(
+    state: &AppState,
+    slug: &str,
+    kind: CardKind,
+    page: bool,
+) -> Result<Response, ApiError> {
     // 分享抓取不读取正文，也不走会递增阅读数的文章详情接口。
     let post: Option<ArticleRow> = sqlx::query_as(
-        "SELECT p.slug, p.title, p.summary, p.cover, s.site_name, s.tagline, s.hero_images FROM posts p \
+        "SELECT IF(?,LEFT(p.content,131072),NULL) AS content,p.published_at,p.updated_at,p.slug, p.title, p.summary, p.cover, s.site_name, s.tagline, s.hero_images FROM posts p \
          LEFT JOIN (SELECT site_name, tagline, hero_images FROM site_config ORDER BY id LIMIT 1) s ON TRUE \
          WHERE (p.slug = ? OR p.id=(SELECT post_id FROM post_aliases WHERE slug=?)) AND p.status = ? AND p.published_at IS NOT NULL AND p.published_at <= ?",
     )
-    .bind(slug).bind(slug)
+    .bind(page).bind(slug).bind(slug)
     .bind(POST_STATUS_PUBLISHED)
     .bind(Utc::now().naive_utc())
     .fetch_optional(&state.db)
@@ -404,6 +460,13 @@ async fn article_card(state: &AppState, slug: &str, kind: CardKind) -> Result<Re
             cover: post.cover.as_deref(),
             canonical: state.config.post_url(&post.slug),
         },
+        page.then(|| Page {
+            article: Some((
+                post.content.as_deref().unwrap_or_default(),
+                post.published_at,
+                post.updated_at,
+            )),
+        }),
     )
     .await
 }
@@ -415,7 +478,7 @@ pub async fn social_card(
     if !try_read_modules(&state).await?.enable_blog {
         return Ok(no_card());
     }
-    article_card(&state, &slug, CardKind::LegacyArticle).await
+    article_card(&state, &slug, CardKind::LegacyArticle, false).await
 }
 
 // 代理传入原始请求 URI。先去掉查询，再按路径段解码一次，拒绝借编码改变路由层级。
@@ -573,9 +636,28 @@ pub async fn resolve_alias(
     Ok([("x-accel-redirect", "/index.html")].into_response())
 }
 
+pub async fn public_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let response = page_response(state, headers, true).await?;
+    // A real route miss may fall through to Vue. Leave direct requests to
+    // Nginx internal locations as 404 instead of rewriting every 404.
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok([("x-accel-redirect", "/index.html")].into_response());
+    }
+    Ok(response)
+}
 pub async fn social_meta(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    page_response(state, headers, false).await
+}
+async fn page_response(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    page: bool,
 ) -> Result<Response, ApiError> {
     let config = &state.config;
     let Some(uri) = headers
@@ -639,6 +721,7 @@ pub async fn social_meta(
                     cover: images.as_ref().and_then(|v| v.first()).map(String::as_str),
                     canonical: format!("{}/moment/{id}", config.area_url(area)),
                 },
+                page.then(Page::default),
             )
             .await;
         }
@@ -675,7 +758,7 @@ pub async fn social_meta(
                 && !slug.eq_ignore_ascii_case("archive")
                 && slug.chars().count() <= 255 =>
         {
-            return article_card(&state, slug, CardKind::Article).await;
+            return article_card(&state, slug, CardKind::Article, page).await;
         }
         _ => return Ok(no_card()),
     };
@@ -690,6 +773,7 @@ pub async fn social_meta(
             cover: None,
             canonical,
         },
+        page.then(Page::default),
     )
     .await
 }
@@ -697,6 +781,39 @@ pub async fn social_meta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_article_escapes_markup_and_keeps_one_entry_fragment() {
+        let title = "</script><script>alert(1)</script><!--# include virtual=\"/bad\" -->";
+        let now = Utc::now().naive_utc();
+        let html = render_page(
+            &SiteCard::default(),
+            "https://example.org",
+            Card {
+                kind: CardKind::Article,
+                title: Some(title),
+                description: Some(title),
+                cover: None,
+                canonical: "https://blog.example.org/article".into(),
+            },
+            Page {
+                article: Some(("公开段落\n\n<!--# echo var=\"request_uri\" -->", now, now)),
+            },
+        );
+        assert_eq!(html.matches("<!--#").count(), 1);
+        assert!(html.contains("公开段落") && html.contains("qc-entry.html"));
+        assert!(!html.contains("<script>"));
+        let data = html
+            .split_once("application/ld+json\">")
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        let schema: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(schema["@graph"][0]["headline"], title);
+        assert_eq!(schema["@graph"][1]["@type"], "BreadcrumbList");
+    }
 
     #[test]
     fn card_resolves_covers_and_rejects_unsafe_schemes() {

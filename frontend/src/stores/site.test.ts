@@ -1,12 +1,12 @@
 import type { SiteConfig } from '../api/types'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchSiteConfig } from '../api/home'
+import { fetchBootstrap, fetchSiteConfig } from '../api/home'
 import { fetchPlatformModules } from '../api/platform'
 import { useSiteStore } from './site'
 
 vi.mock('../api/platform', () => ({ fetchPlatformModules: vi.fn() }))
-vi.mock('../api/home', () => ({ fetchSiteConfig: vi.fn() }))
+vi.mock('../api/home', () => ({ fetchSiteConfig: vi.fn(), fetchBootstrap: vi.fn() }))
 
 describe('站点模块', () => {
   beforeEach(() => { setActivePinia(createPinia()) })
@@ -93,4 +93,39 @@ it('刚保存的外观不会被较早发出的读取覆盖，已有页面标题�
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+describe('首屏配置', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setActivePinia(createPinia())
+  })
+
+  it('并发启动复用请求，晚返回的开关不会覆盖后台保存值', async () => {
+    const site = useSiteStore()
+    const config = { site_name: '新站名', theme: {} } as SiteConfig
+    vi.stubGlobal('document', { title: '', head: { querySelector: () => ({ isConnected: true }) } })
+    try {
+      vi.mocked(fetchBootstrap).mockResolvedValueOnce({ config, modules: site.modules })
+      const requests = [site.bootstrap(), site.bootstrap(), site.load()]
+      site.setModules({ ...site.modules, enable_blog: false })
+      await Promise.all(requests)
+      expect(fetchBootstrap).toHaveBeenCalledTimes(1)
+      expect(fetchSiteConfig).not.toHaveBeenCalled()
+      expect(site.config).toEqual(config)
+      expect(site.modules.enable_blog).toBe(false)
+      expect(site.loading).toBe(false)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('旧网关兼容请求中的一项失败不会阻止另一项生效', async () => {
+    const site = useSiteStore()
+    vi.mocked(fetchBootstrap).mockRejectedValueOnce(new Error('404'))
+    vi.mocked(fetchSiteConfig).mockRejectedValueOnce(new Error('offline'))
+    vi.mocked(fetchPlatformModules).mockResolvedValueOnce({ ...site.modules, home_mode: 'portal' })
+    await site.bootstrap()
+    expect(site.modulesReady).toBe(true)
+    expect(site.modules.home_mode).toBe('portal')
+    expect(site.error).toBe('offline')
+  })
 })

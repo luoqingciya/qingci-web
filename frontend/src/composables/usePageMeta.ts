@@ -9,6 +9,7 @@ export interface PageMeta {
   image?: string | null
   url?: string
   type?: string
+  article?: { published: string | null; modified: string | null }
   siteName?: string
   list?: 'blog' | 'share'
 }
@@ -127,6 +128,7 @@ export function setPageMeta(page:PageMeta) {
   if (!link.isConnected) document.head.appendChild(link)
   preview.value = makePreview(page, url)
   const { title, description, image } = preview.value
+  updateSchema(page, preview.value)
   meta('description',description)
   meta('og:type', page.type || 'website')
   meta('og:site_name',name)
@@ -140,9 +142,34 @@ export function setPageMeta(page:PageMeta) {
   }
 }
 
+// The first document may already have a server-rendered article. Keep its
+// schema in sync across Vue navigations, including a change of slug.
+function updateSchema(page: PageMeta, view: PagePreview) {
+  const schema = document.head.querySelector<HTMLScriptElement>('#qc-schema') ?? document.createElement('script')
+  schema.type = 'application/ld+json'
+  schema.id = 'qc-schema'
+  const title = page.title || view.siteName
+  const context = 'https://schema.org'
+  const url = view.url
+  const data = page.article ? {
+    '@context': context,
+    '@graph': [{
+      '@type': 'Article', headline: title, url, description: view.description, image: view.image,
+      datePublished: page.article.published ?? undefined, dateModified: page.article.modified ?? undefined,
+    }, {
+      '@type': 'BreadcrumbList', itemListElement: [
+        { '@type': 'ListItem', position: 1, name: '博客', item: new URL('./', url).href },
+        { '@type': 'ListItem', position: 2, name: title, item: url },
+      ],
+    }],
+  } : { '@context': context, '@type': 'WebPage', name: title, url }
+  schema.textContent = JSON.stringify(data).replace(/</g, '\\u003c')
+  if (!schema.isConnected) document.head.appendChild(schema)
+}
+
 export function resetPageMeta() {
   current = undefined
   preview.value = undefined
   sharing.value = false
-  document.head.querySelectorAll('meta[property^="og:"],meta[name^="twitter:"],meta[name=description],link[rel=canonical]').forEach(el => el.remove())
+  document.head.querySelectorAll('#qc-schema,meta[itemprop],meta[property^="og:"],meta[name^="twitter:"],meta[name=description],link[rel=canonical]').forEach(el => el.remove())
 }

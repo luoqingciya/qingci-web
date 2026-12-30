@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { fetchSharing, saveSharing } from '../../api/links'
 import type { SharingDefaults } from '../../api/types/home'
 import { useSiteStore } from '../../stores/site'
+import { useFormGuard } from '../../composables/useFormGuard'
 import { useToast } from '../../composables/useToast'
 import { formatShareTitle } from '../../composables/usePageMeta'
 import PageState from '../PageState.vue'
@@ -40,6 +41,8 @@ async function save() {
   } catch (err) { toast.error(err instanceof Error ? err.message : '保存失败') }
   finally { busy.value = false }
 }
+const changed = computed(() => Boolean(draft.value && saved.value !== JSON.stringify(draft.value)))
+useFormGuard(changed, busy, true)
 onMounted(load)
 </script>
 <template>
@@ -56,7 +59,8 @@ onMounted(load)
       </label>
       <div class="actions">
         <button class="button" type="button" @click="draft = { title_template: '', cover: '', summary: '' }">恢复默认</button>
-        <button class="button button--primary" :disabled="saved === JSON.stringify(draft)">{{ busy ? '保存中…' : '保存设置' }}</button>
+        <button class="button button--primary" :disabled="!changed || busy">{{ busy ? '保存中…' : '保存设置' }}</button>
+        <small role="status">{{ busy ? '正在更新' : changed ? '有未保存的修改' : '已同步' }}</small>
       </div>
     </fieldset>
     <div class="sample">

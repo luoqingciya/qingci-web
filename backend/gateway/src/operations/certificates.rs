@@ -35,7 +35,7 @@ fn cert_domains(v: &Value, strict: bool) -> Result<Vec<String>, ApiError> {
     for item in v.as_array().ok_or_else(|| bad("域名必须是列表"))? {
         let text = val(item).trim_end_matches('.').to_ascii_lowercase();
         let host = text.strip_prefix("*.").unwrap_or(&text);
-        if !nginx::valid_domain(host) || strict && !host.contains('.') {
+        if !crate::edge::valid_domain(host) || strict && !host.contains('.') {
             return Err(bad("域名格式无效"));
         }
         if !out.contains(&text) {
@@ -145,7 +145,7 @@ async fn edit(
     Ok(ok(one(&s, id).await?))
 }
 async fn save(s: &AppState, id: Option<i64>, input: Value) -> Result<i64, ApiError> {
-    let _guard = nginx::LOCK.lock().await;
+    let _guard = crate::edge::LOCK.lock().await;
     let mut v = if let Some(id) = id {
         one(s, id).await?
     } else {
@@ -220,7 +220,7 @@ async fn delete(
     client: Client,
     Path(id): Path<i64>,
 ) -> ResultJson {
-    let _guard = nginx::LOCK.lock().await;
+    let _guard = crate::edge::LOCK.lock().await;
     if sqlx::query("DELETE FROM ssl_certificates WHERE id=? AND status<>'issuing'")
         .bind(id)
         .execute(&s.db)

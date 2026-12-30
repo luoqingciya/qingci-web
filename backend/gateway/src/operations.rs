@@ -3,9 +3,10 @@ use crate::identity::Client;
 mod alerts;
 mod certificates;
 mod deployment;
+mod gateway;
 mod jobs;
 mod logbook;
-mod nginx;
+pub(crate) mod performance;
 mod protection;
 pub use protection::load_protection;
 mod status;
@@ -49,7 +50,8 @@ pub fn router() -> Router<Shared> {
         .merge(deployment::router())
         .merge(jobs::router())
         .merge(logbook::router())
-        .merge(nginx::router())
+        .merge(performance::router())
+        .merge(gateway::router())
         .merge(protection::router())
         .merge(status::router())
         .route("/ops/runtime-settings", get(settings).put(save_settings))

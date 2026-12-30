@@ -3,6 +3,7 @@ pub mod background;
 pub mod backup;
 pub mod config;
 pub mod crypto;
+pub(crate) mod edge;
 pub mod exams;
 pub mod files;
 pub mod git_backup;
@@ -43,6 +44,8 @@ pub struct AppState {
     pub webssh: Arc<WebSshState>,
     pub http_client: reqwest::Client,
     pub traffic: Arc<TrafficTracker>,
+    pub(crate) startup: routes::startup::Cache,
+    pub(crate) monitor: operations::performance::Monitor,
     pub cards: routes::seo::CardCache,
 }
 
@@ -67,6 +70,8 @@ impl AppState {
             webssh,
             http_client,
             traffic: Arc::new(TrafficTracker::new()),
+            startup: Default::default(),
+            monitor: Default::default(),
             cards: Default::default(),
         }
     }

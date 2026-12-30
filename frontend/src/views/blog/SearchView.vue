@@ -156,7 +156,7 @@ watch([query, page], ([value]) => {
       </form>
     </div>
 
-    <PageState v-if="loading" kind="loading" title="正在搜索文章" />
+    <PageState v-if="loading" list kind="loading" title="正在搜索文章" />
     <PageState v-else-if="error" kind="error" title="搜索失败" :description="error" action-label="重试" @action="run" />
 
     <template v-else-if="result">

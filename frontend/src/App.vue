@@ -36,6 +36,7 @@ watch(() => site.config, config => { if (config) updateBrand(config.site_name, c
 const moduleClosed = computed(() => Boolean(publicModule.value && site.modulesReady && !site.modules[publicModule.value]))
 // 首次导航到子域根路径时，路径始终为 /，需要同时观察路由名称。
 watch([() => route.path, () => route.name, moduleClosed], () => {
+  if (!route.name && !route.matched.length) return
   beginPage(!moduleClosed.value && route.meta.indexable === true)
   if (moduleClosed.value) setPageMeta({ title: '该板块暂未开放' })
 }, { immediate:true })
@@ -53,14 +54,13 @@ onMounted(() => {
   // 先用本地缓存把外观渲染出来（同步、不等待网络），避免站点名 / 图标 / 背景
   // 从默认值「跳」成实际值；随后再拉一次最新的覆盖掉。
   site.hydrateFromCache()
-  void site.loadModules()
-  void site.load(true)
+  void site.bootstrap()
 })
 </script>
 
 <template>
   <AppBackground
-    v-if="!adminArea && !route.meta.hideBackground"
+    v-if="route.name && !adminArea && !route.meta.hideBackground"
     :theme="site.config?.theme"
     @status="site.backgroundReady = $event === 'ready'"
   />

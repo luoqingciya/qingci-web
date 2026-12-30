@@ -1,9 +1,6 @@
 use super::*;
 use ipnet::IpNet;
-use std::{
-    net::IpAddr,
-    path::{Path as FilePath, PathBuf},
-};
+use std::{net::IpAddr, path::PathBuf};
 use tokio::fs;
 
 pub(super) fn router() -> Router<Shared> {
@@ -20,125 +17,7 @@ pub(super) fn router() -> Router<Shared> {
 }
 const ADV: &str = "nginx_advanced_config";
 const POLICY: &str = "auth_ip_policy_v1";
-const IP_FILE: &str = ".ip-blacklist.txt";
-const RUNTIME_FILE: &str = ".runtime.env";
-const PROXY_FILE: &str = ".proxy-rules.tsv";
-pub(super) static LOCK: Mutex<()> = Mutex::const_new(());
-
-async fn write_atomic(path: &FilePath, data: &[u8], mode: u32) -> Result<(), ApiError> {
-    use tokio::io::AsyncWriteExt;
-    let parent = path.parent().ok_or_else(|| bad("目录不存在"))?;
-    fs::create_dir_all(parent)
-        .await
-        .map_err(|_| fail("无法创建配置目录"))?;
-    if parent.is_symlink() || path.is_symlink() {
-        return Err(bad("配置路径禁止使用符号链接"));
-    }
-    let tmp = parent.join(format!(".pending-{}", crate::crypto::random_code(18)));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(mode)
-        .open(&tmp)
-        .await
-        .map_err(|_| fail("无法创建临时配置"))?;
-    if file.write_all(data).await.is_err()
-        || file.sync_all().await.is_err()
-        || fs::rename(&tmp, path).await.is_err()
-    {
-        let _ = fs::remove_file(&tmp).await;
-        return Err(fail("无法写入 Nginx 运行配置"));
-    }
-    Ok(())
-}
-async fn reload(s: &AppState, requested: bool) -> Result<String, ApiError> {
-    let mut parts = s.config.cert_reload_cmd.split_whitespace();
-    if !requested {
-        return Ok("已保存，未请求重载".into());
-    }
-    let Some(cmd) = parts.next() else {
-        return Ok("配置已保存，未配置 CERT_RELOAD_CMD，请手动重载".into());
-    };
-    let output = tokio::time::timeout(
-        Duration::from_secs(24),
-        tokio::process::Command::new(cmd)
-            .args(parts)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await;
-    if matches!(output,Ok(Ok(o)) if o.status.success()) {
-        Ok("Nginx 配置已校验并热重载".into())
-    } else {
-        Err(fail("Nginx 配置校验或重载失败，请检查服务日志"))
-    }
-}
-pub(super) type Files = Vec<(PathBuf, Vec<u8>, u32)>;
-pub(super) async fn apply(
-    s: &AppState,
-    tx: sqlx::Transaction<'_, sqlx::MySql>,
-    files: Files,
-    requested: bool,
-) -> Result<String, ApiError> {
-    apply_checked(s, tx, files, requested, async { Ok(()) }).await
-}
-pub(super) async fn apply_checked(
-    s: &AppState,
-    tx: sqlx::Transaction<'_, sqlx::MySql>,
-    files: Files,
-    requested: bool,
-    verify: impl std::future::Future<Output = Result<(), ApiError>>,
-) -> Result<String, ApiError> {
-    let mut backup = vec![];
-
-    for (path, _, mode) in &files {
-        if path.is_symlink() || path.parent().is_some_and(|p| p.is_symlink()) {
-            return Err(bad("配置文件不能为符号链接"));
-        }
-        let previous = match fs::read(path).await {
-            Ok(x) => Some(x),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err(fail("读取原配置失败")),
-        };
-        backup.push((path.clone(), previous, *mode));
-    }
-    let result = async {
-        for (path, data, mode) in &files {
-            write_atomic(path, data, *mode).await?;
-        }
-        let msg = reload(s, requested).await?;
-        verify.await?;
-        tx.commit().await?;
-        Ok(msg)
-    }
-    .await;
-    if result.is_err() {
-        for (path, data, mode) in backup {
-            if let Some(bytes) = data {
-                write_atomic(&path, &bytes, mode).await?
-            } else if path.exists() {
-                fs::remove_file(&path)
-                    .await
-                    .map_err(|_| fail("回滚配置失败"))?
-            }
-        }
-        if reload(s, requested).await.is_err() {
-            tracing::error!("Nginx failed to reload after restoring previous configuration")
-        }
-    }
-    result
-}
-
-pub(super) fn valid_domain(name: &str) -> bool {
-    name.len() <= 253
-        && name.split('.').all(|part| {
-            !part.is_empty()
-                && part.len() <= 63
-                && !part.starts_with('-')
-                && !part.ends_with('-')
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-}
+use crate::edge::{apply, valid_domain, Driver, EDGE, LOCK};
 fn normalize_ip(input: &str, my_ip: &str) -> Result<String, ApiError> {
     let net = match input.parse::<IpAddr>() {
         Ok(addr) => IpNet::from(addr.to_canonical()),
@@ -171,14 +50,9 @@ fn lines(list: &Value) -> String {
         .collect()
 }
 async fn current(s: &AppState) -> ResultValue {
-    let path = s.config.cert_dir.join(RUNTIME_FILE);
+    let path = s.config.cert_dir.join(EDGE.runtime_file());
     let raw = fs::read_to_string(&path).await.unwrap_or_default();
-    let mut overrides = std::collections::HashMap::new();
-    for line in raw.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            overrides.insert(k.trim(), v.trim().trim_matches(['"', '\'']));
-        }
-    }
+    let overrides = EDGE.parse_runtime(&raw);
     let mut v = json!({"site_domain":overrides.get("SITE_DOMAIN").copied().unwrap_or(&s.config.site_domain),
  "force_https":overrides.get("FORCE_HTTPS").map_or(enabled("FORCE_HTTPS"),|x|*x=="true"),"enable_hsts":overrides.get("ENABLE_HSTS")==Some(&"true"),
  "block_ip_direct":overrides.get("BLOCK_IP_DIRECT")==Some(&"true"),"client_max_body_mb":overrides.get("CLIENT_MAX_BODY_MB").and_then(|x|x.parse::<i64>().ok()).unwrap_or(20),
@@ -204,7 +78,7 @@ async fn view(s: &AppState) -> ResultValue {
     v.as_object_mut().unwrap().remove("ip_notes");
     let count = active(s).await?;
     let origin = env("RP_ORIGIN");
-    let path = s.config.cert_dir.join(RUNTIME_FILE);
+    let path = s.config.cert_dir.join(EDGE.runtime_file());
     let mut host = val(&v["site_domain"]);
     for prefix in ["www.", "admin.", "blog.", "share.", "exam."] {
         if let Some(rest) = host.strip_prefix(prefix) {
@@ -281,7 +155,13 @@ async fn set_config(
         }
         data["ip_blacklist"] = json!(list);
     }
-    let raw=format!("SITE_DOMAIN={domain}\nFORCE_HTTPS={force}\nBLOCK_IP_DIRECT={}\nENABLE_HSTS={}\nCLIENT_MAX_BODY_MB={size}\n",boolean(&data["block_ip_direct"]),boolean(&data["enable_hsts"]));
+    let raw = EDGE.encode(crate::edge::Rule::Runtime {
+        domain: &domain,
+        force,
+        block_ip: boolean(&data["block_ip_direct"]),
+        hsts: boolean(&data["enable_hsts"]),
+        size,
+    });
     let mut tx = s.db.begin().await?;
     data.as_object_mut().unwrap().remove("site_domain");
     data.as_object_mut().unwrap().remove("force_https");
@@ -291,8 +171,8 @@ async fn set_config(
         &s,
         tx,
         vec![
-            file(&s, RUNTIME_FILE, raw),
-            file(&s, IP_FILE, lines(&data["ip_blacklist"])),
+            file(&s, EDGE.runtime_file(), raw),
+            file(&s, EDGE.blocklist_file(), lines(&data["ip_blacklist"])),
             proxies,
         ],
         true,
@@ -464,7 +344,7 @@ async fn manual(s: &AppState, user: &str, client: &str, v: Value, remove: bool) 
         msg = apply(
             s,
             tx,
-            vec![file(s, IP_FILE, lines(&data["ip_blacklist"]))],
+            vec![file(s, EDGE.blocklist_file(), lines(&data["ip_blacklist"]))],
             true,
         )
         .await?;
@@ -508,16 +388,15 @@ async fn proxy_file(
         if !valid_domain(domain) {
             return Err(bad("域名无效"));
         }
-        out.push_str(&format!(
-            "{}|{}|{}|{}|{}\n",
-            domain,
-            proxy_target(val(&v["upstream_url"]))?,
-            u8::from(boolean(&v["websocket"])),
-            num(&v["client_max_body_mb"]),
-            u8::from(boolean(&v["require_auth"]))
-        ));
+        out.push_str(&EDGE.encode(crate::edge::Rule::Proxy {
+            host: domain,
+            upstream: proxy_target(val(&v["upstream_url"]))?,
+            ws: boolean(&v["websocket"]),
+            limit: num(&v["client_max_body_mb"]),
+            auth: boolean(&v["require_auth"]),
+        }));
     }
-    Ok(file(s, PROXY_FILE, out))
+    Ok(file(s, EDGE.proxies_file(), out))
 }
 async fn proxies(_: AuthUser, State(s): State<Shared>) -> ResultJson {
     Ok(ok(sqlx::query(

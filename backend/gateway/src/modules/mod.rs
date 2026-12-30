@@ -6,7 +6,7 @@ pub mod portal;
 pub mod shortlinks;
 pub mod sites;
 pub mod traffic;
-mod upload;
+pub(crate) mod upload;
 
 use std::sync::Arc;
 

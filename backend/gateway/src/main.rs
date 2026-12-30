@@ -30,7 +30,11 @@ async fn main() {
     let cfg = GatewayConfig::from_env();
     let bind_addr = cfg.bind_addr;
     let db = MySqlPoolOptions::new()
-        .max_connections(16)
+        .max_connections(match std::env::var("QINGCI_PROFILE").as_deref() {
+            Ok("small") => 8,
+            Ok("performance") => 24,
+            _ => 16,
+        })
         .connect_lazy(&cfg.database_url)
         .expect("Invalid DATABASE_URL for SQLx MySQL pool");
 

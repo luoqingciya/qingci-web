@@ -56,6 +56,7 @@ cargo run --locked -- serve
 | 工作台扩展、提醒与规整 | `workspace_extra.rs`、`workspace_extra/` |
 | 备份、恢复与 WebDAV | `backup/plan.rs` 负责计划与执行结果，`backup/archive.rs` 管理恢复和文件切换 |
 | Git 接收、暂存、定时归档与 S3 上传 | `git_backup/` |
+| 网关发布与驱动 | `edge.rs`、`edge/nginx.rs`，站点入口与代理配置由 `operations/gateway.rs` 管理 |
 | 证书、运维和通知 | `operations/`，证书查询、签发、材料校验和初次导入位于 `operations/certificates/` |
 | 定时调度及运行记录 | `background.rs`、`operations/jobs.rs`、`operations/jobs/` |
 | SSH 和 SFTP | `shell.rs`、`webssh.rs`、`sftp.rs` |
@@ -65,6 +66,8 @@ cargo run --locked -- serve
 网关监听成功后才启动 `background.rs` 中的定时任务。各任务独立计时，指标采样会跳过错过的时刻，其他任务从本次完成起计算下一次间隔。新增内置任务时在 `operations/jobs.rs` 注册 `Job`，让自动调度和手动入口共用任务标识与互斥逻辑。无到期工作时返回 `None`，避免用空记录覆盖上一次执行结果。
 
 需要在客户端断开后继续提交的写操作通过 `background::spawn_write` 启动，正常请求仍等待结果。收到 SIGTERM 或 SIGINT 后，网关停止接收新请求和新一轮调度，给在途请求、定时任务和独立写操作合计最多 10 秒收尾。长时间操作可能被中断，写入流程仍需设计回滚或重试路径。
+
+站点托管、代理、重定向、运行参数和证书通过 `edge::Driver` 使用同一个 Nginx 适配器。业务层负责校验和构造规则，驱动负责文件名、规则格式、证书片段、调用重载命令和读取网关指标。更新配置时在读取当前规则前取得 `edge::LOCK`，使用 `edge::publish` 或事务封装 `apply_checked` 完成文件替换、验证和回退。一体化中的特权渲染和配置检查仍由 `deploy/allinone/reload-nginx.sh` 执行。切换驱动需要修改代码并重新构建。
 
 ### 3. 接口与数据边界
 
@@ -229,6 +232,7 @@ cargo test --workspace --locked -- --test-threads=1
 - 公开页用 `setPageMeta` 设置标题、摘要和封面，分享弹窗与页面元数据共用同一份内容。文章分享地址使用数据库返回的标识。列表只保留有效筛选和非首页页码。令牌页、搜索页和管理页不生成公开预览。
 - 在 `backend/gateway/src/preview-agents.txt` 维护明确的抓取标识。运行 `node scripts/sync-previews.mjs` 更新 Vite 和三套 Nginx 模板，仓库检查会验证生成结果。不要把普通内置浏览器标识列为抓取代理。
 - 新增可分享页面时，一起更新 `routes/seo.rs` 的公开路由、Vite 的开发路径与同步脚本的生产路径，保持浏览器和抓取服务看到的规范地址一致。内部分流会覆盖 `X-Qingci-Page`，由 Rust 按已配置主机和模块开关读取公开元数据。文章预览不增加阅读数。旧版 `/social-card/{slug}` 保留跳转，当前文章地址的预览不跳转。站点、内容与模板共同决定服务端预览缓存键。每次都重新核实可见性，每实例最多保留 128 条，5 分钟过期。
+- 生产页面的元数据和文章纯文本预览在 `routes/seo.rs` 生成。正文只读取前 131072 个字符，最多 512 段。必须对正文做 HTML 转义，对 JSON-LD 转义尖括号，SSI 只保留构建入口这一条指令。Vite 构建在 `dist/qc-entry.html` 写入资源标签，开发服务器仍直接运行 Vue。Vue 切换路由时同步更新结构化数据并清除上一页内容。
 - 使用 `bash scripts/check.sh e2e` 验证抓取响应、分享弹窗和复制失败回退。构建一体化镜像后，`bash deploy/allinone/test-rust-routes.sh <镜像名>` 验证 Nginx 和网关之间的实际分流。
 
 ---

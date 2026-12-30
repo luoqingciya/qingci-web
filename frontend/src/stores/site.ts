@@ -3,7 +3,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import { fetchSiteConfig } from '../api/home'
+import { fetchBootstrap, fetchSiteConfig } from '../api/home'
 import { fetchPlatformModules, type PlatformModules } from '../api/platform'
 import type { SiteConfig } from '../api/types'
 import { applyThemeVars, buildThemeVars } from '../utils/theme'
@@ -94,8 +94,34 @@ export const useSiteStore = defineStore('site', () => {
   let pending: Promise<SiteConfig | null> | undefined
   let pendingModules: Promise<PlatformModules> | undefined
 
+  let starting: Promise<void> | undefined
+  let siteRevision = 0
+  let moduleRevision = 0
+  function bootstrap(): Promise<void> {
+    if (starting) return starting
+    const currentSite = siteRevision
+    const currentModules = moduleRevision
+    loading.value = true
+    starting = fetchBootstrap().then(({ config: next, modules: flags }) => {
+      // 独立的编辑器读取或保存优先于尚未返回的首次请求。
+      if (siteRevision === currentSite && !pending) setConfig(next)
+      if (moduleRevision === currentModules && !pendingModules) setModules(flags)
+    }).catch(async () => {
+      // 升级期间兼容仍在运行的旧网关，单项失败不会拖垮另一个入口。
+      await Promise.all([
+        siteRevision === currentSite && load(true),
+        moduleRevision === currentModules && loadModules(),
+      ])
+    }).finally(() => {
+      starting = undefined
+      if (!pending) loading.value = false
+    })
+    return starting
+  }
+
   async function load(force = false): Promise<SiteConfig | null> {
     if (config.value && !force) return config.value
+    if (starting && !force) { await starting; return config.value }
     if (pending) return pending
     loading.value = true
     error.value = null
@@ -120,6 +146,7 @@ export const useSiteStore = defineStore('site', () => {
   }
 
   function setConfig(next: SiteConfig): void {
+    siteRevision++
     pending = undefined
     loading.value = false
     error.value = null
@@ -158,6 +185,7 @@ export const useSiteStore = defineStore('site', () => {
   }
 
   function setModules(next: PlatformModules): void {
+    moduleRevision++
     pendingModules = undefined
     modules.value = { ...DEFAULT_MODULES, ...next }
     modulesReady.value = true
@@ -165,6 +193,6 @@ export const useSiteStore = defineStore('site', () => {
 
   return {
     config, backgroundReady, modules, modulesReady, loading, error,
-    load, loadModules, refreshModules, setModules, hydrateFromCache, setConfig,
+    bootstrap, load, loadModules, refreshModules, setModules, hydrateFromCache, setConfig,
   }
 })

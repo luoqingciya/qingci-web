@@ -80,6 +80,8 @@ const ADMIN_SHOTS = [
   { name: 'admin-footer-mobile', path: '/admin/settings?tab=footer', width: 375 },
   { name: 'admin-maintenance', path: '/admin/maintenance', width: 1440 },
   { name: 'admin-ops-jobs', path: '/admin/ops?tab=jobs', width: 1440 },
+  { name: 'admin-performance', path: '/admin/ops?tab=performance', width: 1440 },
+  { name: 'admin-performance-mobile', path: '/admin/ops?tab=performance', width: 375 },
   { name: 'admin-ops-mobile', path: '/admin/ops?tab=jobs', width: 375 },
   { name: 'admin-links', path: '/admin/links', width:1440 },
   { name: 'admin-links-mobile', path: '/admin/links', width:375 },
@@ -667,6 +669,36 @@ async function checkSettingsNavigation(sessionId) {
   console.log('设置分组、跨栏草稿、导航搜索和系统维护通过')
 }
 
+async function checkPerformance(sessionId) {
+  await send('Page.navigate', { url: APP + '/admin/ops?tab=performance' }, sessionId)
+  await waitFor(sessionId, "document.querySelector('.performance')?.innerText.includes('缓冲池命中率')", '运维性能面板')
+  await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true }, sessionId)
+  const layout = await evaluate(sessionId, `(() => {
+    const chart = document.querySelector('.performance .bars')
+    chart.focus()
+    chart.dispatchEvent(new KeyboardEvent('keydown', {key:'Home'}))
+    return document.documentElement.scrollWidth <= innerWidth
+  })()`)
+  await send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
+  if (!layout) throw Error('性能面板超出视口')
+  await waitFor(sessionId, "document.querySelector('.performance .bars')?.getAttribute('aria-valuenow') === '1'", '键盘选择最早一分钟')
+  const result = await evaluate(sessionId, `(async () => {
+    const api = '/api/v1/'
+    const emit = data => fetch(api+'analytics/vitals', {method:'POST',credentials:'omit',referrerPolicy:'no-referrer',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+    const invalid = await emit({metric:'cls',value:12,url:'unwanted'})
+    const valid = await emit({metric:'cls',value:12})
+    const links = await (await fetch(api+'platform/shortlinks?page=1&page_size=3')).json()
+    const {data:s} = await (await fetch(api+'ops/performance')).json()
+    return { rejected: !invalid.ok, accepted: valid.status===204 && s.cls.n>0,
+      paged: Array.isArray(links.data.items) && links.data.page_size===3,
+      history: s.series.length===60, db: Number.isInteger(s.database?.unindexed),
+      cache: s.cache.hits+s.cache.misses>0, pool: s.pool.max>0 }
+  })()`)
+  if (!Object.values(result).every(Boolean)) throw Error('运维性能面板校验失败 ' + JSON.stringify(result))
+  console.log('性能监控、匿名采样、数据库诊断和短链分页通过')
+}
+
 // 模块读取失败时禁止提交默认值，恢复网络后原地重试。
 async function checkSettingsFailure(sessionId) {
   await send('Network.enable', {}, sessionId)
@@ -709,6 +741,8 @@ async function checkSettingsFailure(sessionId) {
     await send('Network.setBlockedURLs', { urls: ['*/api/v1/home/config*'] }, sessionId)
     await save()
     await waitFor(sessionId, saved, '重试仅提交尚未保存的模块')
+    const changed = await evaluate(sessionId, "fetch('/api/v1/home/bootstrap').then(r=>r.json()).then(r=>r.data.config.tagline)")
+    if (changed !== (original === 'test' ? 'test2' : 'test')) throw Error('启动配置仍使用修改前的内容')
   } finally {
     await send('Network.setBlockedURLs', { urls: [] }, sessionId)
     await send('Network.disable', {}, sessionId)
@@ -717,6 +751,8 @@ async function checkSettingsFailure(sessionId) {
   await evaluate(sessionId, clickSelector(toggle))
   await save()
   await waitFor(sessionId, saved, '恢复测试前的站点设置')
+  const current = await evaluate(sessionId, "fetch('/api/v1/home/bootstrap').then(r=>r.json()).then(r=>r.data.config.tagline)")
+  if ((current ?? '') !== original) throw Error('启动配置没有在设置保存后更新')
   console.log('站点设置加载失败、部分保存与重试：OK')
 }
 
@@ -773,6 +809,26 @@ async function checkBackground(sessionId) {
   await evaluate(sessionId, clickSelector('[aria-label=关闭预览]'))
   await waitFor(sessionId, "!document.querySelector('dialog[open]')", '关闭文件预览')
   console.log('文件浏览、进入子目录、图片预览与下载入口：OK')
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, sessionId)
+  const variant = '/api/v1/home/background/' + filename
+  const loaded = "performance.getEntriesByType('resource').map(r => new URL(r.name).pathname)"
+  try {
+    await send('Page.navigate', { url: APP + '/exam/wrongbook' }, sessionId)
+    await waitFor(sessionId, "document.querySelector('.wrongbook .workspace')", '错题本显示筛选与列表')
+    if (await evaluate(sessionId, loaded + ".some(path => path.startsWith('/api/v1/home/background/') || path.startsWith('/uploads/site/'))")) {
+      throw Error('考试页面不应下载全局背景')
+    }
+    await send('Page.navigate', { url: APP + '/' }, sessionId)
+    await waitFor(sessionId, "document.querySelector('#app > .app-bg .app-bg__image') && " +
+      loaded + '.includes(' + JSON.stringify(variant) + ')', '窄屏优先显示派生图')
+    if (await evaluate(sessionId, loaded + '.includes(' + JSON.stringify(background) + ')')) {
+      throw Error('窄屏不应重复下载原图')
+    }
+    console.log('移动端错题本、背景按需加载和图片转换通过')
+  } finally {
+    await send('Emulation.clearDeviceMetricsOverride', {}, sessionId)
+  }
 
   for (const fixed of [true, false]) {
     await send('Page.navigate', { url: APP + '/' }, sessionId)
@@ -1163,6 +1219,7 @@ async function main() {
     await checkAdminForms(sessionId)
     await checkSettingsNavigation(sessionId)
     await checkSettingsFailure(sessionId)
+    await checkPerformance(sessionId)
     await checkBackground(sessionId)
     console.log('全局背景上传、预览、显示、滚动与清除：OK')
 

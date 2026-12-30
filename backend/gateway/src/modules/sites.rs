@@ -18,9 +18,9 @@ use crate::{
 mod admin;
 mod archive;
 mod files;
-mod nginx;
 mod paths;
 mod public;
+mod publish;
 mod releases;
 mod tree;
 

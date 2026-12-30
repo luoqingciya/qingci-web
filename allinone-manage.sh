@@ -19,7 +19,7 @@ ENV_FILE="${ENV_FILE:-.env.allinone}"
 source ./deploy/compose-files.sh
 qingci_compose_files allinone "$ENV_FILE"
 SERVICE_NAME="qingci"
-if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.25; fi
+if [[ -s VERSION ]]; then read -r release_tag <VERSION; else release_tag=v1.3.26; fi
 release_tag="${QINGCI_RELEASE_TAG:-$release_tag}"
 [[ "$release_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "镜像标签格式不正确" >&2; exit 2; }
 umask 077
@@ -167,8 +167,13 @@ cmd_init() {
   http_port="${http_port:-80}"
   read -r -p "HTTPS 宿主机映射端口 (默认 443): " https_port
   https_port="${https_port:-443}"
-  read -r -p "内置 MySQL 缓冲池大小 (默认 128M，大站点可填 256M 或更高): " bp
-  bp="${bp:-128M}"
+  local profile=standard bp
+  read -r -p "资源预设 small / standard(默认) / performance，也可直接填 MySQL 缓冲池大小如 128M: " bp
+  case "$bp" in
+    small|standard|performance) profile="$bp"; bp='' ;;
+    '') ;;
+    *) [[ "$bp" =~ ^[1-9][0-9]*[KkMmGg]?$ ]] || { err "资源预设或缓冲池大小无效"; exit 1; } ;;
+  esac
   read -r -p "启用内置 Meilisearch？[Y/n] " use_search
   local search=true
   case "$use_search" in n|N|no|NO) search=false ;; esac
@@ -209,7 +214,8 @@ HTTP_BIND=${http_port}
 HTTPS_BIND=${https_port}
 FORCE_HTTPS=false
 SETUP_TOKEN=${setup_token}
-MYSQL_BUFFER_POOL_SIZE=${bp}
+QINGCI_PROFILE=$profile
+MYSQL_BUFFER_POOL_SIZE=$bp
 MYSQL_PERFORMANCE_SCHEMA=OFF
 LOG_TIMEZONE=Asia/Shanghai
 EOF

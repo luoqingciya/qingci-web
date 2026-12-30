@@ -11,7 +11,7 @@ fn invalid(e: axum::extract::multipart::MultipartError) -> ApiError {
 }
 
 // 文件以外的字段也受整个上传请求的大小限制，不能直接把它们当作小字符串。
-pub(super) async fn text(mut field: Field<'_>) -> Result<String, ApiError> {
+pub(crate) async fn text(mut field: Field<'_>) -> Result<String, ApiError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = field.chunk().await.map_err(invalid)? {
         if bytes.len() + chunk.len() > 64 * 1024 {
@@ -23,7 +23,7 @@ pub(super) async fn text(mut field: Field<'_>) -> Result<String, ApiError> {
 }
 
 // 在目标卷上暂存，表单后续字段仍可决定最终路径。解析中断或请求取消时 TempPath 自动清理。
-pub(super) async fn stage(
+pub(crate) async fn stage(
     mut field: Field<'_>,
     dir: &Path,
     limit: usize,

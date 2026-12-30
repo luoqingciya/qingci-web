@@ -12,6 +12,7 @@ pub mod revisions;
 pub mod search;
 pub mod seo;
 pub mod share;
+pub(crate) mod startup;
 pub mod workspace;
 
 use std::sync::Arc;
@@ -38,6 +39,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/search/status", get(search::index_status))
         .route("/ws/dashboard", get(dashboard::dashboard))
         .merge(workspace::router())
+        .route("/home/bootstrap", get(startup::bootstrap))
+        .route("/home/background/{name}", get(startup::background))
         // Home
         .route(
             "/home/config",
@@ -76,6 +79,7 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
         .route("/robots.txt", get(seo::robots))
         .route("/feed.xml", get(seo::feed))
         .route("/social-card/_/resolve", get(seo::resolve_alias))
+        .route("/social-card/_/page", get(seo::public_page))
         .route("/social-card/_/meta", get(seo::social_meta))
         .route("/social-card/{slug}", get(seo::social_card))
 }

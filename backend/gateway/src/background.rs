@@ -117,6 +117,10 @@ async fn repeat(mut stop: watch::Receiver<()>, mut worker: Worker, state: Arc<Ap
 
 pub async fn run(state: Arc<AppState>, stop: watch::Receiver<()>) {
     let mut workers = JoinSet::new();
+    let bootstrap = state.clone();
+    workers.spawn(async move {
+        routes::startup::warm(&bootstrap).await;
+    });
     let services = [
         Worker::Probes,
         Worker::HttpJobs,

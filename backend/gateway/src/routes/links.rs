@@ -113,6 +113,7 @@ async fn save_settings(
     let value = json!(data).to_string();
     sqlx::query("INSERT INTO ops_kv_state(`key`,value_json,updated_at) VALUES('links.sharing',?,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE value_json=?,updated_at=UTC_TIMESTAMP()")
         .bind(&value).bind(&value).execute(&s.db).await?;
+    s.startup.invalidate();
     Ok(ok(json!(data)))
 }
 

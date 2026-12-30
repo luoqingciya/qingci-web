@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import Pagination from '../Pagination.vue'
+import { useFormGuard } from '../../composables/useFormGuard'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { Link2 } from '@lucide/vue'
-import { createShortLink, updateShortLink, deleteShortLink, fetchShortLinks, type ShortLink } from '../../api/platform'
+import { createShortLink, updateShortLink, deleteShortLink, fetchShortLinkPage, type ShortLink } from '../../api/platform'
 import { publicUrl } from '../../utils/nav'
 import { formatDateTime } from '../../utils/format'
 import { useDialog } from '../../composables/useDialog'
@@ -19,15 +21,31 @@ const error = ref('')
 const links = ref<ShortLink[]>([])
 const empty = { target_url: '', code: '', title: '', max_clicks: '', expiry: '' }
 const linkForm = reactive({ ...empty })
+const page = ref(1)
+const size = 20
+const total = ref(0)
+const pages = computed(() => Math.max(1, Math.ceil(total.value / size)))
+let pending = 0
+useFormGuard(computed(() => Object.values(linkForm).some(Boolean)), submitting, true)
 
-async function load() {
+async function load(next = page.value): Promise<void> {
+  const revision = ++pending
   error.value = ''
   loading.value = true
-  try { links.value = await fetchShortLinks() }
-  catch (err) { error.value = err instanceof Error ? err.message : '无法读取短链' }
-  finally { loading.value = false }
+  try {
+    const data = await fetchShortLinkPage(next, size)
+    if (revision !== pending) return
+    total.value = data.total
+    if (next > pages.value) return load(pages.value)
+    links.value = data.items
+    page.value = next
+  } catch (err) {
+    if (revision === pending) error.value = err instanceof Error ? err.message : '无法读取短链'
+  } finally {
+    if (revision === pending) loading.value = false
+  }
 }
-onMounted(load)
+onMounted(() => load())
 
 async function submit(change: () => Promise<void>) {
   if (submitting.value) return
@@ -46,6 +64,7 @@ function addLink() {
       target_url: linkForm.target_url.trim(), max_clicks: Number(linkForm.max_clicks) || null,
       expires_at: linkForm.expiry ? new Date(linkForm.expiry).toISOString() : null,
     })
+    page.value = 1
     Object.assign(linkForm, empty)
     toast.success('短链接已创建')
   })
@@ -60,7 +79,7 @@ async function removeLink(id: number) {
 }
 </script>
 <template>
-  <PageState v-if="error" kind="error" :title="error" action-label="重试" @action="load" />
+  <PageState v-if="error" kind="error" :title="error" action-label="重试" @action="load()" />
   <PageState v-else-if="loading" kind="loading" title="正在加载短链接" />
   <section class="tool-section">
     <form class="tool-form" @submit.prevent="addLink()" :aria-busy="submitting">
@@ -100,6 +119,7 @@ async function removeLink(id: number) {
     <p v-else-if="!loading && !error" class="tool-empty">
       <Link2 :size="18" aria-hidden="true" />创建后可在这里复制短链接、查看点击次数。
     </p>
+    <Pagination v-if="pages > 1" :page="page" :total-pages="pages" @change="load($event)" />
   </section>
 
 </template>

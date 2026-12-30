@@ -39,7 +39,7 @@ const groups = [
   ] },
   { title: '基础设施', links: [
     { path: '/server', label: '服务器', icon: Server },
-    { path: '/ops', label: '运维', icon: Activity },
+    { path: '/ops', label: '运维', icon: Activity, keywords: '性能监控 延迟 告警 日志 限流 封禁 P95 P99 QPS' },
     { path: '/files', label: '文件浏览', icon: FolderOpen },
     { path: '/shell', label: '终端', icon: Terminal },
     { path: '/backup', label: '备份', icon: DatabaseBackup },

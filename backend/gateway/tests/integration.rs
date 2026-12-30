@@ -307,6 +307,33 @@ async fn test_public_read_only_gateway_endpoints() {
     assert_eq!(val["data"]["theme"]["background_blur"], 6);
     assert_eq!(val["data"]["icp_enabled"], true);
 
+    let startup = "/api/v1/home/bootstrap";
+    let (status, headers, response) = send(&app, startup, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let snapshot: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(snapshot["data"]["config"], val["data"]);
+    assert!(snapshot["data"]["modules"]["enable_blog"].is_boolean());
+    let tag = &headers[header::ETAG];
+    assert_eq!(headers["x-request-id"].len(), 20);
+    let (status, headers, body) = send_request(
+        &app,
+        Request::get(startup).header(header::IF_NONE_MATCH, tag),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(headers[header::ETAG], tag);
+    assert!(body.is_empty());
+    assert_eq!(
+        send(&app, "/api/v1/home/background/missing.webp", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&app, "/api/v1/ops/performance", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
     let (status, val) = get_json(&app, "/api/v1/home/about").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"]["about_content"], "你好世界");
@@ -578,10 +605,9 @@ fn offline_router(traffic: Arc<TrafficTracker>) -> axum::Router {
     let pool = MySqlPoolOptions::new().connect_lazy(&db_url).unwrap();
     let mut config = test_config(db_url);
     config.cors_origins.clear();
-    build_router(Arc::new(AppState {
-        traffic,
-        ..AppState::new(config, pool)
-    }))
+    let mut state = AppState::new(config, pool);
+    state.traffic = traffic;
+    build_router(Arc::new(state))
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ import { onBeforeUnmount, ref, watch, type Component } from 'vue'
 
 const props = withDefaults(defineProps<{
   kind: 'loading' | 'error' | 'empty'
+  list?: boolean
   title: string
   description?: string
   actionLabel?: string
@@ -21,7 +22,10 @@ onBeforeUnmount(() => clearTimeout(timer))
 </script>
 
 <template>
-  <section class="page-state" :class="`page-state--${kind}`" :aria-busy="kind === 'loading'">
+  <section class="page-state" :class="['page-state--' + kind, { 'page-state--list': list && kind === 'loading' }]" :aria-busy="kind === 'loading'">
+    <div v-if="list && showSkeleton" aria-hidden="true" class="placeholders">
+      <div v-for="n in 4" :key="n"><i></i><i></i><i></i></div>
+    </div>
     <div v-if="icon" class="state-art" aria-hidden="true">
       <component :is="icon" :size="35" :stroke-width="1.45" />
     </div>
@@ -29,7 +33,7 @@ onBeforeUnmount(() => clearTimeout(timer))
       <p class="page-state__title">{{ title }}</p>
       <p v-if="description" class="page-state__description">{{ description }}</p>
     </div>
-    <div v-if="showSkeleton" class="page-state__skeleton" aria-hidden="true">
+    <div v-if="showSkeleton && !list" class="page-state__skeleton" aria-hidden="true">
       <span /><span /><span />
     </div>
     <button v-if="actionLabel && kind !== 'loading'" class="button" type="button" @click="emit('action')">
@@ -39,6 +43,21 @@ onBeforeUnmount(() => clearTimeout(timer))
 </template>
 
 <style scoped>
+.page-state.page-state--list {
+  position: relative;
+  min-height: max(32rem, 85svh);
+  justify-items: stretch;
+  display: block;
+  text-align: left;
+  padding-inline: 0;
+}
+.page-state--list > [role=status] { position:absolute; top:0; left:0; font-size:.875rem; }
+.placeholders { display: grid; gap: 1.5rem; margin-top: 3rem; }
+.placeholders > div { display: grid; gap: .85rem; padding-bottom:1.5rem; border-bottom:1px solid var(--color-border); }
+.placeholders i { border-radius:.35rem; height:.75rem; background:var(--color-surface-elevated); }
+.placeholders i:first-child { height:1.25rem; width:55%; }
+.placeholders i:last-child { width:72%; }
+@media (min-width: 52rem) { .placeholders {grid-template-columns:1fr 1fr} }
 /* 空态 / 错误态在页面里是**独立的一段**，不是列表的补充说明。
    改版前它贴左上角、只有 8rem 高，整页只剩一条错误时看着像渲染失败。
    现在居中并给足留白，它才像一个「状态」。 */

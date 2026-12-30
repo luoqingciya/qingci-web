@@ -59,6 +59,14 @@ function precompressAssets(): Plugin {
     apply: 'build',
     async writeBundle({ dir }, bundle) {
       if (!dir) return
+      // Rust owns the public metadata. The web image owns its hashed entry
+      // files, including preloads. SSI combines them without another request.
+      const html = await readFile(join(dir, 'index.html'), 'utf8')
+      const entries = html.match(/(?:<script type="module"[^>]*><\/script>|<link rel="(?:modulepreload|stylesheet)"[^>]*>)/g)
+      if (!entries?.some(line => line.startsWith('<script')) || !entries.some(line => line.includes('stylesheet'))) {
+        throw new Error('构建缺少入口脚本或样式')
+      }
+      await writeFile(join(dir, 'qc-entry.html'), entries.join('\n'))
       await Promise.all(Object.keys(bundle).map(async (name) => {
         if (!/^assets\/[^/]+\.(?:css|js|svg|wasm)$/.test(name)) return
         const file = join(dir, name)

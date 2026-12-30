@@ -31,7 +31,8 @@ services:
       # 首次部署强烈建议设置随机引导口令，建完管理员账号后删除
       SETUP_TOKEN: ${SETUP_TOKEN:-}
       # 内置 MySQL 缓冲池。已有部署沿用 .env.allinone 中的显式值
-      MYSQL_BUFFER_POOL_SIZE: ${MYSQL_BUFFER_POOL_SIZE:-128M}
+      QINGCI_PROFILE: ${QINGCI_PROFILE:-standard}
+      MYSQL_BUFFER_POOL_SIZE: ${MYSQL_BUFFER_POOL_SIZE:-}
       MYSQL_PERFORMANCE_SCHEMA: ${MYSQL_PERFORMANCE_SCHEMA:-OFF}
       MEILI_ENABLED: ${MEILI_ENABLED:-true}
       MEILI_TIMEOUT: ${MEILI_TIMEOUT:-5}

@@ -60,6 +60,7 @@ touch "$work/session"
 request GET /index.html
 [[ $status == 200 ]]
 grep -Eiq '^cache-control: no-cache, must-revalidate' "$work/headers"
+grep -Eiq '^x-robots-tag: noindex, nofollow' "$work/headers"
 entry=$(grep -Eo '/assets/index-[a-zA-Z0-9_-]+\.js' "$work/body" | head -1)
 request GET "$entry"
 [[ $status == 200 ]]
@@ -210,6 +211,14 @@ curl -fsS --noproxy '*' --max-time 6 "http://$address/$slug" -H 'Host: blog.loca
   -A 'Mozilla/5.0 MicroMessenger' -D "$work/headers" -o "$work/body"
 grep -Eiq '^vary: .*user-agent' "$work/headers"
 grep -Fq 'id="app"' "$work/body"
+grep -Fq 'application/ld+json' "$work/body"
+grep -Fq 'BreadcrumbList' "$work/body"
+grep -Fq 'src="/assets/' "$work/body"
+if grep -Eq 'an error occurred|<!--# include' "$work/body"; then exit 1; fi
+request GET /qc-entry.html
+[[ $status == 404 ]]
+request GET /social-card/_/page
+[[ $status == 404 ]]
 request GET /social-card/_/resolve
 [[ $status == 404 ]]
 rust_api PATCH "/api/v1/blog/admin/posts/$post" -d '{"slug":"new-permalink"}'
@@ -218,6 +227,8 @@ for ua in 'Mozilla/5.0 MicroMessenger' QQShare WeChatShare; do
     -A "$ua" -w '%{http_code} %{redirect_url}' -o /dev/null)
   [[ $response == '301 '*'/new-permalink' ]]
 done
+rust_api GET /api/v1/ops/performance
+jq -e '.data.gateway.active >= 1 and .data.database.unindexed != null and (.data.series|length) == 60' "$work/body" >/dev/null
 rust_api GET /api/v1/search/status
 jq -e '.data.available' "$work/body" >/dev/null
 rust_api POST /api/v1/share/admin/shares -d '{"content":"rustmigrationtest"}'

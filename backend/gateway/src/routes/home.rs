@@ -74,14 +74,16 @@ fn normalize_array(raw: Option<SqlxJson<Value>>) -> Value {
 }
 
 pub async fn get_config(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let mut response = read_config(&state.db).await?;
-    response.0["data"]["sharing"] = json!(super::links::read_sharing(&state).await?);
-    Ok(response)
+    Ok(ok(public_config(&state).await?))
 }
 
-async fn read_config<'a>(
-    db: impl sqlx::Executor<'a, Database = MySql>,
-) -> Result<Json<Value>, ApiError> {
+pub(super) async fn public_config(state: &AppState) -> Result<Value, ApiError> {
+    let mut config = read_config(&state.db).await?;
+    config["sharing"] = json!(super::links::read_sharing(state).await?);
+    Ok(config)
+}
+
+async fn read_config<'a>(db: impl sqlx::Executor<'a, Database = MySql>) -> Result<Value, ApiError> {
     let row: Option<SiteConfigRow> = sqlx::query_as(
         "SELECT site_name, tagline, favicon, hero_images, footer_text, social_links, theme, \
          icp_enabled, icp_number, icp_link, police_enabled, police_number, police_link, \
@@ -128,7 +130,7 @@ async fn read_config<'a>(
         }),
     };
 
-    Ok(ok(payload))
+    Ok(payload)
 }
 
 pub async fn get_about(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
@@ -366,8 +368,9 @@ pub async fn update_config(
     update.build().execute(&mut *tx).await.map_err(db_error)?;
     let mut response = read_config(&mut *tx).await?;
     tx.commit().await.map_err(db_error)?;
-    response.0["data"]["sharing"] = json!(super::links::read_sharing(&state).await?);
-    Ok(response)
+    state.startup.invalidate();
+    response["sharing"] = json!(super::links::read_sharing(&state).await?);
+    Ok(ok(response))
 }
 
 #[cfg(test)]

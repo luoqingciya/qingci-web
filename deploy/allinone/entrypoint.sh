@@ -83,7 +83,15 @@ export FORCE_HTTPS="${FORCE_HTTPS:-false}"
 export EMBEDDED_MYSQL="${EMBEDDED_MYSQL:-true}"
 export MYSQL_DATABASE="${MYSQL_DATABASE:-qingci_web}"
 export MYSQL_USER="${MYSQL_USER:-qingci_web}"
-export MYSQL_BUFFER_POOL_SIZE="${MYSQL_BUFFER_POOL_SIZE:-128M}"
+export QINGCI_NGINX_STATUS=1
+export QINGCI_PROFILE="${QINGCI_PROFILE:-standard}"
+case "$QINGCI_PROFILE" in
+  small) pool=64M; connections=80 ;;
+  standard) pool=128M; connections=150 ;;
+  performance) pool=256M; connections=200 ;;
+  *) echo "Unknown QINGCI_PROFILE" >&2; exit 1 ;;
+esac
+export MYSQL_BUFFER_POOL_SIZE="${MYSQL_BUFFER_POOL_SIZE:-$pool}"
 export UPLOAD_DIR CERT_DIR SITES_DIR DROPS_DIR LOG_DIR SECRET_KEY FERNET_KEY MYSQL_PASSWORD MYSQL_ROOT_PASSWORD
 export CERT_RELOAD_CMD="${CERT_RELOAD_CMD:-sudo -n /usr/local/bin/qingci-reload-nginx}"
 export FORWARDED_ALLOW_IPS="${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}"
@@ -163,7 +171,7 @@ performance_schema_events_statements_history_long_size = 512
 performance_schema_events_transactions_history_long_size = 512
 performance_schema_events_stages_history_long_size = 512
 performance_schema_events_waits_history_long_size = 512
-max_connections = 150
+max_connections = ${connections}
 skip-name-resolve
 EOF
 

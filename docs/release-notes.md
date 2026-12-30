@@ -1,20 +1,20 @@
-## v1.3.25 · 修复文章改址与短链计数，新增链接中心
+## v1.3.26 · 修复移动端布局与错题本，统一网关配置并新增性能监控
 
-- **文章网址**　升级后，已发布文章改址会保留旧网址并直接 301 跳转到当前地址。连续改名或改回原名不会产生跳转链。撤回文章后停止跳转。
-- **短链计数**　HEAD、已识别的分享预览和预取不再消耗访问次数。并发请求不能超出次数上限，计数写入失败时不会跳转。
-- **链接中心**　在「后台 → 服务托管 → 链接中心」管理短链、重定向、历史网址和分享模板。可检查站内链接与上传图片，查看近 30 天的短链来源、失效原因和流量变化。原有后台入口仍可用。
-- **前台分享**　新增章节链接、单条动态地址、网址与 Markdown 等三种复制格式，以及在浏览器内生成的二维码和海报。优化微信和 QQ 等分享预览，统一抓取规则，公开内容变更后更新卡片缓存。
-- **升级验证**　一键升级会检查已启用的博客与生活分享子域、入口资源和分享卡片，验证通过后再轮转备份和离线包。
+- **前台加载**　博客分类和标签加载时预留位置，减少列表跳动。窄屏和节流模式优先加载较小的 WebP 或 AVIF 背景，考试页跳过全局背景。修复部分 HTTP 环境下错题本白屏的问题。
+- **公开页面**　Rust 生成公开页面元数据、文章纯文本预览和结构化数据，保留旧网址跳转和分享卡片。后台与考试入口增加禁止索引的响应头。
+- **网关和后台**　保留 Nginx，统一证书、托管、代理和重定向的配置发布与失败回退。图片上传分块暂存，限制并发解码和探活请求。短链支持服务端分页，部分管理表单增加离开提醒。
+- **性能监控**　在「后台 → 运维中心 → 性能监控」查看请求趋势、延迟、错误、数据库连接池、缓存、搜索和封禁。公开页面匿名上报加载与交互体验指标，尊重浏览器的 Do Not Track 设置。监控窗口保存在进程内，重启后重新累计。
+- **一体化部署**　新增 small、standard 和 performance 三档资源预设。默认使用 standard，保留原有的 MySQL 缓冲池显式设置。
 
 ## 升级注意
 
-- 从 v1.3.24 升级时自动增建 `post_aliases` 和 `link_stats` 两张表，保留原有文章和短链累计点击数。历史网址和分类统计从升级后开始记录。数据库基线仍为 `qc_20261228_01`。使用同版部署包和镜像，保留原部署目录、项目名、数据卷与密钥。重建容器会短暂中断访问，外部 MySQL 需另行备份。
-- 内置 Nginx 已包含历史网址查询和预览分流。使用独立 OpenResty 直服前端的站点请同步合并新版 `deploy/openresty/qingci-locations.conf`，保留现有域名与证书配置。外层代理应保留 `Host` 和 `User-Agent`，缓存需遵守 `Vary` 与 `Cache-Control`。
-- 升级验证通过后默认保留当前版和上一版。若需暂缓清理，在升级命令前加 `QINGCI_AUTO_CLEANUP=0`，核验后可用 `./qingci.sh cleanup --dry-run` 预览，再执行 `./qingci.sh cleanup`。
+- 从 v1.3.25 升级无需变更数据库结构。使用同版部署包和镜像，保留原部署目录、项目名、数据卷和密钥。升级会短暂重建容器。外部 MySQL 需另行备份。
+- 镜像内已包含新版 Nginx 配置。独立 OpenResty 直服前端时，请同步更新站点片段和完整前端构建目录，保留域名、证书和相机权限设置。确认已启用 HTTP SSI，并保留内部资源文件 `qc-entry.html`。
+- 一键升级在替换编排前创建快照，验证通过后默认保留当前版和上一版。需要暂缓轮转时可设置 `QINGCI_AUTO_CLEANUP=0`，核验后用 `./qingci.sh cleanup --dry-run` 查看清理范围。
 
 ## 离线附件
 
-下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.25-deploy.tar.gz` 和一种 Linux amd64 镜像包。
+下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.26-deploy.tar.gz` 和一种 Linux amd64 镜像包。
 
 | 镜像包后缀 | 适用场景 |
 | --- | --- |
@@ -26,11 +26,11 @@
 旧版首次升级时，在原部署目录放好三个文件，先仅提取运维脚本，保留原编排供升级前备份。
 
 ```bash
-pack=qingci-web-v1.3.25-deploy.tar.gz
+pack=qingci-web-v1.3.26-deploy.tar.gz
 tar -xzf "$pack" ./qingci.sh ./deploy/{compose-files,ops,recovery,upgrade}.sh
 ./qingci.sh check
 ./qingci.sh upgrade --bundle "$pack"
 ./qingci.sh verify
 ```
 
-详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.25/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.25/docs/backup-restore.md)。
+详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.26/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.26/docs/backup-restore.md)。

@@ -532,6 +532,7 @@ async fn update_modules(
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
 
+    state.startup.invalidate();
     Ok(ok(body))
 }
 

@@ -91,7 +91,7 @@ watch(tagList, el => {
   observer.disconnect()
   if (el) observer.observe(el)
 }, { flush: 'post' })
-watch([orderedTags, activeTag, expanded], measureTags, { flush: 'post' })
+watch([orderedTags, activeTag, expanded, filtersReady], measureTags, { flush: 'post' })
 const loading = ref(true)
 const error = ref<string | null>(null)
 
@@ -170,7 +170,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="categories?.length" class="filters" role="group" aria-label="按分类筛选">
+    <div v-if="!filtersReady" class="filters filter-placeholder" aria-hidden="true">
+      <span v-for="n in 3" :key="n"></span>
+    </div>
+    <div v-if="filtersReady && categories?.length" class="filters" role="group" aria-label="按分类筛选">
       <button
         class="chip"
         :class="{ 'is-active': !activeCategory }"
@@ -194,7 +197,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div v-if="tags?.length" id="blog-tags" ref="tagList" class="filters filters--tags"
+    <div v-if="filtersReady && tags?.length" id="blog-tags" ref="tagList" class="filters filters--tags"
       role="group" aria-label="按标签筛选" :class="{ collapsed: !expanded }">
       <button
         v-for="(item, i) in orderedTags"
@@ -222,7 +225,7 @@ onBeforeUnmount(() => {
       <button type="button" class="link" @click="loadFilters">重试</button>
     </div>
 
-    <PageState v-if="loading && !posts.length" kind="loading" title="正在加载文章" />
+    <PageState v-if="(loading && !posts.length) || !filtersReady" kind="loading" title="正在加载文章" list />
     <PageState v-else-if="error" kind="error" title="文章加载失败" :description="error" action-label="重试" @action="load" />
     <PageState v-else-if="!posts.length" kind="empty" :icon="BookOpen"
       :title="
@@ -283,6 +286,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.filter-placeholder span {
+  height: 2.75rem;
+  width: 4.5rem;
+  border-radius: 2rem;
+  background: var(--color-surface-elevated);
+}
 .head {
   gap: var(--space-3);
 }

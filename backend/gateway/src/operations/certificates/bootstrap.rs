@@ -116,7 +116,7 @@ pub async fn bootstrap_tls(s: &AppState, separate: bool) -> Result<(), ApiError>
     if origin.scheme() != "https"
         || origin.host_str() != Some(&host)
         || host.len() > 120
-        || !nginx::valid_domain(&host)
+        || !crate::edge::valid_domain(&host)
     {
         return Err(bad(
             "首次导入仅支持站点的 admin 子域，请核对 RP_ORIGIN 与 SITE_DOMAIN",
@@ -127,7 +127,7 @@ pub async fn bootstrap_tls(s: &AppState, separate: bool) -> Result<(), ApiError>
         .map_err(|_| fail("无法读取输入"))??;
     pair(&chain, &key)?;
     let der = trusted_leaf(&host, &chain)?;
-    let _guard = nginx::LOCK.lock().await;
+    let _guard = crate::edge::LOCK.lock().await;
     let dir = s.config.cert_dir.join(&host);
     let mut tx = s.db.begin().await?;
     if sqlx::query_scalar::<_, i64>(
@@ -169,7 +169,7 @@ pub async fn bootstrap_tls(s: &AppState, separate: bool) -> Result<(), ApiError>
             0o600,
         ),
     ];
-    let applied = nginx::apply_checked(s, tx, files, true, probe(&host, der)).await;
+    let applied = crate::edge::apply_checked(s, tx, files, true, probe(&host, der)).await;
     if applied.is_err() {
         let _ = tokio::fs::remove_dir(&dir).await;
     }

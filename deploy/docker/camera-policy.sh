@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPA 导航沿用首次加载的文档策略。仅主站的 index.html 可以请求相机。
+# SPA 导航沿用首次加载的文档策略。仅主站的 SPA 和公开页面入口可以请求相机。
 set -eu
 domain=${SITE_DOMAIN:-localhost}
 host=$(printf '%s' "${domain%%:*}" | tr '[:upper:]' '[:lower:]')
@@ -13,7 +13,7 @@ host=$(printf '%s' "${domain%%:*}" | tr '[:upper:]' '[:lower:]')
                 www.*|localhost|[0-9]*.[0-9]*.[0-9]*.[0-9]*) prefix='' ;;
                 *) prefix='(?:www\.)?' ;;
             esac
-            printf '    ~^%s\\Q%s\\E/index\\.html\\z self;\n' "$prefix" "$host"
+            printf '    ~^%s\\Q%s\\E/(?:index\\.html|social-card/_/page)\\z self;\n' "$prefix" "$host"
             ;;
     esac
     printf '}\n'

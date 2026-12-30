@@ -144,7 +144,7 @@ watch(() => [route.query.page, route.query.mood], load)
       </div>
     </div>
 
-    <PageState v-if="loading" kind="loading" title="正在加载动态" />
+    <PageState v-if="loading" list kind="loading" title="正在加载动态" />
     <PageState v-else-if="error" kind="error" title="动态加载失败" :description="error" action-label="重试" @action="load" />
     <PageState
       v-else-if="!shares.length"

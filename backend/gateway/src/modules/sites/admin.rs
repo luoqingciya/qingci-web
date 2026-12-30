@@ -1,8 +1,8 @@
 //! Validate site settings once and persist them before rebuilding the routing map.
 use super::{
     commit, internal, load_site,
-    nginx::sync_sites_tsv_and_reload,
     paths::{is_safe_index_file, is_valid_slug, validate_mount},
+    publish::publish,
     release_dir, site_lock, site_to_json, SiteRow, SITE_SELECT,
 };
 use crate::{
@@ -99,7 +99,7 @@ fn write_error(error: sqlx::Error, duplicate: &str) -> ApiError {
 }
 
 async fn reload(state: &AppState, mut value: Value) -> Json<Value> {
-    value["reload_message"] = json!(sync_sites_tsv_and_reload(state).await);
+    value["reload_message"] = json!(publish(state).await);
     ok(value)
 }
 

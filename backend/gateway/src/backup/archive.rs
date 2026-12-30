@@ -456,6 +456,7 @@ pub async fn restore(
     } else {
         (0, 0)
     };
+    s.startup.invalidate();
     if db {
         crate::operations::load_protection(s).await;
     }

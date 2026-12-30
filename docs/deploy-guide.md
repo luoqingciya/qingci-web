@@ -44,20 +44,20 @@ bash docker-setup.sh --up
 
 ## 三、离线安装
 
-在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.25。请将命令中的版本号换成实际下载的标签。
+在可联网机器打开 [GitHub Releases](https://github.com/luoqingciya/qingci-web/releases)，下载同一版本的三个文件。以下示例使用 v1.3.26。请将命令中的版本号换成实际下载的标签。
 
 | 附件 | 用途 |
 | --- | --- |
 | `SHA256SUMS` | 校验工具包和镜像包 |
-| `qingci-web-v1.3.25-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
-| `qingci-web-v1.3.25-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
-| `qingci-web-v1.3.25-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
+| `qingci-web-v1.3.26-deploy.tar.gz` | 必需。含安装、升级脚本，Compose 配置、文档、许可、版本和镜像校验清单 |
+| `qingci-web-v1.3.26-linux-amd64-allinone.tar.gz` | 推荐。单镜像，内置数据库与搜索 |
+| `qingci-web-v1.3.26-linux-amd64-compose.tar.gz` | 与上一项二选一。含 API、Web、`mysql:8.4` 和 `getmeili/meilisearch:v1.12.8` |
 
 将文件放进同一目录。在首次安装的空目录运行以下命令。镜像包由 Docker 直接读取，无需手动解压。GitHub 的 Source code 压缩包不包含镜像。
 
 ```bash
 set -e
-version=v1.3.25
+version=v1.3.26
 mode=allinone   # 分容器改为 compose
 tools="qingci-web-$version-deploy.tar.gz"
 image="qingci-web-$version-linux-amd64-$mode.tar.gz"
@@ -113,7 +113,9 @@ www.example.com, blog.example.com, share.example.com, admin.example.com, exam.ex
 
 一体化和分容器镜像已包含分享预览规则。使用自管 OpenResty 直服前端时，升级时请同步合并 `deploy/openresty/qingci-locations.conf` 的预览规则并保留本机域名和证书配置。外层代理要保留原始 `Host` 和 `User-Agent`，缓存需遵守 `Vary: User-Agent` 和 `Cache-Control: no-store`，防止普通访问收到预览专用 HTML。
 
-博客子域由内部路径 `/social-card/_/resolve` 查询历史网址。已公开的旧文章地址直接跳转至当前文章，没有匹配项时由 Nginx 内部返回前端入口。外部请求不能直达这两个内部路径。更新自管代理时同时保留 `internal`、原始请求头覆盖和 `X-Accel-Redirect` 处理。
+生产环境下，普通浏览器访问公开页时，Nginx 通过内部路径 `/social-card/_/page` 取回带元数据的 HTML，并用 SSI 插入 `/qc-entry.html` 中的版本化脚本和样式。请将前端构建目录、网关和代理片段作为一套更新，检查 Nginx 已启用 HTTP SSI 模块。外部请求直接访问这两个内部路径都应得到 404。管理员和考试子域的入口返回 `X-Robots-Tag: noindex, nofollow`。
+
+已发布文章的历史网址直接跳转到现用网址。无法匹配的普通页面由 `X-Accel-Redirect` 返回前端入口。分享抓取使用 `/social-card/_/meta`，旧的 `/social-card/_/resolve` 仍兼容先前的代理配置。自建代理要保留 `internal`、原始请求头覆盖和 `X-Accel-Redirect` 处理。
 
 单条动态的正式地址为 `https://share.example.com/moment/123`。通过微信或 QQ 内置浏览器打开时仍可交互。支持识别明确的分享预览代理，包括 `WeChatShare` 和 `QQShare`。不同平台可能自行缓存或选择不展示预览。需要生成海报时，建议使用站内上传的封面，外部图片需允许跨域读取。
 
@@ -142,7 +144,7 @@ curl -fsSL -A 'Mozilla/5.0' "$url" | grep 'id="app"'
 在 HTTPS 主站打开 `/cube` 时，浏览器会在用户启动相机后请求授权。单页应用沿用初次加载的响应头，因此主站首页、`/portal` 和 `/cube` 的 HTML 都应返回 `camera=(self)`。后台、其他子域和托管站应返回 `camera=()`，各站均保留 `microphone=()`。
 
 - Docker 部署请同步升级镜像和 Compose 文件。若 `SITE_DOMAIN=example.com`，主站可使用根域名及 `www.example.com`。若填 `www.example.com`，仅匹配该主机名。分容器部署需重建 `web`，让它读取 `SITE_DOMAIN`。
-- 自建 OpenResty 直接提供前端文件时，同步更新整个 `deploy/openresty/` 目录，包括[基础响应头](../deploy/openresty/qingci-base-headers.conf)、[安全响应头](../deploy/openresty/qingci-security-headers.conf) 和各站的 [location 片段](../deploy/openresty/qingci-locations.conf)。只在前台主站的 `location = /index.html` 中把 `www.example.com` 换成实际主机名，再执行 `nginx -t && nginx -s reload`。外层反向代理应透传 `Permissions-Policy`，避免额外追加 `camera=()`。
+- 自建 OpenResty 直接提供前端文件时，同步更新整个 `deploy/openresty/` 目录，包括[基础响应头](../deploy/openresty/qingci-base-headers.conf)、[安全响应头](../deploy/openresty/qingci-security-headers.conf) 和各站的 [location 片段](../deploy/openresty/qingci-locations.conf)。在前台主站的 `location = /index.html` 和 `location = /social-card/_/page` 中把 `www.example.com` 换成实际主机名，再执行 `nginx -t && nginx -s reload`。外层反向代理应透传 `Permissions-Policy`，避免额外追加 `camera=()`。
 
 用 `curl -sSI https://www.example.com/cube | grep -i '^permissions-policy:'` 检查响应头。升级后请刷新已经打开的首页，再跳转到魔方工具验证。
 
@@ -235,7 +237,8 @@ FILE_BROWSER_SOURCE=/srv/共享目录 docker compose \
 
 | 参数 | 默认值与取舍 |
 | --- | --- |
-| `MYSQL_BUFFER_POOL_SIZE` | 仅内置 MySQL 生效。默认 `128M`，已有配置中的显式值会保留。若磁盘读取和慢查询持续增多，可按负载适当提高 |
+| `QINGCI_PROFILE` | 一体化安装时可输入 `small`、`standard`（默认）或 `performance`。三个档位的 MySQL 缓冲池分别为 64、128、256 MiB，最大连接分别为 80、150、200，Rust 连接池上限分别为 8、16、24 |
+| `MYSQL_BUFFER_POOL_SIZE` | 仅内置 MySQL 生效。显式容量优先于预设，旧版升级会保留已有的值。希望随预设切换时将此项留空。修改后重建容器，观察内存峰值、缓冲池命中率和慢查询 |
 | `MYSQL_PERFORMANCE_SCHEMA` | 内置 MySQL 默认 `OFF`。后台仍通过 `SHOW GLOBAL STATUS` 读取连接数、慢查询和缓冲池命中率等指标。需要分析具体 SQL，或外部监控依赖 `performance_schema`、`sys` 诊断视图时，请在升级或重建前显式设为 `ON` |
 | `MALLOC_ARENA_MAX` | 默认 2，限制 glibc 分配区数量。高并发时可按实测调整 |
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::edge::Driver;
 use axum::{
     http::header,
     response::{IntoResponse, Response},
@@ -57,7 +58,7 @@ pub(super) async fn upload(
 }
 /// Both individual deployment and post-restore refresh must validate the same
 /// directory, certificate/key pair and file modes before handing off to Nginx.
-fn deployment_files(s: &AppState, r: &MySqlRow) -> Result<nginx::Files, ApiError> {
+fn deployment_files(s: &AppState, r: &MySqlRow) -> Result<crate::edge::Files, ApiError> {
     let dir = s.config.cert_dir.join(subdir(
         r.try_get("deploy_subdir")?,
         r.try_get("primary_domain")?,
@@ -70,19 +71,16 @@ fn deployment_files(s: &AppState, r: &MySqlRow) -> Result<nginx::Files, ApiError
             .ok_or_else(|| bad("缺少私钥"))?,
     )?;
     pair(&chain, &key)?;
-    Ok(vec![
-        (dir.join("fullchain.pem"), chain.into_bytes(), 0o644),
-        (dir.join("privkey.pem"), key.into_bytes(), 0o600),
-    ])
+    Ok(crate::edge::EDGE.certificate(dir, chain, key))
 }
 
 pub(super) async fn deploy_row(s: &AppState, id: i64) -> Result<String, ApiError> {
-    let _guard = nginx::LOCK.lock().await;
+    let _guard = crate::edge::LOCK.lock().await;
     let mut tx = s.db.begin().await?;
     let r=sqlx::query("SELECT deploy_subdir,primary_domain,fullchain_pem,privkey_encrypted,trigger_reload FROM ssl_certificates WHERE id=? FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
     let files = deployment_files(s, &r)?;
     sqlx::query("UPDATE ssl_certificates SET last_deployed_at=UTC_TIMESTAMP(),updated_at=UTC_TIMESTAMP(),last_log=RIGHT(CONCAT(COALESCE(last_log,''),'\\n证书部署 ',UTC_TIMESTAMP()),16000) WHERE id=?").bind(id).execute(&mut *tx).await?;
-    nginx::apply(s, tx, files, r.try_get("trigger_reload")?).await
+    crate::edge::apply(s, tx, files, r.try_get("trigger_reload")?).await
 }
 pub(super) async fn deploy(
     u: AuthUser,
@@ -164,9 +162,7 @@ pub(super) async fn snippet(
     let v = one(&s, id).await?;
     let dir = subdir(val(&v["deploy_subdir"]), val(&v["primary_domain"]))?;
     let names = cert_domains(&v["domains"], false)?.join(" ");
-    let chain = format!("/etc/nginx/certs/{dir}/fullchain.pem");
-    let key = format!("/etc/nginx/certs/{dir}/privkey.pem");
-    let text=format!("server {{\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n    server_name {names};\n    ssl_certificate {chain};\n    ssl_certificate_key {key};\n    ssl_protocols TLSv1.2 TLSv1.3;\n}}");
+    let (chain, key, text) = crate::edge::EDGE.tls_snippet(&dir, &names);
     Ok(ok(
         json!({"subdir":dir,"host_deploy_path":v["deploy_path"],"nginx_cert_path":chain,"nginx_key_path":key,"snippet":text}),
     ))
@@ -174,7 +170,7 @@ pub(super) async fn snippet(
 /// Restore valid PEM pairs after importing a database. Validate and decrypt all
 /// inputs before touching any active key or reloading the reverse proxy.
 pub async fn refresh_certs(s: &AppState) -> Result<usize, ApiError> {
-    let _guard = nginx::LOCK.lock().await;
+    let _guard = crate::edge::LOCK.lock().await;
     let mut tx = s.db.begin().await?;
     let rows=sqlx::query("SELECT id,deploy_subdir,primary_domain,fullchain_pem,privkey_encrypted FROM ssl_certificates WHERE fullchain_pem IS NOT NULL AND privkey_encrypted IS NOT NULL AND (not_after IS NULL OR not_after>UTC_TIMESTAMP()) ORDER BY id FOR UPDATE").fetch_all(&mut *tx).await?;
     let mut files = Vec::new();
@@ -186,7 +182,7 @@ pub async fn refresh_certs(s: &AppState) -> Result<usize, ApiError> {
             .await?;
     }
     if !files.is_empty() {
-        nginx::apply(s, tx, files, true).await?;
+        crate::edge::apply(s, tx, files, true).await?;
     }
     Ok(rows.len())
 }

@@ -155,6 +155,7 @@ pub async fn traffic_middleware(
             Some("/gateway/health" | "/gateway/auth/verify" | "/health" | "/health/db")
         );
     let start = Instant::now();
+    let request_id = crate::crypto::random_code(20);
     let ip = crate::identity::client_ip(req.extensions(), req.headers());
     let mut resp = match state
         .traffic
@@ -168,12 +169,29 @@ pub async fn traffic_middleware(
         "x-qingci-runtime",
         axum::http::HeaderValue::from_static("rust"),
     );
-    if !skip {
-        state.traffic.record(
+    resp.headers_mut()
+        .insert("x-request-id", request_id.parse().expect("ASCII id"));
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    if resp.status().is_server_error() || (!skip && elapsed_ms >= 1000) {
+        tracing::warn!(%request_id,route=path,status=resp.status().as_u16(),elapsed_ms,"网关请求异常或耗时过长");
+    }
+    // Keep the diagnostic endpoints visible in traffic logs, but avoid measuring the dashboard itself.
+    if !skip
+        && !matches!(
+            path.strip_prefix(crate::API_V1),
+            Some("/ops/performance" | "/system/status" | "/search/status" | "/analytics/vitals")
+        )
+    {
+        state.monitor.record(
             path,
             resp.status().as_u16(),
-            start.elapsed().as_millis() as u64,
+            elapsed_ms.min(u32::MAX as u64) as u32,
         );
+    }
+    if !skip {
+        state
+            .traffic
+            .record(path, resp.status().as_u16(), elapsed_ms);
     }
     resp
 }
@@ -190,6 +208,7 @@ async fn get_summary(_user: AuthUser, State(state): State<Arc<AppState>>) -> Jso
 
 async fn reset_summary(_user: AuthUser, State(state): State<Arc<AppState>>) -> Json<Value> {
     state.traffic.reset();
+    state.monitor.reset();
     ok(state.traffic.summary())
 }
 

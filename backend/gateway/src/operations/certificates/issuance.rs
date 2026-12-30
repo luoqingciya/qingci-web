@@ -24,7 +24,7 @@ pub(super) async fn start_issue(s: Shared, id: i64, opts: Value) -> Result<(), A
     // Do not abandon the DNS challenge or leave an issuing row behind on disconnect.
     crate::background::spawn_write(async move {
         let payload = {
-            let _guard = nginx::LOCK.lock().await;
+            let _guard = crate::edge::LOCK.lock().await;
             let v = one(&s, id).await?;
             if v["source"] != "acme" {
                 return Err(bad("此证书尚未关联 ACME"));
