@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue'
 import { ArchiveRestore, GitBranch, KeyRound } from '@lucide/vue'
 import { gitBackup, type GitMode, type GitRepo } from '../../api/gitBackup'
-import CopyCode from './CopyCode.vue'
-import GitModal from './GitModal.vue'
+import CopyCode from '../CopyCode.vue'
+import AdminModal from '../AdminModal.vue'
 import { modeNames, pushCommand, type RepoAction } from './model'
 
 const props = defineProps<{ action: RepoAction; host: string; mode: GitMode }>()
@@ -45,7 +45,7 @@ async function issue() {
 </script>
 
 <template>
-  <GitModal :busy="busy" :title="title" @close="emit('close')" @submit="issue">
+  <AdminModal :busy="busy" :title="title" @close="emit('close')" @submit="issue">
     <template #icon>
       <ArchiveRestore v-if="kind === 'restore'" />
       <KeyRound v-else-if="token || kind === 'rotate'" />
@@ -100,7 +100,7 @@ async function issue() {
         <KeyRound />{{ busy ? '正在生成…' : kind === 'change' ? '绑定并生成新凭据' : '生成推送凭据' }}
       </button>
     </template>
-  </GitModal>
+  </AdminModal>
 </template>
 
 <style scoped>

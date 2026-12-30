@@ -16,6 +16,8 @@ ports=$(ss -H -ltn '( sport = :5173 or sport = :8001 )')
 export CARGO_TARGET_DIR="$(realpath -m "${CARGO_TARGET_DIR:-$root/backend/target}")"
 cargo build --locked --manifest-path backend/Cargo.toml --bin qingci-gateway
 binary="$CARGO_TARGET_DIR/debug/qingci-gateway"
+cargo build --locked --manifest-path backend/gateway/client/Cargo.toml
+export QINGCI_TEST_AI_CLI="$CARGO_TARGET_DIR/debug/ai"
 source scripts/test-mysql.sh
 gateway=
 vite=

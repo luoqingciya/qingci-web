@@ -39,6 +39,7 @@ export const adminRoutes: RouteRecordRaw[] = [
   adminPage('/files', 'admin-files', () => import('../views/admin/AdminFilesView.vue')),
   adminPage('/shell', 'admin-shell', () => import('../views/admin/AdminShellView.vue')),
   adminPage('/backup', 'admin-backup', () => import('../views/admin/AdminBackupView.vue')),
+  adminPage('/ai-gateway', 'admin-ai-gateway', () => import('../views/admin/AdminAiGatewayView.vue')),
   adminPage('/git-backup', 'admin-git-backup', () => import('../views/admin/AdminGitBackupView.vue')),
   adminPage('/exams', 'admin-exams', () => import('../views/admin/AdminExamListView.vue')),
   adminPage('/exams/:id', 'admin-exam-detail', () => import('../views/admin/AdminExamDetailView.vue')),

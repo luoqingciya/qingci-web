@@ -33,6 +33,7 @@
  * 用 127.0.0.1 访问时 rp.id 与 origin 不匹配，navigator.credentials 会抛 SecurityError。
  */
 import { spawn } from 'node:child_process'
+import { checkAI } from './ai.mjs'
 import { createHmac } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -80,6 +81,8 @@ const ADMIN_SHOTS = [
   { name: 'admin-footer-mobile', path: '/admin/settings?tab=footer', width: 375 },
   { name: 'admin-maintenance', path: '/admin/maintenance', width: 1440 },
   { name: 'admin-ops-jobs', path: '/admin/ops?tab=jobs', width: 1440 },
+  { name: 'admin-ai-gateway', path: '/admin/ai-gateway', width: 1440 },
+  { name: 'admin-ai-gateway-mobile', path: '/admin/ai-gateway', width: 375 },
   { name: 'admin-performance', path: '/admin/ops?tab=performance', width: 1440 },
   { name: 'admin-performance-mobile', path: '/admin/ops?tab=performance', width: 375 },
   { name: 'admin-ops-mobile', path: '/admin/ops?tab=jobs', width: 375 },
@@ -2032,6 +2035,7 @@ async function main() {
       '用新密码登录成功',
     )
     console.log('步骤 39 新密码登录：OK')
+    await checkAI({ sessionId, app: APP, send, evaluate, waitFor, setInputBySelector })
 
     // ---------- 后台页面截图（视觉验证）----------
     // 放在所有功能断言之后：截图只是采集证据，失败不应影响 E2E 的结论。

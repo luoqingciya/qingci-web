@@ -83,8 +83,8 @@ export function fetchAIStatus(): Promise<AIStatus> {
 }
 
 export function aiParseTodo(text: string): Promise<{ enabled: boolean; parsed: AIParsedTodo }> {
-  // AI 上游最长 30 秒（后端 AI_TIMEOUT），前端必须给足余量
-  return http.post('/ws/ai/parse-todo', { text }, { timeout: LONG_TIMEOUT_MS })
+  // 网关的上游最长超时为 600 秒。
+  return http.post('/ws/ai/parse-todo', { text }, { timeout: 620_000 })
 }
 
 export function aiSummarize(
@@ -95,7 +95,7 @@ export function aiSummarize(
   return http.post(
     '/ws/ai/summarize',
     { text, mode },
-    { timeout: LONG_TIMEOUT_MS, signal: options.signal },
+    { timeout: 620_000, signal: options.signal },
   )
 }
 

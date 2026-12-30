@@ -3,7 +3,7 @@ import '../styles/admin.css'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  LayoutDashboard, ChartNoAxesCombined, MessageSquareText, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
+  Bot, LayoutDashboard, ChartNoAxesCombined, MessageSquareText, Compass, FileText, Tags, MessagesSquare, GraduationCap, ListChecks, NotebookPen,
   Wrench, Globe, FolderOpen, Route, ShieldCheck, Server, Activity, Terminal, DatabaseBackup, GitBranch, Settings, LockKeyhole,
   Orbit, ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen, Menu, X, Star, Database, Plus, ArrowUpRight, LogOut,
 } from '@lucide/vue'
@@ -43,6 +43,7 @@ const groups = [
     { path: '/files', label: '文件浏览', icon: FolderOpen },
     { path: '/shell', label: '终端', icon: Terminal },
     { path: '/backup', label: '备份', icon: DatabaseBackup },
+    { path: '/ai-gateway', label: 'AI 网关', icon: Bot, keywords: '模型 上游 密钥 对话 Gemini Claude OpenAI' },
     { path: '/git-backup', label: 'Git 备份', icon: GitBranch },
   ] },
   { title: '系统管理', links: [

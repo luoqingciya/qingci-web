@@ -54,9 +54,16 @@ pub async fn migrate(pool: &sqlx::MySqlPool) -> Result<(), crate::response::ApiE
                 let table = statement.split('`').nth(1).unwrap();
                 if !tables.iter().any(|t| t == table) {
                     // Independent side tables keep the previous gateway compatible on rollback.
-                    if matches!(table, "post_aliases" | "link_stats")
-                        || (rev.as_deref() == Some(LEGACY)
-                            && matches!(table, "post_comments" | "page_visits"))
+                    if matches!(
+                        table,
+                        "post_aliases"
+                            | "link_stats"
+                            | "ai_providers"
+                            | "ai_routes"
+                            | "ai_keys"
+                            | "ai_usage"
+                    ) || (rev.as_deref() == Some(LEGACY)
+                        && matches!(table, "post_comments" | "page_visits"))
                     {
                         sqlx::query(statement).execute(&mut conn).await?;
                         continue;

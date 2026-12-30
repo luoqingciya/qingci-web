@@ -2,7 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { CloudUpload, Save, Unplug } from '@lucide/vue'
 import { gitBackup, type GitStorage } from '../../api/gitBackup'
-import GitModal from './GitModal.vue'
+import AdminModal from '../AdminModal.vue'
 import { needsCredentials, newStorageForm } from './model'
 
 const props = defineProps<{ saved: GitStorage }>()
@@ -38,7 +38,7 @@ async function submit(task: 'save' | 'test') {
 </script>
 
 <template>
-  <GitModal :busy="!!busy" title="对象存储与备份计划" @close="emit('close')" @submit="submit('save')">
+  <AdminModal :busy="!!busy" title="对象存储与备份计划" @close="emit('close')" @submit="submit('save')">
     <template #icon><CloudUpload /></template>
     <label class="field">S3 兼容服务地址
       <input v-model.trim="form.endpoint" type="url" class="input" required autofocus
@@ -97,7 +97,7 @@ async function submit(task: 'save' | 'test') {
         <Save />{{ busy === 'save' ? '保存中…' : '保存设置' }}
       </button>
     </template>
-  </GitModal>
+  </AdminModal>
 </template>
 
 <style scoped>

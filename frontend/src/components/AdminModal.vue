@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useId, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps<{ busy: boolean; title: string }>()
 const emit = defineEmits<{ close: []; submit: [] }>()
+const titleId = useId()
 const modal = ref<HTMLDialogElement>()
 const heading = ref<HTMLHeadingElement>()
 
@@ -16,9 +17,9 @@ watch(() => props.title, () => {
 </script>
 
 <template>
-  <dialog ref="modal" class="modal" aria-labelledby="git-title" @cancel.prevent="!busy && emit('close')">
+  <dialog ref="modal" class="modal" :aria-labelledby="titleId" @cancel.prevent="!busy && emit('close')">
     <form class="modal__form" autocomplete="off" @submit.prevent="!busy && emit('submit')">
-      <h2 id="git-title" ref="heading" class="modal__title" tabindex="-1"><slot name="icon" />{{ title }}</h2>
+      <h2 :id="titleId" ref="heading" class="modal__title" tabindex="-1"><slot name="icon" />{{ title }}</h2>
       <fieldset :disabled="busy"><slot /></fieldset>
       <footer class="modal__actions">
         <button class="button" type="button" :disabled="busy" @click="emit('close')">

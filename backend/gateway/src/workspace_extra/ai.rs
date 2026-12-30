@@ -17,14 +17,22 @@ fn enabled(cfg: &Value) -> bool {
 }
 pub(super) async fn status(_: AuthUser, State(state): App) -> Result {
     Ok(private_response(
-        json!({"enabled":enabled(&operations::runtime(&state).await?)}),
+        json!({"enabled":crate::ai_gateway::assistant_enabled(&state).await? || enabled(&operations::runtime(&state).await?)}),
     ))
 }
 
 fn upstream() -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, 32004, "AI 服务调用失败")
 }
-async fn chat(state: &AppState, system: &str, input: &str, temperature: f32) -> Result<String> {
+async fn chat(
+    state: &Arc<AppState>,
+    system: &str,
+    input: &str,
+    temperature: f32,
+) -> Result<String> {
+    if crate::ai_gateway::assistant_enabled(state).await? {
+        return crate::ai_gateway::assist(state, system, input, temperature).await;
+    }
     let cfg = operations::runtime(state).await?;
     if !enabled(&cfg) {
         return Err(ApiError::new(StatusCode::FORBIDDEN, 32003, "AI 功能未启用"));

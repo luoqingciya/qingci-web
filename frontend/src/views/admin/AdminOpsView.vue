@@ -926,6 +926,7 @@ onMounted(() => {
           <div class="card-head">
             <div>
               <h2 class="card-title">AI 助手</h2>
+              <p class="muted card-sub">开启网关接管后，以下设置暂不生效。<RouterLink class="link" :to="{ name: 'admin-ai-gateway' }">管理 AI 网关</RouterLink></p>
               <p class="muted card-sub">
                 留空自动回退环境变量（默认模型：{{ runtimeView?.defaults.ai_model || '未设置' }} · 状态：{{ runtimeView?.defaults.ai_enabled ? '启用' : '关闭' }}）。
               </p>

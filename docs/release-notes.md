@@ -1,20 +1,20 @@
-## v1.3.26 · 修复移动端布局与错题本，统一网关配置并新增性能监控
+## v1.3.27 · 集成 Rust AI 网关，统一模型接入、密钥管理与对话
 
-- **前台加载**　博客分类和标签加载时预留位置，减少列表跳动。窄屏和节流模式优先加载较小的 WebP 或 AVIF 背景，考试页跳过全局背景。修复部分 HTTP 环境下错题本白屏的问题。
-- **公开页面**　Rust 生成公开页面元数据、文章纯文本预览和结构化数据，保留旧网址跳转和分享卡片。后台与考试入口增加禁止索引的响应头。
-- **网关和后台**　保留 Nginx，统一证书、托管、代理和重定向的配置发布与失败回退。图片上传分块暂存，限制并发解码和探活请求。短链支持服务端分页，部分管理表单增加离开提醒。
-- **性能监控**　在「后台 → 运维中心 → 性能监控」查看请求趋势、延迟、错误、数据库连接池、缓存、搜索和封禁。公开页面匿名上报加载与交互体验指标，尊重浏览器的 Do Not Track 设置。监控窗口保存在进程内，重启后重新累计。
-- **一体化部署**　新增 small、standard 和 performance 三档资源预设。默认使用 standard，保留原有的 MySQL 缓冲池显式设置。
+- **后台**　在「基础设施 → AI 网关」管理上游、模型别名、默认路由和设备密钥。支持 OpenAI 兼容服务、Gemini Interactions 和 Claude Messages，可按设备限制模型和每分钟调用次数。
+- **对话**　主站 `/chat` 使用设备密钥或临时密钥连接。支持流式回答、多轮对话、粘贴截图、图片、PDF 和音频输入，具体能力取决于上游模型。后台可直接试用模型。
+- **客户端**　OpenAI 兼容 Base URL 为 `https://www.example.com/api/v1/ai`。另提供纯文本 `/ask` 接口和 Rust 命令行客户端，支持管道、附件、续聊和更新。客户端安装需要 Cargo 和依赖源，网站离线运行无需安装 Rust 或 Python。
+- **数据与权限**　上游密钥加密保存，设备密钥只显示一次，可随时停用或撤销。临时密钥绑定来源 IP 和管理会话，最多有效 24 小时。调用日志记录模型、耗时、用量和状态，不记录对话正文。
 
 ## 升级注意
 
-- 从 v1.3.25 升级无需变更数据库结构。使用同版部署包和镜像，保留原部署目录、项目名、数据卷和密钥。升级会短暂重建容器。外部 MySQL 需另行备份。
-- 镜像内已包含新版 Nginx 配置。独立 OpenResty 直服前端时，请同步更新站点片段和完整前端构建目录，保留域名、证书和相机权限设置。确认已启用 HTTP SSI，并保留内部资源文件 `qc-entry.html`。
-- 一键升级在替换编排前创建快照，验证通过后默认保留当前版和上一版。需要暂缓轮转时可设置 `QINGCI_AUTO_CLEANUP=0`，核验后用 `./qingci.sh cleanup --dry-run` 查看清理范围。
+- 从 v1.3.26 升级时，Rust 服务启动会自动创建四张独立表。升级前请备份数据库、数据卷和环境配置，保留原有 `FERNET_KEY`。外部 MySQL 需要单独备份。WebDAV 恢复时选择「保留本机安全设置」会保留当前网关配置和凭据。
+- 升级不会导入其他项目的数据库或凭据。默认沿用现有站内助手配置。要改用网关，请先配置可用的默认路由，再在「AI 网关 → 设置」中启用接管。
+- 一体化与分容器镜像已包含流式代理配置。独立反代请同步更新站点片段，核对响应缓冲和读超时。详见 [AI 网关与客户端指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.27/docs/ai-gateway.md)。
+- 一键升级会在替换编排前创建快照，验证通过后默认保留当前版和上一版。设置 `QINGCI_AUTO_CLEANUP=0` 可暂缓清理。
 
 ## 离线附件
 
-下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.26-deploy.tar.gz` 和一种 Linux amd64 镜像包。
+下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.27-deploy.tar.gz` 和一种 Linux amd64 镜像包。
 
 | 镜像包后缀 | 适用场景 |
 | --- | --- |
@@ -26,11 +26,11 @@
 旧版首次升级时，在原部署目录放好三个文件，先仅提取运维脚本，保留原编排供升级前备份。
 
 ```bash
-pack=qingci-web-v1.3.26-deploy.tar.gz
+pack=qingci-web-v1.3.27-deploy.tar.gz
 tar -xzf "$pack" ./qingci.sh ./deploy/{compose-files,ops,recovery,upgrade}.sh
 ./qingci.sh check
 ./qingci.sh upgrade --bundle "$pack"
 ./qingci.sh verify
 ```
 
-详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.26/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.26/docs/backup-restore.md)。
+详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.27/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.27/docs/backup-restore.md)。

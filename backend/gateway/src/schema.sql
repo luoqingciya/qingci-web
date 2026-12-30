@@ -805,4 +805,52 @@ CREATE TABLE `page_visits` (
   PRIMARY KEY (`day`,`page`,`post_id`,`visitor`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 INSERT INTO `site_config` VALUES (1,'qingci-web','记录与输出','[]','','© qingci-web','[]',0,NULL,'https://beian.miit.gov.cn/',0,NULL,NULL,NULL,UTC_TIMESTAMP(),NULL,NULL);
+CREATE TABLE `ai_providers` (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name varchar(64) NOT NULL UNIQUE,
+  provider_type varchar(24) NOT NULL,
+  base_url varchar(512) NOT NULL,
+  api_key_encrypted text NOT NULL,
+  timeout_sec int NOT NULL,
+  enabled tinyint(1) NOT NULL,
+  notes varchar(500) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE `ai_routes` (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  alias varchar(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  provider_id bigint NOT NULL,
+  upstream_model varchar(160) NOT NULL,
+  system_prompt text NOT NULL,
+  default_max_tokens int DEFAULT NULL,
+  default_temperature double DEFAULT NULL,
+  is_default tinyint(1) NOT NULL,
+  enabled tinyint(1) NOT NULL,
+  FOREIGN KEY (provider_id) REFERENCES ai_providers(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE `ai_keys` (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name varchar(80) NOT NULL,
+  digest char(64) CHARACTER SET ascii NOT NULL UNIQUE,
+  prefix varchar(16) NOT NULL,
+  route_ids text NOT NULL,
+  rate_limit_rpm int NOT NULL,
+  enabled tinyint(1) NOT NULL,
+  created_at datetime NOT NULL,
+  last_used_at datetime DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE `ai_usage` (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  client varchar(96) NOT NULL,
+  alias varchar(80) NOT NULL,
+  provider varchar(64) NOT NULL,
+  status int NOT NULL,
+  streaming tinyint(1) NOT NULL,
+  latency_ms int NOT NULL,
+  prompt_tokens bigint NOT NULL,
+  completion_tokens bigint NOT NULL,
+  ip varchar(64) NOT NULL,
+  created_at datetime NOT NULL,
+  KEY ix_ai_usage_date(created_at),
+  KEY ix_ai_usage_alias(alias,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 INSERT INTO `alembic_version` VALUES ('qc_20261228_01');

@@ -149,6 +149,13 @@ async fn backup_roundtrip_one_connection() {
     .await;
     let path = uploads.join("one.txt");
     let extra = uploads.join("extra.txt");
+    let ai_secret = qingci_gateway::secrets::encrypt("test-provider-key").unwrap();
+    sqlx::query("INSERT INTO ai_providers(id,name,provider_type,base_url,api_key_encrypted,timeout_sec,enabled,notes) VALUES(1,'original','openai_compat','https://example.invalid/v1',?,30,1,'')")
+        .bind(&ai_secret).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO ai_routes(alias,provider_id,upstream_model,system_prompt,is_default,enabled) VALUES('demo',1,'model','rules',1,1)")
+        .execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO ai_keys(name,digest,prefix,route_ids,rate_limit_rpm,enabled,created_at) VALUES('test','digest','prefix','[1]',12,1,UTC_TIMESTAMP())")
+        .execute(&db).await.unwrap();
     fs::write(&path, b"first").unwrap();
     let first = call(&app, "POST", "run", json!({"mode":"full"}), 200).await;
     let parent = format!("records/{}", first["record"]["backup_id"].as_str().unwrap());
@@ -259,6 +266,18 @@ async fn backup_roundtrip_one_connection() {
     )
     .await;
     let old_key = std::env::var("FERNET_KEY").unwrap();
+    sqlx::query("UPDATE ai_providers SET name='local'")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM ai_routes")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM ai_keys")
+        .execute(&db)
+        .await
+        .unwrap();
     std::env::set_var("FERNET_KEY", fernet::Fernet::generate_key());
     let check = call(&app, "POST", &verify, json!({}), 200).await;
     assert_eq!(check["credentials_readable"], false);
@@ -289,6 +308,20 @@ async fn backup_roundtrip_one_connection() {
     )
     .await;
     assert_eq!(result["removed_files"], 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT name FROM ai_providers")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        "local"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM ai_keys")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(
         sqlx::query_scalar::<_, String>(
             "SELECT email_encrypted FROM post_comments WHERE status=0 AND post_id=1"
@@ -339,6 +372,9 @@ async fn backup_roundtrip_one_connection() {
     .await;
     let status = call(&app, "GET", "status", Value::Null, 200).await;
     assert_eq!(status["restore_history"][0]["success"], true);
+    let restored:(String,String,String)=sqlx::query_as("SELECT p.api_key_encrypted,r.alias,k.route_ids FROM ai_routes r JOIN ai_providers p ON r.provider_id=p.id CROSS JOIN ai_keys k")
+        .fetch_one(&db).await.unwrap();
+    assert_eq!(restored, (ai_secret, "demo".to_string(), "[1]".to_string()));
     assert_eq!(status["restore_history"][1]["preserve_security"], true);
     assert_eq!(status["restore_history"][2]["success"], false);
     assert_eq!(status["integrity_checks"][0]["passed"], true);

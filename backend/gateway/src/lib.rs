@@ -1,3 +1,4 @@
+mod ai_gateway;
 pub mod auth;
 pub mod background;
 pub mod backup;
@@ -47,6 +48,7 @@ pub struct AppState {
     pub(crate) startup: routes::startup::Cache,
     pub(crate) monitor: operations::performance::Monitor,
     pub cards: routes::seo::CardCache,
+    pub(crate) ai: ai_gateway::Runtime,
 }
 
 impl AppState {
@@ -73,6 +75,7 @@ impl AppState {
             startup: Default::default(),
             monitor: Default::default(),
             cards: Default::default(),
+            ai: Default::default(),
         }
     }
 }
@@ -91,6 +94,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .merge(routes::router())
         .merge(identity::router())
+        .nest("/ai", ai_gateway::router())
         .merge(workspace_extra::router())
         .merge(files::router())
         .merge(shell::router())

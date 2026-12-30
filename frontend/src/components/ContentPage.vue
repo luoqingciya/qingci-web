@@ -36,7 +36,7 @@ import BackToTop from './BackToTop.vue'
 import SiteFooter from './SiteFooter.vue'
 import SiteHeader from './SiteHeader.vue'
 import { useSiteStore } from '../stores/site'
-type Area = 'blog' | 'share' | 'admin'
+type Area = 'home' | 'blog' | 'share' | 'admin'
 
 const props = withDefaults(defineProps<{ area?: Area }>(), { area: 'blog' })
 

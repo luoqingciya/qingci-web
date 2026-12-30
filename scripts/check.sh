@@ -39,6 +39,14 @@ check_repo() (
 )
 
 check_backend() {
+  (
+    CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-backend/target}")
+    export CARGO_TARGET_DIR
+    cd backend/gateway/client
+    cargo fmt --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo test --locked
+  )
   cargo fmt --manifest-path backend/Cargo.toml --all --check
   cargo clippy --manifest-path backend/Cargo.toml --locked --workspace --all-targets -- -D warnings
   bash backend/test-parallel.sh

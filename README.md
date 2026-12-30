@@ -34,7 +34,7 @@ bash allinone-manage.sh init
 | 计算库 | Rust 库 `qingci_accel` | 随后端编译，负责图片处理、搜索摘要、考试判分与统计、证书、备份和主机监控 |
 | 数据 | MySQL 8.4，可选 Meilisearch 1.12.8 | 业务数据以 MySQL 为准，搜索索引可以重建 |
 | 前端 | Vue 3、Vite、TypeScript | 同一份 `dist` 通过域名分发全部板块，支持经典首页、平台导航门户与模块开关 |
-| 外部服务 | OpenAI 兼容 API、SMTP、WebDAV、S3 兼容对象存储 | 按需配置 |
+| 外部服务 | OpenAI 兼容 API、Gemini、Claude、SMTP、WebDAV、S3 兼容对象存储 | 按需配置 |
 | 部署 | 一体化镜像或 Docker Compose | 一体化镜像内置 Nginx、Rust 后端、MySQL 和 Meilisearch，数据持久化至 `/data` |
 
 ## 核心模块与访问入口
@@ -46,6 +46,7 @@ bash allinone-manage.sh init
 | 托管静态站点 | 独立域名或 `/s/<slug>/` | `/s/:slug/` | 列表与卡片视图、访问入口预览、Rust 解压与防越界校验，支持 SPA 回退、自动匹配 SSL、目录浏览与 SSO 保护 |
 | 个人工具公开入口 | `/go/{code}`、`/p/{slug}`、`/d/{token}` | 同左 | 短链 302 与访问分析、AES-256-GCM 加密剪贴板（阅后即焚）、带提取码文件中转 |
 | 三阶魔方复原 | `www.<域名>/cube` | `/cube` | 拍照识别、六面填色、多方案求解与立体分步动画 |
+| [AI 网关](docs/ai-gateway.md) | `admin.<域名>/ai-gateway`、`www.<域名>/chat` | `/admin/ai-gateway`、`/chat` | 多上游模型路由、独立密钥与限流、多模态对话、Rust 命令行客户端 |
 | 后台 & 运维平台 | `admin.<域名>` | `/admin` | 分为「概览 / 门户与内容 / 个人工具 / 服务托管 / 基础设施 / 系统管理」六组 |
 | [Git 仓库备份](docs/git-backup.md) | `git.<域名>` 接收推送 | `/admin/git-backup` 管理 | 全站选择 GitHub Actions 或本机推送，定时仅将有变更的仓库打包到 S3，每仓库一个文件 |
 | 考试 & 刷题 | `exam.<域名>/{token}` | `/exam/:token` | 刷题、错题本、正式考试、切屏与截屏监考、统计与多格式导出 |

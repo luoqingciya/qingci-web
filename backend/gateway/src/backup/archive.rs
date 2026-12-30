@@ -15,6 +15,7 @@ use std::{
 type Schema = BTreeMap<String, BTreeMap<String, String>>;
 const EXCLUDED: &[&str] = &[
     "alembic_version",
+    "ai_usage",    // Local request metadata is never exported.
     "page_visits", // Ephemeral daily visitor tokens stay local.
     "webdav_configs",
     "backup_records",
@@ -22,6 +23,9 @@ const EXCLUDED: &[&str] = &[
     "login_rate_buckets",
 ];
 pub const SECURITY: &[&str] = &[
+    "ai_providers",
+    "ai_routes",
+    "ai_keys",
     "totp_secrets",
     "ssh_hosts",
     "ssl_certificates",

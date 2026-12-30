@@ -24,6 +24,7 @@ const routes: Record<Area, RouteRecordRaw[]> = {
     { path: '/', name: 'home', component: () => import('../views/home/HomeView.vue'), meta: { indexable: true } },
     { path: '/portal', name: 'portal', component: () => import('../views/home/PortalView.vue'),
       meta: { platformModule: 'enable_portal', indexable: true } },
+    { path: '/chat', name: 'ai-chat', component: () => import('../views/tools/AiChatView.vue') },
     { path: '/cube', name: 'cube', component: () => import('../views/tools/CubeView.vue'),
       meta: { platformModule: 'enable_tools', indexable: true } },
     { path: '/p/:slug', name: 'paste-public', component: () => import('../views/tools/PastePublicView.vue') },

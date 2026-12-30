@@ -1,0 +1,19 @@
+[package]
+name = "qingci-ai"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Command line client for the qingci-web AI gateway"
+
+[[bin]]
+name = "ai"
+path = "src/main.rs"
+
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+rpassword = "7"
+serde_json = "1"
+tempfile = "3"

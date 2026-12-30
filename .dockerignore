@@ -43,3 +43,4 @@ _smoke
 
 .qingci-ops/
 docker-compose.qingci-restore-*.yml
+backend/gateway/client/target
