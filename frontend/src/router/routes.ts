@@ -22,6 +22,8 @@ const exam = { hideBackground: true } as const
 const routes: Record<Area, RouteRecordRaw[]> = {
   home: [
     { path: '/', name: 'home', component: () => import('../views/home/HomeView.vue'), meta: { indexable: true } },
+    { path: '/2027', name: 'new-year', component: () => import('../views/new-year/NewYearView.vue'),
+      meta: { hideBackground: true } },
     { path: '/portal', name: 'portal', component: () => import('../views/home/PortalView.vue'),
       meta: { platformModule: 'enable_portal', indexable: true } },
     { path: '/chat', name: 'ai-chat', component: () => import('../views/tools/AiChatView.vue') },

@@ -17,7 +17,7 @@ cd "$SCRIPT_DIR"
 ENV_FILE="$SCRIPT_DIR/.env"
 OVERRIDE_FILE="$SCRIPT_DIR/docker-compose.override.yml"
 source ./deploy/compose-files.sh
-release_tag=v1.3.27
+release_tag=v1.3.28
 if [[ -s VERSION ]]; then read -r release_tag < VERSION; fi
 if [[ "${1:-}" == --upgrade ]]; then
   source ./deploy/upgrade.sh

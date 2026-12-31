@@ -1,20 +1,17 @@
-## v1.3.27 · 集成 Rust AI 网关，统一模型接入、密钥管理与对话
+## v1.3.28 · 2027 跨年倒计时
 
-- **后台**　在「基础设施 → AI 网关」管理上游、模型别名、默认路由和设备密钥。支持 OpenAI 兼容服务、Gemini Interactions 和 Claude Messages，可按设备限制模型和每分钟调用次数。
-- **对话**　主站 `/chat` 使用设备密钥或临时密钥连接。支持流式回答、多轮对话、粘贴截图、图片、PDF 和音频输入，具体能力取决于上游模型。后台可直接试用模型。
-- **客户端**　OpenAI 兼容 Base URL 为 `https://www.example.com/api/v1/ai`。另提供纯文本 `/ask` 接口和 Rust 命令行客户端，支持管道、附件、续聊和更新。客户端安装需要 Cargo 和依赖源，网站离线运行无需安装 Rust 或 Python。
-- **数据与权限**　上游密钥加密保存，设备密钥只显示一次，可随时停用或撤销。临时密钥绑定来源 IP 和管理会话，最多有效 24 小时。调用日志记录模型、耗时、用量和状态，不记录对话正文。
+- 首页新增实时倒计时，点击可打开主站 `/2027`。所有访客都按北京时间 2027 年 1 月 1 日零点跨年，剩余时间根据设备时钟计算。
+- 独立页面沿用湖畔星夜背景，支持全屏、点击放烟花和暂停动效。最后 10 秒放大数字，零点自动切换新年祝福。系统开启减少动态效果时，默认展示静态烟花。
+- 页面转入后台时暂停刷新，重新打开时按当前时间校准。元旦当天首页显示祝福入口，1 月 2 日零点自动收起。直接访问 `/2027` 仍可查看祝福。
 
 ## 升级注意
 
-- 从 v1.3.26 升级时，Rust 服务启动会自动创建四张独立表。升级前请备份数据库、数据卷和环境配置，保留原有 `FERNET_KEY`。外部 MySQL 需要单独备份。WebDAV 恢复时选择「保留本机安全设置」会保留当前网关配置和凭据。
-- 升级不会导入其他项目的数据库或凭据。默认沿用现有站内助手配置。要改用网关，请先配置可用的默认路由，再在「AI 网关 → 设置」中启用接管。
-- 一体化与分容器镜像已包含流式代理配置。独立反代请同步更新站点片段，核对响应缓冲和读超时。详见 [AI 网关与客户端指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.27/docs/ai-gateway.md)。
+- 从 v1.3.27 升级无需修改数据库结构或环境变量。照常备份数据库、配置和数据卷，沿用原有密钥。外部 MySQL 请单独备份。
 - 一键升级会在替换编排前创建快照，验证通过后默认保留当前版和上一版。设置 `QINGCI_AUTO_CLEANUP=0` 可暂缓清理。
 
 ## 离线附件
 
-下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.27-deploy.tar.gz` 和一种 Linux amd64 镜像包。
+下载同一版本的 `SHA256SUMS`、`qingci-web-v1.3.28-deploy.tar.gz` 和一种 Linux amd64 镜像包。
 
 | 镜像包后缀 | 适用场景 |
 | --- | --- |
@@ -26,11 +23,11 @@
 旧版首次升级时，在原部署目录放好三个文件，先仅提取运维脚本，保留原编排供升级前备份。
 
 ```bash
-pack=qingci-web-v1.3.27-deploy.tar.gz
+pack=qingci-web-v1.3.28-deploy.tar.gz
 tar -xzf "$pack" ./qingci.sh ./deploy/{compose-files,ops,recovery,upgrade}.sh
 ./qingci.sh check
 ./qingci.sh upgrade --bundle "$pack"
 ./qingci.sh verify
 ```
 
-详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.27/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.27/docs/backup-restore.md)。
+详见[部署指南](https://github.com/luoqingciya/qingci-web/blob/v1.3.28/docs/deploy-guide.md)和[备份与恢复](https://github.com/luoqingciya/qingci-web/blob/v1.3.28/docs/backup-restore.md)。

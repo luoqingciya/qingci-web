@@ -6,6 +6,7 @@ import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Compass, M
 import CoverImage from '../../components/CoverImage.vue'
 import HomeWidgets from '../../components/HomeWidgets.vue'
 import LakeNight from '../../components/LakeNight.vue'
+import NewYearLink from '../../components/NewYearLink.vue'
 import { homeWidgets } from '../../utils/homeWidgets'
 import { heroImageIndexes } from '../../utils/image'
 import { setPageMeta } from '../../composables/usePageMeta'
@@ -192,6 +193,7 @@ onUnmounted(() => {
       <SiteHeader area="home" floating class="hero__header" />
 
       <div class="hero__content">
+        <NewYearLink :in-view="inView" />
         <h1 class="hero__title">{{ siteName }}</h1>
         <p v-if="tagline || !heroImages.length" class="hero__tagline">{{ tagline || '写下所思，记录日常。' }}</p>
 
