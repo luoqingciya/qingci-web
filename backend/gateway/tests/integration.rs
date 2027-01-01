@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use chrono::{Duration, Utc};
+use chrono::{Duration, NaiveDate, Utc};
 use http_body_util::BodyExt;
 use qingci_gateway::config::GatewayConfig;
 use qingci_gateway::modules::traffic::TrafficTracker;
@@ -350,9 +350,12 @@ async fn test_public_read_only_gateway_endpoints() {
     .await
     .expect("insert tags");
 
-    let t_2025 = now - Duration::days(400);
-    let t_mid = now - Duration::days(2);
-    let t_new = now - Duration::hours(1);
+    // 固定已发布文章的归档年份，避免元旦前后相对日期落在三个不同年份。
+    let t_mid = NaiveDate::from_ymd_opt(2026, 1, 1)
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .expect("2026 archive boundary");
+    let t_2025 = t_mid - Duration::seconds(1);
+    let t_new = t_mid + Duration::days(1);
     let t_future = now + Duration::days(2);
 
     sqlx::query(
@@ -448,14 +451,16 @@ async fn test_public_read_only_gateway_endpoints() {
     // Blog archive endpoints
     let (status, val) = get_json(&app, "/api/v1/blog/archive").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(val["data"].as_array().expect("arr").len(), 2);
+    assert_eq!(
+        val["data"],
+        json!([{"year": 2026, "total": 2}, {"year": 2025, "total": 1}])
+    );
 
     let (status, val) = get_json(&app, "/api/v1/blog/archive/all").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"][0]["total"], 2);
 
-    let year_now = chrono::Datelike::year(&t_new);
-    let (status, val) = get_json(&app, &format!("/api/v1/blog/archive/{year_now}")).await;
+    let (status, val) = get_json(&app, "/api/v1/blog/archive/2026").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val["data"].as_array().expect("arr").len(), 2);
 

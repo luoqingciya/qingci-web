@@ -1,7 +1,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
-// 时间戳带时区，所有访客都在同一刻跨年。
-export const NEW_YEAR = Date.parse('2027-01-01T00:00:00+08:00')
+// 丁未年正月初一。倒数、首页提示和独立页都使用同一个北京时间。
+export const SPRING_FESTIVAL_ISO = '2027-02-06T00:00:00+08:00'
+export const NEW_YEAR = Date.parse(SPRING_FESTIVAL_ISO)
+export const festivalDate = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric',
+}).format(NEW_YEAR)
 const DAY = 86_400_000
 
 export function countdown(now: number) {
@@ -24,7 +28,7 @@ export function useNewYear(visible: () => boolean = () => true) {
     window.clearTimeout(timer)
     if (document.hidden || !visible()) return
     now.value = Date.now()
-    // 直接对齐下一整秒，后台挂起或休眠后不累积误差。元旦只需等待首页入口到期。
+    // 直接对齐下一整秒，后台挂起或休眠后不累积误差。初一只需等待首页入口到期。
     const delay = now.value < NEW_YEAR ? 1000 - now.value % 1000 : NEW_YEAR + DAY - now.value
     if (delay > 0) timer = window.setTimeout(update, delay)
   }

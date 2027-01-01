@@ -1,7 +1,7 @@
 // 一发烟花的外层、内层和火星。金柳垂落较慢，牡丹的短尾在外环留下星点。
 const palette = {
   willow: ['#ffb14d', '#ffe69d', '#fff3c4'],
-  rose: ['#ff749c', '#ffbd70', '#fff1b7'],
+  rose: ['#ff433b', '#ffad56', '#fff1b7'],
   ice: ['#8f9bff', '#5ceaff', '#e0fcff'],
 } as const
 export type Bloom = keyof typeof palette

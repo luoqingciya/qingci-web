@@ -4,12 +4,13 @@ import {
 } from '@lucide/vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
-import { useNewYear } from '../../composables/useNewYear'
+import { festivalDate, SPRING_FESTIVAL_ISO, useNewYear } from '../../composables/useNewYear'
 import { setPageMeta } from '../../composables/usePageMeta'
 import FinalSeconds from './FinalSeconds.vue'
 import Fireworks from './Fireworks.vue'
 import LuminousDigits from './LuminousDigits.vue'
 import MidnightLake from './MidnightLake.vue'
+import SpringLanterns from './SpringLanterns.vue'
 import { useCelebrationSound } from './useCelebrationSound'
 import YearMark from './YearMark.vue'
 
@@ -35,6 +36,8 @@ const canPreview = computed(() => {
 const seconds = computed(() => preview.value ?? clock.value.seconds)
 const counting = computed(() => seconds.value > 0 && seconds.value <= finalSeconds)
 const arrived = computed(() => seconds.value === 0)
+const greeting = '春节快乐'
+const countdownTitle = '春节倒计时'
 let previewTimer: number | undefined
 
 function stopPreview() {
@@ -56,7 +59,7 @@ function togglePreview() {
 
 watch(canPreview, allowed => { if (!allowed) stopPreview() })
 watch(() => clock.value.seconds === 0, value => {
-  setPageMeta({ title: value ? '2027 新年快乐' : '2027 跨年倒计时' })
+  setPageMeta({ title: '2027 ' + (value ? greeting : countdownTitle) })
 }, { immediate: true })
 watch([seconds, preview], ([value, simulated], [, previousPreview]) => {
   if (value > finalSeconds) return
@@ -100,11 +103,12 @@ onUnmounted(() => {
   <main ref="scene" class="celebration" :class="{ still: !motion, arrived, counting }">
     <MidnightLake :motion="motion" :arrived="arrived" />
     <Fireworks ref="fireworks" :motion="motion" :seconds="seconds" @burst="burst" />
+    <SpringLanterns />
     <div v-if="arrived && motion" class="sunrise" aria-hidden="true" />
 
     <header>
       <RouterLink v-if="!standalone" to="/" class="back"><ArrowLeft :size="18" aria-hidden="true" />返回首页</RouterLink>
-      <nav aria-label="跨年播放设置">
+      <nav aria-label="春节烟花播放设置">
         <button v-if="soundAvailable" type="button" :aria-label="soundOn ? '关闭音效' : '开启音效'"
           :title="soundOn ? '关闭音效' : '开启音效'" @click="toggleSound">
           <Volume2 v-if="soundOn" :size="19" aria-hidden="true" />
@@ -126,13 +130,13 @@ onUnmounted(() => {
 
     <section class="center">
       <h1 class="hidden" aria-live="polite" aria-atomic="true">
-        {{ preview !== null ? '跨年预演' : '' }}{{ arrived ? '2027 新年快乐' : '2027 跨年倒计时' }}
+        {{ preview !== null ? '春节预演 · ' : '' }}2027 {{ arrived ? greeting : countdownTitle }}
       </h1>
       <FinalSeconds v-if="counting" :seconds="seconds" :preview="preview !== null" />
       <div v-else class="title-scene">
         <YearMark class="mark" />
         <div class="caption" aria-hidden="true">
-          <i />{{ arrived ? '新年快乐' : '跨年倒计时' }}<i />
+          <i />{{ arrived ? greeting : countdownTitle }}<i />
         </div>
         <template v-if="!arrived">
           <div class="numbers" role="timer" :class="{ long: clock.parts.length === 4 }">
@@ -141,9 +145,9 @@ onUnmounted(() => {
               <small>{{ part.unit }}</small>
             </div>
           </div>
-          <time datetime="2027-01-01T00:00:00+08:00">北京时间 · 1 月 1 日 00:00</time>
+          <time :datetime="SPRING_FESTIVAL_ISO">正月初一 · 北京时间 {{ festivalDate }} 00:00</time>
         </template>
-        <p v-else class="wish">愿新岁如灯，照亮你想走的路。</p>
+        <p v-else class="wish">愿岁岁有欢喜，年年皆团圆。</p>
       </div>
     </section>
 
@@ -152,7 +156,7 @@ onUnmounted(() => {
         <Sparkles :size="18" aria-hidden="true" />放烟花
       </button>
       <button v-if="canPreview" class="preview" type="button" @click="togglePreview">
-        <template v-if="preview === null"><CirclePlay :size="18" aria-hidden="true" />{{ arrived ? '重温跨年' : '跨年预演' }}</template>
+        <template v-if="preview === null"><CirclePlay :size="18" aria-hidden="true" />{{ arrived ? '重温春节' : '春节预演' }}</template>
         <template v-else><Square :size="15" aria-hidden="true" />结束预演</template>
       </button>
     </footer>
@@ -196,7 +200,7 @@ nav {
   gap: .25rem;
   border: 1px solid #ffeac937;
   border-radius: 100px;
-  background: #10182e88;
+  background: #211028e6;
 }
 button, .back {
   pointer-events: auto;
@@ -325,7 +329,7 @@ footer button {
   font-size: .95rem;
   border-color: #ffe1a369;
   color: var(--cream);
-  background: linear-gradient(120deg, #343147e6, #091329e0);
+  background: linear-gradient(120deg, #77222df5, #380f24ed);
   box-shadow: inset 0 1px #ffe4ae16, 0 4px 18px #0003;
 }
 .launch {
@@ -341,6 +345,9 @@ footer button {
   .arrived .caption { font-size: 7.6vw; }
   .arrived .caption i { width: 12vw; }
   .celebration :deep(.skiff) { top: 87.5%; left: 83%; }
+}
+@media (max-height: 40rem) {
+  .center :deep(.dial) { width: min(92vw, 62svh); }
 }
 @media (max-height: 32rem) {
   header { padding-top: .2rem; }

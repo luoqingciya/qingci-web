@@ -29,11 +29,11 @@ defineProps<{ seconds: number, preview: boolean }>()
           d="M-11 -189Q0 -188 0 -200Q0 -188 11 -189Q0 -188 0 -178Q0 -188 -11 -189Z" />
       </g>
     </svg>
-    <small>{{ preview ? '跨年预演' : '迎接新年' }}</small>
+    <small>{{ preview ? '春节预演' : '喜迎羊年' }}</small>
     <strong :key="seconds" class="final">
       <LuminousDigits :digits="String(seconds)" />
     </strong>
-    <i aria-hidden="true">2027</i>
+    <i aria-hidden="true">丁未年</i>
   </div>
 </template>
 
@@ -58,7 +58,7 @@ small, i {
   color: var(--gold);
 }
 small { top: 21%; }
-i { bottom: 19%; font: 5.5cqw Georgia,serif; }
+i { bottom: 19%; font: 4.7cqw 'Songti SC', SimSun, serif; }
 .final {
   display: flex; justify-content: center;
   font-size: 39cqw; line-height: 1;

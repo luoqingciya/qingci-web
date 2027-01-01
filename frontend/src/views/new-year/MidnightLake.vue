@@ -45,15 +45,15 @@ function paint() {
   }
 
   const sky = ctx.createLinearGradient(0, 0, 0, shore)
-  sky.addColorStop(0, '#04081b')
-  sky.addColorStop(.48, '#0d1940')
-  sky.addColorStop(.75, '#283567')
-  sky.addColorStop(.9, '#764977')
-  sky.addColorStop(1, '#f89c79')
+  sky.addColorStop(0, '#100a20')
+  sky.addColorStop(.48, '#221437')
+  sky.addColorStop(.75, '#5e2448')
+  sky.addColorStop(.9, '#be4340')
+  sky.addColorStop(1, '#ffba6f')
   ctx.fillStyle = sky
   ctx.fillRect(0, 0, w, h)
-  light(w * .05, h * .39, w * .44, h * .36, '#0676b056')
-  light(w * .95, h * .45, w * .39, h * .41, '#6c3dc25c')
+  light(w * .08, h * .24, w * .36, h * .45, '#c1222259')
+  light(w * .92, h * .24, w * .36, h * .45, '#c1222259')
   light(w * .54, shore, w * .28, h * .11, '#ffe19dd1')
 
   // 银河从左侧滑向右上角。星尘和大气晕分开采样，保留正中的暗部。
@@ -63,7 +63,7 @@ function paint() {
     const y = (.32 - .41 * t + .036 * Math.cos(t * 11) + scatter() * .115) * h
     if (i < 170) {
       const r = (.015 + random() * .1) * h
-      light(x, y, r * 1.6, r, ['#379dff12', '#ba93fc12', '#6d7ef51b', '#08092135'][i % 4])
+      light(x, y, r * 1.6, r, ['#ff966512', '#fdb49012', '#ef5c671b', '#19062135'][i % 4])
     } else {
       ctx.fillStyle = i % 5 ? '#a8bfff63' : '#ffebbc9e'
       const r = (.28 + random() * .85) * unit
@@ -91,8 +91,8 @@ function paint() {
 
   // 逐层细分山脊。逆光山坡只在朝向天际线的那一侧露出金边。
   const layers = [
-    ['#634a80', '#c77c9b', [18, 22, 14, 19, 11, 13, 8, 5, 7, 5, 9, 15, 13, 19, 16, 23, 18]],
-    ['#39366e', '#976290', [16, 13, 17, 11, 14, 9, 5, 7, 3, 6, 4, 10, 14, 12, 18, 14, 16]],
+    ['#873447', '#df785a', [18, 22, 14, 19, 11, 13, 8, 5, 7, 5, 9, 15, 13, 19, 16, 23, 18]],
+    ['#552140', '#aa5168', [16, 13, 17, 11, 14, 9, 5, 7, 3, 6, 4, 10, 14, 12, 18, 14, 16]],
     ['#212b59', '#5a5380', [10, 15, 10, 12, 8, 6, 4, 2, 4, 2, 3, 7, 9, 7, 13, 10, 14]],
     ['#152044', '#273864', [13, 8, 9, 5, 6, 3, 1, 2, 0, 1, 2, 4, 5, 8, 7, 10, 9]],
     ['#080f2a', '#101933', [7, 6, 4, 3, 2, 1, 0, 0, 0, 0, 0, 1, 2, 4, 4, 6, 8]],
